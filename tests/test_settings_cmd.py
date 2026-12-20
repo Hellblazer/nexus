@@ -132,7 +132,7 @@ def test_show_json_has_the_same_content_as_the_text(pin, project_strict_posture)
     assert {"cwd", "session_root", "files", "head_differs", "settings", "texts", "problems", "retired", "versions"} <= set(report)
     assert report["versions"]["plugin"] == "8.5.9" and report["versions"]["nx"] == "8.5.9"
     by_key = {row["key"]: row for row in report["settings"]}
-    assert by_key["subagent_git"]["value"] == "strict" and by_key["subagent_git"]["source"] == "project"
+    assert by_key["subagent_git"]["value"] == "seatbelt" and by_key["advice_block"]["source"] == "project"
     text = _run("show", "--cwd", cwd).output
     for row in report["settings"]:
         assert row["key"] + " = " in text

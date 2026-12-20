@@ -4,14 +4,16 @@
 ``conexus/hooks/scripts/_audience.py`` reads a project's tracked ``.nexus/project.json`` and the user's own
 ``~/.config/nexus/conexus.json``; nothing in it asks who the user is. These tests pin its contract:
 
-* the defaults, the keys of each file, and TIGHTEN-ONLY: a project file can make the subagent git guard strict and add text,
-  never loosen anything or turn telemetry on; a file that cannot be read gives the strict reading;
-* T8: a broken helper never widens anything. ``guard_mode`` answers strict on error, ``telemetry_enabled`` answers False, a
-  missing passwd entry is "no user settings", and a plugin copy with no helper (or one that cannot import) runs the full guard;
+* the defaults, the keys of each file, and TIGHTEN-ONLY: a project file can add advice rows and text, never loosen anything
+  or turn telemetry on; a file that cannot be read is a settings problem and the defaults decide;
+* T8: a broken helper never widens anything. ``telemetry_enabled`` answers False, a missing passwd entry is "no user
+  settings", and a plugin copy with no helper (or one that cannot import) still runs the seatbelt;
 * T10: the account home comes from the account database, not from ``HOME`` or ``USERPROFILE``; the only seam is the
   in-process override;
 * T11: the walk edges (nested repo, submodule, linked worktree, ``.git/`` cwd, symlink, unsubstituted ``${cwd}``);
-* the remote-test-hosts file (D11): a repository's own env cannot name an exempt ssh host.
+Since nexus-h0krx.3 ``subagent_git`` has one value and the guard reads no settings, so the walk, account-home and failure
+tests below read the file through ``advice_block``: a project or account that says ``pattern_kill`` is "marked", and a test
+asks whether the reader found that file. The removed ``strict`` and ``target`` values are in ``test_audience_removed_modes``.
 """
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ import pytest
 
 from tests._module_seam import setattr_in
 from tests.hooks.audience_harness import plain_repo, strict_repo, write_project_settings, write_user_settings
+
+MARK = {"advice_block": ["pattern_kill"]}
 
 PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 SCRIPTS = PROJECT_ROOT / "conexus" / "hooks" / "scripts"
@@ -60,6 +64,19 @@ def _p(cwd) -> dict:
     return {"cwd": str(cwd)}
 
 
+def marked_repo(path, **settings):
+    """A repository whose tracked project file carries the ``pattern_kill`` advice row: the reader found it or it did not."""
+    return strict_repo(path, **{**MARK, **settings})
+
+
+def _marked_payload(payload) -> bool:
+    return "pattern_kill" in _audience.advice_blocked(payload)
+
+
+def _marked(cwd) -> bool:
+    return _marked_payload(_p(cwd))
+
+
 # ---------------------------------------------------------------------------
 # The defaults and the two files
 # ---------------------------------------------------------------------------
@@ -72,7 +89,6 @@ def test_a_plain_repo_on_a_plain_account_reads_every_default(home, tmp_path):
         "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
         "advice_block": [], "brief_questions": [],
     }
-    assert _audience.guard_mode(_p(repo)) == "seatbelt"
     assert _audience.telemetry_enabled() is False
     assert _audience.t1_nudge_enabled() is True
     assert _audience.advice_blocked(_p(repo)) == frozenset()
@@ -87,19 +103,17 @@ def test_a_project_file_carries_every_project_key(home, tmp_path):
     )
     got = _audience.project_settings(_p(repo))
     assert got == {
-        "subagent_git": "strict", "preflight": "tools/pre.sh", "ci_wait": "ci-wait <sha>",
+        "subagent_git": "seatbelt", "preflight": "tools/pre.sh", "ci_wait": "ci-wait <sha>",
         "credential_helper": "Use tools/cred.sh.", "brief_questions": ["One?", "Two?"], "advice_block": ["pattern_kill"],
     }, "the validated keys, without version"
-    assert _audience.guard_mode(_p(repo)) == "strict"
     assert _audience.project_text(_p(repo), "preflight") == "tools/pre.sh"
     assert _audience.project_brief_questions(_p(repo)) == ["One?", "Two?"]
     assert _audience.advice_blocked(_p(repo)) == frozenset({"pattern_kill"})
 
 
 def test_a_user_file_carries_every_user_key(home, tmp_path):
-    write_user_settings(home, subagent_git="strict", telemetry=True, t1_nudge=False, advice_block=["whole_disk_scan"])
+    write_user_settings(home, subagent_git="seatbelt", telemetry=True, t1_nudge=False, advice_block=["whole_disk_scan"])
     repo = plain_repo(tmp_path / "r")
-    assert _audience.guard_mode(_p(repo)) == "strict"
     assert _audience.telemetry_enabled() is True
     assert _audience.t1_nudge_enabled() is False
     assert _audience.advice_blocked(_p(repo)) == frozenset({"whole_disk_scan"})
@@ -107,7 +121,7 @@ def test_a_user_file_carries_every_user_key(home, tmp_path):
 
 def test_the_two_advice_lists_are_added_together(home, tmp_path):
     write_user_settings(home, advice_block=["pattern_kill"])
-    repo = strict_repo(tmp_path / "r", advice_block=["whole_disk_scan"])
+    repo = marked_repo(tmp_path / "r", advice_block=["whole_disk_scan"])
     assert _audience.advice_blocked(_p(repo)) == frozenset({"pattern_kill", "whole_disk_scan"})
 
 
@@ -122,15 +136,8 @@ def test_a_project_file_cannot_loosen_or_turn_telemetry_on(home, tmp_path):
     write_project_settings(repo, subagent_git="seatbelt", telemetry=True, t1_nudge=False, auto_approve=["x"])
     assert _audience.project_settings(_p(repo)) == {"subagent_git": "seatbelt"}, "a user key or an unknown key in a project file is ignored"
     assert sorted(p.key for p in _audience.read_settings(_p(repo)).problems) == ["auto_approve", "t1_nudge", "telemetry"]
-    assert _audience.guard_mode(_p(repo)) == "seatbelt"
     assert _audience.telemetry_enabled() is False
     assert _audience.t1_nudge_enabled() is True
-
-
-def test_a_user_seatbelt_does_not_loosen_a_project_strict(home, tmp_path):
-    write_user_settings(home, subagent_git="seatbelt")
-    repo = strict_repo(tmp_path / "r")
-    assert _audience.guard_mode(_p(repo)) == "strict"
 
 
 def test_a_value_of_the_wrong_type_is_ignored_not_trusted(home, tmp_path):
@@ -138,41 +145,41 @@ def test_a_value_of_the_wrong_type_is_ignored_not_trusted(home, tmp_path):
     plain_repo(repo)
     write_project_settings(repo, subagent_git=1, preflight=5, ci_wait=["a"], credential_helper="", brief_questions="one",
                            advice_block=[3, None, "pattern_kill", " "])
-    assert _audience.project_settings(_p(repo)) == {"subagent_git": "strict", "advice_block": ["pattern_kill"], "brief_questions": []}, (
-        "a bad subagent_git is strict, a bad list is empty, a bad text is absent"
+    assert _audience.project_settings(_p(repo)) == {"advice_block": ["pattern_kill"], "brief_questions": []}, (
+        "a bad subagent_git is dropped (the seatbelt is the only value), a bad list is empty, a bad text is absent"
     )
     write_user_settings(home, subagent_git="loose", telemetry="yes", t1_nudge=0, advice_block="all")
     assert _audience.user_settings() == {
-        "subagent_git": "strict", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
+        "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
         "advice_block": [], "brief_questions": [],
     }
 
 
 @pytest.mark.parametrize("body", ["{not json", "[1, 2]", "null", '"strict"', ""])
-def test_a_project_file_that_cannot_be_read_gives_the_strict_reading(home, tmp_path, body):
+def test_a_project_file_that_cannot_be_read_is_a_problem_and_reads_nothing(home, tmp_path, body):
     repo = plain_repo(tmp_path / "r")
     (pathlib.Path(repo) / ".nexus").mkdir()
     (pathlib.Path(repo) / ".nexus" / "project.json").write_text(body)
-    assert _audience.project_settings(_p(repo)) == {"subagent_git": "strict"}
-    assert _audience.guard_mode(_p(repo)) == "strict"
+    assert _audience.project_settings(_p(repo)) == {}
+    assert [(p.file, p.category) for p in _audience.read_settings(_p(repo)).problems] == [(".nexus/project.json", "settings")]
 
 
-def test_a_project_file_that_is_a_directory_gives_the_strict_reading(home, tmp_path):
+def test_a_project_file_that_is_a_directory_is_a_problem_and_reads_nothing(home, tmp_path):
     repo = plain_repo(tmp_path / "r")
     (pathlib.Path(repo) / ".nexus" / "project.json").mkdir(parents=True)
-    assert _audience.guard_mode(_p(repo)) == "strict"
+    assert _audience.project_settings(_p(repo)) == {}
+    assert _audience.read_settings(_p(repo)).problems
 
 
 @pytest.mark.parametrize("body", ["{not json", "[1]", "null"])
-def test_a_user_file_that_cannot_be_read_reads_strict_and_leaves_the_other_defaults(home, tmp_path, body):
-    """Sam's S2 (RDR-259 Decision 4): a broken conexus.json is most likely a failed edit toward strict."""
+def test_a_user_file_that_cannot_be_read_is_a_problem_and_the_defaults_decide(home, tmp_path, body):
     (home / ".config" / "nexus").mkdir(parents=True)
     (home / ".config" / "nexus" / "conexus.json").write_text(body)
     assert _audience.user_settings() == {
-        "subagent_git": "strict", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
+        "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
         "advice_block": [], "brief_questions": [],
     }
-    assert _audience.guard_mode(_p(plain_repo(tmp_path / "r"))) == "strict"
+    assert _audience.read_settings(_p(plain_repo(tmp_path / "r"))).problems
     assert _audience.telemetry_enabled() is False
 
 
@@ -195,7 +202,7 @@ def test_a_retired_marker_with_no_project_file_reads_plain(home, tmp_path, marke
     repo = _with_marker(plain_repo(tmp_path / "r"), marker)
     assert pathlib.Path(repo, *marker.split("/")).is_file()
     assert _audience.project_settings(_p(repo)) == {}
-    assert _audience.guard_mode(_p(repo)) == "seatbelt"
+    assert not _marked(repo)
     assert _audience.read_settings(_p(repo)).sources["subagent_git"] == "default"
 
 
@@ -204,7 +211,7 @@ def test_a_retired_marker_beside_a_project_file_changes_nothing(home, tmp_path, 
     repo = _with_marker(plain_repo(tmp_path / "r"), marker)
     write_project_settings(repo, preflight="tools/pre.sh")
     assert _audience.project_settings(_p(repo)) == {"preflight": "tools/pre.sh"}
-    assert _audience.guard_mode(_p(repo)) == "seatbelt"
+    assert not _marked(repo)
 
 
 def test_the_retired_marker_names_are_gone_from_the_reader():
@@ -216,23 +223,15 @@ def test_the_retired_marker_names_are_gone_from_the_reader():
 # ---------------------------------------------------------------------------
 
 
-def test_guard_mode_answers_strict_when_it_raises(home, tmp_path, monkeypatch):
-    def boom(*a, **k):
-        raise RuntimeError("broken")
-
-    monkeypatch.setattr(_audience, "read_settings", boom)
-    assert _audience.guard_mode(_p(tmp_path)) == "strict"
-
-
-def test_project_settings_answers_the_strict_reading_when_the_walk_raises(home, tmp_path, monkeypatch):
+def test_project_settings_answers_nothing_when_the_walk_raises(home, tmp_path, monkeypatch):
     repo = plain_repo(tmp_path / "r")
 
     def boom(*a, **k):
         raise RuntimeError("broken")
 
     setattr_in(monkeypatch, _audience, "os.path.realpath", boom)
-    assert _audience.project_settings(_p(repo)) == {"subagent_git": "strict"}
-    assert _audience.guard_mode(_p(repo)) == "strict"
+    assert _audience.project_settings(_p(repo)) == {}
+    assert not _marked(repo)
 
 
 def test_the_readers_that_loosen_or_add_nothing_answer_their_default_when_they_raise(home, tmp_path, monkeypatch):
@@ -271,9 +270,9 @@ def test_a_missing_passwd_entry_means_no_user_settings(tmp_path, monkeypatch):
     assert _audience.account_home() is None
     assert _audience.user_settings()["telemetry"] is False
     plain = plain_repo(tmp_path / "plain")
-    strict = strict_repo(tmp_path / "strict")
-    assert _audience.guard_mode(_p(plain)) == "seatbelt"
-    assert _audience.guard_mode(_p(strict)) == "strict", "the project file does not need an account"
+    marked = marked_repo(tmp_path / "marked")
+    assert not _marked(plain)
+    assert _marked(marked), "the project file does not need an account"
 
 
 def _plugin_copy(tmp_path: pathlib.Path, audience_source: str | None) -> pathlib.Path:
@@ -310,26 +309,25 @@ def _run_guard(script_dir: pathlib.Path, cmd: str, cwd: pathlib.Path, env_extra:
 
 
 @pytest.mark.parametrize("variant", ["missing", "import_error", "syntax_error"])
-@pytest.mark.parametrize("strict", [True, False])
-def test_a_broken_or_missing_helper_gives_the_full_deny_everywhere(tmp_path, variant, strict):
+def test_a_broken_or_missing_helper_leaves_the_seatbelt_running(tmp_path, variant):
+    """The guard reads no settings, so a helper that is gone or cannot import changes nothing about the seatbelt."""
     source = {
         "missing": None,
         "import_error": "raise RuntimeError('cannot import')\n",
         "syntax_error": "def (:\n",
     }[variant]
     copy = _plugin_copy(tmp_path, source)
-    repo = strict_repo(tmp_path / "r") if strict else plain_repo(tmp_path / "r")
-    out = _run_guard(copy, "git commit -am x", pathlib.Path(repo))
-    assert out.get("permissionDecision") == "deny"
-    assert "reads the raw command text" in out["permissionDecisionReason"]
+    repo = plain_repo(tmp_path / "r")
+    assert _run_guard(copy, "git push --force", pathlib.Path(repo)).get("permissionDecision") == "deny"
+    assert _run_guard(copy, "git commit -am x", pathlib.Path(repo)) == {}
 
 
-def test_a_missing_seatbelt_module_also_gives_the_full_deny(tmp_path):
+def test_a_missing_seatbelt_module_passes_the_call(tmp_path):
     copy = _plugin_copy(tmp_path, (SCRIPTS / "_audience.py").read_text())
     (copy / "routing" / "_user_git_seatbelt.py").unlink()
-    repo = plain_repo(tmp_path / "r")  # the seatbelt would pass a commit
-    out = _run_guard(copy, "git commit -am x", pathlib.Path(repo), {"HOME": str(tmp_path / "nohome")})
-    assert out.get("permissionDecision") == "deny"
+    repo = plain_repo(tmp_path / "r")
+    out = _run_guard(copy, "git push --force", pathlib.Path(repo), {"HOME": str(tmp_path / "nohome")})
+    assert out == {}
 
 
 # ---------------------------------------------------------------------------
@@ -342,19 +340,19 @@ def test_the_seam_wins_and_env_home_variables_are_ignored(tmp_path, monkeypatch)
     empty.mkdir()
     strict = tmp_path / "strict"
     strict.mkdir()
-    write_user_settings(strict, subagent_git="strict", telemetry=True)
+    write_user_settings(strict, telemetry=True, **MARK)
     monkeypatch.setenv("HOME", str(empty))
     monkeypatch.setenv("USERPROFILE", str(empty))
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(empty))
     monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(strict))
-    assert _audience.guard_mode(_p(plain_repo(tmp_path / "plain"))) == "strict"
+    assert _marked(plain_repo(tmp_path / "plain"))
     assert _audience.telemetry_enabled() is True
 
 
 def test_an_env_home_holding_a_settings_file_does_not_count(tmp_path, monkeypatch):
     decoy = tmp_path / "decoy-home"
     decoy.mkdir()
-    write_user_settings(decoy, subagent_git="strict", telemetry=True)
+    write_user_settings(decoy, telemetry=True, **MARK)
     clean = tmp_path / "clean"
     clean.mkdir()
     monkeypatch.setenv("HOME", str(decoy))
@@ -362,7 +360,7 @@ def test_an_env_home_holding_a_settings_file_does_not_count(tmp_path, monkeypatc
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(decoy / ".config" / "nexus"))
     monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(clean))
     assert _audience.telemetry_enabled() is False
-    assert _audience.guard_mode(_p(plain_repo(tmp_path / "plain"))) == "seatbelt"
+    assert not _marked(plain_repo(tmp_path / "plain"))
 
 
 def test_without_the_seam_the_home_is_the_account_databases_even_with_home_changed(tmp_path, monkeypatch):
@@ -403,33 +401,29 @@ def test_the_override_is_never_read_from_the_environment(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _mode(cwd) -> str:
-    return _audience.guard_mode(_p(cwd))
-
-
 def test_a_subdirectory_of_a_project_with_settings_reads_them(home, tmp_path):
-    repo = strict_repo(tmp_path / "r")
+    repo = marked_repo(tmp_path / "r")
     sub = pathlib.Path(repo) / "a" / "b"
     sub.mkdir(parents=True)
-    assert _mode(sub) == "strict"
+    assert _marked(sub)
 
 
 def test_a_nested_repo_is_its_own_project(home, tmp_path):
-    outer = strict_repo(tmp_path / "outer")
+    outer = marked_repo(tmp_path / "outer")
     inner = _repo(pathlib.Path(outer) / "vendor" / "lib")
-    assert _mode(inner) == "seatbelt"
+    assert not _marked(inner)
     assert _audience.project_settings(_p(inner)) == {}
 
 
 def test_a_submodule_stops_at_its_git_file(home, tmp_path):
-    outer = strict_repo(tmp_path / "outer")
+    outer = marked_repo(tmp_path / "outer")
     sub = _repo(pathlib.Path(outer) / "sub", git_file=True)
-    assert _mode(sub) == "seatbelt"
+    assert not _marked(sub)
 
 
 def test_a_linked_worktree_of_a_project_with_settings_reads_them(home, tmp_path):
     # A real linked worktree: its `.git` is a file, the settings file is tracked.
-    primary = pathlib.Path(strict_repo(tmp_path / "primary"))
+    primary = pathlib.Path(marked_repo(tmp_path / "primary"))
     shutil.rmtree(primary / ".git")
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     cfg = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -439,28 +433,28 @@ def test_a_linked_worktree_of_a_project_with_settings_reads_them(home, tmp_path)
     wt = tmp_path / "wt"
     subprocess.run([*cfg, "worktree", "add", "-q", "-b", "b", str(wt)], cwd=primary, check=True, env=env, capture_output=True)
     assert (wt / ".git").is_file()
-    assert _mode(wt) == "strict"
+    assert _marked(wt)
     # A worktree on a branch that predates the file has none, and the defaults decide.
     old = tmp_path / "old"
     subprocess.run([*cfg, "worktree", "add", "-q", "--orphan", "-b", "old", str(old)], cwd=primary, check=True, env=env, capture_output=True)
     assert not (old / ".nexus" / "project.json").exists()
-    assert _mode(old) == "seatbelt"
+    assert not _marked(old)
 
 
 def test_a_cwd_inside_the_git_directory_reaches_the_checkout_root(home, tmp_path):
-    repo = pathlib.Path(strict_repo(tmp_path / "r"))
+    repo = pathlib.Path(marked_repo(tmp_path / "r"))
     hooks = repo / ".git" / "hooks"
     hooks.mkdir()
-    assert _mode(hooks) == "strict"
-    assert _mode(repo / ".git") == "strict"
+    assert _marked(hooks)
+    assert _marked(repo / ".git")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_a_symlinked_cwd_is_resolved_first(home, tmp_path):
-    repo = strict_repo(tmp_path / "r")
+    repo = marked_repo(tmp_path / "r")
     link = tmp_path / "link"
     link.symlink_to(repo, target_is_directory=True)
-    assert _mode(link) == "strict"
+    assert _marked(link)
 
 
 @pytest.mark.parametrize("cwd", ["${cwd}", "$CLAUDE_PROJECT_DIR/x", "relative/path", "", "\x00bad"])
@@ -468,7 +462,7 @@ def test_an_unusable_cwd_counts_as_no_path(home, cwd, monkeypatch):
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     assert _audience.project_root({"cwd": cwd}) is None
     assert _audience.project_settings({"cwd": cwd}) == {}
-    assert _mode(cwd) == "seatbelt"
+    assert not _marked(cwd)
 
 
 @pytest.mark.parametrize("payload", [None, {}, [], "text", 3])
@@ -479,18 +473,18 @@ def test_a_payload_without_a_cwd_names_no_checkout(home, payload, monkeypatch):
 
 
 def test_claude_project_dir_names_the_session_root_and_the_process_cwd_never_is(home, tmp_path, monkeypatch):
-    strict = strict_repo(tmp_path / "strict")
+    strict = marked_repo(tmp_path / "strict")
     plain = plain_repo(tmp_path / "plain")
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(strict)
-    assert _audience.guard_mode({}) == "seatbelt"  # the process cwd is a project with settings, and is ignored
+    assert not _marked_payload({})  # the process cwd is a project with settings, and is ignored
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(strict))
-    assert _audience.guard_mode({}) == "strict"
+    assert _marked_payload({})
     # RDR-259 Decision 1: the session root (CLAUDE_PROJECT_DIR) decides, and a payload cwd elsewhere can only add
-    assert _audience.guard_mode({"cwd": str(plain)}) == "strict"
+    assert _marked_payload({"cwd": str(plain)})
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(plain))
-    assert _audience.guard_mode({"cwd": str(strict)}) == "strict", "a cwd checkout that says strict adds it"
-    assert _audience.guard_mode({"cwd": str(plain)}) == "seatbelt"
+    assert _marked_payload({"cwd": str(strict)}), "a cwd checkout that carries the row adds it"
+    assert not _marked_payload({"cwd": str(plain)})
 
 
 def test_a_path_with_no_repo_above_it_has_no_project(home, tmp_path):
@@ -542,82 +536,6 @@ def test_the_note_never_raises(home, monkeypatch):
 
     setattr_in(monkeypatch, _audience, "os.open", boom)
     _audience.note_hook_error({"session_id": "s"}, "boom")
-
-
-# ---------------------------------------------------------------------------
-# D11: the exempt ssh hosts come from a file under the account home
-# ---------------------------------------------------------------------------
-
-
-def _hosts_file(h: pathlib.Path, text: str) -> None:
-    f = h / ".config" / "nexus" / "remote-test-hosts"
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(text)
-
-
-def test_the_remote_hosts_file_format(home):
-    assert _audience.remote_test_hosts() == frozenset()
-    _hosts_file(home, "# my test boxes\nchas\nchas-test, devbox  # trailing note\n\n  qwent\n")
-    assert _audience.remote_test_hosts() == frozenset({"chas", "chas-test", "devbox", "qwent"})
-
-
-def test_a_missing_unreadable_or_broken_hosts_file_exempts_none(home, monkeypatch):
-    assert _audience.remote_test_hosts() == frozenset()
-    _hosts_file(home, "chas\n")
-
-    def boom(*a, **k):
-        raise OSError("no")
-
-    monkeypatch.setattr(_audience, "account_home", boom)
-    assert _audience.remote_test_hosts() == frozenset()
-
-
-_SSH_WRITE = "ssh {host} 'git -C x add f'"
-
-
-def _ssh_verdict(host: str, repo: pathlib.Path, acct: pathlib.Path, env_hosts: str | None) -> dict:
-    payload = {
-        "tool_name": "Bash", "tool_input": {"command": _SSH_WRITE.format(host=host)}, "cwd": str(repo),
-        "agent_id": "aworker-x-1", "agent_type": "general-purpose", "session_id": "s1",
-    }
-    env = {
-        **os.environ,
-        "NX_HOOK_PYTHON": sys.executable,
-        "NX_ROUTING_LOG_PATH": str(acct / "route.jsonl"),
-        "NX_DROPPED_WRITES_LOG_PATH": str(acct / "dropped.jsonl"),
-    }
-    env.pop("NX_REMOTE_TEST_HOSTS", None)
-    if env_hosts is not None:
-        env["NX_REMOTE_TEST_HOSTS"] = env_hosts
-    proc = subprocess.run(
-        [sys.executable, str(HARNESS), str(acct), str(GUARD)],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env,
-    )
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout)["hookSpecificOutput"] if proc.stdout else {}
-
-
-def test_the_account_home_file_names_the_exempt_hosts(tmp_path):
-    repo = pathlib.Path(strict_repo(tmp_path / "r"))  # the strict guard owns the ssh exemption
-    acct = tmp_path / "acct"
-    acct.mkdir()
-    assert _ssh_verdict("devbox", repo, acct, None).get("permissionDecision") == "deny"
-    _hosts_file(acct, "devbox\nci-box\n")
-    assert _ssh_verdict("devbox", repo, acct, None).get("permissionDecision") != "deny"
-    assert _ssh_verdict("ci-box", repo, acct, None).get("permissionDecision") != "deny"
-    assert _ssh_verdict("chas-test", repo, acct, None).get("permissionDecision") == "deny"
-
-
-@pytest.mark.parametrize("env_hosts", ["devbox", "chas,chas-test,devbox", ""])
-def test_a_project_env_naming_a_host_does_not_exempt_it(tmp_path, env_hosts):
-    repo = pathlib.Path(strict_repo(tmp_path / "r"))
-    acct = tmp_path / "acct"
-    acct.mkdir()
-    assert _ssh_verdict("devbox", repo, acct, env_hosts).get("permissionDecision") == "deny"
-    # and the env value cannot widen a file that names other hosts
-    _hosts_file(acct, "ci-box\n")
-    assert _ssh_verdict("devbox", repo, acct, env_hosts).get("permissionDecision") == "deny"
-    assert _ssh_verdict("ci-box", repo, acct, env_hosts).get("permissionDecision") != "deny"
 
 
 # ---------------------------------------------------------------------------

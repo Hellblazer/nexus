@@ -58,10 +58,10 @@ SETTINGS_TABLE: dict[str, tuple[object, object]] = {
          "advice_block": ["pattern_kill"]}, None),
     "user strict and telemetry": (None, {"subagent_git": "strict", "telemetry": True, "t1_nudge": False}),
     "both advice lists": ({"advice_block": ["pattern_kill"]}, {"advice_block": ["whole_disk_scan"]}),
-    "project tries to loosen": ({"subagent_git": "seatbelt", "telemetry": True, "t1_nudge": False}, {"subagent_git": "strict"}),
+    "project tries to loosen": ({"subagent_git": "seatbelt", "telemetry": True, "t1_nudge": False}, {"advice_block": ["pattern_kill"]}),
     "project file broken": ("{not json", None),
     "user file broken": (None, "[1]"),
-    "unknown keys": ({"subagent_git": "strict", "nonsense": 1}, {"nonsense": 2}),
+    "unknown keys": ({"subagent_git": "seatbelt", "nonsense": 1}, {"nonsense": 2}),
 }
 
 
@@ -87,7 +87,6 @@ def _answers(
     return {
         "project": mod.project_settings(payload),
         "user": mod.user_settings(),
-        "guard_mode": mod.guard_mode(payload),
         "telemetry": mod.telemetry_enabled(),
         "t1_nudge": mod.t1_nudge_enabled(),
         "advice_blocked": sorted(mod.advice_blocked(payload)),
@@ -134,7 +133,7 @@ import _audience as a
 a._ACCOUNT_HOME_OVERRIDE = sys.argv[2]
 payload = {"cwd": sys.argv[3]}
 out = {
-    "mode": a.guard_mode(payload),
+    "advice": sorted(a.advice_blocked(payload)),
     "telemetry": a.telemetry_enabled(),
     "text": a.project_text(payload, "ci_wait"),
     "foreign": sorted(m for m in sys.modules if m.split(".")[0] not in sys.stdlib_module_names
@@ -157,7 +156,7 @@ def test_a_copy_of_the_helper_runs_alone_on_isolated_python_and_ignores_every_ho
     shutil.copy(copy, lone / "_audience.py")
     home = tmp_path / "acct"
     home.mkdir()
-    repo = strict_repo(tmp_path / "repo", ci_wait="ci-wait <sha>")
+    repo = strict_repo(tmp_path / "repo", ci_wait="ci-wait <sha>", advice_block=["pattern_kill"])
     evil = tmp_path / "evil"
     write_user_settings(evil, telemetry=True)
     env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "CLAUDE_PROJECT_DIR"}}
@@ -169,7 +168,7 @@ def test_a_copy_of_the_helper_runs_alone_on_isolated_python_and_ignores_every_ho
     )
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
-    assert out["mode"] == "strict" and out["text"] == "ci-wait <sha>"
+    assert out["advice"] == ["pattern_kill"] and out["text"] == "ci-wait <sha>"
     assert out["telemetry"] is False, "a home named by an environment variable was read"
     assert out["foreign"] == [], out["foreign"]
 
@@ -202,7 +201,7 @@ def test_every_registered_hook_that_uses_the_audience_helper_exits_zero_when_the
 ) -> None:
     """Claude Code treats a crashed hook as a non-blocking error, so a guard that dies on a missing helper is silently
     off. Each registration that reaches the helper is run on a copy of the hook scripts without ``_audience.py``, with
-    a minimal payload: it must exit 0 and show no traceback (the git guard answers with its full deny instead)."""
+    a minimal payload: it must exit 0 and show no traceback (the git guard has no settings to read, so the seatbelt still runs)."""
     scripts = tmp_path / "scripts"
     shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__", "_audience.py"))
     repo = plain_repo(tmp_path / "repo")
@@ -226,9 +225,13 @@ def test_every_registered_hook_that_uses_the_audience_helper_exits_zero_when_the
         )
         assert done.returncode == 0, (rel, tail, done.stderr)
         assert "Traceback" not in done.stderr, (rel, tail, done.stderr)
-        if rel == GIT_GUARD:  # the safe direction: a subagent's git write is denied in full, not passed
-            decision = json.loads(done.stdout)["hookSpecificOutput"]
-            assert decision["permissionDecision"] == "deny", (rel, done.stdout)
-            assert "reads the raw command text" in decision["permissionDecisionReason"], decision
+        if rel == GIT_GUARD:  # the seatbelt does not need the helper: a commit passes, a force push is denied
+            assert done.stdout.strip() == "", (rel, done.stdout)
+            forced = subprocess.run(
+                [sys.executable, str(scripts / rel), *tail],
+                input=json.dumps({**payload, "tool_input": {"command": "git push --force"}}),
+                capture_output=True, text=True, timeout=60, env=env, cwd=repo, check=False,
+            )
+            assert json.loads(forced.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", forced.stdout
     assert len(examined) >= 5, f"only {sorted(examined)} reach the helper: the sweep went blind"
     assert GIT_GUARD in examined, "the git guard is not in the sweep"

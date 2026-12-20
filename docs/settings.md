@@ -6,7 +6,7 @@ The conexus plugin runs one development process for every user: worktree isolati
 
 ## What the plugin does with no settings
 
-- **Subagent git guard.** A short deny list: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global git config, discarding uncommitted work. A subagent may commit, add, push, rebase and merge. `subagent_git: "target"` adds one rule to that list: a git command that runs in the primary checkout may only read, and the rest is left alone; `"strict"` runs the full guard instead.
+- **Subagent git guard.** A short deny list: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global git config, discarding uncommitted work. A subagent may commit, add, push, rebase and merge. That is the only mode: the `strict` and `target` values of `subagent_git` were removed, and a file that still says one gets a problem and this list.
 - **Advice rows warn.** A pattern kill, a bulk branch delete and the other rows below advise before the command runs. `advice_block` turns a row into a deny.
 - **Nothing is sent to your engine.** `telemetry` is off. The routing events the guards write and the agent-dispatch record leave the machine only when you turn it on.
 - **Sessions that keep a threads board are reminded of a stale `needs_sam:` line** on each prompt you type (the mailbox-drain hook carries it), and SessionStart names the board lines that name no open ask. `board_reminder: false` turns the prompt reminder off.
@@ -32,7 +32,6 @@ Example project file:
 ```json
 {
   "version": 1,
-  "subagent_git": "strict",
   "advice_block": ["whole_disk_scan"],
   "preflight": "scripts/preflight.sh",
   "brief_questions": ["Does this change run in both local and cloud mode?"]
@@ -44,7 +43,6 @@ Example user file:
 ```json
 {
   "version": 1,
-  "subagent_git": "strict",
   "telemetry": true
 }
 ```
@@ -54,7 +52,7 @@ Example user file:
 | Key | Type and limits | Default | Project | User | Combination | On a bad value |
 | --- | --- | --- | --- | --- | --- | --- |
 | `version` | integer, 1 or more | `1` | yes | yes | per file | `1` |
-| `subagent_git` | `"strict"`, `"target"` or `"seatbelt"` | `"seatbelt"` | yes | yes | strictest wins | `"strict"` |
+| `subagent_git` | `"seatbelt"` | `"seatbelt"` | yes | yes | one value | `"seatbelt"` |
 | `advice_block` | list of advice row ids | `[]` | yes | yes | union | `[]` |
 | `brief_questions` | list of strings, each one line of at most 160 bytes of UTF-8; at most 3 added in total across both files | `[]` | yes | yes | append | `[]` |
 | `preflight` | one line, at most 160 bytes of UTF-8 | none | yes | no | project only | absent |
@@ -73,7 +71,7 @@ Example user file:
 Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETTINGS` in `conexus/hooks/scripts/_audience.py`, and `tests/test_settings_docs_lint.py` fails when it and the table in the code disagree. The last column is the value a key falls to when its value is bad (see [When a file is wrong](#when-a-file-is-wrong)).
 
 - `version`: 1, and expected to stay 1. A key's meaning is never changed in place; a new behaviour gets a new key. A reader that meets a newer `version` reads the keys it knows and says the file was written for a newer conexus.
-- `subagent_git`: `"target"` (RDR-260) runs the short deny list, then works out where each git command will run (the working directory moved by `cd`, `-C`, `--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`) and denies one that runs in the primary checkout and is not on a closed read-only list. A target it cannot name counts as the primary, and a command it cannot read that has a git word is denied. A subagent may commit, add and rebase in a linked worktree or another repository. Hidden commands (a shell string, a pipe, a runner, a command word that is a variable the command does not set, such as `$G commit`), gh and hub are not judged. It adds the Git row to the dispatch instructions. `"strict"` runs the full subagent git guard, which denies index-writing and working-tree-destroying git verbs in the shared checkout, and the target rule as well; a subagent in its own linked worktree is exempt from the full guard's scan, not from the target rule. `"seatbelt"` runs the short deny list. An ssh command to a host named in `.config/nexus/remote-test-hosts` (one host alias per line, or comma-separated; `#` starts a comment) is exempt too; that file is not a key and a project cannot set it.
+- `subagent_git`: `"seatbelt"`, the one value, runs the short deny list. `"strict"` (the full verb scan) and `"target"` (RDR-260, deny by resolved target) were removed (nexus-h0krx.3): a file that holds either gets a problem naming the removal, which `nx settings check` reports with exit 1 and the first-prompt notice shows, and the seatbelt applies. Delete the key, or write `"seatbelt"`. The ssh exemption of `.config/nexus/remote-test-hosts` went with the full guard; that file has no effect and `nx settings show` lists it as retired.
 - `advice_block`: advice row ids that deny instead of warn. The deny keeps the `# routing-allow: <reason>` escape, which an agent may use only when you told it to.
 - `brief_questions`: questions added after the four generic implementer brief questions. At most 3 are added in total across both files; extra ones are reported and dropped. Exact duplicates are dropped. In a project with an RDR directory, where the dispatch also carries the RDR facts line, each added question is cut to 100 bytes, ending in `...`, so the dispatch stays under its size cap.
 - `preflight`: the dispatch instructions tell a worktree agent to run this command first and to stop and report when it exits non-zero. The plugin shows the command and never runs it.
@@ -124,28 +122,26 @@ Before any of it is printed it is cleaned: control characters removed, one line 
 
 | Key | How two values combine |
 | --- | --- |
-| `subagent_git` | The strictest of: the project file in the session's checkout (working tree, and its copy at `HEAD`), the project file in the checkout the command runs in when that is a different one, your user file, and the default. `"seatbelt"` in a project changes nothing and cannot lower your `"strict"` or `"target"`; `"target"` cannot lower your `"strict"`. |
+| `subagent_git` | One value, `"seatbelt"`. A file that says `"strict"` or `"target"` is a problem and counts as unset. |
 | `advice_block` | The union over the same project copies and your user file. A file can add a row and none can remove one another added. |
 | `brief_questions` | Generic questions first, then the project's, then yours. |
 | `preflight`, `ci_wait`, `commit_scope_audit`, `release_tag_check`, `credential_helper`, `integration_branch`, `subagent_rules`, `subagent_rules_agents` | Project only. In the user file they are reported and ignored. |
 | `telemetry`, `session_state_post`, `t1_nudge`, `board_reminder` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
 
-The project file is also read at `HEAD` for `subagent_git` and `advice_block` only. A subagent in the shared checkout could delete or edit the working-tree file, and the next command would then run under the short deny list; the committed copy is what the strict guard protects, because committing is what it denies. A maintainer's own edit that loosens either key takes effect once it is committed, and `show` says so: it prints that the working copy is looser than `HEAD` for that key and that the committed value holds until the change is committed (and "no committed copy" when `HEAD` has none). The text keys are read from the working-tree file. The `HEAD` read runs git only when the guard or the advice hook is about to decide something the committed copy could change, and a repository with no project file anywhere runs no git for settings.
-
-A project cannot be overridden down by a user. If a project's `strict` is in your way, work in a linked worktree, which the full guard already exempts.
+The project file is also read at `HEAD` for `advice_block` (and `subagent_git`, so a removed value committed there is reported) only. A subagent in the shared checkout could delete or edit the working-tree file, and the advice row a project blocks would then only warn; the committed copy still blocks it. A maintainer's own edit that loosens `advice_block` takes effect once it is committed, and `show` says so: it prints that the working copy is looser than `HEAD` for that key and that the committed value holds until the change is committed (and "no committed copy" when `HEAD` has none). The text keys are read from the working-tree file. The `HEAD` read runs git only when the advice hook is about to decide something the committed copy could change, and a repository with no project file anywhere runs no git for settings.
 
 ## When a file is wrong
 
-A key that guards something fails toward the protection; every other key falls to its default. The same rule holds for both files.
+A key whose value is bad falls to its default, and so does every key of a file that cannot be read. The same rule holds for both files.
 
 | Condition | Project file | User file |
 | --- | --- | --- |
 | absent | no project settings | defaults |
 | no account home (no passwd entry, as in a bare container) | not affected | not read; defaults; `show` and `check` and the first-prompt notice say so |
-| a symbolic link, or any file that is not a regular file | `subagent_git` strict; every other key absent | read normally (dotfile managers link this file) |
-| over 64 KiB, unreadable, not UTF-8, not JSON, or the top level is not an object | `subagent_git` strict; every other key absent | `subagent_git` strict; every other key at its default (`telemetry` false) |
+| a symbolic link, or any file that is not a regular file | file ignored; every key absent | read normally (dotfile managers link this file) |
+| over 64 KiB, unreadable, not UTF-8, not JSON, or the top level is not an object | file ignored; every key absent | every key at its default (`telemetry` false) |
 | starts with a UTF-8 byte-order mark | read normally | read normally |
-| `subagent_git` is any other value or type, or a value an older plugin does not know (`"target"`) | strict | strict |
+| `subagent_git` is `"strict"` or `"target"` (removed), or any other value or type | `"seatbelt"` | `"seatbelt"` |
 | a list key is not a list | key empty | key empty |
 | a list item of the wrong type, or an unknown advice row id | item dropped | item dropped |
 | text over its limit, on more than one line, or with control characters | key absent | project-only keys are ignored here |
@@ -155,14 +151,13 @@ A key that guards something fails toward the protection; every other key falls t
 | `version` newer than known | known keys read | known keys read |
 | `version` not an integer, or below 1 | read as 1 | read as 1 |
 
-Every row except "absent" and the byte-order mark is a reported problem. A broken user file fails to `strict` because you write `conexus.json` to change something, and the likeliest change is `strict`: a broken file should not quietly take that away.
+Every row except "absent" and the byte-order mark is a reported problem. A committed copy at `HEAD` that cannot be read is a problem too, and the working-tree values are used.
 
 Where you hear about a problem:
 
 1. On your first prompt of a session, once: one message naming each file, the problem and the value used. Text from the file in it is cleaned, quoted and cut to 60 bytes. The model gets only a count and the pointer to `nx settings show`, never text from the file.
-2. When the full guard denies only because a file could not be read, the deny says so and names the file and the reason.
-3. In `hook.log`, once per session per problem.
-4. On demand: `nx settings show` and `nx settings check`.
+2. In `hook.log`, once per session per problem.
+3. On demand: `nx settings show` and `nx settings check`.
 
 `nx settings check` leaves problems in the machine out of its exit code (no account home, a remote branch missing in a shallow clone, telemetry on with no engine configured); it prints them, and `show` carries them too.
 
@@ -173,7 +168,7 @@ nx settings show [--cwd PATH] [--json]
 nx settings check [--cwd PATH]
 ```
 
-`show` prints both file paths and whether each exists, whether the project file at `HEAD` differs from the working tree, every key's effective value and its source (`default`, `user`, `project`, `project (HEAD)`, `project (cwd checkout)`), every text the hooks print under its label, every problem, files an earlier release read that still exist (`maintainer-profile`), and the plugin's and the CLI's versions, with a warning when they differ. The nx-side hooks (auto-approve, SubagentStart, SubagentStop) follow the installed CLI, so during a version skew `show` can name a setting some hooks do not yet implement.
+`show` prints both file paths and whether each exists, whether the project file at `HEAD` differs from the working tree, every key's effective value and its source (`default`, `user`, `project`, `project (HEAD)`, `project (cwd checkout)`), every text the hooks print under its label, every problem, files an earlier release read that still exist (`maintainer-profile`, `remote-test-hosts`), and the plugin's and the CLI's versions, with a warning when they differ. The nx-side hooks (auto-approve, SubagentStart, SubagentStop) follow the installed CLI, so during a version skew `show` can name a setting some hooks do not yet implement.
 
 With no `nx` on the machine, the plugin carries the same report:
 
@@ -189,4 +184,4 @@ Prompting before a tool runs belongs to Claude Code, not to this plugin. Put an 
 
 ## What is not a setting
 
-Remote test hosts for the full guard live in `.config/nexus/remote-test-hosts`. nx's own configuration (`config.yml`, `.nexus.yml`, credentials) is in [configuration.md](configuration.md); the plugin settings are separate and never hold a credential. The advice and guard rows are described in the plugin's [README](../conexus/README.md#hooks).
+nx's own configuration (`config.yml`, `.nexus.yml`, credentials) is in [configuration.md](configuration.md); the plugin settings are separate and never hold a credential. The advice and guard rows are described in the plugin's [README](../conexus/README.md#hooks).

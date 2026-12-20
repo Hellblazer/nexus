@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The strictness keys' ``HEAD`` read, its case table, the index check and the session-root rule (nexus-sby49.8, RDR-259 Decision 1).
+"""The ``HEAD`` read, its case table, the index check and the session-root rule (nexus-sby49.8, RDR-259 Decision 1).
+
+Since nexus-h0krx.3 the only key whose value a committed copy can add to is ``advice_block`` (``subagent_git`` has one value), so
+the cases below mark a copy with the ``pattern_kill`` row and ask whether the reader found it. A copy that cannot be used is a
+problem and reads nothing; it no longer forces any posture.
 
 Real repositories, and a recording ``git`` on ``PATH`` (``tests/hooks/git_shim.py``) so each case also says how many git
 processes ran: exactly one (``cat-file --batch``) whenever the read runs at all, whatever git answers. Both byte copies run every case.
@@ -53,38 +57,48 @@ def _probs(s) -> list[tuple[str, str]]:
     return sorted((p.file, p.key) for p in s.problems)
 
 
+MARK = {"advice_block": ["pattern_kill"]}
+
+
+def _kill(audience, payload, head: bool = False) -> bool:
+    return "pattern_kill" in audience.advice_blocked(payload, head=head)
+
+
+def _killed(s) -> bool:
+    return "pattern_kill" in s.values["advice_block"]
+
+
 # ---------------------------------------------------------------------------
 # The cases of the table
 # ---------------------------------------------------------------------------
 
 
-def test_a_committed_strict_survives_a_working_tree_that_dropped_it(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
-    _set_wt(repo, _j())  # the working copy no longer says strict
+def test_a_committed_row_survives_a_working_tree_that_dropped_it(audience, tmp_path, shim, monkeypatch):
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
+    _set_wt(repo, _j())  # the working copy no longer carries the row
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo)) == "seatbelt" and shim.calls() == [], "the default reads no HEAD"
-    assert audience.guard_mode(_p(repo), head=True) == "strict"
+    assert not _kill(audience, _p(repo)) and shim.calls() == [], "the default reads no HEAD"
+    assert _kill(audience, _p(repo), head=True)
     assert shim.verbs() == ["cat-file"]
-    assert audience.read_settings(_p(repo), head=True).sources["subagent_git"] == "project (HEAD)"
+    assert audience.read_settings(_p(repo), head=True).sources["advice_block"] == "project (HEAD)"
 
 
-def test_a_deleted_working_copy_is_still_strict_from_head(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
+def test_a_deleted_working_copy_still_carries_its_row_from_head(audience, tmp_path, shim, monkeypatch):
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
     _set_wt(repo, None)
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo), head=True) == "strict", "the index names the file, so HEAD is read"
+    assert _kill(audience, _p(repo), head=True), "the index names the file, so HEAD is read"
     assert shim.verbs() == ["cat-file"]
 
 
-def test_a_strict_working_tree_needs_no_git_unless_the_report_asks_for_it(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
+def test_head_is_read_when_the_hook_asks_and_the_working_tree_has_the_file(audience, tmp_path, shim, monkeypatch):
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo), head=True) == "strict" and shim.calls() == []
-    audience.read_settings(_p(repo), head=True, full=True)
-    assert shim.verbs() == ["cat-file"], "show and check read HEAD whatever the working tree says"
+    assert _kill(audience, _p(repo), head=True)
+    assert shim.verbs() == ["cat-file"], "the working tree already has the row, and HEAD is read all the same: the union is the answer"
 
 
-def test_a_commit_that_lacks_the_file_is_absence_not_strict_and_runs_one_process(audience, tmp_path, shim, monkeypatch):
+def test_a_commit_that_lacks_the_file_is_absence_and_runs_one_process(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {"README": "x\n"})
     (repo / ".nexus").mkdir()
     (repo / PROJECT).write_text(_j(), encoding="utf-8")
@@ -106,21 +120,22 @@ def test_an_unborn_head_is_no_head_copy(audience, tmp_path, shim, monkeypatch):
     ("{not json", "invalid"), ("[1]", "not an object"), ('"x"', "not an object"),
     pytest.param(_j() + " " * 70000, "over 64 KiB", id="over-64-KiB"),  # a 70 KB test id overflows Windows' environment variable
 ])
-def test_a_committed_file_that_cannot_be_used_is_strict_and_reported(audience, tmp_path, shim, monkeypatch, blob, what):
+def test_a_committed_file_that_cannot_be_used_is_reported_and_reads_nothing(audience, tmp_path, shim, monkeypatch, blob, what):
     repo = init_repo(tmp_path / "r", {PROJECT: blob})
-    _set_wt(repo, _j())
+    _set_wt(repo, _j(**MARK))
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict", what
-    assert _probs(s) == [(HEAD, "")] and s.problems[0].forced_strict
+    assert _probs(s) == [(HEAD, "")], what
+    assert s.problems[0].used == "the working-tree values", "the working tree's own row is still read"
+    assert _killed(s)
 
 
 def test_the_text_keys_come_from_the_working_tree_never_from_head(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(preflight="old.sh", brief_questions=["old?"], subagent_git="strict")})
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(preflight="old.sh", brief_questions=["old?"], **MARK)})
     _set_wt(repo, _j(preflight="new.sh", brief_questions=["new?"]))
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["preflight"] == "new.sh" and s.values["brief_questions"] == ["new?"] and s.values["subagent_git"] == "strict"
+    assert s.values["preflight"] == "new.sh" and s.values["brief_questions"] == ["new?"] and _killed(s)
 
 
 def test_advice_block_is_the_union_of_head_the_working_tree_and_the_user_file(audience, tmp_path, shim, monkeypatch):
@@ -134,13 +149,13 @@ def test_advice_block_is_the_union_of_head_the_working_tree_and_the_user_file(au
     assert audience.advice_blocked(_p(repo)) == frozenset({"whole_disk_scan", "shared_glob_delete"})
 
 
-def test_the_text_of_a_problem_in_the_committed_file_is_reported_only_for_the_strictness_keys(audience, tmp_path, shim, monkeypatch):
+def test_the_text_of_a_problem_in_the_committed_file_is_reported_only_for_the_two_keys_a_copy_can_add_to(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="loose", preflight="a\nb", zzz=1)})
     _set_wt(repo, _j())
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
     assert _probs(s) == [(HEAD, "subagent_git")], "preflight and the unknown key are the working tree's to report"
-    assert s.values["subagent_git"] == "strict"
+    assert s.values["subagent_git"] == "seatbelt"
 
 
 # ---------------------------------------------------------------------------
@@ -156,15 +171,15 @@ def test_no_working_file_and_an_index_that_does_not_name_it_runs_no_git(audience
 
 
 def test_the_index_alone_can_make_the_read_happen(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")}, commit=False)
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)}, commit=False)
     run_git(repo, "add", PROJECT)
     _set_wt(repo, None)  # staged, never committed, working copy gone: only the index names it
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo), head=True) == "seatbelt"  # an unborn HEAD gives nothing
+    assert not _kill(audience, _p(repo), head=True)  # an unborn HEAD gives nothing
     assert shim.verbs() == ["cat-file"], "the index named it, so git was asked"
 
 
-def test_exit_128_is_no_head_copy_and_not_strict(audience, tmp_path, shim, monkeypatch):
+def test_exit_128_is_no_head_copy_and_not_a_problem(audience, tmp_path, shim, monkeypatch):
     repo = tmp_path / "r"
     (repo / ".git").mkdir(parents=True)  # a .git that is not a repository: cat-file exits 128
     (repo / ".nexus").mkdir()
@@ -180,31 +195,31 @@ def test_exit_128_is_no_head_copy_and_not_strict(audience, tmp_path, shim, monke
 # ---------------------------------------------------------------------------
 
 
-def test_git_that_cannot_run_is_strict_when_a_working_file_exists_and_silent_when_none_could(audience, tmp_path, monkeypatch):
+def test_git_that_cannot_run_is_a_problem_when_a_working_file_exists_and_silent_when_none_could(audience, tmp_path, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j()})
     plain = init_repo(tmp_path / "plain", {"README": "x\n"})
     path_without_git(monkeypatch, tmp_path)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")] and s.problems[0].forced_strict
+    assert _probs(s) == [(HEAD, "")] and s.problems[0].used == "the working-tree values"
     quiet = audience.read_settings(_p(plain), head=True)
     assert quiet.values["subagent_git"] == "seatbelt" and quiet.problems == []
 
 
-def test_git_that_cannot_run_is_strict_when_only_the_index_names_the_file(audience, tmp_path, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
+def test_git_that_cannot_run_is_a_problem_when_only_the_index_names_the_file(audience, tmp_path, monkeypatch):
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
     _set_wt(repo, None)
     path_without_git(monkeypatch, tmp_path)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")]
+    assert not _killed(s) and _probs(s) == [(HEAD, "")]
 
 
-def test_a_two_second_timeout_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_a_two_second_timeout_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j()})
     shim.install(monkeypatch)
     shim.mode("sleep")
     monkeypatch.setattr(audience, "GIT_TIMEOUT_S", 0.5)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")] and s.problems[0].forced_strict
+    assert _probs(s) == [(HEAD, "")]
     assert "timed out" in s.problems[0].what
 
 
@@ -218,35 +233,35 @@ def test_the_timeout_constant_is_two_seconds():
     assert mod.GIT_TIMEOUT_S == 2
 
 
-def test_any_other_nonzero_exit_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_any_other_nonzero_exit_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j()})
     shim.install(monkeypatch)
     shim.mode("fail7")
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")]
+    assert _probs(s) == [(HEAD, "")]
     assert shim.verbs() == ["cat-file"]
 
 
-def test_a_cat_file_failure_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_a_cat_file_failure_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j()})
     shim.install(monkeypatch)
     shim.mode("catfail")
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")]
+    assert _probs(s) == [(HEAD, "")]
     assert shim.verbs() == ["cat-file"], "one process, whatever git answered"
 
 
-def test_git_output_that_is_not_what_cat_file_prints_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_git_output_that_is_not_what_cat_file_prints_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j()})
     shim.install(monkeypatch)
     for mode in ("junk", "cut"):  # exit 0 with nonsense, and a blob header whose body is shorter than it says
         shim.mode(mode)
         s = audience.read_settings(_p(repo), head=True)
-        assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")] and s.problems[0].forced_strict, mode
+        assert _probs(s) == [(HEAD, "")], mode
     assert shim.verbs() == ["cat-file", "cat-file"], "one process per read"
 
 
-def test_a_directory_at_the_path_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_a_directory_at_the_path_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT + "/inner": "x\n"})
     import shutil  # noqa: PLC0415
 
@@ -254,11 +269,11 @@ def test_a_directory_at_the_path_is_strict_and_reported(audience, tmp_path, shim
     (repo / PROJECT).write_text(_j(), encoding="utf-8")  # a working file, so the committed copy is asked for
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")] and "not a file" in s.problems[0].what
+    assert _probs(s) == [(HEAD, "")] and "not a file" in s.problems[0].what
     assert shim.verbs() == ["cat-file"]
 
 
-def test_a_submodule_at_the_path_is_strict_and_reported(audience, tmp_path, shim, monkeypatch):
+def test_a_submodule_at_the_path_is_reported(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {"README": "x\n"})
     run_git(repo, "update-index", "--add", "--cacheinfo", "160000," + run_git(repo, "rev-parse", "HEAD").strip() + "," + PROJECT)
     run_git(repo, "commit", "-q", "-m", "gitlink")
@@ -266,12 +281,12 @@ def test_a_submodule_at_the_path_is_strict_and_reported(audience, tmp_path, shim
     (repo / PROJECT).write_text(_j(), encoding="utf-8")
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")] and "not a file" in s.problems[0].what
+    assert _probs(s) == [(HEAD, "")] and "not a file" in s.problems[0].what
     assert shim.verbs() == ["cat-file"]
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks")
-def test_a_committed_symlink_is_a_blob_of_its_target_text_and_so_is_strict_when_it_does_not_parse(audience, tmp_path, shim, monkeypatch):
+def test_a_committed_symlink_is_a_blob_of_its_target_text_and_so_is_a_problem_when_it_does_not_parse(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {"README": "x\n"})
     (repo / ".nexus").mkdir()
     try:
@@ -286,38 +301,38 @@ def test_a_committed_symlink_is_a_blob_of_its_target_text_and_so_is_strict_when_
     (repo / PROJECT).write_text(_j(), encoding="utf-8")
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and _probs(s) == [(HEAD, "")]
+    assert _probs(s) == [(HEAD, "")]
     assert shim.verbs() == ["cat-file"]
 
 
-def test_a_committed_file_over_the_cap_is_strict_with_one_process(audience, tmp_path, shim, monkeypatch):
+def test_a_committed_file_over_the_cap_is_a_problem_with_one_process(audience, tmp_path, shim, monkeypatch):
     repo = init_repo(tmp_path / "r", {PROJECT: _j() + " " * 70000})
     _set_wt(repo, _j())
     shim.install(monkeypatch)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "strict" and "64 KiB" in s.problems[0].what
+    assert "64 KiB" in s.problems[0].what
     assert shim.verbs() == ["cat-file"]
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="a POSIX owner check: Windows has no uid and the reader makes no ownership test there")
 def test_a_repository_owned_by_another_user_is_not_read_and_the_working_tree_decides(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
     _set_wt(repo, _j())
     shim.install(monkeypatch)
     setattr_in(monkeypatch, audience, "os.getuid", lambda: os.getuid() + 1)
     s = audience.read_settings(_p(repo), head=True)
-    assert s.values["subagent_git"] == "seatbelt", "the working tree decides"
-    assert [(p.file, p.category) for p in s.problems] == [(HEAD, "environment")] and not s.problems[0].forced_strict
+    assert not _killed(s), "the working tree decides"
+    assert [(p.file, p.category) for p in s.problems] == [(HEAD, "environment")]
     assert shim.calls() == [], "git is not asked about a repository it would refuse"
 
 
 def test_the_exit_code_decides_never_the_language_of_a_message(audience, tmp_path, shim, monkeypatch):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict")})
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK)})
     _set_wt(repo, _j())
     shim.install(monkeypatch)
     monkeypatch.setenv("LANGUAGE", "de")
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
-    assert audience.guard_mode(_p(repo), head=True) == "strict"
+    assert _kill(audience, _p(repo), head=True)
 
 
 # ---------------------------------------------------------------------------
@@ -335,63 +350,63 @@ def _plain(path: pathlib.Path, **project) -> pathlib.Path:
 
 def test_claude_project_dir_names_the_session_root_and_the_cwd_checkout_can_only_add(audience, tmp_path, monkeypatch):
     primary = _plain(tmp_path / "primary", preflight="primary.sh")
-    other = _plain(tmp_path / "other", subagent_git="strict", preflight="other.sh", advice_block=["pattern_kill"], brief_questions=["no?"])
+    other = _plain(tmp_path / "other", preflight="other.sh", advice_block=["pattern_kill"], brief_questions=["no?"])
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(primary))
     s = audience.read_settings(_p(other))
-    assert s.values["subagent_git"] == "strict" and s.values["advice_block"] == ["pattern_kill"]
+    assert s.values["advice_block"] == ["pattern_kill"]
     assert s.values["preflight"] == "primary.sh", "text keys come from the session root only"
     assert s.values["brief_questions"] == [], "the cwd checkout's questions are not read"
-    assert s.sources["subagent_git"] == "project (cwd checkout)"
-    # the reverse: the session root is strict, the cwd checkout is plain: strict, and a plain copy cannot lower it
-    strict_primary = _plain(tmp_path / "primary2", subagent_git="strict")
-    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(strict_primary))
-    assert audience.guard_mode(_p(_plain(tmp_path / "plain2", subagent_git="seatbelt"))) == "strict"
-    assert audience.guard_mode(_p(_plain(tmp_path / "plain3"))) == "strict"
+    assert s.sources["advice_block"] == "project (cwd checkout)"
+    # the reverse: the session root carries the row, the cwd checkout is plain: the row stays, and a plain copy cannot lower it
+    marked_primary = _plain(tmp_path / "primary2", **MARK)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(marked_primary))
+    assert _kill(audience, _p(_plain(tmp_path / "plain2", advice_block=[])))
+    assert _kill(audience, _p(_plain(tmp_path / "plain3")))
 
 
-def test_a_problem_in_the_cwd_checkouts_file_is_reported_for_the_strictness_keys_only(audience, tmp_path, monkeypatch):
+def test_a_problem_in_the_cwd_checkouts_file_is_reported_for_the_two_keys_a_copy_can_add_to_only(audience, tmp_path, monkeypatch):
     primary = _plain(tmp_path / "primary")
     other = _plain(tmp_path / "other", subagent_git="loose", preflight="a\nb", zzz=1)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(primary))
     s = audience.read_settings(_p(other))
-    assert _probs(s) == [(".nexus/project.json (cwd checkout)", "subagent_git")] and s.values["subagent_git"] == "strict"
+    assert _probs(s) == [(".nexus/project.json (cwd checkout)", "subagent_git")] and s.values["subagent_git"] == "seatbelt"
 
 
 def test_without_claude_project_dir_the_payloads_checkout_is_the_session_root(audience, tmp_path):
-    repo = _plain(tmp_path / "r", subagent_git="strict", preflight="p.sh")
+    repo = _plain(tmp_path / "r", preflight="p.sh", **MARK)
     s = audience.read_settings(_p(repo / "sub"))  # a path inside the repo that does not exist yet
-    assert s.values["preflight"] == "p.sh" and s.values["subagent_git"] == "strict"
+    assert s.values["preflight"] == "p.sh" and _killed(s)
     assert audience.session_root(_p(repo)) == os.path.realpath(repo)
 
 
 def test_claude_project_dir_outside_any_repository_falls_back_to_the_payload_checkout(audience, tmp_path, monkeypatch):
-    repo = _plain(tmp_path / "r", subagent_git="strict")
+    repo = _plain(tmp_path / "r", **MARK)
     bare = tmp_path / "not-a-repo"
     bare.mkdir()
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(bare))
     assert audience.session_root(_p(repo)) == os.path.realpath(repo)
-    assert audience.guard_mode(_p(repo)) == "strict"
+    assert _kill(audience, _p(repo))
     for unusable in ("$HOME/x", "relative", ""):
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", unusable)
         assert audience.session_root(_p(repo)) == os.path.realpath(repo)
 
 
 def test_a_linked_worktree_on_a_commit_without_the_file_only_adds_to_the_primary(audience, tmp_path, shim, monkeypatch):
-    primary = init_repo(tmp_path / "primary", {PROJECT: _j(subagent_git="strict", preflight="p.sh")})
+    primary = init_repo(tmp_path / "primary", {PROJECT: _j(preflight="p.sh", **MARK)})
     wt = tmp_path / "wt"
     run_git(primary, "worktree", "add", "-q", "--orphan", "-b", "old", str(wt))
     assert (wt / ".git").is_file() and not (wt / PROJECT).exists()
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(primary))
     s = audience.read_settings(_p(wt))
-    assert s.values["subagent_git"] == "strict" and s.values["preflight"] == "p.sh"
-    # the primary's working copy drops strict, and only its committed copy still says it
+    assert _killed(s) and s.values["preflight"] == "p.sh"
+    # the primary's working copy drops the row, and only its committed copy still says it
     _set_wt(primary, _j())
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(wt)) == "seatbelt"
-    assert audience.guard_mode(_p(wt), head=True) == "strict"
+    assert not _kill(audience, _p(wt))
+    assert _kill(audience, _p(wt), head=True)
     # with no CLAUDE_PROJECT_DIR the worktree is its own session root, and it has no file
     monkeypatch.delenv("CLAUDE_PROJECT_DIR")
-    assert audience.guard_mode(_p(wt), head=True) == "seatbelt"
+    assert not _kill(audience, _p(wt), head=True)
 
 
 # ---------------------------------------------------------------------------
@@ -497,60 +512,50 @@ def test_a_sparse_index_entry_or_extension_says_unknown(audience, tmp_path):
 def test_a_staged_deletion_is_the_tables_first_row_and_reads_no_head(audience, tmp_path, shim, monkeypatch):
     """Staged, uncommitted removal: the working file is gone and the index no longer names it, though HEAD still has it.
     Decision 1's table says "no working-tree file and the index does not name it: not read", so nothing is read from HEAD."""
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict"), "z.txt": "z\n"})
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(**MARK), "z.txt": "z\n"})
     run_git(repo, "rm", "-q", PROJECT)
     shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo), head=True) == "seatbelt" and shim.calls() == []
+    assert not _kill(audience, _p(repo), head=True) and shim.calls() == []
 
 
 # ---------------------------------------------------------------------------
-# nexus-sby49.14: advice_block takes the union whatever subagent_git says, and a large index is not a reason to run git
+# nexus-sby49.14: advice_block takes the union of every copy, and a large index is not a reason to run git
 # ---------------------------------------------------------------------------
 
 _COMMITTED_ROW = "whole_disk_scan"
 
 
 def _repo_whose_head_has_a_row_the_working_copy_dropped(tmp_path, *, working: str):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict", advice_block=[_COMMITTED_ROW])})
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(advice_block=[_COMMITTED_ROW])})
     _set_wt(repo, working)
     return repo
 
 
-def test_a_committed_advice_row_survives_a_working_tree_that_is_already_strict(audience, tmp_path, shim, monkeypatch):
-    repo = _repo_whose_head_has_a_row_the_working_copy_dropped(tmp_path, working=_j(subagent_git="strict"))
+def test_a_committed_advice_row_survives_a_working_tree_that_has_another_row(audience, tmp_path, shim, monkeypatch):
+    repo = _repo_whose_head_has_a_row_the_working_copy_dropped(tmp_path, working=_j(advice_block=["pattern_kill"]))
     shim.install(monkeypatch)
-    assert audience.advice_blocked(_p(repo)) == frozenset() and shim.calls() == [], "the default reads no HEAD"
-    assert audience.advice_blocked(_p(repo), head=True) == {_COMMITTED_ROW}
-    assert shim.verbs() == ["cat-file"], "one git process, though the working tree is already strict"
+    assert audience.advice_blocked(_p(repo)) == {"pattern_kill"} and shim.calls() == [], "the default reads no HEAD"
+    assert audience.advice_blocked(_p(repo), head=True) == {_COMMITTED_ROW, "pattern_kill"}
+    assert shim.verbs() == ["cat-file"], "one git process"
 
 
-def test_a_committed_advice_row_survives_a_user_file_that_is_already_strict(audience, tmp_path, shim, monkeypatch):
-    from tests.hooks.audience_harness import strict_home  # noqa: PLC0415
+def test_a_committed_advice_row_survives_a_user_file_that_has_another_row(audience, tmp_path, shim, monkeypatch):
+    from tests.hooks.audience_harness import write_user_settings  # noqa: PLC0415
 
-    strict_home(audience.HOME)
+    write_user_settings(audience.HOME, advice_block=["pattern_kill"])
     repo = _repo_whose_head_has_a_row_the_working_copy_dropped(tmp_path, working=_j())
     shim.install(monkeypatch)
-    assert audience.advice_blocked(_p(repo), head=True) == {_COMMITTED_ROW}
+    assert audience.advice_blocked(_p(repo), head=True) == {_COMMITTED_ROW, "pattern_kill"}
     assert shim.verbs() == ["cat-file"]
 
 
-def test_the_guard_and_the_clause_still_skip_head_when_the_answer_is_already_strict(audience, tmp_path, shim, monkeypatch):
-    """Only the advice answer depends on HEAD once strict: guard_mode and forced_strict_clause keep their no-git path."""
-    repo = _repo_whose_head_has_a_row_the_working_copy_dropped(tmp_path, working=_j(subagent_git="strict"))
-    shim.install(monkeypatch)
-    assert audience.guard_mode(_p(repo), head=True) == "strict"
-    assert audience.forced_strict_clause(_p(repo), head=True) is None
-    assert shim.calls() == []
-
-
-@pytest.mark.parametrize("reader", ["guard_mode", "advice_blocked", "forced_strict_clause"])
-def test_every_reader_the_hooks_call_takes_head(audience, tmp_path, shim, monkeypatch, reader):
-    repo = init_repo(tmp_path / "r", {PROJECT: _j(subagent_git="strict", advice_block=[_COMMITTED_ROW])})
+def test_the_advice_reader_takes_head_and_the_removed_readers_are_gone(audience, tmp_path, shim, monkeypatch):
+    repo = init_repo(tmp_path / "r", {PROJECT: _j(advice_block=[_COMMITTED_ROW])})
     _set_wt(repo, _j())
     shim.install(monkeypatch)
-    answer = getattr(audience, reader)(_p(repo), head=True)
-    assert answer in ("strict", frozenset({_COMMITTED_ROW}), None), (reader, answer)
-    assert getattr(audience, reader)(_p(repo)) in ("seatbelt", frozenset(), None), "and without head the working tree alone answers"
+    assert audience.advice_blocked(_p(repo), head=True) == frozenset({_COMMITTED_ROW})
+    assert audience.advice_blocked(_p(repo)) == frozenset(), "and without head the working tree alone answers"
+    assert not hasattr(audience, "guard_mode") and not hasattr(audience, "forced_strict_clause")
 
 
 def _index(entries: "list[bytes]", version: int = 2) -> bytes:
@@ -603,11 +608,11 @@ def test_a_plain_repository_with_a_large_index_runs_no_git_for_settings(audience
     repo = init_repo(tmp_path / "r", {PROJECT: _j(), **{f"src/f{i:04d}.py": "x\n" for i in range(300)}})
     _set_wt(repo, None)  # the working file is gone and the index still names it: git is asked
     shim.install(monkeypatch)
-    audience.guard_mode(_p(repo), head=True)
+    audience.advice_blocked(_p(repo), head=True)
     assert shim.verbs() == ["cat-file"]
     plain = init_repo(tmp_path / "plain", {f"src/f{i:04d}.py": "x\n" for i in range(300)})
     monkeypatch.setattr(audience, "INDEX_SEARCH_MAX_BYTES", 512)
     shim.install(monkeypatch)
     before = len(shim.calls())
-    audience.guard_mode(_p(plain), head=True)
+    audience.advice_blocked(_p(plain), head=True)
     assert len(shim.calls()) == before, "no settings file and an index that does not name one: no git"
