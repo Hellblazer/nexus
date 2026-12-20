@@ -433,8 +433,8 @@ that does not enforce permissions.
 
 Installs the conexus plugin of THIS checkout (`cc_plugin_require "$REPO_ROOT/conexus"`) and runs the RDR's
 validation live: a seatbelt session (no settings file: a subagent commits and plain-pushes, is denied
-`git push --force`), a strict session (`.nexus/project.json` with `subagent_git: strict`: denied `git commit`
-in the primary, allowed it in an `isolation: worktree` subagent), a misspelled-key session (the first prompt's
+`git push --force`), a session whose `.nexus/project.json` still says `subagent_git: strict`, a removed mode (a reported problem; a
+subagent commits in the primary and in an `isolation: worktree` subagent), a misspelled-key session (the first prompt's
 `UserPromptSubmit` message, read from the transcript's `hook_system_message` attachment, once over two prompts),
 `_audience.py show` for each state, and `nx settings show` against the plugin's reader on a PATH with the
 checkout's `.venv/bin/nx`. Facts the run found, for the next author:

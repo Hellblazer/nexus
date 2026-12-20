@@ -671,8 +671,7 @@ def _record_dropped_routing_event(
     its dominant-cause tally) picks these up with no changes of its own.
 
     *event* (nexus-gjv9b review fold-in round 6, found via a full-suite
-    red on ``test_routing_subagent_git_write.py::TestAllow::
-    test_escape_token_allows_and_logs`): the ORIGINAL ``rule``/
+    red on an escape-token test): the ORIGINAL ``rule``/
     ``outcome``/``escape_reason`` fields from :func:`log_routing_event`'s
     own record, when given. The canonical ``nexus.dropped_writes.
     record_drop`` shape has no room for them (shared across every

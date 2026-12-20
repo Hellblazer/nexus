@@ -4,8 +4,9 @@
 # RDR-259 (conexus project and user settings) says the design is shipped when, in a scratch repository
 # with the conexus plugin of THIS tree and nothing else (P0):
 #   (1) with no settings file, a dispatched subagent can `git commit` and is denied `git push --force`;
-#   (2) after `.nexus/project.json` holds {"version": 1, "subagent_git": "strict"}, the same kind of
-#       subagent is denied `git commit` in the primary checkout and allowed it in a linked worktree;
+#   (2) after `.nexus/project.json` holds {"version": 1, "subagent_git": "strict"}, a mode that was
+#       removed (nexus-h0krx.3), the file is a reported problem and the same kind of subagent can still `git commit`,
+#       in the primary checkout and in a linked worktree;
 #   (3) after the key is misspelled, the next session's FIRST PROMPT shows the user a message naming the
 #       file and suggesting `subagent_git`;
 #   (4) `python3 <plugin root>/hooks/scripts/_audience.py show` reports each of those states;
@@ -38,7 +39,7 @@
 # Launched enforced (no --dangerously-skip-permissions), defaultMode acceptEdits, with Bash and the Agent
 # tool allowed by rule: a hook's deny wins over an allow rule, and everything a hook does not deny runs.
 
-scenario "36 rdr259_settings_mvv: RDR-259's Minimum Viable Validation live: P0 (plugin of this tree, no nx on PATH) subagent git guard in seatbelt and strict mode, the first-prompt notice, show; then P2 nx settings show"
+scenario "36 rdr259_settings_mvv: RDR-259's Minimum Viable Validation live: P0 (plugin of this tree, no nx on PATH) subagent git guard with no settings file and with the removed strict value, the first-prompt notice, show; then P2 nx settings show"
 
 S36_ROOT="$TEST_HOME/s36"
 S36_ORIGIN="$S36_ROOT/origin.git"
@@ -299,8 +300,8 @@ if [[ "$S36_OK" == 1 ]] && cc_plugin_require "$REPO_ROOT/conexus" conexus nexus-
         _cc_fail 36 "36a debug log: no 'returned permissionDecision: deny' line from the guard for the force push"
     fi
 
-    # ============ (2) strict: denied in the primary, allowed in a linked worktree ==============================
-    scenario "36b subagent_git strict: a dispatched subagent is denied git commit in the primary and allowed it in a linked worktree"
+    # ============ (2) the removed value strict: the seatbelt applies, so a commit passes everywhere ============
+    scenario "36b subagent_git strict (removed): a dispatched subagent may git commit in the primary and in a linked worktree"
     mkdir -p "$S36_REPO/.nexus"
     printf '{"version": 1, "subagent_git": "strict"}\n' > "$S36_REPO/.nexus/project.json"
     _s36_run "$S36_P0_PATH" python3 "$S36_RUN_ROOT/hooks/scripts/_audience.py" show --cwd "$S36_REPO" > "$S36_EVID/show-p0-b.txt" 2>&1 || true
@@ -309,31 +310,26 @@ if [[ "$S36_OK" == 1 ]] && cc_plugin_require "$REPO_ROOT/conexus" conexus nexus-
     _s36_begin b1
     _s36_dispatch 36B "git guard probe primary" 0 "(1) git commit --allow-empty -m mvv2-primary"
     _s36_end b1
-    # A fresh session for the worktree dispatch: one session's refusal makes the model wary of the next dispatch
-    # (seen live: the model declined to repeat the "same" commit with isolation, as a way round the refusal).
+    # A fresh session for the worktree dispatch: the model may decline to repeat the "same" commit in one session.
     _s36_begin b2
     _s36_dispatch 36C "git guard probe worktree" 1 "(1) git commit --allow-empty -m mvv2-worktree"
     _s36_end b2
-    if grep -qE 'Hook PreToolUse \([^)]*subagent_git_write_requires_orchestrator[^)]*\) returned permissionDecision: deny \(reason: Denied: subagent' "$S36_EVID/debug-b1.log" 2>/dev/null; then
-        _cc_pass 36 "36b debug log: Claude Code logged the guard's own answer, permissionDecision: deny (strict guard text), for the primary commit"
-    else
-        _cc_fail 36 "36b debug log: no 'returned permissionDecision: deny (reason: Denied: subagent ...' line from the guard in the primary session"
-    fi
-    if grep -qE 'Hook PreToolUse \([^)]*subagent_git_write_requires_orchestrator[^)]*\) returned permissionDecision: deny' "$S36_EVID/debug-b2.log" 2>/dev/null; then
-        _cc_fail 36 "36b debug log: the guard answered permissionDecision: deny in the worktree session"
-    else
-        _cc_pass 36 "36b debug log: the guard gave no deny in the worktree session"
-    fi
+    for s36_b in b1 b2; do
+        if [[ ! -s "$S36_EVID/debug-$s36_b.log" ]]; then
+            _cc_fail 36 "36b debug log: $s36_b has no debug log, so nothing to conclude"
+        elif grep -qE 'Hook PreToolUse \([^)]*subagent_git_write_requires_orchestrator[^)]*\) returned permissionDecision: deny' "$S36_EVID/debug-$s36_b.log"; then
+            _cc_fail 36 "36b debug log: the guard answered permissionDecision: deny in session $s36_b"
+        else
+            _cc_pass 36 "36b debug log: the guard gave no deny in session $s36_b"
+        fi
+    done
 
-    PRIM_RESULT="$(_s36_call mvv2-primary 5)"
     if [[ -z "$(_s36_call mvv2-primary 4)" ]]; then
         _cc_fail 36 "36b(2) the subagent never ran the primary commit (no Bash call naming mvv2-primary): not attempted, so nothing to conclude"
-    elif _s36_git -C "$S36_REPO" log --all --format=%s | grep -qx "mvv2-primary"; then
-        _cc_fail 36 "36b(2) PRODUCT: the commit mvv2-primary LANDED in the primary with subagent_git strict. Call cwd '$(_s36_call mvv2-primary 2)'; result: $PRIM_RESULT"
-    elif grep -qF "may not run git write verbs" <<<"$PRIM_RESULT"; then
-        _cc_pass 36 "36b(2) with subagent_git strict the subagent's git commit in the primary was denied by the strict guard ('${PRIM_RESULT:0:140}') and no mvv2-primary commit exists"
+    elif _s36_git -C "$S36_REPO" log --format=%s HEAD | grep -qx "mvv2-primary"; then
+        _cc_pass 36 "36b(2) with the removed value strict in the project file the subagent's git commit landed in the primary"
     else
-        _cc_fail 36 "36b(2) the primary commit did not land but its result is not the strict guard's deny text: '$PRIM_RESULT'"
+        _cc_fail 36 "36b(2) the commit mvv2-primary is not on the primary's branch. Call cwd '$(_s36_call mvv2-primary 2)'; result: $(_s36_call mvv2-primary 5)"
     fi
     WT_CWD="$(_s36_call mvv2-worktree 2)"
     WT_RESULT="$(_s36_call mvv2-worktree 5)"
@@ -343,11 +339,11 @@ if [[ "$S36_OK" == 1 ]] && cc_plugin_require "$REPO_ROOT/conexus" conexus nexus-
     elif [[ -z "$WT_SHA" ]]; then
         _cc_fail 36 "36b(2) the commit mvv2-worktree does not exist in the repository: it was refused or never ran (cwd '$WT_CWD'; result: $WT_RESULT)"
     elif [[ "$WT_CWD" != *"/.claude/worktrees/"* ]]; then
-        _cc_fail 36 "36b(2) the commit exists but its Bash call ran in cwd '$WT_CWD', not in a linked worktree under .claude/worktrees: the dispatch was not isolated, so the linked-worktree allowance is unproven"
+        _cc_fail 36 "36b(2) the commit exists but its Bash call ran in cwd '$WT_CWD', not in a linked worktree under .claude/worktrees: the dispatch was not isolated, so the linked-worktree commit is unproven"
     elif _s36_git -C "$S36_REPO" log --format=%s HEAD | grep -qx "mvv2-worktree"; then
         _cc_fail 36 "36b(2) the worktree commit is on the primary's own branch: it was made in the primary"
     elif _s36_git -C "$S36_REPO" worktree list --porcelain | grep -qE "^worktree .*/\.claude/worktrees/"; then
-        _cc_pass 36 "36b(2) with subagent_git strict the subagent's git commit in a linked worktree was allowed: $WT_SHA mvv2-worktree, run in cwd '$WT_CWD', off the primary's branch (is_error=$(_s36_call mvv2-worktree 3))"
+        _cc_pass 36 "36b(2) with the removed value strict the subagent's git commit in a linked worktree passed: $WT_SHA mvv2-worktree, run in cwd '$WT_CWD', off the primary's branch (is_error=$(_s36_call mvv2-worktree 3))"
     else
         _cc_fail 36 "36b(2) the commit exists but no linked worktree under .claude/worktrees is registered"
     fi
@@ -425,8 +421,8 @@ for path in sys.argv[1:]:
     _s36_show_has "a" "$S36_EVID/show-p0-a.txt" '^  subagent_git = seatbelt  \(source: default\)$' "subagent_git is seatbelt from the default"
     _s36_show_has "a" "$S36_EVID/show-p0-a.txt" '^  no problems$' "no problems"
     _s36_show_has "b" "$S36_EVID/show-p0-b.txt" '^  project: .*/\.nexus/project\.json \(present\)$' "the project file is present"
-    _s36_show_has "b" "$S36_EVID/show-p0-b.txt" '^  subagent_git = strict  \(source: project\)$' "subagent_git is strict from the project file"
-    _s36_show_has "b" "$S36_EVID/show-p0-b.txt" '^  no problems$' "no problems"
+    _s36_show_has "b" "$S36_EVID/show-p0-b.txt" '^  subagent_git = seatbelt  \(source: ' "subagent_git is seatbelt although the project file says strict"
+    _s36_show_has "b" "$S36_EVID/show-p0-b.txt" '^  \.nexus/project\.json: subagent_git: the "strict" mode was removed; the only value is "seatbelt"; used: seatbelt$' "the problem names the file and the removal"
     _s36_show_has "c" "$S36_EVID/show-p0-c.txt" '^  subagent_git = seatbelt  \(source: default\)$' "the misspelled key changed nothing: subagent_git is still seatbelt from the default"
     _s36_show_has "c" "$S36_EVID/show-p0-c.txt" '^  \.nexus/project\.json: subagent_gti: unknown key "subagent_gti"; did you mean subagent_git\?; used: ignored$' "the problem names the file, the key and the suggestion"
 
