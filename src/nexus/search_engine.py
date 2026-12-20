@@ -49,6 +49,7 @@ from nexus.db.http_vector_client import (
     route_lexical_enabled,
 )
 from nexus.errors import SearchEmbeddingProfileMismatchError, is_embedding_profile_mismatch_error_text
+from nexus import rerank_budget as _rerank_budget_mod
 from nexus.rerank_budget import RerankBudget
 from nexus.topic_route import TopicRouteTally, is_prose, unrouted_reason
 from nexus.topic_route import validate as validate_topic_route
@@ -1270,6 +1271,14 @@ def _is_mixed_model_error(exc: VectorServiceError) -> bool:
     return "mixed embedding" in text or "mixed dimension" in text
 
 
+def _is_rerank_refusal(exc: VectorServiceError) -> bool:
+    """True when *exc* is the engine refusing a request with a 503 that an unranked request may not get: its local
+    ONNX admission queue full (``... admission queue full for interactive rerank after 10000ms``), seen after the
+    client's own resends. The typed search-bound and fan-out errors are the engine's other 503s and have their
+    own handling; a refused read (sensitivity) is not an overload."""
+    return exc.code == 503 and not isinstance(exc, (SearchStatementTimeout, SearchFanoutExhausted, SensitivityExcludeUnavailable))
+
+
 def _desired_candidate_count(
     cols: list[str], n_results: int, *, deep: bool = False,
     content_type_of: "Callable[[str], str | None] | None" = None,
@@ -1882,11 +1891,21 @@ def search_cross_corpus(
             # scores every row, as before.
             if server_rerank and budget.admit():
                 lex_meta: dict = {}
-                lex_raw = t3.hybrid_search(
-                    query, cols, n_results=per_k, where=effective_where,
-                    rerank=True, rerank_skip_ids=list(held_ids),
-                    rerank_meta_out=lex_meta, sensitivity=sensitivity, **chash_kw,
-                )
+                try:
+                    with _rerank_budget_mod.bound(budget):
+                        lex_raw = t3.hybrid_search(
+                            query, cols, n_results=per_k, where=effective_where,
+                            rerank=True, rerank_skip_ids=list(held_ids),
+                            rerank_meta_out=lex_meta, sensitivity=sensitivity, **chash_kw,
+                        )
+                except VectorServiceError as refused:
+                    if not (budget.active and _is_rerank_refusal(refused)):
+                        raise
+                    # nexus-nnhwh: the engine refused the rerank (its queue is full). The rows are still
+                    # there to be read without it, so ask again unranked rather than refuse the lexical leg.
+                    lex_meta = budget.note_refusal(str(refused))
+                    lex_raw = t3.hybrid_search(query, cols, n_results=per_k, where=effective_where,
+                                               sensitivity=sensitivity, **chash_kw)
                 budget.note_meta(lex_meta)
                 # A degrade on EITHER leg is a degrade for this batch;
                 # merged rather than overwritten so the vector leg's
@@ -1951,9 +1970,19 @@ def search_cross_corpus(
         lexical_ids: set[str] = set()
         try:
             if server_rerank and budget.admit():
-                raw = t3.search(query, cols, n_results=per_k, where=effective_where,
-                                rerank=True, rerank_meta_out=rerank_meta, sensitivity=sensitivity,
-                                **rerank_cap_kw, **chash_kw)
+                try:
+                    with _rerank_budget_mod.bound(budget):
+                        raw = t3.search(query, cols, n_results=per_k, where=effective_where,
+                                        rerank=True, rerank_meta_out=rerank_meta, sensitivity=sensitivity,
+                                        **rerank_cap_kw, **chash_kw)
+                except VectorServiceError as refused:
+                    if not (budget.active and _is_rerank_refusal(refused)):
+                        raise
+                    # nexus-nnhwh: the engine refused the rerank (its queue is full). Ask for the rows without it
+                    # before the batch is given up on or split into one rerank request per collection.
+                    rerank_meta.update(budget.note_refusal(str(refused)))
+                    raw = t3.search(query, cols, n_results=per_k, where=effective_where,
+                                    sensitivity=sensitivity, **chash_kw)
                 budget.note_meta(rerank_meta)
             else:
                 if server_rerank:
@@ -2257,13 +2286,13 @@ def search_cross_corpus(
         send_rerank = bool(server_rerank) and budget.admit()
         if server_rerank and not send_rerank:
             rerank_meta.update(budget.skipped_meta())
-        try:
-            envelope = t3.search_per_collection(
+        def _per_collection_request(with_rerank: bool) -> dict | None:
+            return t3.search_per_collection(
                 query, group, per_collection_k=per_collection_k, limit=limit,
                 thresholds=thresholds or None, where=effective_where,
-                rerank=send_rerank, rerank_meta_out=rerank_meta,
+                rerank=with_rerank, rerank_meta_out=rerank_meta,
                 sensitivity=sensitivity,
-                **(rerank_cap_kw if send_rerank else {}), **chash_kw, **topic_kw,
+                **(rerank_cap_kw if with_rerank else {}), **chash_kw, **topic_kw,
                 # nexus-tao37: only when the caller shows snippets; absent keeps the request byte-identical.
                 **({"content_chars": content_chars} if content_chars is not None else {}),
                 # nexus-xd2rc: the lexical arms can ride the same request; absent keeps it byte-identical.
@@ -2285,6 +2314,19 @@ def search_cross_corpus(
                     if want_embeddings else {}
                 ),
             )
+
+        try:
+            try:
+                with _rerank_budget_mod.bound(budget):
+                    envelope = _per_collection_request(send_rerank)
+            except VectorServiceError as refused:
+                if not (send_rerank and budget.active and _is_rerank_refusal(refused)):
+                    raise
+                # nexus-nnhwh: the engine refused the rerank (its queue is full); the same request without it
+                # may serve every collection of the group, which a failed group would not.
+                send_rerank = False
+                rerank_meta.update(budget.note_refusal(str(refused)))
+                envelope = _per_collection_request(False)
         except PerCollectionEnvelopeError as exc:
             _log.warning(
                 "search_per_collection_envelope_refused",

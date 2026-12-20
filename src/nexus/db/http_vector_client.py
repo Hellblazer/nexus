@@ -46,6 +46,7 @@ from typing import Any, NoReturn
 
 import structlog
 
+from nexus import rerank_budget
 from nexus._log_safe_url import log_endpoint
 from nexus.db import gateway_hold
 from nexus.db.gateway_backoff import (
@@ -1610,6 +1611,7 @@ def _request(
         while True:
             i += 1
             delay = schedule[i]
+            _drop_rerank_if_budget_spent(path, body)  # nexus-nnhwh: a resend after the search's rerank budget ran out goes unranked
             # nexus-v1929: another process's 503 holds this one too, before every send.
             _prefetched_endpoint.value = None  # a pair left by an interrupted attempt is not this one's
             if (
@@ -2635,6 +2637,33 @@ def _log_skipped_collections(route: str, requested: list[str], raw: str | None) 
         ),
     )
     return skipped
+
+
+#: The request fields that ask for a rerank (and only for one: the engine 400s the others without ``rerank``).
+_RERANK_REQUEST_FIELDS = ("rerank", "rerank_top_k", "rerank_max_candidates", "rerank_skip_ids")
+
+
+def _drop_rerank_if_budget_spent(path: str, body: Any) -> None:
+    """nexus-nnhwh: a request that asks for rerank is about to be sent (again): if the search it belongs to has
+    spent its rerank budget, drop the rerank fields from *body* (in place, so the caller sees it) and send it
+    unranked. The gateway's resend ladder builds nothing new, it resends this body; without this a 503 retried
+    after the budget ran out asks the engine to rerank once more. Does nothing outside a search that bound a
+    budget (:func:`nexus.rerank_budget.bound`)."""
+    if not isinstance(body, dict) or not body.get("rerank"):
+        return
+    budget = rerank_budget.current()
+    if budget is None or not budget.refuse_resend():
+        return
+    for key in _RERANK_REQUEST_FIELDS:
+        body.pop(key, None)
+    _log.warning("vector_rerank_dropped_budget_spent", path=path, consequence="the request is sent unranked")
+
+
+def _note_rerank_dropped(rerank_meta_out: dict | None) -> None:
+    """The degrade state of a request whose rerank was dropped by :func:`_drop_rerank_if_budget_spent`."""
+    budget = rerank_budget.current()
+    if rerank_meta_out is not None and budget is not None:
+        rerank_meta_out.update(budget.skipped_meta())
 
 
 def _unpack_rerank_envelope(results: Any, rerank_meta_out: dict | None) -> Any:
@@ -4402,6 +4431,9 @@ class HttpVectorClient:
             get_brake().wait()
 
         results = _post("/v1/vectors/search", body, tenant=self._tenant)
+        if rerank and not body.get("rerank"):  # nexus-nnhwh: the ladder dropped it after the budget ran out
+            rerank = False
+            _note_rerank_dropped(rerank_meta_out)
         _warn_skipped_collections("search", collection_names)
         # results is a list of {id, content, distance, collection, ...} — or,
         # when rerank was requested against a rerank-capable engine, the
@@ -4545,6 +4577,9 @@ class HttpVectorClient:
         # other way would leave both passing over behaviour they no longer
         # reach.
         results = _post("/v1/vectors/hybrid-search", body, tenant=self._tenant)
+        if rerank and not body.get("rerank"):  # nexus-nnhwh: the ladder dropped it after the budget ran out
+            rerank = False
+            _note_rerank_dropped(rerank_meta_out)
         # Immediately after the POST and before any other network call on this
         # thread: the skipped-collections capture is a thread-local pop, not a
         # peek, so omitting this call here would also leak a stale
@@ -4820,6 +4855,9 @@ class HttpVectorClient:
             self._per_collection_write_off(_PER_COLLECTION_FAILURE_RETRY_S)
             raise
         self._per_collection_confirmed = True
+        if rerank and not body.get("rerank"):  # nexus-nnhwh: the ladder dropped it after the budget ran out
+            rerank = False
+            _note_rerank_dropped(rerank_meta_out)
         if rerank:
             envelope["results"] = _unpack_rerank_envelope(payload, rerank_meta_out)
         _take_embeddings(envelope, payload)

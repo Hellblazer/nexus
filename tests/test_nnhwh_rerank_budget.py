@@ -12,15 +12,22 @@ before.
 """
 from __future__ import annotations
 
+import io
+import json
 import re
 import threading
 import time
+import urllib.error
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import nexus.config as nexus_config
+import nexus.db.http_vector_client as hvc
+import nexus.mcp_infra as mcp_infra
 import nexus.search_engine as se
+from nexus import rerank_budget
 from nexus.db.http_vector_client import PER_COLLECTION_ROUTE_ENV, VectorServiceError
 from nexus.mcp import core
 from nexus.rerank_budget import ENGINE_DEADLINE_MARKER, RerankBudget
@@ -63,14 +70,18 @@ class _SlowT3:
     supports_hybrid_search = True
 
     def __init__(self, clock: _Clock, *, cost: float = _COST_S, sleep: float = 0.0,
-                 fail_multi_collection_rerank: bool = False, first_call_meta: dict | None = None) -> None:
+                 fail_multi_collection_rerank: bool = False, first_call_meta: dict | None = None,
+                 refuse_rerank: bool = False) -> None:
         self.clock = clock
         self.cost = cost
         self.sleep = sleep
         self.fail_multi = fail_multi_collection_rerank
         self.first_call_meta = first_call_meta
+        self.refuse_rerank = refuse_rerank
         self.lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
+        self.in_flight = 0
+        self.max_in_flight = 0
 
     @property
     def rerank_calls(self) -> list[dict[str, Any]]:
@@ -80,9 +91,21 @@ class _SlowT3:
         with self.lock:
             self.calls.append({"kind": kind, "cols": list(cols), "rerank": True, "kw": dict(kw)})
             first = len(self.rerank_calls) == 1
-        if self.sleep:
-            time.sleep(self.sleep)
+        with self.lock:
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            if self.sleep:
+                time.sleep(self.sleep)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
         self.clock.advance(self.cost)
+        if self.refuse_rerank:
+            raise VectorServiceError(
+                "POST /v1/vectors/search -> HTTP 503: local ONNX admission queue full for interactive rerank after 10000ms",
+                code=503,
+            )
         if self.fail_multi and kind == "search" and len(cols) > 1:
             raise VectorServiceError("POST /v1/vectors/search -> HTTP 503: rerank admission", code=503)
         meta = self.first_call_meta if (first and self.first_call_meta) else _ok_meta()
@@ -337,6 +360,21 @@ def test_the_default_budget_from_config_applies_in_local_mode_and_not_in_cloud(m
     assert cloud_explicit <= int(_BUDGET_S // _COST_S) + _WORKERS
 
 
+@pytest.mark.parametrize("lexical", [False, True], ids=["vector-only", "lexical"])
+def test_a_search_over_a_few_collections_is_reranked_in_every_request_even_with_a_slow_reranker(lexical: bool) -> None:
+    """Four collections, 3 s a rerank request: up to 8 requests (one per collection and leg), 24 s in all, inside the 30 s budget. Nothing is dropped."""
+    cols = _cols(4)
+    clock = _Clock()
+    t3 = _SlowT3(clock, cost=3.0)
+    meta: dict = {}
+    rows = _search(t3, cols, budget=RerankBudget(_BUDGET_S, clock=clock), lexical=lexical, meta_out=meta)
+
+    assert t3.calls and all(c["rerank"] for c in t3.calls), [(c["kind"], len(c["cols"]), c["rerank"]) for c in t3.calls]
+    assert all(m["degraded"] is False and "rerank_budget_spent" not in m for m in meta.values())
+    _all_rows_returned(rows, cols, lexical=lexical)
+    assert any("rerank_score" in r.metadata for r in rows)
+
+
 def test_wall_time_of_a_slow_search_is_one_budget_not_the_sum_of_every_request() -> None:
     """Real sleeps, a scaled-down budget: the unbudgeted search takes calls x cost / workers, the budgeted one about one budget."""
     cols = _cols(80)
@@ -353,7 +391,11 @@ def test_wall_time_of_a_slow_search_is_one_budget_not_the_sum_of_every_request()
     rows = _search(t3, cols, budget=RerankBudget(budget_s), lexical=True)
     wall = time.monotonic() - start
 
+    # fewer rerank=true requests STARTED, not only fewer finished: each one that starts occupies the engine's queue
     assert len(t3.rerank_calls) < n_unbounded // 2
+    waves = int(budget_s // cost) + 1
+    assert len(t3.rerank_calls) <= _WORKERS * waves, "a wave of workers for every request-time the budget spans"
+    assert t3.max_in_flight <= _WORKERS
     assert wall < unbounded_wall * 0.7, f"{wall:.2f} s against {unbounded_wall:.2f} s unbudgeted"
     assert wall < budget_s + 3 * cost + 0.5, "one budget, plus the requests in flight, plus retrieval"
     _all_rows_returned(rows, cols, lexical=True)
@@ -367,23 +409,24 @@ class _PerCollectionT3(_SlowT3):
     the client sends one request per collection, each with its own rerank."""
 
     supports_per_collection_search = True
+    serve_groups = False
 
     def search_per_collection(self, query, collection_names, *, per_collection_k, limit, rerank=False,
                               rerank_meta_out=None, **kw):
-        if len(collection_names) > 1:
+        if len(collection_names) > 1 and not self.serve_groups:
             raise VectorServiceError("HTTP 400: mixed embedding models in one combined-query call", code=400)
-        (col,) = collection_names
         if rerank:
             self._rerank("per_collection", collection_names, {"rerank_meta_out": rerank_meta_out, **kw})
         else:
             with self.lock:
-                self.calls.append({"kind": "per_collection", "cols": [col], "rerank": False, "kw": dict(kw)})
+                self.calls.append({"kind": "per_collection", "cols": list(collection_names), "rerank": False, "kw": dict(kw)})
         rows = [{"id": f"{col}-v{i}", "content": f"text {col} {i}", "distance": 0.1 + 0.01 * i, "collection": col,
-                 **({"rerank_score": 0.9 - 0.1 * i} if rerank else {})} for i in range(2)]
+                 **({"rerank_score": 0.9 - 0.1 * i} if rerank else {})} for col in collection_names for i in range(2)]
         return {
             "results": rows,
             "per_collection": [{"collection": col, "raw_count": 2, "dropped": 0, "min_raw_distance": 0.1,
-                                "min_dropped_distance": None, "error": None, "error_kind": None}],
+                                "min_dropped_distance": None, "error": None, "error_kind": None}
+                               for col in collection_names],
             "skipped_collections": [],
         }
 
@@ -454,3 +497,176 @@ def test_the_mcp_search_spends_one_budget_across_its_refetch_rounds(monkeypatch:
     assert len(seen) >= 2, "premise: the collapsed page forced a refetch round"
     assert all(isinstance(b, RerankBudget) for b in seen)
     assert len({id(b) for b in seen}) == 1, "each round made its own budget"
+
+
+def test_the_mcp_search_page_is_the_unranked_page_with_the_degrade_named_when_the_budget_runs_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the production MCP tool: the page a budget-limited search returns is the page the same search
+    returns with no rerank at all (never scored rows ahead of unscored ones), every row is still there, and the
+    note says why."""
+    cols = _cols(60)
+
+    class _T3(_SlowT3):
+        pass
+
+    def run(rerank_capable: bool, budget_s: float | None) -> Any:
+        t3 = _T3(_Clock(), cost=0.0, sleep=0.03)
+        t3.supports_server_rerank = rerank_capable
+        real_load = se.load_config
+        cfg = {**real_load(), "search": {**real_load().get("search", {}), "rerank_budget_seconds": budget_s or 0}}
+        monkeypatch.setattr(se, "load_config", lambda *a, **k: cfg)
+        monkeypatch.setattr(nexus_config, "load_config", lambda *a, **k: cfg)
+        t3.list_collections = lambda: [
+            {"name": c, "count": 3, "content_type": "knowledge", "owner_id": c.partition("__")[2],
+             "embedding_model": "voyage-context-3", "lifecycle_state": "live"} for c in cols
+        ]
+        mcp_infra.inject_t3(t3)
+        monkeypatch.setattr(core, "_resolve_corpus_target", lambda corpus, t3_, **kw: cols)
+        monkeypatch.setattr(core, "_search_taxonomy", lambda: None)
+        monkeypatch.setattr(core, "_get_catalog", lambda: None)
+        monkeypatch.setattr(core, "_search_telemetry_sink", lambda: None)
+        monkeypatch.setattr(core, "_get_t1", lambda: (_ for _ in ()).throw(RuntimeError("no T1 in this test")))
+        core._page_cache_invalidate()
+        try:
+            structured = core.search(query="q", corpus="knowledge", lexical=True, structured=True, limit=100,
+                                     threshold=float("inf"), cluster_by="")
+            # the second read is served from the page cache, which carries the note of the entry it returns
+            text = core.search(query="q", corpus="knowledge", lexical=True, limit=100,
+                               threshold=float("inf"), cluster_by="")
+        finally:
+            core._page_cache_invalidate()
+            mcp_infra.inject_t3(None)
+        return t3, structured, text
+
+    t3_off, plain, _ = run(False, None)
+    t3, limited, text = run(True, 0.1)
+
+    assert len(t3.rerank_calls) < 40, "premise: the budget cut the reranking short (60 collections, about 60 requests unbudgeted)"
+    assert t3.rerank_calls, "premise: some rows were scored before it did"
+    assert limited["ids"] == plain["ids"], "scored and unscored rows were not interleaved by score"
+    assert len(limited["ids"]) == len(plain["ids"]) > 0
+    assert "the rerank budget for this search ran out" in text
+    assert "calibrated distance order" in text
+
+
+# ── a 503 the rerank caused must not cost the batch its rows ────────────────
+
+
+@pytest.mark.parametrize("lexical", [False, True], ids=["vector-only", "lexical"])
+def test_an_engine_that_refuses_every_rerank_with_a_503_still_serves_every_row(lexical: bool) -> None:
+    """The engine's ONNX admission queue is full: every rerank request is a 503 after the client's own resends.
+    A single-collection batch used to be reported failed and a lexical rerank 503 refused the whole search; the
+    same request without rerank serves both. The refusal ends the budget, so the other batches do not ask."""
+    cols = _cols(40)
+    clock = _Clock()
+    t3 = _SlowT3(clock, refuse_rerank=True)
+    budget = RerankBudget(_BUDGET_S, clock=clock)
+    meta: dict = {}
+    rows = _search(t3, cols, budget=budget, lexical=lexical, meta_out=meta)
+
+    _all_rows_returned(rows, cols, lexical=lexical)
+    assert len(t3.rerank_calls) <= _WORKERS, "once the engine refuses, only requests already in flight ask again"
+    assert budget.tripped
+    assert set(meta) == set(cols)
+    assert all(m["degraded"] and m["rerank_budget_spent"] for m in meta.values())
+    assert not [r for r in rows if "rerank_score" in r.metadata], "no row carries a score the page cannot compare"
+
+
+def test_one_collection_whose_rerank_is_refused_is_not_reported_failed() -> None:
+    cols = _cols(1)
+    clock = _Clock()
+    t3 = _SlowT3(clock, refuse_rerank=True)
+    diag: list = []
+    rows = search_cross_corpus("q", cols, n_results=60, t3=t3, rerank=True, cluster_by=None, sensitivity="include",
+                               diagnostics_out=diag, rerank_budget=RerankBudget(_BUDGET_S, clock=clock))
+    assert {r.id for r in rows} == {f"{cols[0]}-v0", f"{cols[0]}-v1"}
+    assert not any(getattr(d, "failed_collections", None) for d in diag)
+
+
+def test_a_503_on_a_search_with_no_budget_is_handled_as_before() -> None:
+    """Cloud mode has no budget: a rerank 503 fails the batch as it always did (the per-collection rerun)."""
+    cols = _cols(2)
+    clock = _Clock()
+    t3 = _SlowT3(clock, refuse_rerank=True)
+    with pytest.raises(VectorServiceError):
+        _search(t3, cols, budget=RerankBudget(None, clock=clock), lexical=False)
+
+
+def test_the_per_collection_route_serves_a_group_whose_rerank_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(PER_COLLECTION_ROUTE_ENV, "1")
+    monkeypatch.setattr(se, "_mixed_model_groups", {})
+    cols = _cols(6)
+    clock = _Clock()
+    t3 = _PerCollectionT3(clock, refuse_rerank=True)
+    t3.serve_groups = True
+    meta: dict = {}
+    rows = _search(t3, cols, budget=RerankBudget(_BUDGET_S, clock=clock), lexical=False, meta_out=meta)
+
+    assert {r.id for r in rows} == {f"{c}-v{i}" for c in cols for i in range(2)}
+    assert [c["rerank"] for c in t3.calls] == [True, False], "the refused request, then the same request without rerank"
+    assert all(m["degraded"] and m["rerank_budget_spent"] for m in meta.values())
+
+
+# ── a resend after the budget ran out must not ask for rerank again ──────────
+
+
+def test_the_resend_ladder_drops_the_rerank_fields_once_the_budget_ran_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first send is a 503 (the engine's admission queue was full); by the time the ladder resends, the
+    search's budget is spent. The body was built with rerank=true; the resend must not carry it, and the client
+    must report the rows as unranked rather than read the bare list as an old engine."""
+    clock = _Clock()
+    budget = RerankBudget(_BUDGET_S, clock=clock)
+    assert budget.admit()
+    sent: list[dict] = []
+
+    def fake_once(method: str, path: str, *, tenant: str, timeout: float, body: dict | None) -> Any:
+        sent.append(dict(body or {}))
+        if len(sent) == 1:
+            clock.advance(_BUDGET_S + 1)  # the refused request took the rest of the budget
+            raise urllib.error.HTTPError(path, 503, "busy", {}, io.BytesIO(json.dumps({"error": "busy"}).encode()))  # type: ignore[arg-type]
+        return [{"id": "a", "content": "x", "distance": 0.1, "collection": "knowledge__1-1__voyage-context-3__v1"}]
+
+    monkeypatch.setattr(hvc, "_request_once", fake_once)
+    monkeypatch.setattr(hvc, "_GATEWAY_RETRY_SLEEPS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(hvc.time, "sleep", lambda s: None)
+    client = hvc.HttpVectorClient(tenant="default")
+    client.supports_rerank_sensitive_exclusion = lambda: True  # type: ignore[method-assign]
+    meta: dict = {}
+    with rerank_budget.bound(budget):
+        rows = client.search("q", ["knowledge__1-1__voyage-context-3__v1"], n_results=5, rerank=True,
+                             rerank_max_candidates=60, rerank_meta_out=meta, sensitivity="include")
+
+    assert len(sent) == 2
+    assert sent[0]["rerank"] is True and sent[0]["rerank_max_candidates"] == 60
+    assert not {"rerank", "rerank_top_k", "rerank_max_candidates", "rerank_skip_ids"} & set(sent[1]), sent[1]
+    assert [r["id"] for r in rows] == ["a"]
+    assert meta["degraded"] is True and meta["rerank_budget_spent"] is True
+    assert "stale_engine" not in meta, "the bare list is the dropped rerank, not an engine that predates it"
+
+
+def test_the_resend_ladder_keeps_rerank_while_the_budget_has_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock()
+    budget = RerankBudget(_BUDGET_S, clock=clock)
+    assert budget.admit()
+    sent: list[dict] = []
+
+    def fake_once(method: str, path: str, *, tenant: str, timeout: float, body: dict | None) -> Any:
+        sent.append(dict(body or {}))
+        if len(sent) == 1:
+            raise urllib.error.HTTPError(path, 503, "busy", {}, io.BytesIO(json.dumps({"error": "busy"}).encode()))  # type: ignore[arg-type]
+        return {"results": [], "rerank_degraded": False, "rerank_error": None, "rerank_model": "m"}
+
+    monkeypatch.setattr(hvc, "_request_once", fake_once)
+    monkeypatch.setattr(hvc, "_GATEWAY_RETRY_SLEEPS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(hvc.time, "sleep", lambda s: None)
+    client = hvc.HttpVectorClient(tenant="default")
+    client.supports_rerank_sensitive_exclusion = lambda: True  # type: ignore[method-assign]
+    meta: dict = {}
+    with rerank_budget.bound(budget):
+        client.search(
+            "q", ["knowledge__1-1__voyage-context-3__v1"], n_results=5, rerank=True, rerank_meta_out=meta,
+            sensitivity="include",
+        )
+    assert [b.get("rerank") for b in sent] == [True, True]
+    assert meta["degraded"] is False

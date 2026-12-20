@@ -20,8 +20,16 @@ state those collections report through the existing ``rerank_meta_out``.
 What this does not bound, stated: a request admitted just before the budget
 ran out is already at the engine and runs to its own engine deadline; the
 request deadline header cannot shorten it, because the engine applies that
-deadline to the whole request, retrieval included. The gateway's 503 resend
-ladder inside ``http_vector_client`` is below this layer and is not gated.
+deadline to the whole request, retrieval included (on ``/search-per-collection``
+a short one fails the embed and the arms).
+
+The gateway's 503 resend ladder in ``http_vector_client`` is below this layer, so
+a search binds its budget to the worker thread (:func:`bound`) and the ladder
+asks it before each send: a resend after the budget ran out drops the rerank
+fields from the body and goes out unranked. A rerank request the engine refuses
+with a 503 (its ONNX admission queue is full) is sent once more unranked and ends
+the budget, so the rows are served and nothing more is asked of a reranker that
+cannot take it.
 
 The budget applies in local mode by default (the engine's 30 s exists for the
 local cross-encoder; Voyage reranks in about a second). ``search.rerank_budget_seconds``
@@ -30,10 +38,12 @@ turns it off.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import structlog
@@ -42,6 +52,8 @@ __all__ = [
     "DEFAULT_BUDGET_SECONDS",
     "ENGINE_DEADLINE_MARKER",
     "RerankBudget",
+    "bound",
+    "current",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -122,20 +134,52 @@ class RerankBudget:
             now = self._clock()
             if self._started_at is None:
                 self._started_at = now
-            if self._reason is None and now - self._started_at >= self._seconds:
-                self._reason = (
-                    f"rerank budget of {self._seconds:g} s for this search spent after "
-                    f"{self._admitted} rerank request(s)"
-                )
-                _log.warning(
-                    "search_rerank_budget_spent",
-                    budget_s=self._seconds, admitted=self._admitted, elapsed_s=round(now - self._started_at, 3),
-                )
+            self._expire_locked(now)
             if self._reason is not None:
                 self._skipped += 1
                 return False
             self._admitted += 1
             return True
+
+    def _expire_locked(self, now: float) -> None:
+        if self._reason is None and self._started_at is not None and now - self._started_at >= self._seconds:  # type: ignore[operator]
+            self._reason = (
+                f"rerank budget of {self._seconds:g} s for this search spent after "
+                f"{self._admitted} rerank request(s)"
+            )
+            _log.warning(
+                "search_rerank_budget_spent",
+                budget_s=self._seconds, admitted=self._admitted, elapsed_s=round(now - self._started_at, 3),
+            )
+
+    @property
+    def active(self) -> bool:
+        """True when a budget applies (a disabled one admits everything and refuses nothing)."""
+        return self._seconds is not None
+
+    def refuse_resend(self) -> bool:
+        """Must a request that is about to be sent again drop its rerank? True once the budget is spent.
+
+        Called by the HTTP layer before each send of a request that asks for rerank. Does not count as an
+        admission: the caller admitted the request once, a resend is the same request."""
+        if self._seconds is None:
+            return False
+        with self._lock:
+            self._expire_locked(self._clock())
+            if self._reason is None:
+                return False
+            self._skipped += 1
+            return True
+
+    def note_refusal(self, error: str) -> dict[str, Any]:
+        """The engine refused a rerank request (HTTP 503: its local admission queue is full). Ends the budget:
+        more rerank requests would only deepen the queue. Returns the degrade state of the unranked retry."""
+        with self._lock:
+            if self._reason is None:
+                self._reason = f"the engine refused a rerank request ({error[:120]})"
+                _log.warning("search_rerank_budget_spent", cause="engine_refused", admitted=self._admitted, error=error[:200])
+            self._skipped += 1
+        return self.skipped_meta()
 
     def note_meta(self, meta: dict[str, Any]) -> None:
         """Read one rerank call's degrade state: the engine's own deadline firing ends the budget at once."""
@@ -174,3 +218,23 @@ class RerankBudget:
                 f"{self._reason}; this call was scored but the page is in vector order, since later calls were not"
             )
         meta["rerank_budget_spent"] = True
+
+
+#: The budget of the search whose request this thread is sending, read by the HTTP layer's resend ladder.
+_BOUND: contextvars.ContextVar[RerankBudget | None] = contextvars.ContextVar("nexus_rerank_budget", default=None)
+
+
+def current() -> RerankBudget | None:
+    """The budget bound to this thread's current client call, or ``None``."""
+    return _BOUND.get()
+
+
+@contextlib.contextmanager
+def bound(budget: RerankBudget) -> Iterator[None]:
+    """Bind *budget* to the calling thread for the length of one client call. A pool worker is a new
+    context, so the search binds it in the worker, around the call."""
+    token = _BOUND.set(budget)
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
