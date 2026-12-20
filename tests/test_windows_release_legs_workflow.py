@@ -757,23 +757,15 @@ WINDOWS_SERIAL_SET = (
     "tests/test_mineru_cmd.py", "tests/test_mineru_spawn_windows_flags.py",
     "tests/test_context.py::TestSubagentHookInjection", "tests/test_context.py::TestSessionHookInjection",
 )
-#: The git-guard routing tests (522 pass natively, 0 skips), which spawn Git for Windows' bash through
-#: tests/_git_bash.py; they and the helper are workflow triggers. They run under xdist in
-#: the git-guard-windows job: about 17,000 process starts made them 1753 s serially on native Windows,
-#: which pushed conformance's one-pytest set past its 30-minute limit. The three RDR-260 target-rule files
-#: (373 pass natively, 0 skips) run in the same step and ride along (RIDES_ALONG).
-WINDOWS_XDIST_SET = (
-    "tests/test_routing_subagent_git_write.py", "tests/test_routing_subagent_git_write_gaps.py",
-    "tests/test_routing_subagent_git_dash_c_worktree.py",
-    "tests/test_git_target_unit.py", "tests/test_git_target_oracle.py", "tests/test_git_target_rule.py",
-)
+#: The subagent git guard's tests: the seatbelt's table (697 pass on Linux; nexus-h0krx.3 removed the verb scan and the RDR-260 target
+#: rule and the routing files that tested them). It runs under xdist in the git-guard-windows job and is a workflow trigger.
+WINDOWS_XDIST_SET = ("tests/test_user_git_seatbelt.py",)
 #: Everything the workflow runs natively, the set and the git-guard xdist job (the encoding lints read this).
 WINDOWS_TEST_SET = WINDOWS_SERIAL_SET + WINDOWS_XDIST_SET
 #: Windows-set test files that are deliberately not workflow triggers (the loop that reads this).
 RIDES_ALONG = (
     "tests/test_install_source.py", "tests/test_pdf_stack.py", "tests/test_installer_rebuild.py",
     "tests/test_mineru_cmd.py", "tests/test_mineru_spawn_windows_flags.py", "tests/test_append_atomic.py",
-    "tests/test_git_target_unit.py", "tests/test_git_target_oracle.py", "tests/test_git_target_rule.py",
 )
 
 

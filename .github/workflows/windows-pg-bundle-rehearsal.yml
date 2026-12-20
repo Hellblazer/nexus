@@ -208,9 +208,7 @@ on:
       # no distribution. They are triggers, unlike RIDES_ALONG above, so an edit to them or to the helper
       # runs the set.
       - tests/_git_bash.py
-      - tests/test_routing_subagent_git_write.py
-      - tests/test_routing_subagent_git_write_gaps.py
-      - tests/test_routing_subagent_git_dash_c_worktree.py
+      - tests/test_user_git_seatbelt.py
       - scripts/check_junit_floor.py
       - .github/actions/resolve-windows-python/**
       - .github/actions/windows-engine-leg/**
@@ -592,11 +590,9 @@ jobs:
   # against the job timeout: 10 min of wait plus about 21 min of run (1117-1247 s in 8 develop runs) plus about 1.5 of
   # checkout and post steps, with margin, is 40. The pytest step has its own 30-minute bound. At a job timeout of 30
   # it was cancelled in run 46400580099 (2026-11-30): 10 min in Set up runner, then 500 passed in 19:15.
-  # The RDR-260 target-rule tests (tests/test_git_target_unit.py, tests/test_git_target_oracle.py and
-  # tests/test_git_target_rule.py, 373 tests, nexus-h0krx.1; the oracle file was split off the unit file) run in this step too: their fakes of Win32 path behaviour failed natively while no Windows job
-  # ran them. They are not on.push.paths (RIDES_ALONG in tests/test_windows_release_legs_workflow.py): a test-only
-  # edit to them must not start this job, so they run with the next change to something that is, and the guard code
-  # under conexus/hooks/** is one.
+  # The guard is the seatbelt alone since nexus-h0krx.3 (the verb scan and the RDR-260 target rule were removed), so the set is
+  # tests/test_user_git_seatbelt.py: 697 tests, which run the seatbelt's real git probes. The routing files that cost the 17,000
+  # spawns above were deleted with the scan they tested.
   # Nothing in these files shares state across tests (each builds its repos under tmp_path), and the main unit
   # suite runs them under xdist on every develop commit. Same gate, runner and triggers as conformance, and
   # nothing waits on either: a red here turns the run red exactly as a red there does.
@@ -634,18 +630,15 @@ jobs:
       - name: Windows git-guard tests (xdist)
         timeout-minutes: 30
         run: |
-          uv run --python 3.13 --frozen pytest tests/test_routing_subagent_git_write.py tests/test_routing_subagent_git_write_gaps.py tests/test_routing_subagent_git_dash_c_worktree.py tests/test_git_target_unit.py tests/test_git_target_oracle.py tests/test_git_target_rule.py --deselect tests/test_git_target_unit.py::test_the_pinned_git_names_every_builtin_of_an_installed_git_no_newer_than_it -n 8 -p no:cacheprovider -q -rs --durations=30 --junitxml=windows-git-guard-junit.xml
+          uv run --python 3.13 --frozen pytest tests/test_user_git_seatbelt.py -n 8 -p no:cacheprovider -q -rs --durations=30 --junitxml=windows-git-guard-junit.xml
 
-      # Their own floor: about 90% of the 895 that pass natively (522 routing + 373 RDR-260 target-rule tests),
-      # 805, and a ceiling of no skip, since none of these tests skips on native Windows today. The deselected
-      # test compares the host's git builtins with the pinned git and skips whenever the host's git is newer
-      # (qwent's is); it is a host-version check that Linux CI runs, not a Windows path. Each target-rule file is
-      # also named, so a run that collected none of its tests (a file dropped from the step) fails here even if the
-      # count stays above the floor.
+      # Their own floor: about 90% of the 697 tests of the file (627), and a ceiling of no skip. The 697 count is from a Linux
+      # run; no native Windows run of this file exists yet, so both numbers are unverified there (nexus-h0krx.3). The file is
+      # named so a run that collected none of its tests fails here even if the count stays above the floor.
       - name: Git-guard non-vacuity floor
         if: ${{ !cancelled() }}
         run: |
-          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 805 --max-skipped 0 --require-passed tests.test_git_target_oracle --require-passed tests.test_git_target_rule --require-passed tests.test_git_target_unit
+          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 627 --max-skipped 0 --require-passed tests.test_user_git_seatbelt
 
   # RDR-229 P3.6 (nexus-21kr3): the label test against the real engine on native Windows. It cannot ride the
   # conformance job's pytest step: that step runs NX_TEST_T2_SUBSTRATE=none under the default addopts, which
