@@ -82,23 +82,18 @@ from nexus.hooks.subagent_rules import agent_is_listed as _agent_is_listed
 
 __all__ = ["run"]
 
-# Settings the injected text reads (stdlib only): the guard's mode, the project's preflight command and the extra brief
-# questions of the project and the user. ``guard_mode`` tightens (it adds the Git row), so an import failure binds it to
-# "strict"; the settings texts only add, so a failure gives none. Each text is printed after its Provenance label
+# Settings the injected text reads (stdlib only): the project's preflight command and the extra brief questions of the project
+# and the user. The settings texts only add, so a failure gives none. Each text is printed after its Provenance label
 # (RDR-259 Decision 2), which ``provenance_label`` builds, and cleaned by ``clean_text``.
 try:
     from nexus.hooks._audience import (
         clean_text as _clean_text,
-        guard_mode as _guard_mode,
         project_brief_questions as _project_brief_questions,
         project_text as _project_text,
         provenance_label as _provenance_label,
         user_brief_questions as _user_brief_questions,
     )
 except BaseException:  # noqa: BLE001
-    def _guard_mode(payload: object, head: bool = False) -> str:
-        return "strict"
-
     def _project_text(payload: object, key: str) -> "str | None":
         return None
 
@@ -282,7 +277,7 @@ def _agent_protocol(payload: dict, rdr_dir: bool = False) -> str:
 
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
-#: head, Completion, Inbox and Search scope rows; the Git row goes where the target rule or the full guard runs (``subagent_git`` target or strict).
+#: head, Completion, Inbox and Search scope rows.
 _ORCH_HEAD = (
     "\n## Orchestration (Required)\n\n"
     "| Directive | Rule |\n"
@@ -299,12 +294,6 @@ _ORCH_INBOX = (
     "wins |\n"
 )
 
-_ORCH_GIT = (
-    "| Git | The primary checkout is read-only for agents: a hook denies non-read git it can see; the "
-    "seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree "
-    "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
-)
-
 _ORCH_SEARCH_SCOPE = (
     "| Search scope | Search only under the roots your brief names, or your working "
     "directory; never a whole-disk or whole-home search (`find /`, `find ~`, `grep -r /`, "
@@ -313,13 +302,8 @@ _ORCH_SEARCH_SCOPE = (
 
 
 def _orchestration(payload: dict) -> str:
-    """The Orchestration table for this dispatch: the head, Completion, Inbox and Search scope for everyone, and the Git row
-    where the project or the user turned the target rule or the full subagent git guard on (``subagent_git`` target or strict)."""
-    rows = [_ORCH_HEAD, _ORCH_COMPLETION, _ORCH_INBOX]
-    if _guard_mode(payload, head=True) in ("target", "strict"):  # as the guard answers: a repository strict only at HEAD gets the row too
-        rows.append(_ORCH_GIT)
-    rows.append(_ORCH_SEARCH_SCOPE)
-    return "".join(rows)
+    """The Orchestration table for this dispatch: the head, Completion, Inbox and Search scope rows."""
+    return _ORCH_HEAD + _ORCH_COMPLETION + _ORCH_INBOX + _ORCH_SEARCH_SCOPE
 
 
 def _worktree_preflight_row(payload: dict) -> str:
