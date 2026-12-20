@@ -16,7 +16,7 @@ from _check_review_fixture import UNTIL, check, commit, git, load
 cr = load()
 REPO = Path(__file__).resolve().parents[2]
 PHASE3 = ("scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py", "scripts/context_budgets.py")
-#: RDR-258 Phase 0 step 5: the numeric checks that print their line in the lint legs' log, each with the name its line starts with
+#: RDR-258 Phase 0 step 5: the numeric checks that print their line in the lint legs' or the class-A report job's log, each with the name its line starts with
 #: (the parse census, the host-harness lint, then lines 3 to 20 of Sam's 2026-12-04 ruling)
 CENSUS = {
     "tests/_collection_name_census_report.py": "collection_name_parse_census",
