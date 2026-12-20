@@ -205,6 +205,20 @@ def test_onnx_admission_refusal_with_no_budget_is_handled_as_before(
 
 
 @pytest.mark.parametrize("kind", _KINDS)
+def test_onnx_admission_refusal_with_a_disabled_budget_is_handled_as_before(
+    client: hvc.HttpVectorClient, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    """What a cloud search binds: a budget with no seconds. The ladder runs and the error goes out, nothing extra is sent."""
+    budget = RerankBudget(None)
+    assert budget.admit()
+    wire = _Wire(kind, lambda n, body: _ONNX_BODY)
+    monkeypatch.setattr(hvc, "_request_once", wire)
+    with rerank_budget.bound(budget), pytest.raises(VectorServiceError):
+        _call(client, kind, {})
+    assert len(wire.sent) == _ATTEMPTS and all(b["rerank"] is True for b in wire.sent)
+
+
+@pytest.mark.parametrize("kind", _KINDS)
 def test_onnx_admission_refusal_of_a_request_that_asked_for_no_rerank_sends_nothing_extra(
     client: hvc.HttpVectorClient, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:

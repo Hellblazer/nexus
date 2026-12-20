@@ -8,7 +8,7 @@ can take is as long as the sum of its slow requests: one ``corpus=all`` search
 with ``lexical=true`` was reported (by the reporter, not measured here) to make
 73 rerank requests that each ran to their deadline and not finish in seven
 minutes. Measured on a local engine with a slow reranker (76 collections,
-lexical): 102.3 s and 81 rerank requests without this budget, 54.0 s and 21 with
+lexical): 102.3 s and 81 rerank requests without this budget, 62.3 s and 24 with
 it.
 
 :class:`RerankBudget` is the bound the client adds: wall-clock time, from the
