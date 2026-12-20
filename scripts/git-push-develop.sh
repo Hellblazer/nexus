@@ -1596,14 +1596,24 @@ echo "PUSH_WAIT no channel: run as a background command: nx ci wait $tip --branc
 # RDR-260, Amendment 2026-12-19: the primary checkout check. Subagents may write to the primary, so a session is told here
 # when it is off develop or holds changed tracked files. Report only: it refuses nothing, repairs nothing, and reads with
 # --no-optional-locks so it never takes the primary's index lock. A write made and undone between two pushes is not seen.
+# git as the primary sees it, for use in a subshell only (it execs): a caller's GIT_DIR (a git hook sets one) would redirect
+# every -C to its own repository.
+_primary_git() {
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+  exec git --no-optional-locks "$@" 2>/dev/null
+}
 _primary_check() {
-  local primary head changed
-  primary="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-  if [[ -z "$primary" ]] || ! changed="$(git --no-optional-locks -C "$primary" status --porcelain --untracked-files=no 2>/dev/null)"; then
+  local primary head changed out
+  primary="$(_primary_git worktree list --porcelain | sed -n '1s/^worktree //p')" || primary=""
+  out="$(mktemp 2>/dev/null)" || out=""
+  if [[ -z "$primary" || -z "$out" ]] || ! _bounded 10 "$out" _primary_git -C "$primary" status --porcelain --untracked-files=no; then
     echo "PUSH_PRIMARY_UNREAD the primary checkout (${primary:-not found}) could not be read, so it was not checked" >&2
+    [[ -z "$out" ]] || rm -f "$out"
     return 0
   fi
-  head="$(git -C "$primary" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  changed="$(cat "$out")"
+  rm -f "$out"
+  head="$(_primary_git -C "$primary" symbolic-ref --quiet --short HEAD)" || head=""
   if [[ "$head" != "develop" ]]; then
     echo "PUSH_PRIMARY_MOVED the primary checkout $primary is on ${head:-a detached HEAD}, not develop. See what moved it: git -C \"$primary\" reflog -5" >&2
   fi
@@ -1611,7 +1621,7 @@ _primary_check() {
     echo "PUSH_PRIMARY_CHANGED the primary checkout $primary has $(printf '%s\n' "$changed" | wc -l | tr -d ' ') changed tracked file(s). See them: git -C \"$primary\" status --short" >&2
   fi
 }
-[[ "$branch" != "develop" ]] || _primary_check
+if [[ "$branch" == "develop" ]]; then _primary_check || true; fi
 
 # nexus-cvtxu: the batching hint (see NX_PUSH_BATCH_MINUTES above). The stamp lives
 # in this worktree's own git dir, and a session works in one worktree, so the gap

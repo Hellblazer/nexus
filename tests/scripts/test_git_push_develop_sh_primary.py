@@ -8,6 +8,8 @@ worktree so that the checkout read is the primary and not the one pushing.
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,11 +40,11 @@ def linked(repos, tmp_path) -> tuple[Path, Path]:
     return primary, worktree
 
 
-def _push(worktree: Path, fake_nx) -> tuple[list[str], str]:
+def _push(worktree: Path, fake_nx, *flags: str, env: dict | None = None) -> tuple[list[str], str]:
     """The PUSH_PRIMARY lines of a push that landed, and its stdout."""
     nx_dir, log = fake_nx
     tip = _rec._commit(worktree, "a")
-    proc = _rec._run(worktree, "--source", "HEAD", tip, nx_dir=nx_dir, log=log)
+    proc = _rec._run(worktree, "--source", "HEAD", *flags, tip, nx_dir=nx_dir, log=log, env=env)
     assert proc.returncode == 0 and proc.stdout.startswith("PUSH_OK "), proc.stdout + proc.stderr
     assert "PUSH_PRIMARY" not in proc.stdout
     return [line for line in proc.stderr.splitlines() if line.startswith("PUSH_PRIMARY")], proc.stdout
@@ -90,3 +92,28 @@ def test_a_primary_that_cannot_be_read_says_so_and_the_push_stands(linked, fake_
     (primary / ".git" / "index").write_bytes(b"not an index")
     (line,) = _push(worktree, fake_nx)[0]
     assert line.startswith("PUSH_PRIMARY_UNREAD ")
+
+
+def test_a_failing_worktree_list_says_so_and_the_push_stands(linked, fake_nx, tmp_path) -> None:
+    """The script runs under ``set -e`` and ``pipefail``: an unguarded read here would turn a landed push into a failure."""
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(f'#!/bin/sh\ncase "$*" in *"worktree list"*) exit 128;; esac\nexec "{shutil.which("git")}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    nx_dir, log = fake_nx
+    path = _rec._env(linked[1], nx_dir, log, None)["PATH"]
+    (line,) = _push(linked[1], fake_nx, env={"PATH": f"{shim}{os.pathsep}{path}"})[0]
+    assert line.startswith("PUSH_PRIMARY_UNREAD ") and "(not found)" in line
+
+
+def test_a_callers_git_dir_does_not_redirect_the_read(linked, fake_nx) -> None:
+    _primary, worktree = linked
+    git_dir = _git(worktree, "rev-parse", "--absolute-git-dir")
+    assert _push(worktree, fake_nx, env={"GIT_DIR": git_dir, "GIT_WORK_TREE": str(worktree)})[0] == []
+
+
+def test_a_push_to_another_branch_does_not_read_the_primary(linked, fake_nx) -> None:
+    primary, worktree = linked
+    _git(primary, "push", "-q", "origin", "develop:refs/heads/side")
+    _git(primary, "checkout", "-q", "--detach")
+    assert _push(worktree, fake_nx, "--branch", "side")[0] == []
