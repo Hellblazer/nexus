@@ -35,7 +35,8 @@ never reused and an **alias**, its name; it survives `/clear`, restarts and
 renames. RDR-253 also has **ephemeral** identities (a session given no seat,
 or whose named seat is held elsewhere) and **delegated** ones (a `claude -p`
 child); neither lasts beyond its process unless promoted, so only a seat
-joins a group. A **group** is this RDR's new term: a named set of identities with a
+joins a group. A live ephemeral pusher can still own its own red without joining
+(amendment 2026-12-20). A **group** is this RDR's new term: a named set of identities with a
 leader, a roster and a lifetime, the counterpart of a raid in World of
 Warcraft.
 
@@ -87,6 +88,15 @@ coordination models: who an alert is for, who responds", 2026-11-16; called
 - recording-rig's hooks directory is its tracked `.beads/hooks` (`core.hooksPath`), whose `pre-push` is a committed beads hook. The stanza goes right after that file's shebang, ahead of the beads body, so installing it shows as a change to a committed file; the install and the upgrade both say so.
 
 **Amendment (2026-12-17, the `owner_not_member` red on e8d27bcc93), join on push.** `scripts/git-push-develop.sh` now joins a seat that pushes to the group serving the base (`nx ci record-push --join-group`), so `owner_not_member` remains for the pushers it does not reach: a delegated `claude -p` child (its push maps to its parent seat, which is not joined), a push by hand outside the script, a seat whose installed nx predates the option, and a seat that ran `nx group leave` and has not pushed since. The decision text above is unchanged.
+
+**Amendment (2026-12-20, nexus-o5x5r), a push from a Codex thread.** A Codex shell carries no Nexus session stamp, so its push record could not name the pusher. The design is T2 `nexus/design-nexus-o5x5r-final-decisions-2026-12-20`.
+
+- With `CODEX_THREAD_ID` set, `scripts/git-push-develop.sh` makes a one-time code, writes its sha256 (`claim_sha256`) in the unstamped push record and prints the code for the thread. The thread passes it to the MCP tool `ci_push_claim`, which posts a stamped push row carrying the code (`claim`).
+- That row names the pusher of the push when its code hashes to the earliest push row's `claim_sha256`, its base equals that row's base, and its stamp maps to an identity. Any other later row changes nothing, so a push with no `claim_sha256` is decided by its earliest row as before.
+- A pusher named this way who is ephemeral, live and leased owns the red without being a member. The exception covers only the owner: such a pusher is never next up.
+- An owner who is neither the leader nor a member has no aura for the red, so the engine posts one mailbox notice to that owner with the exact board acknowledgement and disclaim calls.
+- A push with `claim_sha256` and no valid claim goes to the leader with reason `codex_push_unclaimed`.
+- A delegated Codex agent cannot claim. It hands the printed lines to the thread that started it.
 
 ## Problem Statement
 
@@ -620,7 +630,10 @@ the end, down to one, and `suspects_total` keeps the full count.
 - **Leader takes it**, with the reason named: the owner is `unleased`
   (`owner_unleased`), is not live, that is `lapsed`, `unheld` or `ended`
   (`owner_not_live`), or is not a member of
-  the serving group (`owner_not_member`; its aura would not load); the earliest
+  the serving group (`owner_not_member`; its aura would not load), except a
+  live leased ephemeral pusher named by a valid claim; the earliest suspect's
+  record carries a claim commitment that no valid claim answers
+  (`codex_push_unclaimed`); the earliest
   suspect's record is unstamped or missing, or the red tip is in no push
   record at all, as for a hand push or a PR merged on GitHub
   (`no_record`); and across a chain gap (`chain_gap`). Ordering past a chain
