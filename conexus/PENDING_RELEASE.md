@@ -47,6 +47,25 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/scripts/_audience.py`: `subagent_git` has one value, `seatbelt`; `strict` and `target` are a settings problem, and the mode and host-list readers are gone (nexus-h0krx.3)
+- `conexus/hooks/scripts/compact_checkpoint.py`: its copy of the settings problem record drops the forced-strict field (nexus-h0krx.3)
+- `conexus/hooks/scripts/nx_hook_shim.py`: the git-target comparison at a subagent stop is gone (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_admit.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_gate.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_oracle.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_parse.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_resolver.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_tables.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_git_target_words.py`: deleted with the `strict` and `target` modes (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_lib.py`: a comment no longer names a deleted test (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/_user_git_seatbelt.py`: docstring only: the seatbelt is the guard's only rule (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/registry.yaml`: the git guard's entry describes the seatbelt alone and offers no escape (nexus-h0krx.3)
+- `conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py`: the subagent git guard runs the seatbelt and reads no settings (nexus-h0krx.3)
+- `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the advice on git after a `cd` no longer mentions the removed guard mode (nexus-h0krx.3)
+- `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the generated copy of the same (nexus-h0krx.3)
+- `conexus/skills/tutorial/lessons/06-guardrails.md`: the lesson teaches the seatbelt and the one `subagent_git` value (nexus-h0krx.3)
+- `codex/conexus/skills/tutorial/lessons/06-guardrails.md`: the generated copy of the same (nexus-h0krx.3)
 
 ## Deferred to the next client release
 
