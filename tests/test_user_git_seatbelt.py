@@ -441,7 +441,6 @@ def _hook(cmd: str, cwd: pathlib.Path | None, home: pathlib.Path, *, agent: bool
         "NX_ROUTING_LOG_PATH": str(home / "routing.jsonl"),
         "NEXUS_CONFIG_DIR": str(home / "cfg"),
         "NX_DROPPED_WRITES_LOG_PATH": str(home / "dropped.jsonl"),
-        "NX_TEST_STRICT_LEGACY_ONLY": "1",  # RDR-260: strict runs the target rule too; these test the old scan's text
     }
     env.pop("NX_REMOTE_TEST_HOSTS", None)
     env.pop("NX_SERVICE_URL", None)
@@ -491,22 +490,24 @@ def test_user_mode_records_no_telemetry(dirty_repo, no_flag_home):
     assert not (no_flag_home / "dropped.jsonl").exists()
 
 
-def test_an_account_with_the_strict_user_setting_gets_the_full_form_in_any_repo(clean_repo, tmp_path):
+def test_an_account_that_still_says_strict_gets_the_seatbelt_in_any_repo(dirty_repo, tmp_path):
+    """nexus-h0krx.3: the removed value is a settings problem and the guard is the seatbelt whatever the file says."""
     home = tmp_path / "strict-account"
     settings = home / ".config" / "nexus" / "conexus.json"
     settings.parent.mkdir(parents=True)
     settings.write_text('{"subagent_git": "strict"}')
-    out = _hook("git commit -am x", clean_repo, home)
-    assert out["permissionDecision"] == "deny"
-    assert "reads the raw command text" in out["permissionDecisionReason"]
+    assert _hook("git commit -am x", dirty_repo, home) == {}
+    out = _hook("git checkout -- f", dirty_repo, home)
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
 
 
-def test_a_project_with_the_strict_setting_gets_the_full_form_on_a_plain_account(clean_repo, tmp_path):
-    (clean_repo / ".nexus").mkdir()
-    (clean_repo / ".nexus" / "project.json").write_text('{"subagent_git": "strict"}')
-    out = _hook("git commit -am x", clean_repo, tmp_path / "plain-account")
-    assert out["permissionDecision"] == "deny"
-    assert "reads the raw command text" in out["permissionDecisionReason"]
+def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(dirty_repo, tmp_path):
+    (dirty_repo / ".nexus").mkdir()
+    (dirty_repo / ".nexus" / "project.json").write_text('{"subagent_git": "target"}')
+    home = tmp_path / "plain-account"
+    assert _hook("git commit -am x", dirty_repo, home) == {}
+    out = _hook("git checkout -- f", dirty_repo, home)
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
 
 
 # ---------------------------------------------------------------------------

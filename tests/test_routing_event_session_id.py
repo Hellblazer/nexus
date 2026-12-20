@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from tests.hooks.audience_harness import mark_strict, plain_repo, write_user_settings
+from tests.hooks.audience_harness import plain_repo, write_user_settings
 
 ROUTING = pathlib.Path(__file__).parent.parent / "conexus" / "hooks" / "scripts" / "routing"
 SESSION = "m4lej-session-0001"
@@ -116,25 +116,6 @@ def test_credential_print_guard_deny_row_carries_session(engine, tmp_path):
     assert bodies[0]["session_id"] == SESSION
 
 
-def test_subagent_git_write_deny_row_carries_session(engine, tmp_path):
-    bodies, env = engine
-    repo = tmp_path / "shared"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    mark_strict(repo)  # the guard's full rule runs where the project's settings say strict
-    out = _run(
-        "subagent_git_write_requires_orchestrator.py",
-        {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"},
-         "agent_id": "aworker-x-6f59dab8bbb14864", "agent_type": "worker-x",
-         "cwd": str(repo), "session_id": SESSION},
-        env,
-    )
-    assert out["permissionDecision"] == "deny"
-    assert _wait_for(lambda: len(bodies) >= 1)
-    assert [b["outcome"] for b in bodies] == ["deny"], bodies
-    assert bodies[0]["session_id"] == SESSION
-
-
 def test_explicit_session_id_wins_over_payload(engine, tmp_path):
     """A caller that passes session_id keeps it; the payload is only the default."""
     bodies, env = engine
@@ -156,28 +137,6 @@ def test_explicit_session_id_wins_over_payload(engine, tmp_path):
     # Two events, two detached children: they may arrive in either order.
     assert _wait_for(lambda: len(bodies) >= 2)
     assert sorted(b["session_id"] for b in bodies) == sorted(["explicit", SESSION]), bodies
-
-
-def test_subagent_git_write_escape_row_carries_session(engine, tmp_path):
-    """The escape site logs before any verdict; it shares the default."""
-    bodies, env = engine
-    repo = tmp_path / "shared"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    mark_strict(repo)  # the guard's full rule runs where the project's settings say strict
-    proc = subprocess.run(
-        [sys.executable, str(HARNESS), _telemetry_home(env), str(ROUTING / "subagent_git_write_requires_orchestrator.py")],
-        input=json.dumps({
-            "tool_name": "Bash",
-            "tool_input": {"command": "git commit -m x  # routing-allow: m4lej escape case"},
-            "agent_id": "aworker-x-6f59dab8bbb14864", "agent_type": "worker-x",
-            "cwd": str(repo), "session_id": SESSION,
-        }),
-        capture_output=True, text=True, timeout=20, env=env,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert _wait_for(lambda: len(bodies) >= 1)
-    assert [(b["outcome"], b["session_id"]) for b in bodies] == [("escape", SESSION)], bodies
 
 
 def test_dropped_event_keeps_session(tmp_path):
