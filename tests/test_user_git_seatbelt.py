@@ -444,6 +444,7 @@ def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
 
 def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters(dirty_repo):
     """``git show`` would write the stored bytes; here those are lower case and the checked-out file is upper case."""
+    _git(dirty_repo, "config", "core.autocrlf", "false")  # Git for Windows turns it on, and the route honours it
     _git(dirty_repo, "config", "filter.up.clean", "tr A-Z a-z")
     _git(dirty_repo, "config", "filter.up.smudge", "tr a-z A-Z")
     (dirty_repo / ".gitattributes").write_text("*.up filter=up\n", encoding="utf-8")
