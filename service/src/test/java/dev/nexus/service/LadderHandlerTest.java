@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -89,7 +88,7 @@ class LadderHandlerTest {
 
         service = new NexusService(0, TOKEN, svcDs);
         service.start();
-        http = HttpClient.newHttpClient();
+        http = TestHttp.client();
     }
 
     @AfterAll
@@ -191,11 +190,10 @@ class LadderHandlerTest {
 
     @Test
     void noAuth_rejected401() throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + "/v1/ladder/completions"))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + "/v1/ladder/completions")
             .header("X-Nexus-Tenant", TENANT)
             .GET().build();
-        var resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        var resp = TestHttp.sendString(http, req);
         assertThat(resp.statusCode()).isEqualTo(401);
     }
 
@@ -209,22 +207,20 @@ class LadderHandlerTest {
     }
 
     private HttpResponse<String> post(String path, String token, String tenant, String body) throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + path))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + path)
             .header("Authorization", "Bearer " + token)
             .header("X-Nexus-Tenant", tenant)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString());
+        return TestHttp.sendString(http, req);
     }
 
     private HttpResponse<String> get(String path, String token, String tenant) throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + path))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + path)
             .header("Authorization", "Bearer " + token)
             .header("X-Nexus-Tenant", tenant)
             .GET().build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString());
+        return TestHttp.sendString(http, req);
     }
 }

@@ -19,7 +19,7 @@ import os
 import random
 import sys
 import threading
-import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,7 @@ from nexus.db.data_token import (
     _data_token_mint_lock_path,
     _lease_key,
 )
+from tests._module_seam import setattr_in
 
 BASE = "https://engine.example:443"
 TENANT = "nexus"
@@ -83,7 +84,7 @@ class _Endpoint:
         self.script: list[int | tuple[int, dict[str, str]]] = []
         self.ttl_for: dict[int, int] = {}
         self.calls = 0
-        self.delay = 0.0
+        self.before_return: Callable[[], None] | None = None
         self._mu = threading.Lock()
 
     def __call__(self, url: str, headers: dict, body: dict) -> tuple[int, dict, dict]:
@@ -92,8 +93,8 @@ class _Endpoint:
             n = self.calls
             entry = self.script.pop(0) if self.script else 200
         status, resp_headers = entry if isinstance(entry, tuple) else (entry, {})
-        if self.delay:
-            time.sleep(self.delay)
+        if self.before_return is not None:
+            self.before_return()
         if status == 200:
             return 200, {"data_token": f"tok-{n}", "expires_in_seconds": self.ttl_for.get(n, TTL)}, {}
         return status, {"error": "rate limit exceeded"}, resp_headers
@@ -163,26 +164,37 @@ def test_a_refresh_due_process_adopts_a_siblings_lease_instead_of_minting(tmp_pa
     assert ep.calls == before
 
 
-def test_concurrent_refresh_due_processes_make_one_mint_between_them(tmp_path: Path) -> None:
+def test_concurrent_refresh_due_processes_make_one_mint_between_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Eight managers (eight processes' worth: no shared in-process lock) hold
     one lease and are refresh-due in the same second. The mint lock admits one
     refresher; the rest adopt its lease. Revert: eight mints."""
     clock, ep = _Clock(), _Endpoint()
-    # A small real sleep: the losers poll the busy lock, and a no-op sleep
-    # would turn that poll into a busy spin for the length of the mint.
-    def pause(seconds: float) -> None:
-        time.sleep(min(seconds, 0.005))
+    setattr_in(monkeypatch, data_token, "time.monotonic", clock)
+    racers = 8
+    barrier = threading.Barrier(racers, timeout=10)
+    contention = threading.Barrier(racers, timeout=10)
+    published = threading.Event()
 
-    first = _mgr(tmp_path, ep, clock, sleep=pause)
-    assert first.bearer_for(BASE, TENANT) == "tok-1"
-    managers = [first] + [_mgr(tmp_path, ep, clock, sleep=pause) for _ in range(7)]
-    for m in managers[1:]:
-        assert m.bearer_for(BASE, TENANT) == "tok-1"  # borrowed
+    def hold_mint() -> None:
+        if not published.is_set():
+            contention.wait()
+
+    def wait_for_publisher(_seconds: float) -> None:
+        assert not published.is_set(), "the mint lock remained busy after the refresher returned"
+        contention.wait()
+        assert published.wait(10), "the refresh winner did not publish"
+
+    managers = [_mgr(tmp_path, ep, clock, sleep=wait_for_publisher) for _ in range(racers)]
+    assert managers[0].bearer_for(BASE, TENANT) == "tok-1"
+    for manager in managers[1:]:
+        assert manager.bearer_for(BASE, TENANT) == "tok-1"  # borrowed
     assert ep.calls == 1
 
     clock.t += DUE_AFTER_S
-    ep.delay = 0.05  # widen the race: a mint takes time
-    barrier = threading.Barrier(len(managers))
+    ep.before_return = hold_mint
+
     tokens: list[str | None] = []
     errors: list[BaseException] = []
 
@@ -192,12 +204,15 @@ def test_concurrent_refresh_due_processes_make_one_mint_between_them(tmp_path: P
             tokens.append(m.bearer_for(BASE, TENANT))
         except BaseException as exc:  # noqa: BLE001 -- surfaced below
             errors.append(exc)
+        finally:
+            published.set()
 
     threads = [threading.Thread(target=run, args=(m,)) for m in managers]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=15)
+    assert not any(t.is_alive() for t in threads), "a refresh racer did not finish"
     assert not errors, errors
     assert ep.calls == 2, f"{ep.calls - 1} refresh mints; one refresher per host should mint"
     assert tokens == ["tok-2"] * len(managers)
