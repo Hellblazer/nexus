@@ -47,6 +47,7 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/skills/mailbox/SKILL.md`: a `tuple_ack` reply to an identity the engine has no record of, or to a session id, is refused before the ack; the raw `tuple_out` recipe sends from the identity id (nexus-6n1kh)
 
 ## Deferred to the next client release
 
