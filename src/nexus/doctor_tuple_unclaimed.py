@@ -124,7 +124,9 @@ def _check_tuple_unclaimed_age() -> list[HealthResult]:
 
     Mail to an identity with no live session (8.8.0 shakedown class 4a): a stale ``mailbox/i<digits>`` subspace whose
     recipient identity is ``ended``, ``lapsed``, ``unheld`` or unknown to the engine is a warning, not a failure, because
-    no consumer is stuck: a lapsed or unheld identity drains it only if it binds again, an ended one never does. A
+    no consumer is stuck: a lapsed or unheld identity drains it only if it binds again, and so does an ended seat; an ended
+    ephemeral identity is never bound again by a new session, so its mail is not read. (An identity the engine has no
+    record of cannot receive new mail: the engine refuses the send, nexus-7zu1h; a row already there stays a warning.) A
     ``live`` recipient that does not drain stays a failure, and so does any subspace whose recipient could not be looked
     up (the row does not guess; its entry says "recipient state unavailable", and one failed lookup ends the lookups of the run). Only a closed set of states warns, and only the engine's 404 ``unknown_identity`` counts as unknown. Precedence: stale failure, then no-live-recipient warning, then draining warning; one
     warning row lists both warning kinds.
@@ -350,8 +352,8 @@ def _check_tuple_unclaimed_age() -> list[HealthResult]:
     )
     no_live_fix = (
         "Mail waits until its expiry (at most seven days from the send), then the sweep deletes it; there is nothing to "
-        "clear by hand. A lapsed or unheld identity drains it if it binds again; for an ended identity it is never "
-        "delivered, so resend anything that mattered to a live identity. Read it with: nx tuple rd <subspace>"
+        "clear by hand. A lapsed or unheld identity, and an ended seat, drains it if it binds again; an ended ephemeral "
+        "identity is never bound again, so resend anything that mattered to a live identity. Read it with: nx tuple rd <subspace>"
     )
     draining_detail = (
         f"{len(draining)} queue(s) draining a backlog older than "

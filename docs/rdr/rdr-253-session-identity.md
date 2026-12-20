@@ -818,7 +818,10 @@ still held (a sleeping host wakes and renews), and its token still writes. A
 write to a fenced family with no identity token is refused (403
 `identity_token_required`), with two exceptions. A send (`out`) to a
 mailbox is open to any caller, token or none: `nx ask` answers, the console
-and scripts send without one (`nexus_rdr/253-research-9` (e)). And a write
+and scripts send without one (`nexus_rdr/253-research-9` (e)). It has one
+check, of its target: a send to `mailbox/i<digits>` for an identity the engine
+has no record of is 404 `unknown_identity`. A known identity accepts mail in
+any state, an ended one included, and the mail waits (nexus-7zu1h). And a write
 with no token to a family whose owner's current binding is `unleased` (a
 Desktop seat) is accepted and labelled unattested with the response header
 `X-Nexus-Unattested`, set once even when a parked `in` is fenced again on
@@ -842,7 +845,7 @@ already gone.
 
 | Family | Store and handler | Who may write | Checked operations | Checks |
 |---|---|---|---|---|
-| Mailbox `mailbox/<id>` | tuple space, `TupleHandler` | any identity may send (`out`) | the owner's `in`, `inp`, `ack`, `nack`, `renew`, `release` | ownership and generation; a send is a label, as today; a parked `in` is fenced again when it wakes and releases a claim it no longer owns |
+| Mailbox `mailbox/<id>` | tuple space, `TupleHandler` | any identity may send (`out`) | the owner's `in`, `inp`, `ack`, `nack`, `renew`, `release` | ownership and generation; a send is a label, as today, and is refused only for an identity with no record (404 `unknown_identity`, nexus-7zu1h); a parked `in` is fenced again when it wakes and releases a claim it no longer owns |
 | Membership `identity_memberships` | table, `IdentityHandler`, the `/v1/identity/<id>/memberships` routes | the owner only | join, leave and role change | ownership and generation |
 | Threads entry | T2 memory, project `threads`, `MemoryHandler` | the owner only | `put` (including `replaces`), `put_or_merge`, `merge`, `import`, `import_batch`, `delete`, `restore`, `summaries` on an entry carrying an `identity: <id>` line | ownership and generation, read against the stored entry whether it is quarantined or not; a new entry may name only the writer's own identity, and a write that removes or changes the line is refused (the identity line is immutable); a rollup `summaries` counts as the fenced operation on each of its sources; `put_or_merge` never merges into a fenced entry (a legacy entry with no `identity:` line still merges); `replaces` checks the entry it replaces; the tenant-wide sweeps `expire` and `reap` skip such entries |
 | Identity scratch | T1, the identity scope, `ScratchHandler` | the owner only; a delegated child reads | `put`, `flag`, `unflag`, `delete`, on the scope with `session_id` `identity:<id>`; `session/close` never closes the scope (it answers `deleted` 0) and `sweep` excludes it; the client refuses an entry over 2 KB and a note once 20 are held (the resume pointer has its own slot; no engine cap) | ownership and generation |
