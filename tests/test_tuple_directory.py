@@ -9,10 +9,13 @@ from typing import Any
 
 import pytest
 
+from nexus.identity.bind_client import IdentityApiError
 from nexus.session_marker import write_session_marker
 from nexus.tuple_directory import (
     DirectoryResolutionError,
     check_from_address_is_own,
+    check_reply_target,
+    identity_is_unknown,
     from_address_not_own_message,
     resolve_default_from,
     resolve_default_sender,
@@ -227,3 +230,77 @@ class TestANameNoSeatCanHold:
         m = re.search(r'ADDRESS_SEGMENT_PATTERN = Pattern\.compile\("([^"]+)"\)', java)
         assert m, "the engine's pattern moved: update this pin"
         assert SAFE_NAME_RE.pattern == f"^{m.group(1)}$"
+
+
+class TestIdentityIsUnknown:
+    """nexus-6n1kh: only the engine's 404 ``unknown_identity`` is "unknown"; every other answer lets the mail go."""
+
+    @staticmethod
+    def _raising(exc: Exception):
+        def record(_identity: str):
+            raise exc
+
+        return record
+
+    def test_unknown_identity_is_unknown(self) -> None:
+        assert identity_is_unknown("i9", self._raising(IdentityApiError(404, "unknown_identity", "no identity i9")))
+
+    def test_a_known_identity_is_not(self) -> None:
+        assert not identity_is_unknown("i9", lambda i: {"id": i, "state": "lapsed"})
+
+    @pytest.mark.parametrize("exc", [
+        IdentityApiError(404, None, "Not Found"),
+        IdentityApiError(404, "unknown_name", "no seat"),
+        IdentityApiError(500, "internal", "boom"),
+        IdentityApiError(401, "unauthorized", "no"),
+        TimeoutError("slow"),
+        OSError("refused"),
+    ])
+    def test_a_check_that_cannot_answer_is_not_unknown(self, exc: Exception) -> None:
+        assert not identity_is_unknown("i9", self._raising(exc))
+
+    def test_no_lookup_is_not_unknown(self) -> None:
+        assert not identity_is_unknown("i9", None)
+
+
+class TestCheckReplyTarget:
+    @staticmethod
+    def _record(unknown: set[str], asked: list[str]):
+        def record(identity: str):
+            asked.append(identity)
+            if identity in unknown:
+                raise IdentityApiError(404, "unknown_identity", f"no identity {identity}")
+            return {"id": identity}
+
+        return record
+
+    def test_an_unknown_identity_is_refused_naming_it_and_the_claim(self) -> None:
+        asked: list[str] = []
+        with pytest.raises(DirectoryResolutionError) as raised:
+            check_reply_target("mailbox/i999", {"to": "i999"}, "claim-7", self._record({"i999"}, asked))
+        text = str(raised.value)
+        assert "'i999'" in text and "claim-7" in text and "still claimed" in text and "corrected reply, or with none" in text
+        assert asked == ["i999"], "the subspace address and the to key name one identity: one read"
+
+    def test_the_to_key_is_checked_when_it_differs_from_the_subspace(self) -> None:
+        asked: list[str] = []
+        with pytest.raises(DirectoryResolutionError, match="'i5'"):
+            check_reply_target("mailbox/someone", {"to": "i5"}, "c", self._record({"i5"}, asked))
+        assert asked == ["i5"]
+
+    @pytest.mark.parametrize("subspace, keys", [
+        ("mailbox/a0123456789abcdef", {"to": "a0123456789abcdef"}),
+        ("mailbox/seat-name", {"to": "seat-name"}),
+        ("mailbox/11111111-2222-4333-8444-555555555555", {"to": "11111111-2222-4333-8444-555555555555"}),
+        ("board/ci/i999", {"topic": "i999"}),
+        ("lock/i999", {"resource": "i999"}),
+    ], ids=["agent-id", "name", "session-id", "other-subspace", "keys-only-subspace"])
+    def test_anything_that_is_not_an_identity_mailbox_asks_nothing(self, subspace: str, keys: dict[str, str]) -> None:
+        asked: list[str] = []
+        check_reply_target(subspace, keys, "c", self._record({"i999"}, asked))
+        assert asked == []
+
+    def test_a_known_identity_passes(self) -> None:
+        asked: list[str] = []
+        check_reply_target("mailbox/i12", {"to": "i12"}, "c", self._record(set(), asked))
+        assert asked == ["i12"]

@@ -35,6 +35,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import structlog
+
+_log = structlog.get_logger(__name__)
+
 #: "a" + 16 lowercase hex chars -- the ONLY shape the Agent tool's own
 #: opaque `agent_id` can take (it has no `name` parameter to produce
 #: anything else). Confirmed against two REAL ids, not just the fixture:
@@ -108,17 +112,20 @@ def _session_id_refusal(to: str, session_identity: AliasLookup | None) -> str:
 
 def resolve_send(
     to: str, alias: AliasLookup | None = None, session_identity: AliasLookup | None = None,
+    record: AliasLookup | None = None,
 ) -> SendTarget:
     """Resolve ``to`` to the identity (or agent) mailbox it names; see the module docstring for the rules.
 
     *alias* is :func:`identity_alias_lookup`'s shape (``IdentityClient.alias``), *session_identity*
     :func:`identity_session_lookup`'s (``IdentityClient.session``, read only to name the identity in a session id's
-    refusal). A name with no *alias* lookup, an alias lookup that cannot be made, and a name no seat holds are each
+    refusal), *record* :func:`identity_record_lookup`'s (``IdentityClient.show``, asked about an identity id ``to`` and
+    nothing else; see :func:`refuse_unknown_identity`). A name with no *alias* lookup, an alias lookup that cannot be made, and a name no seat holds are each
     refused: nothing falls back to a session or a directory. Nothing is written by a caller that raises.
     """
     if not to:
         raise DirectoryResolutionError("to must not be empty")
     if looks_like_identity_id(to):
+        refuse_unknown_identity(to, record, unknown_send_message)
         return SendTarget(to, "identity")
     if looks_like_agent_id(to):
         return SendTarget(to, "agent")
@@ -156,6 +163,70 @@ def resolve_send(
     return SendTarget(identity, "identity", str(found.get("notice") or ""))
 
 
+#: The longest each phase of the record lookup may take. A mail tool must not wait on a slow engine for a check, and
+#: the client's own default is 10 s.
+RECORD_LOOKUP_TIMEOUT_S: float = 3.0
+
+
+def identity_is_unknown(identity: str, record: AliasLookup | None) -> bool:
+    """True only when the engine answers that it has NO record of *identity* (404 ``unknown_identity``).
+
+    One bounded read through *record* (:func:`identity_record_lookup`). Every other outcome is False: an identity that
+    is known, held or not, live or lapsed (its mailbox keeps mail for a later bind), and any lookup that could not
+    answer: no lookup, an unreachable engine, a timeout, an engine without the route (a bare 404 with another code), or
+    any other error. A check that could not run must not turn mail that works today into a failure, so those are
+    logged (``mail_target_check_skipped``) and the mail goes ahead."""
+    if record is None:
+        return False
+    from nexus.identity.bind_client import IdentityApiError  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
+
+    try:
+        record(identity)
+    except IdentityApiError as exc:
+        if exc.status == 404 and exc.code == "unknown_identity":
+            return True
+        _log.warning("mail_target_check_skipped", identity=identity, status=exc.status, code=exc.code, error=str(exc))
+    except Exception as exc:  # noqa: BLE001 -- unreachable, timed out or no credential: the mail goes ahead
+        _log.warning("mail_target_check_skipped", identity=identity, error=f"{type(exc).__name__}: {exc}")
+    return False
+
+
+def unknown_send_message(identity: str) -> str:
+    """Refusal for a ``mailbox_send`` to an identity id the engine has no record of."""
+    return (
+        f"the engine has no record of identity {identity[:64]!r}, so nothing was sent: mail to it would sit in "
+        f"mailbox/{identity[:64]} for a receiver that does not exist. Check the id (the sender's `from` on the "
+        "message you are answering carries the right one), or send to the seat's name"
+    )
+
+
+def refuse_unknown_identity(identity: str, record: AliasLookup | None, message: Callable[[str], str]) -> None:
+    """Raise :class:`DirectoryResolutionError` with ``message(identity)`` when :func:`identity_is_unknown`. Nothing has
+    been written by a caller that reaches here."""
+    if identity_is_unknown(identity, record):
+        raise DirectoryResolutionError(message(identity))
+
+
+def check_reply_target(subspace: str, keys: Mapping[str, Any], claim_id: str, record: AliasLookup | None) -> None:
+    """Refuse a ``tuple_ack`` reply to ``mailbox/<identity id>`` for an identity the engine has no record of.
+
+    Run BEFORE the ack, so the request stays claimed and ackable. Only an identity-shaped address is asked about (the
+    subspace's address and the ``to`` key); any other reply (a name, a session id, an agent id, a subspace that is not a
+    mailbox) is not checked, because the engine holds no record to check it against."""
+    if not str(subspace).startswith("mailbox/"):
+        return
+    seen: list[str] = []
+    for candidate in (subspace.removeprefix("mailbox/"), str(keys.get("to") or "")):
+        if candidate and candidate not in seen and looks_like_identity_id(candidate):
+            seen.append(candidate)
+    for identity in seen:
+        refuse_unknown_identity(identity, record, lambda i: (
+            f"the engine has no record of identity {i[:64]!r}, so the reply to mailbox/{i[:64]} was not written. "
+            f"Request {claim_id} is still claimed (not acked): ack it again with a corrected reply, "
+            "or with none (the sender's id is in `from` on the request)"
+        ))
+
+
 def identity_alias_lookup() -> AliasLookup:
     """``IdentityClient.alias`` for this host's engine. The client is built, used and closed inside each lookup, so
     a send to an identity or agent id (which :func:`resolve_send` never looks up) builds none, and none is left
@@ -190,14 +261,16 @@ def identity_session_lookup() -> AliasLookup:
     return lookup
 
 
-def identity_record_lookup() -> AliasLookup:
+def identity_record_lookup(timeout: float | None = None) -> AliasLookup:
     """``IdentityClient.show`` for this host's engine: an identity id in, its record out (``kind``, and ``parent`` for a
-    delegated identity). Built, used and closed inside each lookup, like :func:`identity_alias_lookup`."""
+    delegated identity). Built, used and closed inside each lookup, like :func:`identity_alias_lookup`. *timeout*
+    bounds each phase of the read (the client's own default when None; the mail checks pass
+    :data:`RECORD_LOOKUP_TIMEOUT_S`)."""
 
     def lookup(identity: str) -> Mapping[str, Any]:
-        from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
+        from nexus.identity.bind_client import DEFAULT_TIMEOUT_S, IdentityClient  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
 
-        client = IdentityClient.from_config()
+        client = IdentityClient.from_config(timeout=DEFAULT_TIMEOUT_S if timeout is None else timeout)
         try:
             return client.show(identity)
         finally:

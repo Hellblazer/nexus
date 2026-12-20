@@ -128,12 +128,15 @@ from nexus.metadata_schema import ttl_listing_label
 from nexus.ttl import parse_ttl
 from nexus.tuple_directory import (
     DirectoryResolutionError,
+    RECORD_LOOKUP_TIMEOUT_S,
     check_from_address_is_own,
+    check_reply_target,
     default_reply_from,
     no_session_id_message,
     resolve_default_sender,
     resolve_env_session_id,
     identity_alias_lookup,
+    identity_record_lookup,
     identity_session_lookup,
     resolve_send,
 )
@@ -9478,6 +9481,10 @@ def tuple_ack(
     """
     try:
         spec = _reply_spec_from_tool_arg(_default_reply_from(reply))
+        if spec is not None:  # nexus-6n1kh: refuse a reply to an identity the engine does not know, before the ack
+            check_reply_target(
+                spec.subspace, spec.keys, claim_id, identity_record_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+            )
         reply_id = _t2_index_write(
             lambda db: db.tuples.ack(claim_id, claimant, reply=spec), op="tuple_ack",
         )
@@ -9755,7 +9762,9 @@ def mailbox_send(
             else resolve_default_sender()
         )
 
-        target = resolve_send(to, identity_alias_lookup(), identity_session_lookup())
+        target = resolve_send(
+            to, identity_alias_lookup(), identity_session_lookup(), identity_record_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+        )
 
         def _send(db: Any) -> tuple[str, str, str, str]:
             address, address_kind = target.address, target.address_kind

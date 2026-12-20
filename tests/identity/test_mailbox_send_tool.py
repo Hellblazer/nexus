@@ -30,8 +30,31 @@ class _Tuples:
         return f"tuple-{len(self.written)}"
 
 
+@dataclass
+class _Records:
+    """The engine's identity records as ``IdentityClient.show`` answers them: every id is known except those in
+    ``unknown``; ``failure`` makes the read itself fail."""
+
+    unknown: set[str] = field(default_factory=set)
+    asked: list[str] = field(default_factory=list)
+    failure: Exception | None = None
+
+    def show(self, identity: str) -> dict[str, Any]:
+        self.asked.append(identity)
+        if self.failure is not None:
+            raise self.failure
+        if identity in self.unknown:
+            raise IdentityApiError(404, "unknown_identity", f"no identity {identity}")
+        return {"id": identity, "state": "unheld"}
+
+
 @pytest.fixture
-def wired(monkeypatch: pytest.MonkeyPatch):
+def records() -> _Records:
+    return _Records()
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch, records: _Records):
     tuples = _Tuples()
     asked: list[str] = []
     answers: dict[str, Any] = {}
@@ -51,6 +74,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(core, "identity_alias_lookup", lambda: alias)
     monkeypatch.setattr(core, "identity_session_lookup", lambda: session)
+    monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: records.show)
     monkeypatch.setattr(core, "resolve_default_sender", lambda: SENDER)
     monkeypatch.setattr(core, "_t2_index_write", lambda fn, op="": fn(type("Db", (), {"tuples": tuples})()))
     return tuples, asked, answers, sessions
@@ -140,3 +164,33 @@ def test_a_reply_to_a_default_from_message_from_a_bound_sender_reaches_the_sende
     # and the unbound sender's session-id `from` is what that reply could not have reached
     refused = core.mailbox_send(SENDER, body="answer", from_address="a0123456789abcdef")
     assert "is a session id" in refused["error"] and "i12" in refused["error"]
+
+
+def test_an_identity_the_engine_has_no_record_of_is_refused_and_writes_nothing(wired, records: _Records) -> None:
+    """nexus-6n1kh: the refusal names the target; an identity the engine knows is delivered, held or not."""
+    tuples, *_ = wired
+    records.unknown.add("i999")
+    result = core.mailbox_send("i999", body="hi")
+    assert "tuple_id" not in result
+    assert "i999" in result["error"] and "no record" in result["error"] and "nothing was sent" in result["error"]
+    assert tuples.written == []
+    assert core.mailbox_send("i12", body="hi")["to"] == "i12"
+    assert records.asked == ["i999", "i12"]
+
+
+def test_only_an_identity_id_is_looked_up(wired, records: _Records) -> None:
+    """A name resolves through its alias (known by construction) and an agent id has no record: neither asks."""
+    _tuples, _asked, answers, _sessions = wired
+    answers["marginalia"] = {"identity": "i12", "identity_state": "live", "state": "live"}
+    assert core.mailbox_send("marginalia", body="hi")["to"] == "i12"
+    assert core.mailbox_send("a0123456789abcdef", body="hi")["address_kind"] == "agent"
+    assert records.asked == []
+
+
+def test_a_lookup_that_fails_lets_the_send_through(wired, records: _Records) -> None:
+    tuples, *_ = wired
+    records.failure = IdentityApiError(404, None, "Not Found")  # an engine without the route
+    assert core.mailbox_send("i999", body="hi")["to"] == "i999"
+    records.failure = TimeoutError("slow")
+    assert core.mailbox_send("i998", body="hi")["to"] == "i998"
+    assert [w[0] for w in tuples.written] == ["mailbox/i999", "mailbox/i998"]
