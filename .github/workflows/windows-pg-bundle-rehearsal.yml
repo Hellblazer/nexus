@@ -633,13 +633,13 @@ jobs:
         run: |
           uv run --python 3.13 --frozen pytest tests/test_user_git_seatbelt.py tests/test_subagent_git_guard_entry.py -n 8 -p no:cacheprovider -q -rs --durations=30 --junitxml=windows-git-guard-junit.xml
 
-      # Their own floor: about 90% of the 697 tests of the file (627), and a ceiling of no skip. The 697 count is from a Linux
-      # run; no native Windows run of this file exists yet, so both numbers are unverified there (nexus-h0krx.3). The file is
-      # named so a run that collected none of its tests fails here even if the count stays above the floor.
+      # Their own floor: about 90% of the 709 tests of the two files, and a ceiling of no skip. The seatbelt's 697 all passed
+      # natively in 20 s, none skipped (win-release host, 2026-12-20, nexus-h0krx.3). Each file is named so a run that collected
+      # none of its tests fails here even if the count stays above the floor.
       - name: Git-guard non-vacuity floor
         if: ${{ !cancelled() }}
         run: |
-          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 627 --max-skipped 0 --require-passed tests.test_user_git_seatbelt --require-passed tests.test_subagent_git_guard_entry
+          uv run --python 3.13 --frozen python scripts/check_junit_floor.py windows-git-guard-junit.xml --min-passed 638 --max-skipped 0 --require-passed tests.test_user_git_seatbelt --require-passed tests.test_subagent_git_guard_entry
 
   # RDR-229 P3.6 (nexus-21kr3): the label test against the real engine on native Windows. It cannot ride the
   # conformance job's pytest step: that step runs NX_TEST_T2_SUBSTRATE=none under the default addopts, which

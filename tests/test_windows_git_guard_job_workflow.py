@@ -50,8 +50,8 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     [floor] = [s for s in steps if "check_junit_floor.py" in s.get("run", "")]
     assert floor.get("if") == "${{ !cancelled() }}", "a red pytest step still reports its floor"
     assert "windows-git-guard-junit.xml" in floor["run"]
-    # About 90% of the 697 tests of the seatbelt file (627), none skipping; the count is from a Linux run (nexus-h0krx.3).
-    assert int(re.search(r"--min-passed (\d+)", floor["run"]).group(1)) >= 627
+    # About 90% of the 709 tests of the two files, none skipping (nexus-h0krx.3).
+    assert int(re.search(r"--min-passed (\d+)", floor["run"]).group(1)) >= 638
     assert int(re.search(r"--max-skipped (\d+)", floor["run"]).group(1)) == 0
     # Each file is required by name, so a run that dropped one from the step fails the floor, not just the count.
     named = re.findall(r"--require-passed (\S+)", floor["run"])
