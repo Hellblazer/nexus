@@ -37,6 +37,9 @@ class FakeModel(http.server.BaseHTTPRequestHandler):
     script: list[list[dict[str, Any]]] = []
     requests: list[dict[str, Any]] = []
     lock = threading.Lock()
+    #: When set, answers each request (the dict the model was sent) instead of ``script``: a turn with child agents asks the model on
+    #: several threads, so the next scripted list is not the right answer to the next request.
+    route: Any = None
 
     def log_message(self, *_args: object) -> None:
         pass
@@ -59,7 +62,8 @@ class FakeModel(http.server.BaseHTTPRequestHandler):
             return
         with self.lock:
             type(self).requests.append(payload)
-            items = type(self).script.pop(0) if type(self).script else []
+            router = type(self).route
+            items = router(payload) if router else (type(self).script.pop(0) if type(self).script else [])
         reply = {"id": "resp_" + uuid.uuid4().hex, "object": "response", "created_at": 0, "output": [],
                  "model": payload["model"], "status": "in_progress"}
         self.send_response(200)
@@ -179,8 +183,10 @@ class Lab:
     """A throwaway Codex profile with the six probe hooks installed and trusted, and a scripted model."""
 
     def __init__(self, codex: Path, root: Path, *, extra_hooks: dict[str, Any] | None = None, config: str = "",
-                 path_prefix: Path | None = None) -> None:
+                 path_prefix: Path | None = None, sandbox: str = "danger-full-access",
+                 model: str = "gpt-6.2-sol") -> None:
         self.codex = codex
+        self.sandbox = sandbox
         self.root = root
         self.home = root / "home"
         self.work = root / "work"
@@ -189,9 +195,9 @@ class Lab:
             directory.mkdir(parents=True, exist_ok=True)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        FakeModel.script, FakeModel.requests = [], []
+        FakeModel.script, FakeModel.requests, FakeModel.route = [], [], None
         port = self.server.server_address[1]
-        self.config = (f'model = "gpt-6.2-sol"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\n'
+        self.config = (f'model = "{model}"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\n'
                        f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{port}/v1"\nsupports_websockets = false\n'
                        f"[analytics]\nenabled = false\n[feedback]\nenabled = false\n{config}")
         self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.home), "PATH": (f"{path_prefix}{os.pathsep}" if path_prefix else "") + os.environ.get("PATH", ""),
@@ -244,7 +250,7 @@ class Lab:
 
     def start(self) -> str:
         assert self.app is not None
-        self.thread = self.app.rpc("thread/start", {"cwd": str(self.work), "sandbox": "danger-full-access",
+        self.thread = self.app.rpc("thread/start", {"cwd": str(self.work), "sandbox": self.sandbox,
                                                     "approvalPolicy": "never"})["thread"]["id"]
         return self.thread
 

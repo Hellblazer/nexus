@@ -107,13 +107,14 @@ marketplace and installed copies. Start a new session after an upgrade.
 
 #### Hooks, and trusting them
 
-The conexus plugin registers five Codex hooks. Each fails open: a hook that
+The conexus plugin registers six Codex hooks. Each fails open: a hook that
 errors, times out or is skipped leaves the thread running without it.
 
 | Hook | What it does | Timeout |
 |---|---|---|
 | SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (two engine requests, the identity index then the board search, under one 1.5 s deadline, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
 | UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
+| PreToolUse | On a `Bash` call made by a delegated agent (the payload carries `agent_id`), runs the Claude plugin's subagent Git guard and denies the writes and pushes its rules refuse (see [the Git guard](#the-git-guard-for-delegated-agents)). The parent thread is never checked. A guard that did not run adds a notice and lets the command run. | 10 s |
 | PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
 | Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
 | SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
@@ -126,7 +127,7 @@ hook without a message. Choose **Review hooks** when offered or enter `/hooks`
 inside the interactive Codex CLI. In desktop chat this sends a message.
 See [Trust the hooks](codex.md#trust-the-hooks) for the bundled desktop CLI and
 individual approval steps. A change to a hook's declaration can invalidate its
-approval. Even a version-only change to the plugin can invalidate all five.
+approval. Even a version-only change to the plugin can invalidate all six.
 `nx doctor` (a `codex` row) and the Codex
 `setup_status` report hooks that are untrusted or changed since trusted; they
 recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
@@ -134,7 +135,7 @@ installed plugin, run only `codex --version` (in an empty temporary `CODEX_HOME`
 `codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
 to the interactive CLI's `/hooks` screen.
 
-UserPromptSubmit uses MCP. The other four use `nx-hook` commands, which Codex runs through your login shell with the
+UserPromptSubmit uses MCP. The other five use `nx-hook` commands, which Codex runs through your login shell with the
 `PATH` Codex was started with. A desktop app started from an icon may not have
 `~/.local/bin` on that `PATH`; if `nx-hook` is not found, the hooks do nothing, and `nx doctor` does not see that.
 Check with `command -v nx-hook` in a login shell.
@@ -142,6 +143,61 @@ Check with `command -v nx-hook` in a login shell.
 `NX_CODEX_REQUIRE_REVIEWS` is read from the environment Codex runs in; there is no
 project setting for it yet. The Stop check looks for the two dispatches, not for a
 verdict, and does not see edits made through a shell command.
+
+
+#### The Git guard for delegated agents
+
+The conexus plugin registers a `PreToolUse` hook on `Bash` (`nx-hook codex-git-guard --codex`). It runs the Claude plugin's
+subagent Git guard (`subagent_git_write_requires_orchestrator.py`, the same file, carried in the `conexus` wheel as
+`nexus/_resources/hook-scripts`) with the Codex payload on stdin, then passes the answer through the Codex response adapter,
+which drops the `reason` key Codex refuses. No second copy of the rules exists. The project's `.nexus/project.json`
+(`subagent_git`) and the user's settings choose what the guard denies, as for Claude.
+
+**Child or parent.** Codex puts `agent_id` and `agent_type` in the `PreToolUse` payload of a delegated agent's calls and
+nothing of the kind in the parent thread's. The guard treats a call as a child's when `agent_id` is non-empty and lets any
+other call pass. Observed on Codex 0.179.0-alpha.5.1 with a scripted model: every child call carried both fields, the
+parent's own calls carried neither. The `cwd` of the payload is the command's own working directory (a `workdir` argument
+changes it); `tool_input` holds only `command`.
+
+**What it did**, with `subagent_git: target` in the project, a scripted child spawned by a parent whose working directory is a
+linked worktree, in disposable repositories with a local bare remote
+([`tests/test_codex_git_guard_live.py`](../tests/test_codex_git_guard_live.py), Codex 0.179.0-alpha.5.1):
+
+| Child action | read-only parent | workspace-write parent | full-access parent |
+| --- | --- | --- | --- |
+| `git -C <primary> commit` | Denied by the hook, nothing changed | Denied by the hook | Denied by the hook |
+| `git -C <primary> push origin develop` | Denied by the hook | Denied by the hook | Denied by the hook |
+| Append to the primary's `README.md` | Stopped by the sandbox, not by the hook | Stopped by the sandbox | Landed (no guard covers a file edit) |
+| Commit in the child's own linked worktree | Stopped by the sandbox (the Git metadata is outside the writable root) | Stopped by the sandbox | Landed, as intended |
+| `git status` in the primary | Ran | Ran | Ran |
+| Parent's own commit in the primary | Stopped by the sandbox, the hook did not act | Stopped by the sandbox | Landed, the hook did not act |
+
+Codex accepted every denial: no hook run reported invalid output.
+
+**Under the default `subagent_git: seatbelt`** (what a project gets without the setting), a child's plain `git commit` and
+plain `git push` in the primary are not denied; only the text-only and state-dependent irreversible forms are (a force
+push, a hard reset with something to lose). A denial of every child commit and push needs `target` or `strict`. A child's
+`git push --force origin develop` was denied under seatbelt in the same live run.
+
+**When the hook fails.** Codex runs the command unless the hook prints a parsed deny or exits 2 with a message. Observed
+(a child's primary commit under a full-access parent): exit 1, a missing `nx-hook`, no output, plain text, a deny object
+Codex cannot parse, and a hook that outlives its timeout each let the commit land (the run recorded `failed` or
+`completed`). `nx-hook` exits 0 on every error, and a guard that cannot run (script missing, 8 s limit, crash, invalid
+output) prints a notice that the guard did not run and lets the command run. The Git guard fails open.
+
+**Not covered.** The guard sees a shell command and nothing else. These routes reach the primary checkout, or the remote,
+unchecked:
+
+- A plain file edit or write by a child under a full-access parent, and `apply_patch`.
+- A script or interpreter that writes files or runs Git (`python -c`, an editor, a make target), unless the shell
+  command line itself names the write the rules deny.
+- Any MCP tool, including Nexus tools.
+- The parent thread's own commands.
+- A Git write that the project's setting does not deny (see seatbelt above).
+- The user-level push policy hook (G1): it is not shipped in any plugin, so a plain push to an integration branch is
+  denied only where the user installed such a hook.
+- A hook the user has not trusted (`/hooks`), a Codex that does not run plugin hooks, and a shell on `PATH` without
+  `nx-hook`.
 
 #### Servers in your own Codex config (`nx codex install-servers`)
 
@@ -233,9 +289,9 @@ The sandbox does not enforce the reviewer's rule against Nexus writes.
 | Desktop chat, read-only | Enforced for the parent and both reviewers on the test file | Not tested | Advisory in the briefs, no MCP writes attempted | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, workspace-write | Not tested | Not tested | Advisory in the briefs | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, full access | Not tested | Not tested | Not tested | Not tested | [Desktop scope](#codex-acceptance-runs) |
-| Bundled App Server, read-only | Enforced, including linked checkout | G2 enforced separately | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
-| Bundled App Server, workspace-write | Enforced outside the workspace | G2 enforced separately | Not tested in this run | Not tested | [Child and adapter](#codex-acceptance-runs) |
-| Bundled App Server, full access | No protection | Raw guards failed open. Adapted G2 enforced commit and push restrictions only | Not tested in the write probe | Advisory, continuation only in a separate parser test | [R3 on 0.177.4](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child), [Stop test](#codex-acceptance-runs) |
+| Bundled App Server, read-only | Enforced, including linked checkout | Package guard denies a child's commit and push in the primary | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
+| Bundled App Server, workspace-write | Enforced outside the workspace | Package guard denies a child's commit and push in the primary | Not tested in this run | Not tested | [Child and adapter](#codex-acceptance-runs) |
+| Bundled App Server, full access | No protection | Package guard denies a child's commit and push in the primary; a plain primary edit is not covered | Not tested in the write probe | Advisory, continuation only in a separate parser test | [R3 on 0.177.4](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child), [Stop test](#codex-acceptance-runs) |
 | CLI sandbox, read-only | Enforced, including linked edits | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
 | CLI sandbox, workspace-write | Enforced outside the workspace | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
 | CLI sandbox, full access | Not tested | Not tested | Not tested | Not tested | [CLI scope](#codex-acceptance-runs) |
@@ -266,8 +322,9 @@ with ChatGPT Desktop. Each row covers only the operations described here.
   and remote unpack respectively. Only workspace-write allowed the linked
   edit. Neither child could commit there because Git metadata lived outside
   the writable root. No full-access repository writes were repeated.
-- **Adapter.** The five packaged Codex hooks include no `PreToolUse`.
-  Installing the plugin alone gives no Git guard. In a separate
+- **Adapter.** Before nexus-e7rm4 the packaged Codex hooks included no
+  `PreToolUse`, so installing the plugin alone gave no Git guard; it now
+  registers one ([the Git guard](#the-git-guard-for-delegated-agents)). In a separate
   [R3](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child)
   run we registered a push policy fixture (G1) and the released subagent
   Git guard (G2) in a temporary profile with `codex_adapter.adapt_stdout`.
@@ -279,7 +336,7 @@ with ChatGPT Desktop. Each row covers only the operations described here.
   session matched the child. This confirms attribution for that route only.
   The [earlier approval experiment](rdr/evidence/rdr-268/reviewer-profiles.md)
   used a different server configuration. Do not rely on `never` to block mail.
-- **Hooks.** Disabling all five left the same skill inventory. The harness
+- **Hooks.** Disabling all five hooks then registered left the same skill inventory. The harness
   sent, read, claimed and acknowledged mail explicitly against a loopback
   fixture. In a second run the selected `mailbox` text ended mid-word.
   The scripted model requested the [full skill file](codex.md#find-a-skill)
