@@ -1,6 +1,6 @@
 # Hellblazer/dml_utils, vendored by scripts/vendor_dml_utils.py. Regenerate with --update; never edit by hand.
 # <git blob id> <path under this directory>, as git ls-tree -r reports them at the revision.
-revision f0798cc957efa8082b2fe2afb5b27db39c4b3e70
+revision 338202ba5f7552f76b3d818e59026209c378100d
 10cc277098a9ee386b494ff99543aa95c789a246 LICENSE
 f2a56ed8ee35e1d4dc715d22fe3f6b38808539e8 changes/changes.xml
 81365e6ed608760fd39e4cd5633118f98539a9e4 changes/functions-rollback/dml_utils/archive_migration_run-rollback.sql
@@ -249,10 +249,10 @@ b0295c3da85f995b11ceef1a28246f327430f468 changes/functions/dml_utils_lib/synthet
 75ac86f0a6506b50a1fc93b8a163b94bec8ca755 changes/procedures-rollback/dml_utils/run_migration_chunks-rollback.sql
 36457e8e1f347fce0b97d4ada60fb59aecdbf4ce changes/procedures-rollback/dml_utils_lib/coordinate_migration_chunks-rollback.sql
 f12e12d1ee319cb32cd3054ede5f15683677f874 changes/procedures.xml
-6615983c3b75427fe6114a3f528bb24861924bc5 changes/procedures/README.md
+805b702860ddecdca9a08c17edcacd20c0c46b2d changes/procedures/README.md
 a5c47661c5154f0d6e9783a33fc03239c4ed0d27 changes/procedures/dml_utils/run_function_over_table.sql
-5a3e67d3c47c9472e699c34044391df32fc70084 changes/procedures/dml_utils/run_migration_chunks.sql
-c2ba209a1c68eb0ae5446837e889b86786d08de5 changes/procedures/dml_utils_lib/coordinate_migration_chunks.sql
+1a0a9de8f31b7f5464ed55080a145f4b769b575a changes/procedures/dml_utils/run_migration_chunks.sql
+547f93e2e3e0f5cf0cb1627e7eb73d84ee44617b changes/procedures/dml_utils_lib/coordinate_migration_chunks.sql
 8ca853d5ad1ac692250945f33f321aecb94aa660 changes/rollback/001-create-schema-rollback.sql
 66016db37958f533a67cc4a8919ea9155cd6ae06 changes/rollback/002-create-lib-schema-rollback.sql
 bc26360d36344bb0378f6460efffa0b746d23e95 changes/rollback/003-create-data-schema-rollback.sql

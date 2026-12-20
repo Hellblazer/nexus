@@ -8,6 +8,7 @@ tree and refuses an empty one (the non-vacuity leg).
 
 from __future__ import annotations
 
+import ntpath
 import os
 import subprocess
 from pathlib import Path
@@ -535,7 +536,6 @@ class TestEditedAppliedChangesets:
     def test_sqlfile_paths_resolve_with_posix_separators_whatever_the_host(self):
         """A vendored key is always '/'-separated, so the join must not be the host's: ntpath would make 'changes\\sql\\001.sql'
         and read the referenced file as missing, hiding every sqlFile edit on Windows."""
-        import ntpath
 
         assert v.posixpath is not ntpath
         old = {"a/b/c.xml": _changes('<changeSet id="1" author="x"><sqlFile path="../s/1.sql" relativeToChangelogFile="true"/></changeSet>'),
@@ -662,8 +662,8 @@ class TestBaselineBreak:
         marker = REPO_ROOT / v.VENDOR_RELDIR / v.BREAKS_NAME
         assert marker.is_file(), "nexus-azcro re-pin must leave its baseline-break marker"
         dml = v.read_breaks(marker)["dml_utils"]
-        assert any(b.old == "9196f4b1c28c326cf81626da182661cb9b364d55" for b in dml)
-        keys = {k for b in dml for k in b.changesets}
-        assert "db/vendor/dml_utils/changes/changes.xml::004-create-domains::lee.horner" in keys
-        pins = v.read_pins(REPO_ROOT / v.VENDOR_RELDIR / v.PINS_NAME)
-        assert dml[-1].new == pins["dml_utils"]
+        # A compatible re-pin advances pins.properties without adding a break.
+        # Verify the historical transition and its own affected changesets.
+        transition, = (b for b in dml if b.old == "9196f4b1c28c326cf81626da182661cb9b364d55")
+        assert transition.new == "f0798cc957efa8082b2fe2afb5b27db39c4b3e70"
+        assert "db/vendor/dml_utils/changes/changes.xml::004-create-domains::lee.horner" in transition.changesets

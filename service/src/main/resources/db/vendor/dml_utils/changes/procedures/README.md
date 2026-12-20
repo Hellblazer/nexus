@@ -134,12 +134,11 @@ stops launching, cancels the in-flight workers, marks the run and its remaining
 boundaries cancelled and returns. Requires `READ COMMITTED` (`assert_read_committed`
 raises `0A000` otherwise), because the coordinator observes workers' autonomous
 commits and polls the run row; do not hold locks on the driving table across the
-call. `i_poll_timeout_ms` is how long the coordinator waits for a
-worker before re-checking (`pg_background_wait_any`): the default `1` keeps
-per-chunk detection latency low, and a larger value polls less often, cutting
-coordinator CPU for chunks that run in non-trivial time. It must be positive:
-`0` is rejected because `pg_background_wait_any` treats a non-positive timeout
-as wait-forever. A chunk that fails with `40001`, `40P01` or `55P03` is retried
+call. `i_poll_timeout_ms` defaults to 1. Each sweep checks every handle with
+a 1 ms `pg_background_wait`. If none finished, a larger setting adds a delay
+of up to 50 ms (the setting minus 1 ms, capped at 50). A stale cookie or a
+detached handle raises the worker error and enters cleanup. A timeout alone
+does not fail a slow worker. A chunk that fails with `40001`, `40P01` or `55P03` is retried
 up to `i_max_retries` times after the first attempt, waiting
 `i_retry_backoff_ms` between attempts; any other SQLSTATE is recorded
 immediately. A successful retry leaves no error row. When `pause_migration_run`

@@ -63,6 +63,8 @@ DECLARE
     -- functions explicitly so this routine resolves them regardless of the
     -- caller's (or Liquibase's) search_path.
     l_handle                     public.pg_background_handle;
+    l_candidate                  public.pg_background_handle;
+    l_checking_handles           boolean                       := false;
     l_outcome                    record;
     l_mark_outcome               record;
     -- The coordinator is a small state machine, one step per loop pass, so that
@@ -345,16 +347,25 @@ BEGIN
                         END IF;
                     END IF;
 
-                WHEN 'wait' THEN -- Wait for any in-flight worker to finish, polling with
-                -- i_poll_timeout_ms and staying in this step until one does.
-                -- The default of 1ms keeps per-chunk detection latency low; a
-                -- larger value polls less often and so uses less coordinator
-                -- CPU, which suits chunks that run in non-trivial time.
-                -- pg_background_wait_any adds roughly 50ms of latency whenever
-                -- timeout_ms is 2 or more (observed with pg_background 2.0),
-                -- which is why the coordinator retries a short wait instead of
-                -- waiting longer inside a single call.
-                    l_handle := public.pg_background_wait_any(l_in_flight, i_poll_timeout_ms);
+                WHEN 'wait' THEN
+                    -- wait_any swallows errors for detached PIDs and stale cookies.
+                    -- Check every handle before settling the first completion so a
+                    -- busy sibling cannot hide a lost worker. Let the existing error
+                    -- handler clean up the whole in-flight set and re-raise.
+                    l_handle := NULL;
+                    l_checking_handles := true;
+                    FOREACH l_candidate IN ARRAY l_in_flight
+                        LOOP
+                            IF public.pg_background_wait(l_candidate.pid, l_candidate.cookie, 1) THEN
+                                IF l_handle IS NULL THEN
+                                    l_handle := l_candidate;
+                                END IF;
+                            END IF;
+                        END LOOP;
+                    l_checking_handles := false;
+                    IF l_handle IS NULL AND i_poll_timeout_ms > 1 THEN
+                        PERFORM pg_catalog.pg_sleep(LEAST(i_poll_timeout_ms - 1, 50) / 1000.0);
+                    END IF;
 
                     IF l_handle IS NOT NULL THEN
                         l_phase := 'settle';
@@ -622,19 +633,16 @@ BEGIN
                 -- not leak, then re-raise the original error.
                 l_pids := ARRAY(SELECT (h).pid FROM pg_catalog.unnest(l_in_flight) AS h);
                 l_cookies := ARRAY(SELECT (h).cookie FROM pg_catalog.unnest(l_in_flight) AS h);
-                -- Bounded: a worker that cannot finish (for example it is blocked on
-                -- a lock held by the caller's own transaction) must not hang the
-                -- handler forever. The wait is per worker and sequential, so the
-                -- worst case is 30s per in-flight thread. On timeout
-                -- stop_migration_workers warns and detaches; because this drain
-                -- does not cancel, the worker may still finish and commit its chunk
-                -- after the coordinator re-raises. That is safe: a committed
-                -- boundary is complete, and a pending one is re-runnable on resume.
+                -- A lost handle leaves the coordinator unable to supervise
+                -- the batch. Cancel siblings before waiting so a blocked
+                -- chunk cannot hide the original handle error. Other failures
+                -- retain the normal bounded drain. A late commit is still
+                -- authoritative when resuming from the boundary table.
                 PERFORM dml_utils_lib.stop_migration_workers(
                         i_pids => l_pids,
                         i_cookies => l_cookies,
-                        i_cancel => false,
-                        i_wait_ms => 30000);
+                        i_cancel => l_checking_handles,
+                        i_wait_ms => CASE WHEN l_checking_handles THEN 5000 ELSE 30000 END);
                 RAISE;
         END;
 
