@@ -589,6 +589,8 @@ Pass requires all of (the criteria, numbered 1 to 4):
 
 1. Zero failed requests at K <= 6 cold: no `search_statement_timeout` and no `search_fanout_exhausted`
    503.
+   From the next run on (Sam, 2026-12-20): in each group at most 5% of the cold calls at K <= 6 fail this way, and fewer
+   than with partitioning off in the same run. Runs up to 2026-12-20 are read against zero.
 2. Warm p50 within 2x of before at K <= 6 concurrent searches, and at most 150 ms slower absolute
    (Sam's ruling of 2026-12-15, T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
 3. recall@10 against brute-force exact at least before's, and at least 0.94 for queries from outside
@@ -759,3 +761,4 @@ Short by request. Hybrid and scoped routes, and prewarm, get their own record if
 - 2026-12-16: Step 5 and the two sentences that describe the client resending (D1, Contradiction Check) amended to the reviewed client code under standing grant 3: one resend of `search_fanout_exhausted`, paced by the longer of the ladder's next step (2 s on a first refusal) and `Retry-After`, then the typed error, no shared hold (nexus-w47y6.17, reviewed commit bb287e9636; no design change).
 - 2026-12-18: wording amended to reviewed code under standing grant 3: `no_snapshot` covers a leaf whose published required set is absent or older than its age bound (three sweep periods plus the catalog read bound), and a set survives an engine restart as a catalog row (nexus-w47y6.8; `SearchPartitionPlanner`, `PciIndexSweep`, `PciLeafRequiredSetSnapshotIntegrationTest.aSnapshotOlderThanItsAgeBound_readsAsAbsent`); the Existing Infrastructure Audit's Typed 503 row names the engine `SearchFanoutExhaustedException` and the client `SearchFanoutExhausted` (nexus-w47y6.12). No design change.
 - 2026-12-18: default of `NX_SEARCH_PARTITION` changed from `on` to `off` by Sam's decision (board ask `rdr270-d4-fail`, option a) after D4 failed at the shipped defaults (criterion 2, warm p50, 5 arm permits; T2 `nexus/rdr-270-step4-d4-results-2026-12-18`). It goes back on only after a passing D4 at `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE` of at least 12. The D4 criteria and results are unchanged (nexus-w47y6.16).
+- 2026-12-20: D4 criterion 1 changed from zero failed cold requests to at most 5% per group and fewer than with partitioning off, by Sam's decision (board ask `rdr270-cold-bar`, option 1; T2 `nexus/sam-rdr270-cold-bar-5pct-2026-12-20`), from the next run on. The figure was chosen after the Step 3c run, where group g failed 8 of 195 (4.1%) at the Day 2 settings; that run stays a fail, on criterion 3 as well. Criteria 2 to 4 are unchanged (nexus-w47y6.16).
