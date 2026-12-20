@@ -249,6 +249,30 @@ class TestFence:
             assert len(_post(engine, op, None, BOX)[1]["tuples"]) == 1
 
 
+    def test_a_send_to_an_identity_the_engine_never_minted_is_404_unknown_identity_and_stores_nothing(self) -> None:
+        """``IdentityFence.mailboxTarget``: out, out with ``mode=replace`` and an ack reply, judged by absence only."""
+        engine, _, _ = _two()
+        for extra in ({}, {"mode": "replace"}):
+            code, refused = _post(engine, "out", None, {"subspace": "mailbox/i555", "keys": {"to": "i555"}, "body": "hi", **extra})
+            assert code == 404 and refused["error"] == "unknown_identity" and refused["identity"] == "i555"
+        assert engine.mail == []
+        engine.know("i555")  # a record nobody holds still accepts mail: the refusal is by absence only
+        assert _post(engine, "out", None, {"subspace": "mailbox/i555", "keys": {"to": "i555"}, "body": "hi"})[0] == 200
+        # a name, an agent id and a session id are no identity id: they pass as before
+        for address in ("a" + "0" * 16, "some-seat", "00000000-0000-0000-0000-000000000000", "i", "i5x"):
+            assert _post(engine, "out", None, {"subspace": f"mailbox/{address}", "keys": {"to": address}, "body": "hi"})[0] == 200
+
+    def test_an_ack_reply_to_an_unknown_identity_is_refused_before_the_ack_and_the_claim_stays_ackable(self) -> None:
+        engine, owner, _ = _two()
+        msg, claim_id = _claimed(engine, owner)
+        reply = {"subspace": "mailbox/i555", "keys": {"to": "i555"}, "body": "answer"}
+        code, refused = _post(engine, "ack", owner["identity_token"], {**_claim_body("ack", claim_id), "reply": reply})
+        assert code == 404 and refused["error"] == "unknown_identity"
+        assert engine.mail[0].id == msg and engine.mail[0].state == "claimed" and len(engine.mail) == 1
+        known = {**reply, "subspace": "mailbox/i102", "keys": {"to": "i102"}}
+        assert _post(engine, "ack", owner["identity_token"], {**_claim_body("ack", claim_id), "reply": known})[0] == 200
+
+
 # -- 4. key pattern, the peek body, the read limit and since ------------------------------------------------------------
 
 
@@ -486,6 +510,7 @@ def _call(server: mcp_mod.McpStdio, name: str, **args: Any) -> dict[str, Any]:
 class TestFixtureServerCalls:
     def test_tuple_rd_sends_no_identity_token_as_the_real_client_does(self, tmp_path: Path) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            engine.know("i555")  # a seat nobody holds: the engine refuses mail to an id it has no record of
             me = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))["from"]
             seeded = engine.deliver(me, "i900", "to me")
             read = _call(server, "tuple_rd", subspace=f"mailbox/{me}", keys_pattern={"to": me}, n=3)
@@ -497,6 +522,7 @@ class TestFixtureServerCalls:
 
     def test_a_drifted_answer_of_the_engine_fails_loud_and_an_empty_read_still_answers(self, tmp_path: Path) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            engine.know("i555")  # a seat nobody holds: the engine refuses mail to an id it has no record of
             _call(server, "mailbox_send", to="i555", body="x")
             real = engine.handle
 
@@ -517,6 +543,7 @@ class TestFixtureServerCalls:
 
     def test_the_ack_must_say_acked(self, tmp_path: Path) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            engine.know("i555")  # a seat nobody holds: the engine refuses mail to an id it has no record of
             me = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))["from"]
             engine.deliver(me, "i900", "to me")
             claim = json.loads(mcp_mod.tool_text(_call(
@@ -537,6 +564,7 @@ class TestFixtureServerCalls:
 
     def test_a_send_reports_the_id_the_engine_answers_and_an_answer_without_one_fails_loud(self, tmp_path: Path) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            engine.know("i555")  # a seat nobody holds: the engine refuses mail to an id it has no record of
             sent = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))
             assert sent["tuple_id"] == engine.mail[0].id
             real = engine.handle
