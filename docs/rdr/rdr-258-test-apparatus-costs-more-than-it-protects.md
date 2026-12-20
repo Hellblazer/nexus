@@ -824,6 +824,8 @@ alarm line.
 
 #### Step 7: The review demotes the class-A remainder in batches [Sam per batch]
 
+Stopped at batch 5 on Sam's word of 2026-12-20, with the 30 percent target missed (Revision History, 2026-12-20).
+
 The remainder is every check Phase 0 classes A that no other step demotes:
 not steps 1 to 4 here, not the ceilings of Phase 3, not the ledgers of Phase 4.
 From the first review on, the review proposes the next batch from Phase 0's
@@ -1098,7 +1100,7 @@ except where the table says otherwise.
 
 | Metric | Baseline | Target |
 | --- | --- | --- |
-| Red share by category (product, accounting, flake/infra, stale/ambient, harness, build) | 1.8% / 59.6% / 3.7% / 16.1% / 7.0% / 0.6% of 788 red runs, plus unattributed 9.9% and unlabelled 1.3% | accounting under 30%, reached through Phase 1 steps 1 to 4, Phases 3 and 4, and the review batches of Phase 1 step 7; no target for the other categories |
+| Red share by category (product, accounting, flake/infra, stale/ambient, harness, build) | 1.8% / 59.6% / 3.7% / 16.1% / 7.0% / 0.6% of 788 red runs, plus unattributed 9.9% and unlabelled 1.3% | accounting under 30%, reached through Phase 1 steps 1 to 4, Phases 3 and 4, and the review batches of Phase 1 step 7; no target for the other categories. Stopped at batch 5, target missed, 2026-12-20 |
 | CI red time | 287.6 h (CI workflow only); accounting 185.4 h | under 140 red hours per sixty days |
 | Ledger-and-ceiling commit share | 671 of 8,991 non-merge commits, 7.5%: the 258-research-3 rule plus `CHANGELOG.md` and `changelog/unreleased/` fragments, as `scripts/red_run_report.py` commit_kind counts it; 607, 6.8%, without the fragments | under 3.5% per sixty days, fragments counted (Sam, 2026-12-04) |
 | Lint module count | 202 modules, 3,414 tests on the window-end tree | no net growth |
@@ -1206,4 +1208,4 @@ split into its own RDR at accept if Sam prefers.
 - 2026-11-29: Amended on Sam's word (T2 `nexus/sam-ruling-process-fixes-2026-11-29`, ruling 6): Phase 0 step 4 also classes the default-loop censuses, pins and ledger tests (the census-marked tests plus the accounting reds of the Phase 0 report, any venue), and Phase 1 step 7's batches may move the class-A ones into the class_a report job by re-marking them `lint` plus `class_a`, with a docs-reader `EXCLUDED` entry for a test that reads `docs/`; a Windows-set test does not move by re-marking. Each batch stays Sam's; Phase 6 decides the end state. Scope clarified, no phase or decision changed.
 - 2026-11-30: Phase 5 amended to match the shipped code on Sam's word (nexus-2jomg.6): Sam chose to apply the merge-gate change with no overdue-entry check. Quarantined tests leave the default pytest selection (the shards, the census job and hand runs on the default `addopts`) and the two Service CI `mvnw test` steps. The lint, docs-readers, `scripts/meta_tests.py` and integration legs carry their own `-m` and still run quarantined tests, so an integration-marked entry such as `tests/integration/test_rdr223_pdf_journey.py` still gates in the integration legs. The nightly runs every entry and shipped as `.github/workflows/quarantine-nightly.yml`. Wording only; no design added.
 - 2026-12-04: Day-2 metrics baselines replaced with the first report's automatic counts (Phase 0 step 5, nexus-2jomg.1, T2 `nexus/rdr258-phase0-first-report-2026-12-03`), and the commit-share target set on Sam's word (T2 `nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04`). Numbers and the metric's definition.
-- 2026-12-20: Phase 1 step 7, batch 5 moved `SqlStringLiteralGateTest` and `DbStartClassificationGateTest` to report mode (the first Java gates, `@Tag("class_a")`; nexus-2jomg.2), and Sam accepted stopping the step 7 batches there, short of the 30 percent accounting target (T2 `nexus/sam-ruling-batch5-stop-and-brief-topics-2026-12-20`). Status of the work, no design changed.
+- 2026-12-20: Phase 1 step 7, batch 5 moved `SqlStringLiteralGateTest` and `DbStartClassificationGateTest` to report mode (the first Java gates, `@Tag("class_a")`; nexus-2jomg.2). The 30 percent accounting target is missed. Step 7 stops at batch 5 on Sam's word of 2026-12-20 (T2 `nexus/sam-ruling-batch5-stop-and-brief-topics-2026-12-20`), with no further batches. On the baseline window, accounting red runs were 42.1 percent of red runs before batch 5 and are between 41.3 and 42.1 percent after it. The stop condition of step 7 changed: it no longer ends when the share is under 30 percent.

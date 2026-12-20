@@ -38,7 +38,7 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   says nothing about the code). Where ``lab-run`` is not on PATH (a laptop) the run goes through ``lab-remote -c <class> -- env
   NX_BUILD_LEASE_WAIT=<n> scripts/mvnw-leased.sh ...`` from the checkout, never as local Maven; a lab-remote exit of 75, 97, 98 or 255 or no lab-remote on
   PATH is UNVERIFIED, and ``NX_LOCAL_HEAVY=1`` runs Maven here as before. A walker whose every test is tagged ``@Tag("class_a")`` (report
-  mode, RDR-258) still runs, but when only such classes fail the leg is reported (``PUSH_STAGE0_REPORTED``), never red;
+  mode, RDR-258) still runs, but when only such classes fail and surefire's ``There are test failures`` is the only error Maven printed (no crashed or timed-out fork, no other goal failure) the leg is reported (``PUSH_STAGE0_REPORTED``), never red;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate,
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``) and the go-freeze report
   (``scripts/check_release_go.py`` on ``--go-tag-sha`` and ``--go-client-sha``, release rule 1). The go-freeze leg is report mode
@@ -125,6 +125,13 @@ SUREFIRE_SKIP_AFTER = 5
 #: One surefire per-class line: ``Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.2 s -- in dev.nexus.service.db.RawSqlGateTest``
 #: (after a failure ``<<< FAILURE!`` stands before ``-- in``). The class is the last dotted name.
 _SUREFIRE_CLASS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)(?:, Time elapsed: [\d.,]+ s)?(?: <<< [A-Z!]+)? -- in ([\w.$]+)")
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+#: Any surefire/Maven line that carries a counted result: ``[ERROR] Tests run: 76, Failures: 1, ...`` (a module total has nothing after Skipped).
+_TESTS_RUN_LINE = re.compile(r"Tests run: \d+, Failures: (\d+), Errors: (\d+), Skipped: \d+(.*)$")
+#: Surefire's own words for a run that did not finish: a fork that died, a hang, a timeout. A failure count beside them is not the whole story.
+_SUREFIRE_BROKEN_RUN = ("Crashed tests", "terminated without properly saying goodbye", "There was a timeout")
+#: The one goal failure a plain test failure prints; any other ``Failed to execute goal`` line is a different build error.
+_TEST_FAILURES_GOAL = re.compile(r"Failed to execute goal org\.apache\.maven\.plugins:maven-surefire-plugin:\S+ \(\S+\) on project \S+: There are test failures\.")
 #: ``scripts/mvnw-leased.sh`` exits 75 after it gave up waiting for the build lease another build holds (it ran no Maven at all).
 LEASE_HELD_EXIT = 75
 #: The Maven run gives up waiting for the build lease after this share of the leg's time bound, so a lease wait can never use the whole bound
@@ -357,6 +364,24 @@ def failing_walkers(out: str) -> set[str]:
     return {fqcn.rsplit(".", 1)[-1] for _run, failures, errors, _skipped, fqcn in _SUREFIRE_CLASS.findall(out) if int(failures) or int(errors)}
 
 
+def only_test_failures(out: str) -> bool:
+    """True when the one thing Maven reports as wrong is a plain surefire test failure: exactly one ``Failed to execute goal`` line and it is
+    surefire's ``There are test failures.``, no crashed or timed-out fork, and every ``Tests run`` line that counts a failure is one the per-class
+    reader reads (or a module total). A crashed fork, a timeout, another plugin's failure or a failure in a line format the reader does not know
+    leaves the leg red: the walkers named in the classes' lines are then not the whole reason Maven exited 1."""
+    text = _ANSI.sub("", out)
+    if any(word in text for word in _SUREFIRE_BROKEN_RUN):
+        return False
+    goals = [ln for ln in text.splitlines() if "Failed to execute goal" in ln]
+    if len(goals) != 1 or not _TEST_FAILURES_GOAL.search(goals[0]):
+        return False
+    for ln in text.splitlines():
+        found = _TESTS_RUN_LINE.search(ln)
+        if found and (int(found.group(1)) or int(found.group(2))) and found.group(3).strip() and not _SUREFIRE_CLASS.search(ln):
+            return False
+    return True
+
+
 def demoted_failure_detail(out: str, failing: set[str]) -> str:
     """What the reported leg shows for demoted walkers that failed: the classes, then Maven's own failure lines that name one of them."""
     mine = [ln.strip() for ln in out.splitlines() if ln.lstrip().startswith("[ERROR]") and any(name in ln for name in failing)]
@@ -440,8 +465,10 @@ def _java_leg() -> Leg:
         if code == LEASE_HELD_EXIT and "build lease" in out and not problems:
             return LegResult(False, f"UNVERIFIED: another build holds the build lease on this box and the wait ended; no Maven ran, so no walker was walked. "
                                     f"Rerun when it is free, or on a lab host (--java-lab-class).\n{_clip(out)}", unverified=True, reproduce=reproduce_here)
+        out = _ANSI.sub("", out)
         failing = failing_walkers(out) if code == 1 else set()
-        if code == 1 and failing and not problems and failing <= demoted_walkers(ctx.repo, present) and not walker_problems(out, present):
+        if (code == 1 and failing and not problems and failing <= demoted_walkers(ctx.repo, present) and not walker_problems(out, present)
+                and only_test_failures(out)):
             return LegResult(True, demoted_failure_detail(out, failing), reported=True, reproduce=reproduce_here)   # report mode: only demoted walkers failed
         if code != 0:
             problems.append(f"the Maven run exited {code}.\n{_clip(out)}")
