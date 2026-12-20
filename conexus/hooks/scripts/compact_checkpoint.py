@@ -150,7 +150,6 @@ class _BranchProblem(NamedTuple):
     what: str
     used: str
     category: str = "environment"
-    forced_strict: bool = False
 
 
 def _integration_base(payload: object) -> "tuple[str | None, Callable[[str], None] | None]":

@@ -73,8 +73,8 @@ def test_the_reader_finds_no_problem_in_the_file(nexus_payload) -> None:
 
 def test_a_nexus_session_gets_the_seatbelt_the_preflight_row_and_the_question(nexus_payload) -> None:
     # Sam 2026-12-19 retired row A for nexus (T2 nexus/sam-ruling-rdr260-seatbelt-only-2026-12-19, RDR-260's amendment of
-    # that date): the seatbelt runs alone, and the Git row, which strict and target add to the dispatch instructions, is gone.
-    assert _audience.guard_mode(nexus_payload) == "seatbelt"
+    # that date): the seatbelt runs alone, and the Git row, which strict and target added to the dispatch instructions, is gone.
+    assert _audience.read_settings(nexus_payload).values["subagent_git"] == "seatbelt"
     assert "| Git |" not in subagent_start._orchestration(nexus_payload)
     row = subagent_start._worktree_preflight_row(nexus_payload)
     assert row.startswith("| Preflight |") and "scripts/agent-worktree-preflight.sh" in row
@@ -98,7 +98,7 @@ def test_a_nexus_session_gets_the_release_tag_check_and_a_plain_one_does_not(nex
 
 
 def test_a_plain_repository_gets_none_of_them(plain_payload) -> None:
-    assert _audience.guard_mode(plain_payload) != "strict"
+    assert _audience.read_settings(plain_payload).sources["subagent_git"] == "default"
     assert "| Git |" not in subagent_start._orchestration(plain_payload)
     assert subagent_start._worktree_preflight_row(plain_payload) == ""
     brief = subagent_start._brief_check(plain_payload)

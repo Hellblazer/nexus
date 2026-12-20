@@ -25,8 +25,6 @@ def _every_path(audience, payload: dict) -> list[str]:
     for name, call in {
         "read_settings(head, full)": lambda: audience.read_settings(payload, head=True, full=True),
         "read_settings()": lambda: audience.read_settings(payload),
-        "guard_mode(head)": lambda: audience.guard_mode(payload, head=True),
-        "guard_mode()": lambda: audience.guard_mode(payload),
         "advice_blocked(head)": lambda: audience.advice_blocked(payload, head=True),
         "advice_blocked()": lambda: audience.advice_blocked(payload),
         "project_settings": lambda: audience.project_settings(payload),
@@ -37,9 +35,7 @@ def _every_path(audience, payload: dict) -> list[str]:
         "integration_branch": lambda: audience.integration_branch(payload),
         "telemetry_enabled": lambda: audience.telemetry_enabled(),
         "t1_nudge_enabled": lambda: audience.t1_nudge_enabled(),
-        "forced_strict_clause(head)": lambda: audience.forced_strict_clause(payload, head=True),
         "settings_problems": lambda: audience.settings_problems(payload),
-        "remote_test_hosts": lambda: audience.remote_test_hosts(),
         "build_report": lambda: audience.build_report(payload["cwd"], versions={"plugin": "x", "nx": "x"}),
         "show": lambda: _run_show(audience, payload["cwd"], ["show", "--cwd", payload["cwd"]]),
         "show --json": lambda: json.loads(_run_show(audience, payload["cwd"], ["show", "--cwd", payload["cwd"], "--json"])),
@@ -63,7 +59,7 @@ def test_a_repository_with_no_project_file_runs_no_git_on_any_path(audience_copy
     monkeypatch.setattr(audience_copy, "_ACCOUNT_HOME_OVERRIDE", str(p.home))
     shim = GitShim(tmp_path).install(monkeypatch)
     ran = _every_path(audience_copy, p.payload)
-    assert len(ran) == 20, ran
+    assert len(ran) == 16, ran
     assert shim.calls() == [], "git ran for settings in a repository with no settings file: " + repr(shim.calls())
 
 
@@ -71,7 +67,7 @@ def test_a_checkout_with_a_retired_marker_and_no_project_file_runs_no_git(audien
     """A retired marker file is just a file: the checkout reads plain and no git process asks for a committed copy."""
     repo = init_repo(tmp_path / "r", {"scripts/agent-worktree-preflight.sh": "#!/bin/sh\n"})
     shim = GitShim(tmp_path).install(monkeypatch)
-    assert audience_copy.guard_mode({"cwd": str(repo)}, head=True) == "seatbelt"
+    assert audience_copy.advice_blocked({"cwd": str(repo)}, head=True) == frozenset()
     assert shim.calls() == []
 
 
@@ -84,8 +80,8 @@ def test_a_directory_that_is_not_a_repository_runs_no_git(audience_copy, tmp_pat
 
 
 def test_the_shim_would_have_recorded_a_read_that_needed_git(audience_copy, tmp_path, monkeypatch):
-    """Positive control: a project file that does not say strict makes the guard path ask HEAD, and the shim sees it."""
+    """Positive control: a project file makes the head read ask git for the committed copy, and the shim sees it."""
     repo = init_repo(tmp_path / "r", {".nexus/project.json": json.dumps({"version": 1})})
     shim = GitShim(tmp_path).install(monkeypatch)
-    audience_copy.guard_mode({"cwd": str(repo)}, head=True)
+    audience_copy.advice_blocked({"cwd": str(repo)}, head=True)
     assert shim.verbs() == ["cat-file"], shim.calls()

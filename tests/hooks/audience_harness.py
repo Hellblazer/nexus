@@ -15,7 +15,9 @@ plugin-only fast lane (``scripts/check_plugin_only_eligibility.py``).
 The fixture convention (tests/AGENTS.md): every hook test runs as a **plain** user (a bare ``git init`` and an account home with
 no settings file), and asserts a setting-gated behaviour only in a **project-strict** fixture (a repository whose tracked
 ``.nexus/project.json`` sets the key; :func:`strict_repo`, :func:`write_project_settings`) or a **user-strict** one (an account
-home whose ``.config/nexus/conexus.json`` sets it; :func:`strict_home`, :func:`write_user_settings`).
+home whose ``.config/nexus/conexus.json`` sets it; :func:`strict_home`, :func:`write_user_settings`). The fixtures kept their
+names when ``subagent_git`` lost its ``strict`` value (nexus-h0krx.3): by default each now writes a settings file that says
+``subagent_git`` ``seatbelt``, so a repository or an account has a file to read; a test names the key it gates on.
 """
 from __future__ import annotations
 
@@ -25,8 +27,8 @@ import runpy
 import sys
 
 def write_project_settings(repo: "os.PathLike[str] | str", **settings: object) -> None:
-    """Write *repo*'s tracked ``.nexus/project.json`` with *settings* (default: ``subagent_git`` strict)."""
-    body = {"version": 1, **(settings or {"subagent_git": "strict"})}
+    """Write *repo*'s tracked ``.nexus/project.json`` with *settings* (default: ``subagent_git`` seatbelt)."""
+    body = {"version": 1, **(settings or {"subagent_git": "seatbelt"})}
     path = os.path.join(os.fspath(repo), ".nexus", "project.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
@@ -34,15 +36,15 @@ def write_project_settings(repo: "os.PathLike[str] | str", **settings: object) -
 
 
 def mark_strict(repo: "os.PathLike[str] | str") -> None:
-    """Give *repo* a project settings file that turns the strict subagent git guard on."""
-    write_project_settings(repo, subagent_git="strict")
+    """Give *repo* a project settings file (``subagent_git`` seatbelt: the only value there is)."""
+    write_project_settings(repo, subagent_git="seatbelt")
 
 
 def strict_repo(path: "os.PathLike[str] | str", **settings: object) -> str:
-    """A directory with a ``.git`` entry and a ``.nexus/project.json`` (strict unless *settings* say otherwise): the
-    project-strict fixture."""
+    """A directory with a ``.git`` entry and a ``.nexus/project.json`` (``subagent_git`` seatbelt unless *settings* say
+    otherwise): the project-strict fixture."""
     os.makedirs(os.path.join(os.fspath(path), ".git"), exist_ok=True)
-    write_project_settings(path, **{"subagent_git": "strict", **settings})
+    write_project_settings(path, **{"subagent_git": "seatbelt", **settings})
     return os.fspath(path)
 
 
@@ -68,8 +70,8 @@ def write_user_settings(home: "os.PathLike[str] | str", **settings: object) -> s
 
 
 def strict_home(home: "os.PathLike[str] | str") -> str:
-    """An account home whose user settings turn the strict subagent git guard on: the user-strict fixture."""
-    return write_user_settings(home, subagent_git="strict")
+    """An account home with a user settings file (``subagent_git`` seatbelt): the user-strict fixture."""
+    return write_user_settings(home, subagent_git="seatbelt")
 
 
 #: The src hooks (``nexus.hooks._audience``) run in ``nx-hook`` or the MCP server, never through ``runpy``, so a test
@@ -149,9 +151,6 @@ def main(argv: list[str]) -> None:
     import _audience  # noqa: PLC0415 -- after the sys.path insert
 
     _audience._ACCOUNT_HOME_OVERRIDE = home
-    # The tests of the old proximity scan (kept through RDR-260's soak) ask for it alone: strict otherwise runs the target rule too.
-    if os.environ.get("NX_TEST_STRICT_LEGACY_ONLY") == "1":
-        _audience.TARGET_IN_STRICT_OVERRIDE = False
     # The seam lives in this process. A script's reexec_if_needed() would execv into another interpreter when resolve() names
     # one that differs (a CI runner's thin venv beside uv's python), and the new process has no seam: the real account's flag
     # decides. The marker is the script's own "already re-exec'd" switch.
