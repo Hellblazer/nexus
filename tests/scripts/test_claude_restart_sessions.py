@@ -277,6 +277,42 @@ def test_a_dev_channel_session_relaunches_on_the_dialog_free_form_when_the_plugi
     assert crs.dev_channel_swapped(s) is True
 
 
+def _relaunch_args(crs, argv: str) -> list[str]:
+    cmd = crs.relaunch_command({"argv": argv, "name": "t", "sessionId": "sid-1", "cwd": "/w"})
+    return shlex.split(cmd.split(" && ", 1)[1])[1:]
+
+
+def test_a_relaunch_gives_each_allowed_tool_once_however_often_the_old_line_repeats_it(crs) -> None:
+    """2026-12-20: a line with 416 flags, 40 distinct, 19,937 characters; its relaunch fell back to the shell."""
+    tools = [f"mcp__computer-use__tool_{n}" for n in range(40)]
+    flags = [f"--allowed-tools {tools[n % 40]}" for n in range(416)]
+    argv = ("claude --resume sid-1 --channels plugin:conexus@nexus-plugins --model m --permission-mode auto "
+            + " ".join(flags) + " -n t")
+    args = _relaunch_args(crs, argv)
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--allowed-tools"] == tools  # each once, first order
+    assert len(shlex.join(args)) < len(argv) / 5
+    assert args[args.index("--model") + 1] == "m" and args[args.index("--permission-mode") + 1] == "auto"
+    assert args[args.index("--channels") + 1] == "plugin:conexus@nexus-plugins"
+    assert args.count("--resume") == 1 and args[args.index("--resume") + 1] == "sid-1"
+    assert _relaunch_args(crs, "claude " + shlex.join(args)) == args  # relaunching the new line changes nothing
+
+
+@pytest.mark.parametrize(("flags", "want"), [
+    ("--allowedTools A --allowed-tools A --allowed-tools=A", "--allowedTools A"),
+    ("--disallowed-tools A --disallowedTools A", "--disallowed-tools A"),
+    ("--allowed-tools A --allowed-tools B --allowed-tools A", "--allowed-tools A --allowed-tools B"),
+    ("--allowed-tools A --disallowed-tools A", "--allowed-tools A --disallowed-tools A"),
+    ("--allowed-tools A B --allowed-tools A", "--allowed-tools A B --allowed-tools A"),
+    ("--allowed-tools A B C --allowed-tools A B C", "--allowed-tools A B C"),
+    ("--allowed-tools=A B --allowed-tools=A B", "--allowed-tools=A B B"),  # after `=` the next word is not a tool
+    ("--allowed-tools 'Bash(git *)' --allowed-tools 'Bash(git log *)'",
+     "--allowed-tools 'Bash(git *)' --allowed-tools 'Bash(git log *)'"),
+])
+def test_only_an_exact_repeat_of_a_tool_list_flag_goes(crs, flags: str, want: str) -> None:
+    args = _relaunch_args(crs, f"claude {flags} --model m")
+    assert args[:args.index("--model")] == shlex.split(want)
+
+
 def test_other_values_of_the_dev_channel_flag_stay_under_it(crs, monkeypatch, tmp_path) -> None:
     _installed(monkeypatch, crs, tmp_path, {"conexus@nexus-plugins": [{}]})
     s = {"argv": "claude --dangerously-load-development-channels server:nexus server:other -n x",

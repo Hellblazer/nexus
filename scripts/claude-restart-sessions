@@ -594,6 +594,45 @@ def _dedupe_channel_flags(args: list[str]) -> list[str]:
     return out
 
 
+#: The permission-list flags, both spellings of each, and the one name each pair is compared under.
+TOOL_LIST_FLAGS = {"--allowed-tools": "allow", "--allowedTools": "allow",
+                   "--disallowed-tools": "deny", "--disallowedTools": "deny"}
+
+
+def _dedupe_tool_flags(args: list[str]) -> list[str]:
+    """`args` with every exact repeat of an allowed-tools or disallowed-tools flag dropped: the first stays, in its place.
+
+    Observed 2026-12-20: a running session's line carried 416 of them, 40 distinct; its relaunch (19,937 characters)
+    fell back to the shell, and the same line with each given once came up. That length was the cause is not proven,
+    nor is what adds the repeats: sessions restarted in place by Claude Code's own `/restart` carry several full sets,
+    one relaunched from a line of 40 still has 40. This shortens the line a relaunch is given; it does not stop the
+    growth. Repeated flags add up (a session given 40 single flags has all 40 tools), so a repeat anywhere changes
+    nothing, unlike a channel flag's (`_dedupe_channel_flags`). Only a whole flag whose values all match goes.
+    """
+    out: list[str] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    i = 0
+    while i < len(args):
+        flag, eq, inline = args[i].partition("=")
+        kind = TOOL_LIST_FLAGS.get(flag)
+        if kind is None:
+            out.append(args[i])
+            i += 1
+            continue
+        start = i
+        values = [inline] if eq else []
+        i += 1
+        while not eq and i < len(args) and not args[i].startswith("-"):
+            values.append(args[i])
+            i += 1
+        key = (kind, tuple(values))
+        if key in seen:
+            continue
+        seen.add(key)
+        out += args[start:i]
+    return out
+
+
 def _launch_args(s: dict) -> list[str]:
     """The session's own flags up to a bare `--` (after it: the previous restart's first prompt)."""
     args = shlex.split(s["argv"])[1:] if s.get("argv") else []
@@ -655,7 +694,7 @@ def relaunch_command(s: dict, fresh: bool = False, first_prompt: str = "") -> st
     """
     # Everything after a bare `--` is the previous restart's first prompt (`-- cat <handoff>`):
     # carried over, it would push -n and --resume past the `--`, where claude reads them as prompt.
-    args = _dedupe_channel_flags(_launch_args(s))
+    args = _dedupe_tool_flags(_dedupe_channel_flags(_launch_args(s)))
     args = _dev_channel_swap(args, s.get("cwd") or "") or args
     out, skip = [], False
     for i, a in enumerate(args):
