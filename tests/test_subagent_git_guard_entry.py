@@ -33,7 +33,9 @@ def home(tmp_path: pathlib.Path) -> pathlib.Path:
     return pathlib.Path(plain_home(tmp_path / "acct-home"))
 
 
-def _spawn(script: pathlib.Path, stdin: str, home: pathlib.Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
+def _spawn(
+    script: pathlib.Path, stdin: str, home: pathlib.Path, *, process_cwd: pathlib.Path | None = None, **env_extra: str
+) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "NX_HOOK_PYTHON": sys.executable,
@@ -43,9 +45,11 @@ def _spawn(script: pathlib.Path, stdin: str, home: pathlib.Path, **env_extra: st
         **env_extra,
     }
     env.pop("NX_SERVICE_URL", None)
+    if "CLAUDE_PROJECT_DIR" not in env_extra:
+        env.pop("CLAUDE_PROJECT_DIR", None)
     return subprocess.run(
         [sys.executable, str(HARNESS), str(home), str(script)],
-        input=stdin, capture_output=True, text=True, timeout=60, env=env, encoding="utf-8",
+        input=stdin, capture_output=True, text=True, timeout=60, env=env, encoding="utf-8", cwd=process_cwd,
     )
 
 
@@ -112,6 +116,8 @@ def test_a_payload_without_cwd_reads_the_checkout_claude_project_dir_names(home:
     command = _payload("git checkout -- f")
     assert _denies(_spawn(GUARD, command, home, CLAUDE_PROJECT_DIR=str(repo)))
     assert not _denies(_spawn(GUARD, command, home, CLAUDE_PROJECT_DIR=str(tmp_path)))
+    # The hook's own working directory is wherever Claude Code started it, never the agent's checkout.
+    assert not _denies(_spawn(GUARD, command, home, process_cwd=repo))
 
 
 def test_a_hostile_300kb_command_is_scanned_in_linear_time(home: pathlib.Path) -> None:

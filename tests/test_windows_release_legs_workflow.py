@@ -759,7 +759,7 @@ WINDOWS_SERIAL_SET = (
 )
 #: The subagent git guard's tests: the seatbelt's table (697 pass on Linux; nexus-h0krx.3 removed the verb scan and the RDR-260 target
 #: rule and the routing files that tested them). It runs under xdist in the git-guard-windows job and is a workflow trigger.
-WINDOWS_XDIST_SET = ("tests/test_user_git_seatbelt.py",)
+WINDOWS_XDIST_SET = ("tests/test_user_git_seatbelt.py", "tests/test_subagent_git_guard_entry.py")
 #: Everything the workflow runs natively, the set and the git-guard xdist job (the encoding lints read this).
 WINDOWS_TEST_SET = WINDOWS_SERIAL_SET + WINDOWS_XDIST_SET
 #: Windows-set test files that are deliberately not workflow triggers (the loop that reads this).
@@ -769,7 +769,7 @@ RIDES_ALONG = (
 )
 
 
-def test_the_rehearsal_triggers_on_the_git_bash_helper_the_git_guard_tests_share() -> None:
+def test_the_rehearsal_triggers_on_the_git_bash_helper() -> None:
     paths = _triggers(_doc(REHEARSAL))["push"]["paths"]
     assert "tests/_git_bash.py" in paths
 

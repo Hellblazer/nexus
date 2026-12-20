@@ -96,7 +96,7 @@ def _post_through(monkeypatch, lib, fake_urlopen) -> list[str]:
 
 # The subagent git guard used to offer the `# routing-allow:` escape in its deny text and carried a test that the text said whose
 # escape it is. Its deny is the seatbelt's short text, which offers no escape (nexus-h0krx.3); the one guard that still offers it,
-# destructive_action_advice, says "only on the user's explicit instruction" in its own test file.
+# destructive_action_advice, says itself that the escape is used only on the user's explicit instruction.
 
 
 # ---------------------------------------------------------------------------

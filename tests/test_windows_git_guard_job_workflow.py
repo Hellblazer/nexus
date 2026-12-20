@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 
 from tests.test_windows_release_legs_workflow import (
-    LABEL, REHEARSAL, REPO, RIDES_ALONG, SWITCH, WINDOWS_XDIST_SET, _doc, _triggers,
+    LABEL, REHEARSAL, RIDES_ALONG, SWITCH, WINDOWS_XDIST_SET, _doc, _triggers,
 )
 
 
@@ -53,9 +53,9 @@ def test_the_git_guard_tests_run_natively_under_xdist_in_a_job_of_their_own_with
     # About 90% of the 697 tests of the seatbelt file (627), none skipping; the count is from a Linux run (nexus-h0krx.3).
     assert int(re.search(r"--min-passed (\d+)", floor["run"]).group(1)) >= 627
     assert int(re.search(r"--max-skipped (\d+)", floor["run"]).group(1)) == 0
-    # The file is required by name, so a run that dropped it from the step fails the floor, not just the count.
+    # Each file is required by name, so a run that dropped one from the step fails the floor, not just the count.
     named = re.findall(r"--require-passed (\S+)", floor["run"])
-    assert named == ["tests.test_user_git_seatbelt"]
+    assert named == ["tests.test_user_git_seatbelt", "tests.test_subagent_git_guard_entry"]
     for pattern in named:
         file = f"{pattern.replace('.', '/')}.py"
         assert file in WINDOWS_XDIST_SET and file in run, file

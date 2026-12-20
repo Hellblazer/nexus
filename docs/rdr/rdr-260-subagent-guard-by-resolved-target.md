@@ -43,7 +43,7 @@ unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 Approved by Sam on 2026-12-20 (T2 `nexus/sam-ruling-delete-target-strict-guard-2026-12-20`). Bead nexus-h0krx.3.
 
 **Change.** The guard has one mode, the seatbelt. The `target` rule, the proximity scan that `strict` ran, the segment
-admission module, the soak oracle and the soak report script are deleted. This replaces Phase 3, which deleted the scan
+admission module, the soak oracle and the soak report script are deleted. This replaces Phase 3, which would have deleted the scan
 and kept `strict` as a name for the target rule. Decision 3 no longer holds.
 
 **The setting.** `subagent_git` stays a key with one legal value, `"seatbelt"`, which is also its default and the value
