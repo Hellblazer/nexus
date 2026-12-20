@@ -22,9 +22,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 
+import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -422,8 +424,9 @@ class MemoryChosenCountTest {
         long id = put("h-keys", "keys", "findable body text");
         put("h-keys", "keys-q", "quarantined body text");
         try (Connection su = pg.createConnection("")) {
-            su.createStatement().executeUpdate(
-                "UPDATE nexus.memory SET quarantined_at = now() WHERE project = 'h-keys' AND title = 'keys-q'");
+            assertThat(DSL.using(su, SQLDialect.POSTGRES).update(MEMORY)
+                .set(MEMORY.QUARANTINED_AT, DSL.currentOffsetDateTime())
+                .where(MEMORY.PROJECT.eq("h-keys")).and(MEMORY.TITLE.eq("keys-q")).execute()).isEqualTo(1);
         }
         for (String path : List.of("/v1/memory/get?id=" + id, "/v1/memory/get?project=h-keys&title=keys")) {
             var row = json(get(token, path));
@@ -459,12 +462,13 @@ class MemoryChosenCountTest {
         return row;
     }
 
-    /** Give a stored row a chosen pair through SQL, so the keep-on-omit test starts from a known non-zero pair. */
+    /** Give a stored row a chosen pair directly, so the keep-on-omit test starts from a known non-zero pair. */
     private void seedChosen(String project, String title, int count) throws Exception {
         try (Connection su = pg.createConnection("")) {
-            su.createStatement().executeUpdate(
-                "UPDATE nexus.memory SET chosen_count = " + count + ", chosen_at = '2026-02-03T04:05:06Z' "
-                + "WHERE project = '" + project + "' AND title = '" + title + "'");
+            assertThat(DSL.using(su, SQLDialect.POSTGRES).update(MEMORY)
+                .set(MEMORY.CHOSEN_COUNT, count)
+                .set(MEMORY.CHOSEN_AT, OffsetDateTime.parse("2026-02-03T04:05:06Z"))
+                .where(MEMORY.PROJECT.eq(project)).and(MEMORY.TITLE.eq(title)).execute()).isEqualTo(1);
         }
     }
 
