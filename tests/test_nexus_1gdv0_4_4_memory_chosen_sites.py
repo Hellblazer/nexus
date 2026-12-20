@@ -23,6 +23,7 @@ PROJECT = "chosen-sites"
 
 def _counts(db: T2Database, title: str) -> tuple[int, int]:
     row = next(r for r in db.get_all(PROJECT) if r["title"] == title)
+    assert (row["chosen_at"] != "") == (row["chosen_count"] > 0), "a chosen read stamps chosen_at, and no other read does"
     return int(row["access_count"]), int(row["chosen_count"])
 
 
@@ -227,5 +228,5 @@ def test_the_cloud_leg_probes_prove_chosen_is_read_and_move_no_counter() -> None
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HttpMemoryStore, "_get", ignores_chosen)
         for probe in probes:
-            with pytest.raises((SystemExit, AssertionError), match="chosen=maybe (was accepted|answered)"):
+            with pytest.raises((SystemExit, AssertionError), match="chosen=maybe (was accepted on /resolve|answered 404)"):
                 exec(compile(probe, "probe", "exec"), {})  # noqa: S102

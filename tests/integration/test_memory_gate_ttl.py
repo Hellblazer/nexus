@@ -234,6 +234,7 @@ def test_ttl_three_records_get_ttl_30_with_every_other_field_unchanged(db: T2Dat
     for n in names:
         assert after[n]["ttl"] == 30
         assert _same_but_ttl(after[n]) == _same_but_ttl(before[n]), n      # content, tags, agent, session, timestamp,
+    # access_count and last_accessed included: the import wrote them as they were
 
     # the client's import itself: an omitted pair keeps the stored one, a given pair is written as given
     stamp, when = "2026-12-01T10:00:00Z", "2026-12-05T08:30:00Z"
@@ -255,7 +256,6 @@ def test_ttl_three_records_get_ttl_30_with_every_other_field_unchanged(db: T2Dat
     assert pair() == (7, when)
     db.memory.import_entries_batch([HttpMemoryStore.build_import_row("pair-import", "t", "c", stamp, chosen_count=0)])
     assert pair() == (0, "")                                              # a count with no time stores NULL
-    # access_count and last_accessed included: the import wrote them as they were
 
 
 def test_ttl_a_never_accessed_record_stays_never_accessed(db: T2Database) -> None:
