@@ -178,8 +178,9 @@ def test_the_command_answers_a_notice_for_what_is_not_one_json_object(stdout: st
 
 
 def test_the_fixture_is_the_trees_own_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Nothing in the fixture is hand-written: capture() rebuilds all of it, so this one equality is what holds a client release to
-    what older clients send and accept, and a difference names the section."""
+    """Nothing in the fixture is hand-written: capture() rebuilds all of it, and a difference names the section. The fixture is this
+    tree's capture until a client release carries the verb; only then does this equality hold a client to what older clients send
+    and accept (nexus-kam03 ties it to that release's tag)."""
     now, then = capture(monkeypatch, tmp_path), fixture()
     for section in ("the_command_sends", "the_command_accepts"):
         assert now[section] == then[section], f"{section} differs from the fixture. {BREAKS_OLDER_CLIENTS}"
