@@ -14,9 +14,15 @@ refuses, and Codex runs a command whose hook output it refuses, 268-research-20)
 A parent's call is answered before anything is started: :func:`is_child` is the script's own test, copied here so that the
 common call (the parent thread's) costs no process, and a test sends every shape of ``agent_id`` to both and fails if they differ.
 
-The script travels in the Codex package, not in the wheel: ``codex/conexus/hooks/scripts/`` holds the script and every hook script it
+The script travels in the Codex package, not in the wheel: ``codex/conexus/hooks/scripts/`` holds the script and the eight hook scripts it
 imports, same layout as ``conexus/hooks/scripts/`` (``scripts/build_codex_plugins.py`` copies them, and the one list is the script's own
-imports). A fix to one of them is therefore a plugin-only release. Codex starts a plugin hook with ``PLUGIN_ROOT`` set to the installed
+imports). The rule script, ``routing/_user_git_seatbelt.py`` and ``_interpreter.py`` have no counterpart in this client, so a fix to one
+of them alone is a plugin-only release. The other six have one that a fix must keep in step: ``_audience.py`` and ``_audience_profile.py``
+are byte for byte the files of ``nexus/hooks`` (``tests/hooks/test_audience_parity.py``), and ``_exec_path.py``, ``_append_atomic.py``,
+``_endpoint_resolve.py`` and ``routing/_lib.py`` are held to ``nexus.util.nx_argv``, ``nexus._append_atomic``,
+``nexus.hooks.telemetry_endpoint`` and ``nexus.dropped_writes`` by parity tests (``BYTE_PAIRED`` and ``BEHAVIOUR_PAIRED`` in the build
+script name them). The script may re-exec under the client's tools Python (``_interpreter.reexec_if_needed``), which this verb does
+not control. Codex starts a plugin hook with ``PLUGIN_ROOT`` set to the installed
 package, and this verb reads the script from there (:mod:`nexus.hooks.codex_plugin_root`, shared with the session-start verb). That is
 read from the environment on purpose, and a repository cannot move it: the probe recorded in T2 ``nexus/codex-hook-plugin-root-probe-
 2026-12-20`` planted ``PLUGIN_ROOT`` in a trusted repository's Codex config, ``.env`` files and shell policy, and the hook still got the
@@ -70,6 +76,19 @@ def scripts_dir() -> Path | None:
     return None if root is None else root / "hooks" / "scripts"
 
 
+def missing_scripts(scripts: Path) -> list[str]:
+    """The guard scripts the package should hold and does not: the rule script, and every file its ``scripts-manifest.json`` lists
+    (the build's own list of the scripts the rule script imports). A package with no readable manifest is held to the rule script."""
+    wanted = ["/".join(RULE_SCRIPT)]
+    try:
+        listed = json.loads((scripts.parent / "scripts-manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        listed = None
+    if isinstance(listed, dict):
+        wanted += [rel for rel in listed if isinstance(rel, str) and rel not in wanted]
+    return sorted(rel for rel in wanted if not scripts.joinpath(*rel.split("/")).is_file())
+
+
 def _command(script: Path) -> list[str]:
     """The argv that runs *script*: this interpreter (a console one on Windows, which can write the answer), which the wheel's own
     floor makes at least the script's 3.12."""
@@ -97,8 +116,10 @@ def run(payload: dict | None) -> HookResult:
     if scripts is None:
         return _not_run("PLUGIN_ROOT is not set, so the plugin's guard script cannot be found")
     script = scripts.joinpath(*RULE_SCRIPT)
-    if not script.is_file():
-        return _not_run(f"the plugin at {scripts.parent.parent} has no guard script, so it is older than this nx; update the conexus plugin")
+    missing = missing_scripts(scripts)
+    if missing:
+        return _not_run(f"the plugin at {scripts.parent.parent} lacks guard scripts ({', '.join(missing)}), so it is older than this nx "
+                        "or damaged; update the conexus plugin")
     try:
         done = run_bounded(argv_off_cwd(_command(script)), timeout=GUARD_TIMEOUT_S, input=json.dumps(payload))
     except subprocess.TimeoutExpired:

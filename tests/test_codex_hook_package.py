@@ -11,6 +11,7 @@ number of seconds, and ``additionalContextLimit`` is a token count. ``tests/test
 """
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import subprocess
@@ -174,12 +175,83 @@ def test_the_import_walk_follows_a_deferred_import_and_a_package_relative_one(tm
         builder.guard_script_files(tmp_path)
 
 
-def test_a_fix_to_any_of_the_guards_scripts_is_eligible_for_a_plugin_only_release() -> None:
-    """The reason the scripts moved: the wheel ships none of them, so neither the plugin tree nor the Codex copy is carved out of the
-    plugin-only lane."""
-    needed = builder.guard_script_files(ROOT / "conexus/hooks/scripts")
-    paths = [f"conexus/hooks/scripts/{rel}" for rel in needed] + [f"codex/conexus/hooks/scripts/{rel}" for rel in needed]
-    assert len(paths) > 2 and all(is_channel_path(p) for p in paths), [p for p in paths if not is_channel_path(p)]
+def test_the_import_walk_follows_a_dotted_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``import a._b`` and ``from a._b import c`` name the script by a dotted path: the walk matches every part against a script's name."""
+    monkeypatch.setattr(builder, "GUARD_SCRIPT", "rule.py")
+    (tmp_path / "rule.py").write_text("import pkg._first\nfrom pkg._second import thing\n", encoding="utf-8")
+    for name in ("_first", "_second", "_unrelated"):
+        (tmp_path / f"{name}.py").write_text("", encoding="utf-8")
+    assert builder.guard_script_files(tmp_path) == ["_first.py", "_second.py", "rule.py"]
+
+
+NO_COUNTERPART = ["_interpreter.py", "routing/_user_git_seatbelt.py", "routing/subagent_git_write_requires_orchestrator.py"]
+
+
+def test_the_scripts_with_a_client_counterpart_are_the_ones_the_docs_name_and_the_rest_can_change_alone() -> None:
+    """A fix to a script with a counterpart in the client (a copy held byte for byte, or a parity test on its answers) has to keep the
+    client in step, so it is not a plugin-only release. The set is fixed here: a script added to or dropped from it fails this test
+    until the build's tables, the docs and this list agree. The paths are all inside the plugin-only lane, so the lane's rule is
+    not what separates them."""
+    scripts = ROOT / "conexus/hooks/scripts"
+    needed = builder.guard_script_files(scripts)
+    paired = sorted([*builder.BYTE_PAIRED, *builder.BEHAVIOUR_PAIRED])
+    assert paired == ["_append_atomic.py", "_audience.py", "_audience_profile.py", "_endpoint_resolve.py", "_exec_path.py", "routing/_lib.py"]
+    assert sorted(set(needed) - set(paired)) == NO_COUNTERPART and set(paired) <= set(needed)
+    for rel, client in builder.BYTE_PAIRED.items():
+        assert (ROOT / client).read_bytes() == (scripts / rel).read_bytes(), f"{rel} and {client} are no longer the same bytes"
+    for rel, (module, test) in builder.BEHAVIOUR_PAIRED.items():
+        assert (ROOT / "src" / (module.replace(".", "/") + ".py")).is_file(), f"{module} is not a client module"
+        assert Path(rel).stem in (ROOT / test).read_text(encoding="utf-8"), f"{test} does not test {rel}"
+    docs = (ROOT / "docs/mcp-hosts.md").read_text(encoding="utf-8")
+    assert all(f"`{rel}`" in docs for rel in paired), "the docs name each script that has a client counterpart"
+    for rel in needed:
+        assert all(is_channel_path(p) for p in (f"conexus/hooks/scripts/{rel}", f"codex/conexus/hooks/scripts/{rel}")), rel
+
+
+def unguarded_nexus_imports(source: str) -> list[int]:
+    """Lines that import ``nexus`` or ``nexus.*`` anywhere but inside an ``except ImportError`` handler (a fallback after the plugin's own
+    sibling module failed to import). Under a Codex hook no ``nexus`` need be importable."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def in_import_error_handler(node: ast.AST) -> bool:
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, ast.ExceptHandler) and node.type is not None:
+                names = [n.id for n in ast.walk(node.type) if isinstance(n, ast.Name)]
+                if "ImportError" in names or "ModuleNotFoundError" in names:
+                    return True
+        return False
+
+    bad: list[int] = []
+    for node in ast.walk(tree):
+        modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
+        if any(m == "nexus" or m.startswith("nexus.") for m in modules) and not in_import_error_handler(node):
+            bad.append(node.lineno)
+    return bad
+
+
+def test_the_lint_for_a_nexus_import_finds_one_and_lets_a_fallback_through() -> None:
+    assert unguarded_nexus_imports("import nexus\n") == [1]
+    assert unguarded_nexus_imports("def f():\n    from nexus.util import x\n") == [2]
+    assert unguarded_nexus_imports("try:\n    import nexus.x\nexcept ValueError:\n    pass\n") == [2]
+    assert unguarded_nexus_imports("try:\n    import _mine\nexcept ImportError:\n    import nexus.x\n") == []
+    assert unguarded_nexus_imports("try:\n    import _mine\nexcept (ImportError, KeyError):\n    from nexus import y\n") == []
+    assert unguarded_nexus_imports("import nexusfoo\nfrom . import nexus\n") == []
+
+
+def test_no_script_the_guard_ships_imports_nexus_outside_an_import_error_fallback() -> None:
+    """The scripts run where no ``nexus`` is importable (a hook under a Codex package, ``uv tool run python``). The contract test would
+    pass with such an import, because the test process has nexus; this is what catches it."""
+    scripts = ROOT / "conexus/hooks/scripts"
+    needed = builder.guard_script_files(scripts)
+    assert len(needed) == 9, "non-vacuity"
+    fallbacks = 0
+    for rel in needed:
+        source = (scripts / rel).read_text(encoding="utf-8")
+        assert unguarded_nexus_imports(source) == [], f"{rel} imports nexus outside an `except ImportError` fallback"
+        fallbacks += source.count("from nexus")
+    assert fallbacks >= 4, "non-vacuity: the lint passes over the four fallback imports the scripts do carry"
 
 
 def test_no_rendered_text_says_codex_runs_no_hook_that_the_package_registers() -> None:

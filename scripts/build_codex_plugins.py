@@ -31,8 +31,22 @@ DESCRIPTIONS: dict[str, str] = {
 HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
 #: nexus-e7rm4: the Codex Git guard (``nx-hook codex-git-guard``) runs the Claude plugin's subagent Git rule script from the installed
 #: Codex package, so the package carries that script and every hook script it imports under ``hooks/scripts/``, same layout. The
-#: client's wheel carries none of them, so a fix to one of them is a plugin-only release.
+#: client's wheel carries none of the nine as a file of its own, but six of them have a counterpart in the client that a fix must keep
+#: in step (``BYTE_PAIRED`` and ``BEHAVIOUR_PAIRED``); only the rule script, ``routing/_user_git_seatbelt.py`` and ``_interpreter.py``
+#: can change alone in a plugin-only release.
 GUARD_SCRIPT: str = "routing/subagent_git_write_requires_orchestrator.py"
+#: Package scripts whose bytes are also a file in the wheel, held equal by ``tests/hooks/test_audience_parity.py``.
+BYTE_PAIRED: dict[str, str] = {
+    "_audience.py": "src/nexus/hooks/_audience.py",
+    "_audience_profile.py": "src/nexus/hooks/_audience_profile.py",
+}
+#: Package scripts held to a client module's answers by a parity test, with no shared bytes: script -> (client module, the test).
+BEHAVIOUR_PAIRED: dict[str, tuple[str, str]] = {
+    "_exec_path.py": ("nexus.util.nx_argv", "tests/test_off_cwd_resolver_parity.py"),
+    "_append_atomic.py": ("nexus._append_atomic", "tests/test_append_atomic.py"),
+    "_endpoint_resolve.py": ("nexus.hooks.telemetry_endpoint", "tests/hooks/test_pinned_endpoint_parity.py"),
+    "routing/_lib.py": ("nexus.dropped_writes", "tests/test_routing_hooks.py"),
+}
 HOOK_SCRIPTS_SOURCE: str = "hooks/scripts"
 SCRIPTS_MANIFEST: str = "hooks/scripts-manifest.json"
 

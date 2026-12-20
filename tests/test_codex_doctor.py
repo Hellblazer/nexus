@@ -620,6 +620,18 @@ def test_a_package_without_a_manifest_gives_no_script_finding(home: tuple[Path, 
     assert _scripts_texts(_check(codex_home, tmp_path)) == ""
 
 
+def test_several_cached_versions_give_no_script_finding_but_the_hooks_row_says_why(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """The newest cached copy need not be the active one, so a script row for either could name the wrong package. The hooks row
+    already tells the user to keep one cached version (the same refusal the hook trust check makes), and it does so here."""
+    codex_home, installed = home
+    _install(codex_home, version="8.7.0")
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    rows = _check(codex_home, tmp_path)
+    assert _scripts_texts(rows) == ""
+    assert "multiple" in _texts(rows, "warn") and "one cached version" in _texts(rows, "warn")
+
+
 def test_setup_status_shows_the_script_finding_without_a_codex_launcher(home: tuple[Path, Path]) -> None:
     codex_home, installed = home
     _config(codex_home, installed)

@@ -266,15 +266,37 @@ def built_wheel_requires(built_wheel: Path) -> list[Requirement]:
     return [Requirement(r) for r in meta.get_all("Requires-Dist") or []]
 
 
-def test_the_built_wheel_carries_no_hook_script(built_wheel: Path) -> None:
-    """nexus-e7rm4: the Codex Git guard's scripts travel in the Codex package (``codex/conexus/hooks/scripts``), so a fix to one is a
-    plugin-only release. The wheel carries none of the plugin's hook scripts, and the checkout still has them to be found."""
-    guard = _REPO / "conexus" / "hooks" / "scripts" / "routing" / "subagent_git_write_requires_orchestrator.py"
-    assert guard.is_file(), "non-vacuity: the plugin's rule script exists to be looked for"
+def _unix(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def test_the_built_wheel_carries_no_hook_script_except_the_byte_paired_ones(built_wheel: Path) -> None:
+    """nexus-e7rm4: the Codex Git guard's scripts travel in the Codex package (``codex/conexus/hooks/scripts``). A file in the wheel
+    that is the same bytes as one of the nine (line ends aside), whatever its name or place, is a copy a plugin-only release would
+    leave behind, so the only ones allowed are the two ``BYTE_PAIRED`` files, which ``tests/hooks/test_audience_parity.py`` holds equal,
+    and the package scripts are named exactly those."""
+    sys.path.insert(0, str(_REPO / "scripts"))
+    try:
+        import build_codex_plugins as builder  # noqa: PLC0415
+    finally:
+        sys.path.remove(str(_REPO / "scripts"))
+    scripts = _REPO / "conexus" / "hooks" / "scripts"
+    needed = builder.guard_script_files(scripts)
+    assert len(needed) == 9 and (scripts / builder.GUARD_SCRIPT).is_file(), "non-vacuity: the nine scripts exist to be looked for"
+    by_bytes = {_unix((scripts / rel).read_bytes()): rel for rel in needed}
+    assert len(by_bytes) == len(needed), "two scripts with the same bytes would hide one"
+    found: dict[str, str] = {}
     with zipfile.ZipFile(built_wheel) as zf:
         names = zf.namelist()
+        for name in names:
+            if name.endswith("/"):
+                continue
+            rel = by_bytes.get(_unix(zf.read(name)))
+            if rel is not None:
+                found[name] = rel
     assert len(names) > 100, "non-vacuity: the wheel holds the package"
-    assert not [n for n in names if "hook-scripts" in n or "hooks/scripts" in n or n.endswith("subagent_git_write_requires_orchestrator.py")]
+    assert found == {Path(client).relative_to("src").as_posix(): rel for rel, client in builder.BYTE_PAIRED.items()}, found
+    assert not [n for n in names if "hook-scripts" in n or "hooks/scripts" in n], "no directory of plugin scripts either"
 
 
 def test_no_build_setting_maps_a_hook_script_into_the_wheel_or_the_sdist() -> None:

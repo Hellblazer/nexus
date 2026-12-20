@@ -262,7 +262,7 @@ def test_codexs_own_review_runs_in_the_parents_thread_and_is_not_checked(lab: Gu
 
 #: How the hook fails -> what Codex did with a command it should have denied (``checkout --`` of uncommitted work). A hook that fails,
 #: times out or prints nothing lets the command run; only a parsed deny, or exit 2 with a message, stops it (observed against
-#: 0.179.0-alpha.5.1 and 0.178.0).
+#: 0.179.0-alpha.5.1; 0.178.0 not run).
 FAILURES: dict[str, tuple[str, str]] = {
     "exit-1": ("exit 1", "landed"),
     "missing-command": ('exec nx-hook-not-installed "$@"', "landed"),
@@ -312,7 +312,7 @@ STUB_RULE = ("import json\nprint(json.dumps({'hookSpecificOutput': {'hookEventNa
 
 @needs_codex
 def test_the_guard_denies_from_the_installed_packages_own_copies_of_the_scripts(lab: GuardLab, tmp_path: Path) -> None:
-    """The wheel carries no hook script, so the only copies are the package's: the installed package holds the nine, byte for byte, and
+    """The wheel carries no hook script of its own (two files it holds are byte-paired with package scripts, see tests/test_install_source_wiring_pins.py), so the copies the hook runs are the package's: the installed package holds the nine, byte for byte, and
     the copy of the rule script that is installed is the one that answers (a stub in its place changes the denial's text)."""
     needed = builder.guard_script_files(ROOT / "conexus/hooks/scripts")
     installed = lab.installed / "hooks/scripts"

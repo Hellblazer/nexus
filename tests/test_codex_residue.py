@@ -65,15 +65,26 @@ ALLOW: list[tuple[str, str, str, str]] = [
      "a search phrase quoted in an example of document search; it names no Claude construct"),
     ("conexus/skills/orchestration/reference.md", "claude-model-tier", r"Opus 5\.5",
      "a dated measurement that names the Claude model it ran on; a fact, not an instruction"),
+    ("conexus/hooks/scripts/_audience.py", "claude-hooks", r"SessionStart notice|SubagentStart byte budget",
+     "comments and docstrings in a Claude plugin script the package runs for the Git guard; the model never reads them"),
+    ("conexus/hooks/scripts/_endpoint_resolve.py", "claude-home", r"\.claude/settings\.json",
+     "a docstring naming the Claude settings file whose proxy setting this resolver ignores; the script is code, not shown to the model"),
+    ("conexus/hooks/scripts/_exec_path.py", "claude-code", r"Claude Code",
+     "a docstring on why the off-directory lookup exists; the file is a script the package runs and the model never reads"),
+    ("conexus/hooks/scripts/_interpreter.py", "claude-code", r"Claude Code treats|not under Claude Code",
+     "comments on how the plugin host treats a hook error and on its working directory; code the package runs, not model text"),
+    ("conexus/hooks/scripts/_interpreter.py", "claude-plugin-names", r"CLAUDE_PLUGIN_ROOT",
+     "a comment on the launch command the Claude plugin uses; the script reads the variable only when set and Codex sets its own name"),
+    ("conexus/hooks/scripts/routing/_lib.py", "claude-code", r"Claude Code",
+     "docstrings and comments in the Claude plugin's routing library the Git guard imports; the model never reads them"),
+    ("conexus/hooks/scripts/routing/_lib.py", "claude-p", r"claude -p",
+     "comments about unattended Claude sessions in the shared routing library; they describe behaviour and run no such command"),
+    ("conexus/hooks/scripts/routing/_lib.py", "claude-model-tier", r"haiku",
+     "a comment recording which model a measurement ran on, inside code the package runs; not an instruction to anyone"),
 ]
 
 ROLES = {"developer": ("conexus", "do not call the Serena tools (`mcp__serena__*`)"),
          "line-editor": ("conexus-prose-edit", "use only the read, search and file-listing tools and change nothing")}
-
-
-#: Code the package carries and runs, never shows the model: the Claude plugin's hook scripts, copied byte for byte for the Git guard
-#: (nexus-e7rm4). Their comments name Claude Code because they are that plugin's own files; a model does not read them.
-CODE_COPIES = ("conexus/hooks/scripts/",)
 
 
 def _lines(tree: Path = TREE) -> list[tuple[str, int, str]]:
@@ -86,16 +97,8 @@ def _lines(tree: Path = TREE) -> list[tuple[str, int, str]]:
         except UnicodeDecodeError:
             continue
         rel = str(path.relative_to(tree))
-        if rel.startswith(CODE_COPIES):
-            continue
         found.extend((rel, number, line) for number, line in enumerate(text.splitlines(), 1))
     return found
-
-
-def test_the_scan_leaves_out_only_the_code_copies_and_they_exist() -> None:
-    skipped = [p for p in TREE.rglob("*.py") if str(p.relative_to(TREE)).startswith(CODE_COPIES)]
-    assert len(skipped) > 1 and all(p.suffix == ".py" for p in TREE.rglob("*") if str(p.relative_to(TREE)).startswith(CODE_COPIES) and p.is_file()
-                                    and "__pycache__" not in p.parts), "the excluded directory holds code only"
 
 
 @pytest.mark.parametrize("name", sorted(DENYLIST))

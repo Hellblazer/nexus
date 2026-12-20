@@ -148,11 +148,21 @@ verdict, and does not see edits made through a shell command.
 #### The Git guard for delegated agents
 
 The conexus plugin registers a `PreToolUse` hook on `Bash` (`nx-hook codex-git-guard --codex`). It runs the Claude plugin's
-subagent Git guard (`subagent_git_write_requires_orchestrator.py`, with the nine hook scripts it imports, carried in the Codex
-package as `hooks/scripts/`, byte for byte from `conexus/hooks/scripts/`) with the Codex payload on stdin, then passes the answer through
-the Codex response adapter, which drops the `reason` key Codex refuses. The hook finds the scripts through `PLUGIN_ROOT`, which Codex sets
-to the installed package; a repository's own Codex settings cannot change it. The `nx` wheel carries none of them, so a fix to one is a
-plugin-only release. The rules are the plugin's own and the guard reads no setting.
+subagent Git guard (`subagent_git_write_requires_orchestrator.py`, the rule script, and the eight hook scripts it imports, carried in the
+Codex package as `hooks/scripts/`, byte for byte from `conexus/hooks/scripts/`) with the Codex payload on stdin, then passes the answer
+through the Codex response adapter, which drops the `reason` key Codex refuses. The hook finds the scripts through `PLUGIN_ROOT`, which
+Codex sets to the installed package and which must be an absolute path (a relative value counts as unset); a repository's own Codex
+settings cannot change it. The rules are the plugin's own and the guard reads no setting. The rule script may re-exec under the
+client's tools Python (`_interpreter.reexec_if_needed`), as the plugin's other hook scripts do.
+
+**Which fixes ship without a client release.** The `nx` wheel carries no file of the nine as its own, but six of them have a
+counterpart in the client that a fix has to keep in step. `_audience.py` and `_audience_profile.py` are byte for byte the files of
+`nexus/hooks` (`tests/hooks/test_audience_parity.py`). `_exec_path.py`, `_append_atomic.py`, `_endpoint_resolve.py` and `routing/_lib.py` are
+held to `nexus.util.nx_argv`, `nexus._append_atomic`, `nexus.hooks.telemetry_endpoint` and the cause names of `nexus.dropped_writes` by parity
+tests. A fix to one of those six that changes what it answers needs the client changed too, so it goes out with a client release. A fix to
+the rule script, `routing/_user_git_seatbelt.py` or `_interpreter.py` has no client counterpart (a parity test in the repository would
+fail on the others) and is a plugin-only release. `scripts/build_codex_plugins.py` lists the pairs (`BYTE_PAIRED`, `BEHAVIOUR_PAIRED`)
+and a test fails when the set changes.
 
 **What it stops.** The guard is a seatbelt against accidents, not a boundary. For a delegated agent's shell command it denies
 the Git forms that cannot be undone: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global Git
@@ -182,7 +192,7 @@ depends on how the child was started.
 **What it did**, with a scripted child spawned by a parent whose working directory is a linked worktree, in disposable
 repositories with a local bare remote and uncommitted work in the primary
 ([`tests/test_codex_git_guard_live.py`](../tests/test_codex_git_guard_live.py), Codex 0.179.0-alpha.5.1 on macOS; the same
-table on 0.178.0 on Linux):
+table was recorded on 0.178.0 on Linux for an earlier tree, and this tree's scripts have not been run on 0.178.0):
 
 | Child action | read-only parent | workspace-write parent | full-access parent |
 | --- | --- | --- | --- |
@@ -215,9 +225,10 @@ written by hand for this event has to do the same.
 
 **Version skew.** The scripts come from the package and the verb from the client, so each can be older than the other.
 
-- A client with this verb and a package without the scripts, or with `PLUGIN_ROOT` unset: a delegated agent's call prints a notice that
-  the guard did not run and why (`PLUGIN_ROOT is not set`, or the package "has no guard script, so it is older than this nx; update the
-  conexus plugin"). The command runs. A parent's call prints nothing.
+- A client with this verb and a package that lacks the scripts or any one of them, or with `PLUGIN_ROOT` unset: a delegated agent's call
+  prints a notice that the guard did not run and why (`PLUGIN_ROOT is not set`, or the package "lacks guard scripts (...), so it is
+  older than this nx or damaged; update the conexus plugin", naming each script missing from the list in the package's
+  `hooks/scripts-manifest.json`). The command runs. A parent's call prints nothing.
 - A package with the scripts and a client without the verb (8.10.10 and older): that client's `nx-hook` exits 0 and prints "conexus
   plugin is ahead of the installed nx CLI: hook verb 'codex-git-guard' is not in this CLI and was skipped. Run `nx upgrade` ..." for
   every `Bash` call, the parent's included, and checks nothing. Codex accepts it, runs the command, and records the notice on the hook
@@ -229,8 +240,17 @@ deny object Codex cannot parse, and a hook that outlives its timeout each let th
 `completed`). The guard fails open. `nx-hook` exits 0 on every error. When the script cannot run (missing, no answer
 within 8 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
 only. When Codex does not run the hook at all (it is not trusted, an upgrade changed the plugin and your approvals lapsed,
-or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included, and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked). `nx doctor` compares the installed package's `hooks/scripts` with the `hooks/scripts-manifest.json` the package ships (the sha256 of each script, written by the build) and names each edited, missing or extra file, with the fix: reinstall the plugin, then approve its hooks again in Codex. A package with no manifest, or no installed package, gives no finding. The script itself exits 0
-without a word if its rules fail to load, and notes the error in its `hook.log`.
+or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A package that lacks a script is
+caught first (the notice above). The rule script itself exits 0 without a word if its rules fail to load for another reason, and notes
+the error in its `hook.log`.
+
+A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included,
+and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked).
+
+**`nx doctor` and the scripts.** It compares the installed package's `hooks/scripts` with the `hooks/scripts-manifest.json` the package
+ships (the sha256 of each script, written by the build) and names each edited, missing or extra file, with the fix: reinstall the
+plugin, then approve its hooks again in Codex. A package with no manifest, no installed package, or several cached versions (the hooks
+row already says to keep one) gives no script finding.
 
 **Time.** The registration gives the hook 15 s; the verb kills a script that has not answered after 8 s (and the git process
 it started), then waits up to 5 s for it to end, which leaves a second for this process to start. Hitting the limit has two

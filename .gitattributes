@@ -21,3 +21,7 @@ service/src/main/resources/db/vendor/** -text
 # Skill checksums and the Codex delivery test compare exact bytes on every platform.
 codex/*/skills/*/SKILL.md text eol=lf
 codex/*/skills/*/full-skill-*.md text eol=lf
+# The Git guard's scripts in the Codex package are held byte for byte against conexus/hooks/scripts, and the package's manifest hashes them over LF
+# (nexus-e7rm4); a CRLF checkout would change Codex's contents hash and the byte comparisons.
+codex/conexus/hooks/scripts/** text eol=lf
+codex/conexus/hooks/scripts-manifest.json text eol=lf

@@ -14,10 +14,13 @@ from pathlib import Path
 
 
 def plugin_root() -> Path | None:
-    """The installed plugin: Codex sets ``PLUGIN_ROOT`` (and ``CLAUDE_PLUGIN_ROOT``) in a plugin hook's environment."""
+    """The installed plugin: Codex sets ``PLUGIN_ROOT`` (and ``CLAUDE_PLUGIN_ROOT``) in a plugin hook's environment.
+
+    A value that is empty, blank or not an absolute path counts as unset and the next name is tried: a relative one would be read
+    against the hook's working directory, which is the repository the agent works in (nexus-e7rm4 review)."""
     for name in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"):
         value = os.environ.get(name, "").strip()
-        if value:
+        if value and Path(value).is_absolute():
             return Path(value)
     return None
 
