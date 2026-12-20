@@ -1,5 +1,9 @@
 # Changelog
 
+## [8.10.10] - 2026-12-20
+
+Plugin version aligned with conexus 8.10.10. No plugin-side changes.
+
 ## [8.10.9] - 2026-12-19
 
 Plugin version aligned with conexus 8.10.9. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.
