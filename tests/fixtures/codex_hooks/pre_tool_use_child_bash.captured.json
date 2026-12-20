@@ -1,0 +1,16 @@
+{
+  "session_id": "01a29332-05b1-7531-ab34-06586c00d53a",
+  "turn_id": "01a29332-0630-7b11-bd32-d3de5c34ebb7",
+  "agent_id": "01a29332-062c-7870-a36b-c5a01b488325",
+  "agent_type": "default",
+  "transcript_path": "/codex/sessions/rollout.jsonl",
+  "cwd": "/work/primary",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.4",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git status"
+  },
+  "tool_use_id": "call_c16c4266a8d4471a87d6e1d7926e1049"
+}
