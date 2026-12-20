@@ -20,6 +20,7 @@ from collections import Counter
 import pytest
 import structlog.testing
 
+from tests import _collection_name_census_cross as cross
 from tests import _collection_name_census_ledger as ledger_mod
 from tests import _collection_name_census_report as report
 from tests import _collection_name_census_scan as scan
@@ -130,6 +131,14 @@ def test_the_committed_pin_and_line_are_sams() -> None:
 @pytest.fixture(scope="module")
 def real_scan():
     return census._live_and_ledger()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _scan_caches_hold_the_real_ledger() -> None:
+    """The scan modules cache what they derive from the ledger, once per process. A test here that patches a fixture ledger
+    and is the first census test of its worker would fill those caches from the fixture; every later test would read it."""
+    census._live_and_ledger()
+    cross.root_hit_exclusions()
 
 
 def _live_with_total(real: Counter, total: int) -> Counter:

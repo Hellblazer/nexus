@@ -658,15 +658,10 @@ def _scenarios(reg: dict, fx: Fixture) -> list[dict]:
     if event == "PreToolUse" and tail[-1].endswith("subagent_git_write_requires_orchestrator.py"):
         for cmd, expect in GUARD_ROWS:
             out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": expect})
-        if fx.name == "plain-dirty":
-            for cmd in DIRTY_ROWS:
-                out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": "deny"})
-        elif fx.name == "plain":
-            for cmd in DIRTY_ROWS:
-                out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": "pass"})
-        else:
-            for cmd in DIRTY_ROWS:
-                out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": "deny"})
+        # The seatbelt reads the tree and no setting: only the dirty fixture has something to lose (nexus-h0krx.3).
+        dirty_expect = "deny" if fx.name == "plain-dirty" else "pass"
+        for cmd in DIRTY_ROWS:
+            out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": dirty_expect})
         return out
     if event == "PreToolUse" and tail[-1].endswith("credential_print_guard.py"):
         # U7b: the helper the redirect names is the project's own ``credential_helper``; without one the deny says ask your operator.
