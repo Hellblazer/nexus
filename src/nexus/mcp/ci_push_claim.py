@@ -8,10 +8,13 @@ stamped by the thread's own identity. The engine counts that thread as the pushe
 commitment, both rows name the same base and the stamp maps to an identity (``PushChain.pusherOf``). The tool records and
 decides nothing: the owner is decided when CI goes red.
 
-Refused, with the reason, and nothing written: no Codex thread, no bound identity, a base, sha or code of the wrong shape, no
-push record for the tip, a record with no commitment, a code that does not match it, a tip an owner row already covers, and a
-tip that is already attributed (the thread's own claim is a success, with no second row). After the write the tool reads the
-rows once more: a red that opened in between is "too late", and the report says whether the stamp landed and which claim stands.
+Refused, with the reason, and nothing written: no Codex thread, a delegated agent's thread (Codex sends ``_meta.sessionId``, the root
+thread's id, beside ``threadId``; they differ for a spawned, a nested and a forked child, ``tests/test_codex_thread_tree_live.py``),
+no bound identity, a base, sha or code of the wrong shape, no push record for the tip, a record with no commitment, a code that does
+not match it, and a tip an open red already covers ("too late"; the answer is different when the red's owner is the caller).
+Nothing else: who the pusher is, an earlier claim, a stamped record, are the engine's rule, which this tool does not replay. After the
+write it reads its own row back and reports the row id, whether its stamp maps to an identity (a stamp that does not says that calling
+again from this session is fine), a red that opened meanwhile, and an earlier matching claim from a mapped identity.
 
 The code is never logged and never echoed: no message here carries it, and an error text from below has it scrubbed.
 Only registered under ``NX_MCP_HOST=codex`` (:func:`register_if_codex`); a Claude host has the tool in no list.
@@ -55,6 +58,9 @@ class Deps:
     thread: Callable[[], str | None]
     #: The identity id of the call's own thread, or "".
     identity: Callable[[], str]
+    #: True for a call from a delegated agent's thread (Codex sends ``_meta.sessionId``, the root thread's id, beside ``threadId``;
+    #: they differ for a spawned, a nested and a forked child, and are equal for the thread the user talks to).
+    is_child: Callable[[], bool]
     #: Who holds the identity this thread is waiting for (``pid 4101``), or "".
     held_by: Callable[[], str]
     #: The tuple store: ``rd(subspace, keys, n=, order=)`` and ``out(subspace, keys, dims, body, nonce=)``.
@@ -73,10 +79,19 @@ def _call_identity() -> str:
     return who if isinstance(who, str) else ""
 
 
+def _is_child() -> bool:
+    """Whether the call's thread is a descendant of the thread the user talks to: its session id (its own thread's) is not the
+    tree's (the root thread's). A call that names no sessionId is scoped by its threadId, so it is never a child."""
+    from nexus.mcp import thread_identity  # noqa: PLC0415 -- deferred: the module installs state at import
+
+    own, tree = thread_identity.call_session_id(), thread_identity.call_tree_session_id()
+    return own is not None and tree is not None and own != tree
+
+
 def default_deps() -> Deps:
     from nexus.mcp import thread_identity  # noqa: PLC0415 -- deferred: the module installs state at import
 
-    return Deps(thread=thread_identity.current_thread, identity=_call_identity, held_by=thread_identity.held_by,
+    return Deps(thread=thread_identity.current_thread, identity=_call_identity, is_child=_is_child, held_by=thread_identity.held_by,
                 store=_T2Store, resolver=ci_push_gate.default_resolver)
 
 
@@ -113,14 +128,15 @@ def _tip_rows(rows: list[Any], sha: str) -> list[Any]:
     return sorted((r for r in rows if str((getattr(r, "dims", None) or {}).get("sha") or "").lower() == sha), key=_created)
 
 
-def _claims(code_hash: str, base_of_record: str, later: list[Any]) -> list[Any]:
-    """The later rows whose ``claim`` hashes to *code_hash* and whose base is the record's, earliest first."""
+def _earlier_claims(code_hash: str, record_base: str, earlier: list[Any]) -> list[Any]:
+    """The rows before the caller's own whose ``claim`` hashes to *code_hash* and whose base is the record's: a report, not the
+    engine's rule (which also needs the stamp to map; see :func:`_standing`)."""
     out = []
-    for r in later:
+    for r in earlier:
         b = _body(r)
         claim = b.get("claim")
         if (isinstance(claim, str) and _CODE.fullmatch(claim) and _hash(claim) == code_hash
-                and b.get("base") == base_of_record):
+                and b.get("base") == record_base):
             out.append(r)
     return out
 
@@ -134,21 +150,15 @@ def _covering_owner(owner_rows: list[Any], sha: str) -> str | None:
     tip = str((latest_row.dims or {}).get("sha") or "").lower()
     if sha != tip and sha not in ci_push_gate._suspects(red):
         return None
-    return str(latest.get("owner_alias") or latest.get("owner") or "the leader")
-
-
-def _who(resolver: ci_reds.AckResolver, row: Any) -> str | None:
-    """The identity *row*'s stamp maps to; a stamp that cannot be looked up is refused, never guessed."""
-    who, known = resolver.identity_of(row)
-    if not known:
-        raise Refused("a stamp could not be looked up (the identity service did not answer), so it is not known whether this push "
-                      "already has an owner; try again")
-    return who
+    return str(latest.get("owner") or "the leader")
 
 
 def _claim(base: str, sha: str, code: str, deps: Deps) -> str:
     if deps.thread() is None:
         raise Refused("this is not a Codex thread's call: there is no thread to name as the pusher")
+    if deps.is_child():
+        raise Refused("this call comes from a delegated agent's thread. Only the thread the user talks to claims a push: hand the "
+                      "PUSH_CLAIM lines back in your report, and that thread decides")
     identity = deps.identity()
     if not identity:
         held = deps.held_by()
@@ -168,8 +178,7 @@ def _claim(base: str, sha: str, code: str, deps: Deps) -> str:
     if not rows:
         raise Refused(f"there is no push record for {sha[:12]} on {base}: the push script wrote none, so there is nothing to claim "
                       "(a red on it goes to the leader)")
-    earliest, later = rows[0], rows[1:]
-    record = _body(earliest)
+    record = _body(rows[0])
     commitment = record.get("claim_sha256")
     if not isinstance(commitment, str) or not _HASH.fullmatch(commitment.lower()):
         raise Refused(f"the push record of {sha[:12]} carries no claim commitment: it was not made by a Codex push script that can be "
@@ -180,56 +189,50 @@ def _claim(base: str, sha: str, code: str, deps: Deps) -> str:
     record_base = record.get("base")
     if not isinstance(record_base, str) or not record_base:
         raise Refused(f"the push record of {sha[:12]} names no base (the tip the push replaced), so a claim cannot be matched to it")
-    resolver = deps.resolver()
-    pusher = _who(resolver, earliest)
-    if pusher is not None:
-        if pusher == identity:
-            return f"CLAIMED {sha[:12]} on {base}: its push record is already stamped by you ({identity}); nothing was written. {_NEXT}"
-        raise Refused(f"{sha[:12]} is already attributed to {pusher}: its push record names its pusher")
-    for row in _claims(code_hash, record_base, later):
-        holder = _who(resolver, row)
-        if holder == identity:
-            return (f"CLAIMED {sha[:12]} on {base}: you ({identity}) already hold the claim (row {str(row.id)[:12]}); nothing was "
-                    f"written. {_NEXT}")
-        if holder is not None:
-            raise Refused(f"{sha[:12]} was already claimed by {holder}")
     owner = _covering_owner(list(store.rd(owner_sub, {"topic": f"{base}--owner"}, n=READ_ROWS, order="desc")), sha)
+    if owner == identity:
+        return f"NOT WRITTEN: the red covering {sha[:12]} on {base} is yours already ({identity}); nothing to claim."
     if owner is not None:
         raise Refused(f"too late, {owner} has it: the open red already covers {sha[:12]}, and a claim cannot move an owner")
-    dims = {"from": identity, "kind": "push", "sha": str((earliest.dims or {}).get("sha") or sha)}
+    dims = {"from": identity, "kind": "push", "sha": str((rows[0].dims or {}).get("sha") or sha)}
     row_id = store.out(push_sub, {"topic": topic}, dims, json.dumps({"base": record_base, "claim": code}), nonce=deps.nonce())
-    return _report(store, resolver, base, sha, identity, str(row_id), record_base, code_hash, owner_sub, push_sub, topic)
-
-
-_NEXT = ("The owner is decided when CI goes red. Stay in this turn on the `nx ci wait` command the push printed until CI ends; "
-         "if it goes red, the failure is yours to fix.")
+    return _report(store, deps.resolver(), base, sha, identity, str(row_id), record_base, code_hash, owner_sub, push_sub, topic)
 
 
 def _report(store: Any, resolver: ci_reds.AckResolver, base: str, sha: str, identity: str, row_id: str, record_base: str,
             code_hash: str, owner_sub: str, push_sub: str, topic: str) -> str:
-    """What the write did, from a second read: too late, whether the stamp landed, and which claim stands."""
+    """What the write did, from a second read: the row, whether its stamp maps to an identity, a red that opened meanwhile, and
+    an earlier claim from a mapped identity. It says nothing of who the pusher is: the engine decides that."""
     owner = _covering_owner(list(store.rd(owner_sub, {"topic": f"{base}--owner"}, n=READ_ROWS, order="desc")), sha)
+    if owner == identity:
+        return (f"CLAIM RECORDED {sha[:12]} on {base}: row {row_id[:12]}, and the engine has already named you ({identity}) the owner of "
+                "the red on it.")
     if owner is not None:
         return (f"TOO LATE, {owner} has it: a red opened on {sha[:12]} before this claim landed (row {row_id[:12]}), and a claim "
                 "cannot move an owner. Leave the red to its owner unless it is handed to you.")
     rows = _tip_rows(list(store.rd(push_sub, {"topic": topic}, n=READ_ROWS, order="desc")), sha)
+    head = f"CLAIM RECORDED {sha[:12]} on {base}: row {row_id[:12]}"
     mine = next((r for r in rows if str(getattr(r, "id", "")) == row_id), None)
-    head = f"CLAIM WRITTEN {sha[:12]} on {base}: identity {identity}, row {row_id[:12]}"
     if mine is None:
-        return f"{head}. The row could not be read back, so whether it counts is not known; ask the leader to check the board."
+        return f"{head}, but it could not be read back, so whether its stamp maps to an identity is not known. {_NEXT}"
     who, known = resolver.identity_of(mine)
     if not known:
-        return f"{head}. The stamp could not be looked up, so whether it counts is not known; ask the leader to check the board."
+        return f"{head}, but its stamp could not be looked up (the identity service did not answer), so whether it counts is not known. {_NEXT}"
     if who is None:
-        return (f"{head}, but its stamp maps to no identity, so the engine will NOT count it and a red on this push goes to the "
-                "leader. Do not call the tool again with the same code from another session.")
-    stands = _claims(code_hash, record_base, rows[1:])
-    first = stands[0] if stands else None
-    if first is not None and str(first.id) != row_id:
-        winner, _ = resolver.identity_of(first)
-        return (f"{head}, stamp landed, but an earlier claim of this push stands"
-                + (f" ({winner})" if winner else "") + ": the engine counts the earliest, so a red on it is not yours.")
-    return f"{head}, stamp landed. You are the pusher of record. {_NEXT}"
+        return (f"{head}, but its stamp maps to no identity, so the engine will not count it and a red on this push goes to the leader. "
+                "If this session has just bound its identity, call again from this session: retrying from this session is fine "
+                "(a claim whose stamp maps to nobody is skipped, so the retry is not blocked by it).")
+    earlier = _earlier_claims(code_hash, record_base, [r for r in rows if _created(r) < _created(mine)])
+    for row in earlier:
+        holder, held_known = resolver.identity_of(row)
+        if held_known and holder is not None:
+            return (f"{head}, stamped by {identity}. An earlier claim {'of yours' if holder == identity else f'by {holder}'} stands, and "
+                    f"the engine counts the earliest valid claim. {_NEXT}")
+    return f"{head}, stamped by {identity}. {_NEXT}"
+
+
+_NEXT = ("The claim is recorded; if CI goes red on this push the engine names the owner (a claim counts only on an engine that has this "
+         "feature). Wait for CI with the `nx ci wait` command the push printed.")
 
 
 def claim(base: str, sha: str, code: str, deps: Deps | None = None) -> str:
@@ -253,9 +256,9 @@ def ci_push_claim(
     sha: Annotated[str, Field(description="The pushed tip, 40 hex digits.")],
     code: Annotated[str, Field(description="The one-time code the push script printed, 32 hex digits.")],
 ) -> str:
-    """Claim the develop push you made, so its CI failure is yours. Use the call the push printed, once, before you wait for CI.
+    """Record your claim of the develop push you made. Use the call the push printed, once, before you wait for CI.
 
-    Writes one row and decides nothing: the owner is decided when CI goes red. Refused after a red covers the tip.
+    Writes one row and decides nothing: the engine names the owner if CI goes red. A delegated agent does not call it.
     """
     return claim(base, sha, code)
 

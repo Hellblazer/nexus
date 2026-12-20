@@ -73,8 +73,8 @@ def _red(owner: str, *suspects: str, tip: str | None = None) -> list[Any]:
         body=json.dumps({"owner": owner, "episode_at": "2026-12-20T10:30:00Z", "suspects": list(suspects) or [sha]}), sender_session=None)]
 
 
-def _deps(store: Store, *, thread: str | None = "thread-1", identity: str = ME, held: str = "") -> tool.Deps:
-    return tool.Deps(thread=lambda: thread, identity=lambda: identity, held_by=lambda: held, store=lambda: store,
+def _deps(store: Store, *, thread: str | None = "thread-1", identity: str = ME, held: str = "", child: bool = False) -> tool.Deps:
+    return tool.Deps(thread=lambda: thread, identity=lambda: identity, held_by=lambda: held, store=lambda: store, is_child=lambda: child,
                      resolver=lambda: ci_reds.AckResolver(lambda sid: {"identity": SESSIONS[sid], "kind": "seat"} if sid in SESSIONS else {}),
                      nonce=lambda: "nonce-fixed")
 
@@ -91,7 +91,9 @@ def test_the_shared_vector_hashes_to_the_published_digest() -> None:
 def test_a_valid_claim_writes_one_row_with_the_records_base_and_the_code_and_says_it_landed() -> None:
     store = Store([_record()])
     answer = _claim(store)
-    assert answer.startswith("CLAIM WRITTEN cccccccccccc on nexus-develop") and "stamp landed" in answer and "You are the pusher" in answer
+    assert answer.startswith("CLAIM RECORDED cccccccccccc on nexus-develop") and "stamped by i7" in answer, answer
+    assert "pusher of record" not in answer and "yours" not in answer, "the tool does not decide the owner"
+    assert "the engine names the owner" in answer and "if CI goes red" in answer, answer
     (written,) = store.written
     assert written["body"] == {"base": FROM, "claim": CODE} and written["nonce"] == "nonce-fixed"
     assert written["dims"] == {"from": ME, "kind": "push", "sha": TIP}
@@ -101,7 +103,7 @@ def test_a_valid_claim_writes_one_row_with_the_records_base_and_the_code_and_say
 def test_sha_and_code_are_lower_cased_and_the_sha_is_taken_from_the_record() -> None:
     store = Store([_record()])
     answer = _claim(store, CODE.upper(), sha=TIP.upper())
-    assert answer.startswith("CLAIM WRITTEN"), answer
+    assert answer.startswith("CLAIM RECORDED"), answer
     assert store.written[0]["body"]["claim"] == CODE and store.written[0]["dims"]["sha"] == TIP
 
 
@@ -154,86 +156,16 @@ def test_a_record_with_no_base_is_refused() -> None:
     assert "names no base" in _claim(store) and store.written == []
 
 
-def test_a_tip_whose_record_is_already_stamped_by_another_is_refused() -> None:
-    store = Store([_row(1, TIP, {"base": FROM, "claim_sha256": CODE_SHA256}, stamp=S_OTHER)])
-    answer = _claim(store)
-    assert "already attributed to i9" in answer and store.written == []
 
 
-def test_a_tip_whose_record_is_stamped_by_this_thread_is_a_success_with_no_second_row() -> None:
-    store = Store([_row(1, TIP, {"base": FROM, "claim_sha256": CODE_SHA256}, stamp=S_ME)])
-    assert _claim(store).startswith("CLAIMED") and store.written == []
 
 
-def test_a_second_call_by_the_same_thread_writes_no_second_row() -> None:
-    store = Store([_record()])
-    assert _claim(store).startswith("CLAIM WRITTEN")
-    again = _claim(store)
-    assert again.startswith("CLAIMED") and "already hold the claim" in again and len(store.written) == 1
-
-
-def test_an_earlier_claim_by_another_thread_is_named_and_nothing_is_written() -> None:
-    store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=S_OTHER)])
-    answer = _claim(store)
-    assert "already claimed by i9" in answer and store.written == []
-
-
-def test_an_earlier_unstamped_claim_does_not_block_a_later_stamped_one() -> None:
-    store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=None)])
-    assert _claim(store).startswith("CLAIM WRITTEN")
-
-
-def test_an_open_red_that_covers_the_tip_refuses_the_claim_and_names_the_owner() -> None:
-    store = Store([_record()], owners=_red("i3", TIP))
-    answer = _claim(store)
-    assert "too late, i3 has it" in answer and store.written == []
 
 
 def test_an_open_red_on_another_tip_does_not_refuse() -> None:
     store = Store([_record()], owners=_red("i3", "d" * 40, tip="d" * 40))
-    assert _claim(store).startswith("CLAIM WRITTEN")
+    assert _claim(store).startswith("CLAIM RECORDED")
 
-
-def test_a_red_that_opens_between_the_read_and_the_write_is_reported_too_late() -> None:
-    store = Store([_record()], reds_after_write=_red("i3", TIP))
-    answer = _claim(store)
-    assert answer.startswith("TOO LATE, i3 has it") and len(store.written) == 1
-
-
-def test_a_lost_stamp_is_reported_as_not_counted_and_the_red_goes_to_the_leader() -> None:
-    store = Store([_record()], stamp=None)
-    answer = _claim(store)
-    assert "maps to no identity" in answer and "NOT count" in answer and "leader" in answer
-    assert "pusher of record" not in answer
-
-
-def test_a_stamp_that_maps_to_nobody_is_reported_like_a_lost_one() -> None:
-    assert "maps to no identity" in _claim(Store([_record()], stamp=S_NONE))
-
-
-def test_a_lookup_failure_is_refused_not_guessed() -> None:
-    def broken(_sid: str) -> dict[str, Any]:
-        raise RuntimeError("identity service down")
-
-    store = Store([_row(1, TIP, {"base": FROM, "claim_sha256": CODE_SHA256}, stamp=S_OTHER)])
-    deps = _deps(store)
-    deps.resolver = lambda: ci_reds.AckResolver(broken)
-    answer = tool.claim(BASE, TIP, CODE, deps)
-    assert "could not be looked up" in answer and store.written == []
-
-
-def test_an_earlier_matching_claim_that_lands_first_is_named_as_the_one_that_stands() -> None:
-    """Two threads claim at once: the second's read saw no claim, and its row lands after the first's."""
-    store = Store([_record()])
-    original_out = store.out
-
-    def racing_out(*a: Any, **kw: Any) -> str:
-        store.pushes.append(_row(2, TIP, {"base": FROM, "claim": CODE}, stamp=S_OTHER))
-        return original_out(*a, **kw)
-
-    store.out = racing_out  # type: ignore[method-assign]
-    answer = _claim(store)
-    assert "an earlier claim of this push stands (i9)" in answer and "not yours" in answer
 
 
 def test_an_engine_failure_is_an_answer_that_never_carries_the_code(caplog: pytest.LogCaptureFixture) -> None:
@@ -271,3 +203,107 @@ def test_the_tool_is_registered_only_under_the_codex_host(monkeypatch: pytest.Mo
         assert tool.register_if_codex(server) is expected
         assert bool(server.added) is expected
     assert server.added == [("ci_push_claim", {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})]
+
+
+# -- nexus-o5x5r fix round 1: the tool checks, writes and reports; it does not replay the engine's rule ---------------------------
+
+def test_an_open_red_that_covers_the_tip_refuses_the_claim_and_names_the_owner() -> None:
+    store = Store([_record()], owners=_red("i3", TIP))
+    answer = _claim(store)
+    assert "too late, i3 has it" in answer and store.written == []
+
+
+def test_a_red_that_opens_between_the_read_and_the_write_is_reported_too_late_to_another_owner() -> None:
+    store = Store([_record()], reds_after_write=_red("i3", TIP))
+    answer = _claim(store)
+    assert answer.startswith("TOO LATE, i3 has it") and len(store.written) == 1
+
+
+def test_a_red_whose_owner_is_the_caller_is_never_answered_too_late_before_the_write() -> None:
+    store = Store([_record()], owners=_red(ME, TIP))
+    answer = _claim(store)
+    assert "too late" not in answer.lower() and "yours already" in answer and store.written == []
+
+
+def test_a_red_whose_owner_is_the_caller_is_never_answered_too_late_after_the_write() -> None:
+    """The engine evaluated in the milliseconds between the write and the read-back and named the caller."""
+    store = Store([_record()], reds_after_write=_red(ME, TIP))
+    answer = _claim(store)
+    assert "too late" not in answer.lower() and f"named you ({ME}) the owner" in answer, answer
+
+
+def test_a_stamp_that_maps_to_nobody_is_reported_with_the_retry_that_is_fine() -> None:
+    for stamp in (None, S_NONE):
+        store = Store([_record()], stamp=stamp)
+        answer = _claim(store)
+        assert "maps to no identity" in answer and "will not count" in answer, answer
+        assert "retrying from this session is fine" in answer.lower() or "call again from this session" in answer.lower(), answer
+        assert "do not call the tool again" not in answer.lower()
+
+
+def test_a_stamp_that_cannot_be_looked_up_says_so_and_does_not_guess() -> None:
+    def broken(_sid: str) -> dict[str, Any]:
+        raise RuntimeError("identity service down")
+
+    store = Store([_record()])
+    deps = _deps(store)
+    deps.resolver = lambda: ci_reds.AckResolver(broken)
+    answer = tool.claim(BASE, TIP, CODE, deps)
+    assert answer.startswith("CLAIM RECORDED") and "could not be looked up" in answer, answer
+    assert len(store.written) == 1, "the row is written either way; the lookup only decides what the answer says"
+
+
+def test_the_tool_does_not_refuse_a_tip_whose_record_is_stamped_or_already_claimed() -> None:
+    """The engine decides who the pusher is (earliest row with a mapped stamp, then the earliest valid claim); the tool writes its row."""
+    stamped = Store([_row(1, TIP, {"base": FROM, "claim_sha256": CODE_SHA256}, stamp=S_OTHER)])
+    assert _claim(stamped).startswith("CLAIM RECORDED") and len(stamped.written) == 1
+    claimed = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=S_OTHER)])
+    assert _claim(claimed).startswith("CLAIM RECORDED") and len(claimed.written) == 1
+
+
+def test_an_earlier_claim_from_a_mapped_identity_is_reported_as_standing() -> None:
+    store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=S_OTHER)])
+    answer = _claim(store)
+    assert "earlier claim by i9 stands" in answer and "earliest" in answer, answer
+
+
+def test_an_earlier_claim_whose_stamp_maps_to_nobody_does_not_count_against_the_caller() -> None:
+    """The engine skips a claim whose stamp maps to nobody and counts the next valid one; the answer must not say the caller lost."""
+    for stamp in (None, S_NONE):
+        store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=stamp)])
+        answer = _claim(store)
+        assert answer.startswith("CLAIM RECORDED") and "stands" not in answer and "earlier claim" not in answer.lower(), answer
+        assert "stamped by i7" in answer
+
+
+def test_an_earlier_claim_with_the_wrong_code_or_another_base_is_not_an_earlier_claim() -> None:
+    store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": "f" * 32}, stamp=S_OTHER),
+                   _row(3, TIP, {"base": "e" * 40, "claim": CODE}, stamp=S_OTHER)])
+    assert "stands" not in _claim(store)
+
+
+def test_the_caller_s_own_earlier_claim_is_named_as_hers() -> None:
+    store = Store([_record(), _row(2, TIP, {"base": FROM, "claim": CODE}, stamp=S_ME)])
+    answer = _claim(store)
+    assert "earlier claim of yours stands" in answer, answer
+
+
+def test_a_delegated_child_is_refused_before_anything_is_read() -> None:
+    class Untouchable(Store):
+        def rd(self, *a: Any, **kw: Any) -> list[Any]:
+            raise AssertionError("a refused call reads nothing")
+
+    store = Untouchable([_record()])
+    answer = _claim(store, child=True)
+    assert answer.startswith("ci_push_claim refused") and "delegated" in answer and "hand" in answer and store.written == []
+    assert CODE not in answer
+
+
+@pytest.mark.parametrize("own, tree, expected", [("s-a", "s-a", False), ("s-b", "s-a", True), (None, None, False), ("s-a", None, False)])
+def test_the_default_child_test_compares_the_threads_session_with_the_trees(monkeypatch: pytest.MonkeyPatch, own: Any, tree: Any,
+                                                                           expected: bool) -> None:
+    from nexus.mcp import thread_identity  # noqa: PLC0415
+
+    monkeypatch.setattr(thread_identity, "call_session_id", lambda: own)
+    monkeypatch.setattr(thread_identity, "call_tree_session_id", lambda: tree)
+    assert tool._is_child() is expected  # noqa: SLF001

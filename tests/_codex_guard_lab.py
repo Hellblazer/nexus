@@ -180,6 +180,14 @@ class GuardLab:
         path.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
         path.chmod(0o755)
 
+    def add_mcp_server(self, name: str, command: str, args: list[str], env: dict[str, str]) -> None:
+        """Declare a stdio MCP server in the profile's config (before the first thread starts). Used by the thread-tree lab, whose
+        recorder server writes what Codex sends with each ``tools/call`` (``tests/_codex_meta_recorder_mcp.py``)."""
+        config = self.codex_home / "config.toml"
+        block = (f"\n[mcp_servers.{name}]\ncommand = {json.dumps(command)}\nargs = {json.dumps(args)}\n"
+                 f"[mcp_servers.{name}.env]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in env.items()))
+        config.write_text(config.read_text(encoding="utf-8") + block, encoding="utf-8")
+
     def _codex(self, *args: str) -> str:
         done = subprocess.run([str(self.codex), *args], env=self.env, cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=120)
         assert done.returncode == 0, (args, done.stderr[-800:])
@@ -280,7 +288,7 @@ class GuardLab:
                         run.notes["waits:" + key] = waits + 1
                     index += 1 if done else 0
                 else:
-                    if step[0] in ("spawn", "resume", "send", "close"):
+                    if step[0] in ("spawn", "resume", "send", "close", "tool"):
                         run.notes[f"{step[0]}:{step[1]}"] = text
                     if step[0] == "spawn":
                         try:
@@ -293,6 +301,10 @@ class GuardLab:
             step = steps[index]
             ids = run.agent_ids
             match step[0]:
+                case "tool":
+                    # ("tool", name, namespace, tool_name, args): the model calls an MCP tool; its output lands in notes["tool:<name>"]
+                    _, name, namespace, tool_name, tool_args = step
+                    return [call(tool_name, tool_args, namespace)]
                 case "shell":
                     _, name, command, workdir = step
                     if name not in before:
