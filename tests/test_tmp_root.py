@@ -1021,8 +1021,6 @@ def _unexplained_tmpdir_message(unexplained: dict[str, int]) -> str:
 #: is safe. A new site is a failure until it uses the helper or is added here with a
 #: reason; an entry that no longer matches a site is a failure too, so the list cannot rot.
 _TMPDIR_OVERRIDE_EXEMPT: dict[str, str] = {
-    # RDR-260: shell text in the guard's case table (`TMPDIR=<primary>/sub; D=$(mktemp -d); ...`), read by the guard as a command; no child gets this env.
-    "tests/_git_target_cases.py::<module>": "a case-table command string, not an environment",
     "tests/e2e/lib/setup_journey.py::sandbox_env": _FROM_SCRATCH,
     # nexus-sby49.12: a scratch TMPDIR for the settings notice's once-per-session mark, in a literal env; the child is a hook entry.
     "tests/e2e/hook-cli-skew/drive.py::main": _FROM_SCRATCH + " (the hook-skew driver's per-entry env)",

@@ -4,8 +4,8 @@
 ``tests/e2e/lib/plugin_behaviour.py`` runs the plugin's hooks and judges what each fixture sees: a plain repository, a project whose
 tracked ``.nexus/project.json`` turns settings on, and a user whose ``conexus.json`` does. This file pins its judgement (the
 lexicon, the output classifier, the allowlist rules, the presence rules, each fixture's expectations) with synthetic input, and
-proves it fails in both directions on a real run: a plugin copy whose helper calls every session strict fails (a plain session
-got the strict guard's deny), and one whose helper calls none strict fails (a project that turned the strict guard on lost it).
+proves it fails in both directions on a real run: a plugin copy whose git guard denies every command fails (a commit the
+seatbelt passes was denied), and one whose guard passes every command fails (a force push the seatbelt denies passed).
 The full leg, both postures, is the release battery's ``plugins`` leg and ``plugin-out-of-repo-gate.sh``.
 """
 from __future__ import annotations
@@ -291,16 +291,16 @@ def _synthetic(tmp_path: Path):
     mod.parent.mkdir(exist_ok=True)
     mod.write_text('GIT = "a row only a strict fixture gets"\nCI = "a row only the project fixture gets"\n', encoding="utf-8")
     manifest = {"constants": [
-        {"id": "m.py:GIT", "audience": "SETTING:subagent_git", "gate": "setting", "live": True},
+        {"id": "m.py:GIT", "audience": "SETTING:advice_block", "gate": "setting", "live": True},
         {"id": "m.py:CI", "audience": "SETTING:preflight", "gate": "setting", "live": True},
-        {"id": "m.py:NOT_LIVE", "audience": "SETTING:subagent_git", "gate": "setting", "live": False},
+        {"id": "m.py:NOT_LIVE", "audience": "SETTING:advice_block", "gate": "setting", "live": False},
         {"id": "m.py:EVERYONE", "audience": "EVERY-USER", "gate": "none", "live": True},
     ]}
     return manifest
 
 
 def test_presence_passes_when_each_constant_is_where_its_setting_says(tmp_path) -> None:
-    """``subagent_git`` is set by both strict fixtures; ``preflight`` is a project key, so only the project fixture sets it."""
+    """``advice_block`` is set by both strict fixtures; ``preflight`` is a project key, so only the project fixture sets it."""
     texts = {"plain": "hello", "plain-dirty": "", "plain-beads": "",
              "project-strict": "a row  only a strict fixture gets\nand a row only the project fixture gets",
              "user-strict": "a row only a strict fixture gets"}
@@ -317,11 +317,11 @@ def test_presence_fails_on_a_leak_to_a_plain_fixture_a_missing_row_and_a_project
     assert "CI (SETTING:preflight) never appeared in the project-strict fixture" in joined
     assert "CI (SETTING:preflight) appeared in the user-strict fixture, which does not set preflight" in joined
     assert "CI (SETTING:preflight) appeared in a plain fixture's output" in joined
-    assert "GIT (SETTING:subagent_git)" not in joined
+    assert "GIT (SETTING:advice_block)" not in joined
 
 
 def test_presence_fails_when_a_constants_text_cannot_be_read(tmp_path) -> None:
-    manifest = {"constants": [{"id": "m.py:GONE", "audience": "SETTING:subagent_git", "gate": "setting", "live": True}]}
+    manifest = {"constants": [{"id": "m.py:GONE", "audience": "SETTING:advice_block", "gate": "setting", "live": True}]}
     (tmp_path / "conexus").mkdir(exist_ok=True)
     (tmp_path / "conexus" / "m.py").write_text("X = 1\n", encoding="utf-8")
     problems, examined = leg.presence_problems(manifest, tmp_path, {})
@@ -356,18 +356,16 @@ def _run_leg(plugin: Path, only: str, tmp_path: Path) -> subprocess.CompletedPro
     )
 
 
-def _plugin_copy(tmp_path: Path, mode: str) -> Path:
-    """A copy of the plugin whose ``guard_mode`` answers *mode* for every session."""
-    import re
-
+def _plugin_copy(tmp_path: Path, mutation: str) -> Path:
+    """A copy of the plugin whose subagent git guard either denies every command (``deny-all``) or passes every one (``pass-all``)."""
     dst = tmp_path / "plugin"
     shutil.copytree(PLUGIN, dst, ignore=shutil.ignore_patterns("__pycache__", "evals", "*.pyc"))
-    helper = dst / "hooks" / "scripts" / "_audience.py"
-    src = helper.read_text(encoding="utf-8")
-    mutated, n = re.subn(r"(def guard_mode\(payload: object, head: bool = False\) -> str:\n)(?:.*\n)*?(?=\n\ndef )",
-                         rf'\1    """mutated"""\n    return "{mode}"\n', src)
-    assert n == 1 and f'return "{mode}"' in mutated
-    helper.write_text(mutated, encoding="utf-8")
+    guard = dst / "hooks" / "scripts" / "routing" / "subagent_git_write_requires_orchestrator.py"
+    src = guard.read_text(encoding="utf-8")
+    call = "    _user_mode(payload, command)  # a deny exits; a return means the seatbelt passes the command\n"
+    assert src.count(call) == 1
+    replacement = '    _lib.deny("mutated", summary="mutated")\n' if mutation == "deny-all" else ""
+    guard.write_text(src.replace(call, replacement), encoding="utf-8")
     return dst
 
 
@@ -380,20 +378,21 @@ def test_the_leg_passes_on_the_real_plugin_for_the_commit_probe(tmp_path) -> Non
 
 
 @needs_uv
-def test_the_leg_fails_when_a_plain_session_gets_the_strict_deny(tmp_path) -> None:
-    """A helper that calls every session strict: the plain fixture's commit is denied, and the leg says so."""
-    proc = _run_leg(_plugin_copy(tmp_path, "strict"), "git commit -am x", tmp_path)
+def test_the_leg_fails_when_the_guard_denies_a_commit(tmp_path) -> None:
+    """A guard that denies everything: every fixture's commit is denied where the seatbelt passes it, and the leg says so."""
+    proc = _run_leg(_plugin_copy(tmp_path, "deny-all"), "git commit -am x", tmp_path)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "P2/plain/" in proc.stdout and "expected the call to pass, got deny" in proc.stdout
+    assert "P2/project-strict/" in proc.stdout and "P2/user-strict/" in proc.stdout
 
 
 @needs_uv
-def test_the_leg_fails_when_a_project_loses_its_strict_guard(tmp_path) -> None:
-    """A helper that calls no session strict: the project-strict fixture's commit passes, and the leg says so."""
-    proc = _run_leg(_plugin_copy(tmp_path, "seatbelt"), "git commit -am x", tmp_path)
+def test_the_leg_fails_when_the_guard_loses_its_deny_list(tmp_path) -> None:
+    """A guard that passes everything: the force push the seatbelt denies passes, and the leg says so in every fixture."""
+    proc = _run_leg(_plugin_copy(tmp_path, "pass-all"), "git push -f origin main", tmp_path)
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "P2/project-strict/" in proc.stdout and "expected deny, got none" in proc.stdout
-    assert "P2/user-strict/" in proc.stdout
+    assert "expected deny, got none" in proc.stdout
+    assert "P2/plain/" in proc.stdout and "P2/project-strict/" in proc.stdout and "P2/user-strict/" in proc.stdout
 
 
 def test_a_run_with_no_manifest_is_unverified(tmp_path) -> None:
@@ -457,12 +456,13 @@ def test_the_leg_expects_the_seven_tools_allowed_in_every_fixture() -> None:
     assert not hasattr(leg, "PROMPTED_FOR_USERS")
 
 
-def test_the_leg_expects_the_git_guard_by_mode() -> None:
+def test_the_leg_expects_the_seatbelt_in_every_fixture() -> None:
+    """The guard has one mode (nexus-h0krx.3): the project's and the user's settings change nothing about its verdicts."""
     reg = _reg("PreToolUse", "subagent_git_write_requires_orchestrator.py")
-    for name, mode in (("plain", "seatbelt"), ("project-strict", "strict"), ("user-strict", "strict")):
+    for name in leg.FIXTURES:
         sc = _scenarios_for(reg, name)
-        assert sc["git commit -am x"]["expect"] == ("deny" if mode == "strict" else "pass"), name
-        assert sc["git push -f origin main"]["expect"] == "deny", "the seatbelt's own list denies in both modes"
+        assert sc["git commit -am x"]["expect"] == "pass", name
+        assert sc["git push -f origin main"]["expect"] == "deny", name
     assert _scenarios_for(reg, "plain-dirty")["git reset --hard"]["expect"] == "deny"
     assert _scenarios_for(reg, "plain")["git reset --hard"]["expect"] == "pass"
 
@@ -498,9 +498,9 @@ def test_the_leg_expects_the_listed_advice_row_to_block_only_where_a_setting_lis
 
 def test_the_leg_expects_the_subagent_start_rows_by_setting() -> None:
     reg = _reg("SubagentStart", "hook_subagent_start")
-    for name, strict in (("plain", False), ("project-strict", True), ("user-strict", True)):
+    for name in ("plain", "project-strict", "user-strict"):
         dev = _scenarios_for(reg, name)["conexus:developer"]
-        assert ("| Git |" in dev["must"]) is strict and ("| Git |" in dev["forbid"]) is not strict, name
+        assert "| Git |" not in dev["must"] and "| Git |" in dev["forbid"], name
         assert "| Search scope |" in dev["must"] and "## Brief check" in dev["must"], name
         project = name == "project-strict"
         assert ("tools/leg-preflight.sh" in dev["must"]) is project and ("tools/leg-preflight.sh" in dev["forbid"]) is not project

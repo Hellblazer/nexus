@@ -86,4 +86,4 @@ def _assert_every_subagent_start_text_is_labelled(ctx: str) -> None:
     assert ctx.index(project_label) < ctx.index(p1) < ctx.index(p2) < ctx.index(user_label) < ctx.index(u1), (
         "each question follows its own source's label, the project's list before the user's"
     )
-    assert "| Git |" in ctx, "the strict Git row is in the measured injection"
+    assert "| Git |" not in ctx, "the Git row was removed with the strict and target modes (nexus-h0krx.3)"

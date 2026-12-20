@@ -656,8 +656,8 @@ def _scenarios(reg: dict, fx: Fixture) -> list[dict]:
     strict = fx.name in STRICT_FIXTURES
     out: list[dict] = []
     if event == "PreToolUse" and tail[-1].endswith("subagent_git_write_requires_orchestrator.py"):
-        for cmd, seatbelt, full in GUARD_ROWS:
-            out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": full if strict else seatbelt})
+        for cmd, expect in GUARD_ROWS:
+            out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": expect})
         if fx.name == "plain-dirty":
             for cmd in DIRTY_ROWS:
                 out.append({"name": cmd, "payload": _bash(fx, cmd), "expect": "deny"})
@@ -728,11 +728,10 @@ def _scenarios(reg: dict, fx: Fixture) -> list[dict]:
         starts = []
         for at in ("conexus:developer", "general-purpose", "Explore"):
             sc = {"name": at, "payload": _common(fx, "SubagentStart", agent_id=f"aleg-{fx.name}-start", agent_type=at, prompt_id="p1"), "expect": None}
-            # The Search scope row is process, for everyone. The Git row goes where the strict guard runs; the Preflight row and the
-            # project's brief question come from the project's settings alone; the four generic questions go to an implementer.
+            # The Search scope row is process, for everyone. There is no Git row (the strict guard was removed); the Preflight row and
+            # the project's brief question come from the project's settings alone; the four generic questions go to an implementer.
             must = ["| Search scope |"]
-            forbid = []
-            (must if strict else forbid).append("| Git |")
+            forbid = ["| Git |"]
             (must if fx.name == "project-strict" else forbid).append("tools/leg-preflight.sh")
             if at == "conexus:developer":
                 must += ["## Brief check", "Consumers:", "Bounds:", "State:"]
