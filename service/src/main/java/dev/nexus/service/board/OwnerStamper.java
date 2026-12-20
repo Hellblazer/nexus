@@ -369,13 +369,14 @@ public final class OwnerStamper implements OwnerOutHook {
     }
 
     /**
-     * Tells an owner who is not in the group that the red is theirs (nexus-o5x5r). Only a first row for an episode whose
-     * reason is {@code earliest_suspect} and whose owner is neither the leader nor a member can name such an owner (a
-     * live ephemeral that a valid push claim made the pusher), so a leader-owned red, a refresh and a member's red send
-     * nothing. The body is a pure function of the owner row, and the nonce a name-based UUID of its identity, so a
-     * second send of the same row is the same tuple and adds none. Runs after the evaluation's transaction has
-     * committed, and the {@code Throwable} catch is around the send alone: a failed send is a WARN line, and never a
-     * {@code stamper_error} row or the fail-safe of the deadline.
+     * Tells an owner who is not in the group that the earliest suspect of the red is their claimed push (nexus-o5x5r). Only a
+     * first row for an episode whose reason is {@code earliest_suspect} and whose owner is neither the leader nor a member can
+     * name such an owner (a live ephemeral that a valid push claim made the pusher), so a leader-owned red, a refresh and a
+     * member's red send nothing. The body is a pure function of the owner row, and the nonce a name-based UUID of its identity
+     * ({@link #noticeNonce}), so a second send of the same row is the same tuple and adds none. Runs after the evaluation's
+     * transaction has committed. The {@code Throwable} catch covers the whole method (the target, the nonce, the body and the
+     * send): any failure in it is a WARN line, and never a {@code stamper_error} row or the fail-safe of the deadline, because
+     * this method is not inside the evaluation's own try.
      */
     private void notifyOwner(String tenant, String base, Evaluated ev) {
         String owner = null;
@@ -386,14 +387,23 @@ public final class OwnerStamper implements OwnerOutHook {
             }
             OwnerDecision.Post post = ev.decision().post();
             Instant episode = Instant.parse((String) post.body().get("episode_at"));
-            String nonce = UUID.nameUUIDFromBytes(String.join("|", tenant, base, post.sha(), episode.toString(), owner)
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
             String body = OwnerNotice.body(base, post.sha(),
                 episode.plus(java.time.Duration.ofMinutes(ev.group().deadlineMinutes(base))));
-            notices.send(tenant, owner, nonce, body);
+            notices.send(tenant, owner, noticeNonce(tenant, base, post, owner), body);
         } catch (Throwable t) {
             log.warn("event=board_owner_notice_failed tenant={} base={} owner={} error={}", tenant, base, owner, t.getMessage(), t);
         }
+    }
+
+    /**
+     * The nonce of the notice: a name-based (version 3) UUID of tenant, base, red tip, episode and owner. The same owner row
+     * always gives the same nonce, so a resend (a rebuilt stamper, a retried hook) is the same mailbox tuple and adds none; any
+     * other owner, tip or episode gives another. Never random.
+     */
+    static String noticeNonce(String tenant, String base, OwnerDecision.Post post, String owner) {
+        Instant episode = Instant.parse((String) post.body().get("episode_at"));
+        return UUID.nameUUIDFromBytes(String.join("|", tenant, base, post.sha(), episode.toString(), owner)
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
 
     /**

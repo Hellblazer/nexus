@@ -121,6 +121,8 @@ doc:
     run: GitHub run id, an integer
     n: kind sha, the number of runs in the fold; kind push, commits pushed
     base: kind push only; develop's sha before the push
+    claim_sha256: kind push only; the sha256 (64 hex digits) of the one-time claim code of a push made from a Codex shell, written by the push script; the engine counts a later claim row as the pusher only when its code hashes to the earliest row's value
+    claim: kind push only; the one-time code (32 hex digits) of a claim row, written by the ci_push_claim tool in clear, so anyone who can read the board can read it once it is used; the earliest valid claim wins, so reading one gives nothing, and a later claim counts only when the first claimer's stamp maps to no identity
     owner: owner row; the owner's identity id or null
     owner_alias: owner row; the owner's live alias at stamp time; absent when it has none
     next: owner row; next-up identity id, or null (none qualifies; handoff, escalated, stamper_error)

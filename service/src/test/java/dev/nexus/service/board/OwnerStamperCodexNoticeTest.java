@@ -93,7 +93,10 @@ class OwnerStamperCodexNoticeTest {
             .contains("tuple_out(subspace=\"board/ci/" + BASE + "--owner\", keys={\"topic\": \"" + BASE + "--owner\"}, "
                 + "dims={\"kind\": \"ack\", \"sha\": \"X\"}")
             .contains("dims={\"kind\": \"disclaim\", \"sha\": \"X\"}")
-            .contains("new nonce");
+            .contains("nonce=\"ack-X\"").contains("nonce=\"disclaim-X\"")
+            .contains("Your push is the earliest suspect")
+            .contains("does not acknowledge the red")
+            .doesNotContain("<any new value>").doesNotContain("broke");
         assertThat(mail(f[0], f[1])).as("the leader gets nothing").isEmpty();
         assertThat(mail(f[0], f[2])).as("a member gets nothing").isEmpty();
     }
@@ -203,6 +206,33 @@ class OwnerStamperCodexNoticeTest {
         assertThat(OwnerStamper.noticeTarget(post("owner", null, "earliest_suspect", false), GROUP)).isNull();
         assertThat(OwnerStamper.noticeTarget(post("owner", "E", "earliest_suspect", false), null)).isNull();
         assertThat(OwnerStamper.noticeTarget(null, GROUP)).isNull();
+    }
+
+    @Test
+    void theNoticeNonceIsNameBasedAndNeverRandom() {
+        OwnerDecision.Post red = post("owner", "E", "earliest_suspect", false);
+        String nonce = OwnerStamper.noticeNonce("t", BASE, red, "E");
+
+        assertThat(OwnerStamper.noticeNonce("t", BASE, red, "E")).as("the same owner row gives the same nonce").isEqualTo(nonce);
+        assertThat(OwnerStamper.noticeNonce("t", BASE, post("owner", "E", "earliest_suspect", false), "E")).isEqualTo(nonce);
+        assertThat(java.util.UUID.fromString(nonce).version()).as("name-based (3), not random (4)").isEqualTo(3);
+        assertThat(OwnerStamper.noticeNonce("t", BASE, red, "F")).as("another owner").isNotEqualTo(nonce);
+        assertThat(OwnerStamper.noticeNonce("u", BASE, red, "E")).as("another tenant").isNotEqualTo(nonce);
+        assertThat(OwnerStamper.noticeNonce("t", BASE + "2", red, "E")).as("another base").isNotEqualTo(nonce);
+        assertThat(OwnerStamper.noticeNonce("t", BASE, new OwnerDecision.Post("owner", "Y", red.body()), "E")).as("another tip")
+            .isNotEqualTo(nonce);
+        Map<String, Object> later = new LinkedHashMap<>(red.body());
+        later.put("episode_at", Instant.parse("2026-12-20T13:00:00Z").toString());
+        assertThat(OwnerStamper.noticeNonce("t", BASE, new OwnerDecision.Post("owner", "X", later), "E")).as("another episode")
+            .isNotEqualTo(nonce);
+    }
+
+    @Test
+    void theTwoBoardCallsInTheNoticeCarryDistinctConcreteNonces() {
+        String text = OwnerNotice.body(BASE, "0123456789abcdef0123456789abcdef01234567", Instant.parse("2026-12-20T12:20:00Z"));
+
+        assertThat(text).contains("nonce=\"ack-0123456789ab\")").contains("nonce=\"disclaim-0123456789ab\")")
+            .doesNotContain("any new value");
     }
 
     @Test

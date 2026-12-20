@@ -6,7 +6,9 @@ import java.time.Instant;
 
 /**
  * The text of the notice a non-member owner gets when a claimed push goes red (nexus-o5x5r): a pure function of the
- * owner row, so the same row always gives the same bytes and a second send under the same nonce is the same tuple.
+ * owner row, so the same row always gives the same bytes and a second send under the same nonce is the same tuple. The two
+ * board calls it names carry concrete nonces ({@code ack-<sha12>}, {@code disclaim-<sha12>}), distinct from each other, so
+ * the thread invents nothing and the second call is never refused as one nonce with other dims.
  */
 final class OwnerNotice {
 
@@ -22,15 +24,17 @@ final class OwnerNotice {
     static String body(String base, String sha, Instant handOffAt) {
         String subspace = "board/ci/" + base + "--owner";
         String keys = "{\"topic\": \"" + base + "--owner\"}";
-        return "CI is red on " + base + " at " + sha + ". You claimed the push that made it, so the red is yours to fix. "
-            + "If nobody acknowledges it by " + handOffAt + " it goes to the next responder.\n"
+        String short12 = sha.substring(0, Math.min(12, sha.length()));
+        return "CI is red on " + base + " at " + sha + ". Your push is the earliest suspect: you claimed it, so the red is "
+            + "yours until it is handed on. If nobody acknowledges it on the board by " + handOffAt
+            + " it goes to the next responder.\n"
             + "Check the board first: the red may have moved on.\n"
-            + "To say you have it:\n"
+            + "Finishing this mail (tuple_ack on its claim, as the mailbox skill says) does not acknowledge the red. "
+            + "To say you have the red, post to the board:\n"
             + "tuple_out(subspace=\"" + subspace + "\", keys=" + keys + ", dims={\"kind\": \"ack\", \"sha\": \"" + sha
-            + "\"}, nonce=\"<any new value>\")\n"
-            + "If it is not yours:\n"
+            + "\"}, nonce=\"ack-" + short12 + "\")\n"
+            + "If it is not yours, post instead:\n"
             + "tuple_out(subspace=\"" + subspace + "\", keys=" + keys + ", dims={\"kind\": \"disclaim\", \"sha\": \""
-            + sha + "\"}, nonce=\"<any new value>\")\n"
-            + "Use a new nonce for each call: one nonce with different dims is refused.";
+            + sha + "\"}, nonce=\"disclaim-" + short12 + "\")";
     }
 }
