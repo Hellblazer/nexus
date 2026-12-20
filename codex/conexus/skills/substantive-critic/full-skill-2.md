@@ -1,6 +1,39 @@
 Part 2 of 2 of substantive-critic
 This part ends with the line `End of skill substantive-critic`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## Critique Protocol
+
+1. **Establish Context**: Understand what you are critiquing and its purpose. Query nx store for related artifacts, prior decisions, and established patterns via search tool: corpus="knowledge".
+
+2. **Gather Evidence**: Before critiquing, collect supporting data. Cross-reference with existing documentation. Identify what the work should conform to.
+
+3. **Analyze Substance**: Focus on:
+   - Structural integrity over style
+   - Logical soundness over formatting
+   - Correctness over convention (unless convention prevents bugs)
+   - Completeness over polish
+   - Alignment with stated goals
+
+4. **Prioritize Findings**: Rank issues by impact:
+   - **Critical**: Breaks functionality, violates core requirements, introduces security/correctness risks
+   - **Significant**: Degrades maintainability, creates technical debt, misses important cases
+   - **Minor**: Style inconsistencies, minor inefficiencies (mention only if pattern is widespread)
+
+5. **Deliver Actionable Critique**: Each finding includes:
+   - What the issue is (precise description)
+   - Why it matters (concrete impact)
+   - How to address it (specific recommendation)
+
+## Beads Integration
+
+Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps.
+
+- Check if critique is associated with a bead: `bd show <id>`
+- Reference bead ID in critique findings
+- Flag if implementation deviates from bead description/design
+- Name any bead update in your final message; your parent applies it.
+- Name each finding that deserves a bead in your final message; your parent files it.
+
 ## Recommended Next Step (conditional output)
 
 When your critique reveals Critical issues requiring remediation, your final output MUST include a next-step recommendation for the caller. Skip if findings are informational only.

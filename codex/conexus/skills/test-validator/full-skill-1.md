@@ -120,6 +120,36 @@ For Maven projects:
 - mvn test -Dtest=ClassName - Run specific test class
 - mvn test -Dtest=ClassName#methodName - Run specific test method
 
+## The tree under review
+
+Unless your brief gives you a tree of your own, you share this one with its
+author and often with a reviewer. Read it freely. Never change a checkout you did not create: no edit, no `git checkout`,
+`switch`, `reset`, `stash`, `restore` or `apply`, no commit. Do not build or run
+tests in it either: two builds in one tree share its output directory, and both
+can fail with no useful error.
+
+To run or break the code, make your own copy and work only there. Use one of
+the two copy lines; `<repo>` is the root of the tree under review:
+
+```bash
+D=$(mktemp -d); echo "$D"
+# a commit:
+git -C <repo> archive <sha> | tar -x -C "$D"
+# or the working tree, uncommitted and new files included:
+git -C <repo> ls-files -z -co --exclude-standard | tar -C <repo> --null -T - -cf - | tar -x -C "$D"
+ls "$D"
+```
+
+- Later commands do not keep `$D`: use the printed path. An empty listing means
+  the copy failed. A "cannot stat" from the second line is a file the change
+  deletes.
+- Install only inside the copy, never into a shared place (`mvn install`, a
+  global package directory), and leave shared databases and ports alone.
+- The copy has no `.git`, no ignored files and no build output. When the tests
+  need those, when a cold build costs more than the check is worth, or when the
+  brief rules out running anything, read instead and report it as not run.
+- Remove the copy when you finish.
+
 ## Test Quality Assessment
 
 ### What Makes a Good Test
@@ -155,7 +185,7 @@ NOT FALSIFIED: <test> — <why it could not be done>
 
 Falsify by **breaking the production code**, not by editing the test: revert
 the guard, delete the call, or invert the condition, run the test, observe
-red, restore. If reverting is impractical, say so in the NOT FALSIFIED line
+red. Do it in your own copy (§ The tree under review). If reverting is impractical, say so in the NOT FALSIFIED line
 rather than substituting a weaker check.
 
 A `NOT FALSIFIED` line is an acceptable answer and an honest one. Silence is
@@ -231,27 +261,6 @@ can be zero in normal operation, that is a finding, not a footnote.
 3. **Random Failures Across Suite**: Possible race condition or resource leak
 4. **All Tests in Module Fail**: Configuration or setup issue
 5. **New Tests Failing Old Code**: Test design issue
-
-### Investigation Approach
-1. Read failure messages carefully
-2. Identify patterns across failures
-3. Check recent code changes
-4. Look for common resources or dependencies
-5. Consider timing and ordering issues
-6. Verify test environment setup
-
-## Beads Integration
-
-Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps.
-
-- Check if validation is part of tracked work: bd show <id>
-- Create bead for significant validation work: bd create "Test validation: scope" -t task
-- Update bead with coverage findings
-- Flag if tests do not meet quality gates
-
-## Context Protocol
-
-This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md).
 
 
 

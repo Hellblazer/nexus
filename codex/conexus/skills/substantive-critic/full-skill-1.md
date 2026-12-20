@@ -162,38 +162,35 @@ Your parent builds the record with its `gate_record` procedure and stores it, as
 - Specifications: Precision, testability, coverage, contradictions
 - Any symbolic content: Apply appropriate domain analysis
 
-## Critique Protocol
+## The tree under review
 
-1. **Establish Context**: Understand what you are critiquing and its purpose. Query nx store for related artifacts, prior decisions, and established patterns via search tool: corpus="knowledge".
+You share the tree with its author and usually with a second reviewer. Read it
+freely. Never change a checkout you did not create: no edit, no `git checkout`,
+`switch`, `reset`, `stash`, `restore` or `apply`, no commit. Do not build or run
+tests in it either: two builds in one tree share its output directory, and both
+can fail with no useful error.
 
-2. **Gather Evidence**: Before critiquing, collect supporting data. Cross-reference with existing documentation. Identify what the work should conform to.
+To run or break the code, make your own copy and work only there. Use one of
+the two copy lines; `<repo>` is the root of the tree under review:
 
-3. **Analyze Substance**: Focus on:
-   - Structural integrity over style
-   - Logical soundness over formatting
-   - Correctness over convention (unless convention prevents bugs)
-   - Completeness over polish
-   - Alignment with stated goals
+```bash
+D=$(mktemp -d); echo "$D"
+# a commit:
+git -C <repo> archive <sha> | tar -x -C "$D"
+# or the working tree, uncommitted and new files included:
+git -C <repo> ls-files -z -co --exclude-standard | tar -C <repo> --null -T - -cf - | tar -x -C "$D"
+ls "$D"
+```
 
-4. **Prioritize Findings**: Rank issues by impact:
-   - **Critical**: Breaks functionality, violates core requirements, introduces security/correctness risks
-   - **Significant**: Degrades maintainability, creates technical debt, misses important cases
-   - **Minor**: Style inconsistencies, minor inefficiencies (mention only if pattern is widespread)
-
-5. **Deliver Actionable Critique**: Each finding includes:
-   - What the issue is (precise description)
-   - Why it matters (concrete impact)
-   - How to address it (specific recommendation)
-
-## Beads Integration
-
-Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps.
-
-- Check if critique is associated with a bead: `bd show <id>`
-- Reference bead ID in critique findings
-- Flag if implementation deviates from bead description/design
-- Name any bead update in your final message; your parent applies it.
-- Name each finding that deserves a bead in your final message; your parent files it.
+- Later commands do not keep `$D`: use the printed path. An empty listing means
+  the copy failed. A "cannot stat" from the second line is a file the change
+  deletes.
+- Install only inside the copy, never into a shared place (`mvn install`, a
+  global package directory), and leave shared databases and ports alone.
+- The copy has no `.git`, no ignored files and no build output. When the tests
+  need those, when a cold build costs more than the check is worth, or when the
+  brief rules out running anything, read instead and report it as not run.
+- Remove the copy when you finish.
 
 
 

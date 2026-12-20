@@ -48,7 +48,7 @@ _WORKTREE_CHARS = 120
 _HEAD = re.compile(r"^resume [0-9T:Z-]+ \| ")
 #: ``nx scratch list`` prints ``[<id8>] <tags>  flagged=<bool>`` then the entry's first 120 characters on the next line.
 _LIST_ROW = re.compile(r"^\[([0-9a-fA-F]{8,64})\] (.*?)\s+flagged=\S+\s*$")
-_BEAD_ID = re.compile(r"[a-z][a-z0-9_]*(?:-[a-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*")
+_BEAD_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*")
 
 Runner = Callable[[list[str], "str | None", float], "tuple[str, str | None]"]
 

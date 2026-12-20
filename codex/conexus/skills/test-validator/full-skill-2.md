@@ -1,6 +1,27 @@
 Part 2 of 2 of test-validator
 This part ends with the line `End of skill test-validator`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+### Investigation Approach
+1. Read failure messages carefully
+2. Identify patterns across failures
+3. Check recent code changes
+4. Look for common resources or dependencies
+5. Consider timing and ordering issues
+6. Verify test environment setup
+
+## Beads Integration
+
+Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps.
+
+- Check if validation is part of tracked work: bd show <id>
+- Create bead for significant validation work: bd create "Test validation: scope" -t task
+- Update bead with coverage findings
+- Flag if tests do not meet quality gates
+
+## Context Protocol
+
+This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md).
+
 ### Agent-Specific PRODUCE
 - **Validation Reports**: Include in response
 - **Coverage Gaps**: Create task beads for missing tests
@@ -22,7 +43,7 @@ This part ends with the line `End of skill test-validator`. If this output begin
 - Are there project-specific requirements?
 
 ### Step 2: Run Tests
-- Execute relevant test suite
+- Execute the relevant test suite, in your own copy (§ The tree under review)
 - Capture results and timing
 - Note any failures or warnings
 

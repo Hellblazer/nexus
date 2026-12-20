@@ -497,6 +497,14 @@ class TestPre:
         got, others = mod._session_worktrees(NAME, cwd, board)
         assert got == chosen and [o[0] for o in others] == [r[0] for r in rows if r[0] != chosen]
 
+    def test_a_board_ref_with_a_capitalised_prefix_chooses_the_worktree(self, mod, monkeypatch) -> None:
+        rows = [(f"/w/{NAME}-a", "feature/Luciferase-rfxk9.1.3-x"), (f"/w/{NAME}-b", "feature/y")]
+        monkeypatch.setattr(mod, "_git_worktrees", lambda _cwd, _timeout: rows)
+        monkeypatch.setattr(mod, "_last_active", lambda path: 1.0 if path.endswith("-a") else 2.0)
+        setattr_in(monkeypatch, mod, "os.path.isdir", lambda _p: True)
+        setattr_in(monkeypatch, mod, "os.path.realpath", lambda p: p)
+        assert mod._session_worktrees(NAME, "/p", "ref: Luciferase-rfxk9.1")[0] == f"/w/{NAME}-a"
+
     def test_the_launch_cwd_test_holds_on_windows_path_spellings(self, mod, monkeypatch) -> None:
         # realpath is faked as the identity, as in test_the_worktree_ranking; with Windows
         # path rules a bare os.sep prefix test over git's forward slashes missed the
@@ -1434,7 +1442,7 @@ class TestScript:
             assert done.returncode == 0 and done.stdout == "", (mode, done.stderr)
             assert "ModuleNotFoundError" in done.stderr or "ImportError" in done.stderr, done.stderr
 
-    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd"])
+    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd", "Luciferase-rfxk9.3", "LabRun-56v"])
     def test_an_in_flight_bead_id_of_any_prefix_is_recognised(self, mod, prefix) -> None:
         """nexus-sby49: the pointer list no longer depends on the ``nexus-`` prefix: a bd row of the in-progress section
         and a board ``ref:`` line give ids of any repo."""
