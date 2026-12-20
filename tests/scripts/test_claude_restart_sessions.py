@@ -313,6 +313,33 @@ def test_only_an_exact_repeat_of_a_tool_list_flag_goes(crs, flags: str, want: st
     assert args[:args.index("--model")] == shlex.split(want)
 
 
+def test_a_relaunch_keeps_a_tool_rule_with_spaces_whole(crs) -> None:
+    """`ps` joins arguments with spaces, so `Bash(git *)` used to come back as `Bash(git` and `*)`."""
+    flags = ["--allowed-tools", "Bash(git *)", "Edit", "--disallowed-tools", "Bash(rm -rf *)",
+             "--append-system-prompt", "it's two\nlines", "--model", "opus[1m]", "--settings", ""]
+    child = subprocess.Popen([sys.executable, "-c", "import sys; print('up', flush=True); sys.stdin.read()", *flags],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        child.stdout.readline()
+        read = shlex.split(crs._ps_args(child.pid))
+    finally:
+        child.communicate()
+    assert read[-len(flags):] == flags
+    args = _relaunch_args(crs, shlex.join(["claude", *read[-len(flags):]]))
+    assert args[:len(flags)] == flags
+
+
+def test_the_command_line_falls_back_to_ps_when_the_system_does_not_give_the_list(crs, monkeypatch) -> None:
+    monkeypatch.setattr(crs, "_process_argv", lambda _pid: None)
+    assert "pytest" in crs._ps_args(os.getpid()) or "python" in crs._ps_args(os.getpid())
+
+
+def test_a_process_that_is_gone_has_no_argument_list(crs) -> None:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    assert crs._process_argv(child.pid) is None and crs._ps_args(child.pid) == ""
+
+
 def test_other_values_of_the_dev_channel_flag_stay_under_it(crs, monkeypatch, tmp_path) -> None:
     _installed(monkeypatch, crs, tmp_path, {"conexus@nexus-plugins": [{}]})
     s = {"argv": "claude --dangerously-load-development-channels server:nexus server:other -n x",
