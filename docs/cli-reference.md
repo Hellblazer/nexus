@@ -3250,8 +3250,10 @@ Says whether this session may push now (RDR-252, the push script's hold-your-pus
 ### nx ci record-push
 
 ```
-nx ci record-push [--base <repo>-<branch> | --remote origin --branch <branch>] --from-sha <sha> --to-sha <sha> [--count N] [--red-fix <reason>] [--skip <check>=<reason> ...] [--proof-info <leg>=<tree12>,<started>,<seconds>,<host> ...] [--release-ci <count line>] [--join-group <group>]
+nx ci record-push [--base <repo>-<branch> | --remote origin --branch <branch>] --from-sha <sha> --to-sha <sha> [--count N] [--red-fix <reason>] [--skip <check>=<reason> ...] [--proof-info <leg>=<tree12>,<started>,<seconds>,<host> ...] [--release-ci <count line>] [--claim-sha256 <hex>] [--join-group <group>]
 ```
+
+`--claim-sha256` takes the sha256 (64 hex digits) of a one-time claim code and writes it into the body as `claim_sha256`. `scripts/git-push-develop.sh` passes it for a push made from a Codex shell (`CODEX_THREAD_ID` set), prints the code once, and the thread that holds the code claims the push with the Codex-only `ci_push_claim` tool, which makes the engine count that thread as the pusher (nexus-o5x5r). Only the hash is written, on the stamped record and on the minimal fallback; the code is never an option of this command.
 
 `--release-ci` takes the release-PR CI count line the push saw (release PRs, runs examined, in flight) and writes it into the body as `release_ci`: report data for a later hold decision, read by nothing at push time.
 

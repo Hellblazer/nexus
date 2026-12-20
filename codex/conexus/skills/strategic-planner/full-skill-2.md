@@ -1,6 +1,38 @@
 Part 2 of 2 of strategic-planner
 This part ends with the line `End of skill strategic-planner`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+### Task: [Title]
+
+**Context**
+- Related T2 memory docs: mcp__nexus__memory_get(project="{project}", title=""
+- T3 store collections to search: mcp__nexus__search(query="[keywords]", corpus="knowledge", limit=5
+- Search keywords: [relevant terms for knowledge retrieval]
+
+**Prerequisites**
+- Dependencies: [bead IDs]
+- Required state: [what must be true before starting]
+
+**Execution Instructions**
+1. [Detailed steps]
+2. Write tests FIRST (TDD)
+3. Implement to pass tests
+4. Ensure compilation including all tests
+5. **Stacked review** (mandatory after implementation, dispatch code-review-expert AND substantive-critic; both run, the critic is not optional)
+
+**Parallelization Guidance**
+- SPAWN parallel agents/tasks when: [specific conditions]
+- Conserve top-level context by delegating to sub-agents
+- Sub-agents may spawn their own children for intensive, long-running work
+
+**Continuation State**
+- Update T2 memory after each significant milestone:
+  mcp__nexus__memory_put(content="state content", project="{project}", title="continuation-state.md", ttl=14
+- Track: current step, completed items, blocking issues, next actions
+
+**Validation**
+- Use code-review-expert AND substantive-critic agents for the stacked review (both run; the critic is not optional)
+- Ensure code compiles with tests before marking complete
+
 ## Beads Integration
 
 Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps; put the task breakdown in your hand-back and, where the conexus nexus tools are available, in the T2 plan record `plan-{name}.md`.

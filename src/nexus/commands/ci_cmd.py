@@ -678,6 +678,18 @@ def _parse_skips(values: tuple[str, ...]) -> dict[str, str]:
     return parsed
 
 
+_CLAIM_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _parse_claim_sha256(value: str | None) -> str | None:
+    """``--claim-sha256`` as lower-case hex; anything that is not 64 hex digits is a usage error."""
+    if value is None:
+        return None
+    if not _CLAIM_SHA256.fullmatch(value):
+        raise click.BadParameter("expected the sha256 of the claim code: 64 hex digits", param_hint="--claim-sha256")
+    return value.lower()
+
+
 def _parse_proofs(values: tuple[str, ...]) -> dict[str, dict[str, Any]]:
     """``--proof-info LEG=TREE12,STARTED,SECONDS,HOST`` values as a leg to particulars map; a malformed one is a usage error."""
     parsed: dict[str, dict[str, Any]] = {}
@@ -703,15 +715,19 @@ def _parse_proofs(values: tuple[str, ...]) -> dict[str, dict[str, Any]]:
               help="LEG=TREE12,STARTED,SECONDS,HOST (repeatable): a heavy-leg proof the push relied on, written under proofs.")
 @click.option("--release-ci", default=None, help="The release-PR CI count line the push saw (release PRs, runs examined, in flight): "
               "written into the record body as release_ci, report data for a later hold decision.")
+@click.option("--claim-sha256", "claim_sha256", default=None, metavar="HEX64",
+              callback=lambda _ctx, _param, value: _parse_claim_sha256(value),
+              help="The sha256 (64 hex digits) of a one-time claim code the push script printed once: written into the record body as "
+              "claim_sha256, so a Codex thread that holds the code can claim the push through the ci_push_claim tool. Only the hash is written.")
 @click.option("--join-group", "join_group", default=None, metavar="GROUP",
               help="After the record is written, join the caller to GROUP when GROUP is a live group serving the base, the caller is a "
               "seat and it is not a member yet, so the red of this push is the caller's and not the leader's.")
 def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_sha: str, to_sha: str, count: int | None,
                        red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]],
-                       release_ci: str | None, join_group: str | None) -> None:
+                       release_ci: str | None, claim_sha256: str | None, join_group: str | None) -> None:
     """Write the push record of a push that landed: one tuple on board/ci/<BASE>--push.
 
-    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, release_ci, red_fix} (each only when given).
+    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, claim_sha256, proofs, skips, release_ci, red_fix} (each only when given).
     The owner stamper links base to tip to order the branch's tips and maps the record's sender-session stamp to the pusher.
     A failed stamped write is retried once as a minimal unstamped record (base, tip, from), so the chain keeps its link. The
     red_fix reason (the push script passes it when --red-fix overrode the hold), each --skip CHECK=REASON (a push-time check
@@ -743,7 +759,8 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
     except Exception as exc:  # noqa: BLE001 -- the push landed
         click.echo(f"PUSH_RECORD_FAILED the tuple store could not be opened: {type(exc).__name__}: {exc} (the push stands, no record was written)")
     else:
-        click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci))
+        click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci,
+                                       claim_sha256))
     if join_group is not None:
         _join_push_group(join_group, base, _now() - started)
 

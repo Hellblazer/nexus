@@ -105,17 +105,30 @@ class Scene:
         return [(r.dims["kind"], json.loads(r.body or "{}"), r.dims) for r in rows
                 if r.dims.get("from") == "engine" and r.sender_session is None]
 
-    def wait_for_rows(self, count: int) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
-        """Poll, bounded, until the engine has written *count* state rows; fail naming what is there instead."""
+    @staticmethod
+    def _poll(read: Any, enough: Any, expected: str, found: Any) -> Any:
+        """Read until *enough* holds of what it returns, for at most :data:`OWNER_WAIT_SECONDS`; fail naming what is there instead."""
         stop = time.monotonic() + OWNER_WAIT_SECONDS
         while True:
-            rows = self.state_rows()
-            if len(rows) >= count:
-                return rows
+            got = read()
+            if enough(got):
+                return got
             if time.monotonic() > stop:
-                raise AssertionError(f"expected {count} engine rows on {self.owner_subspace} within {OWNER_WAIT_SECONDS}s, "
-                                     f"found {[(k, b.get('reason'), b.get('owner')) for k, b, _ in rows]}")
+                raise AssertionError(f"expected {expected} within {OWNER_WAIT_SECONDS}s, found {found(got)}")
             time.sleep(0.2)
+
+    def wait_for_rows(self, count: int) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
+        """Poll, bounded, until the engine has written *count* state rows; fail naming what is there instead."""
+        return self._poll(self.state_rows, lambda rows: len(rows) >= count,
+                          f"{count} engine rows on {self.owner_subspace}",
+                          lambda rows: [(k, b.get("reason"), b.get("owner")) for k, b, _ in rows])
+
+    def mail_for(self, identity: str) -> list[Any]:
+        """The engine's notices in *identity*'s mailbox, polled for one (the notice goes out after the owner row's transaction commits)."""
+        def read() -> list[Any]:
+            rows = self.store.rd(f"mailbox/{identity}", {"to": identity}, n=20)
+            return [r for r in rows if r.dims.get("from") == "engine"]
+        return self._poll(read, bool, f"an engine notice in mailbox/{identity}", lambda rows: [r.dims for r in rows])
 
     def expect_row(self, row: tuple[str, dict[str, Any], dict[str, str]], *, sha: str, reason: str, owner: str,
                    next_up: str | None, suspects: list[str], handoffs: int = 0) -> None:
@@ -429,6 +442,79 @@ def row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_recor
         assert len(written) == 1 and written[0].dims["from"] == eph.identity, written
 
 
+CODE = "0123456789abcdef0123456789abcdef"  # the shared vector (tests/test_ci_push_claim.py, OwnerDecisionCodexClaimTest)
+
+
+def _script_record(s: Scene, sha: str, base: str, commitment: str | None) -> None:
+    """The push record a Codex shell's script writes: no identity token (so no stamp the engine maps), ``from=unknown``, and the
+    claim commitment in the body, as ``nx ci record-push --claim-sha256`` writes it."""
+    body: dict[str, Any] = {"base": base, "n": 1}
+    if commitment is not None:
+        body["claim_sha256"] = commitment
+    with _as_actor(s.world.tmp / "no-such-token"):
+        s.store.out(f"board/ci/{s.topic}--push", {"topic": f"{s.topic}--push"}, {"from": "unknown", "kind": "push", "sha": sha},
+                    json.dumps(body), nonce=f"push-{sha}")
+
+
+def _claim(s: Scene, who: Actor, sha: str, code: str) -> str:
+    """The real ``ci_push_claim`` tool function as *who*'s thread calls it: its own identity token stamps the row it writes, the
+    store and the session index are the world's engine."""
+    from nexus import ci_push_gate  # noqa: PLC0415
+    from nexus.mcp import ci_push_claim  # noqa: PLC0415
+
+    deps = ci_push_claim.Deps(thread=lambda: "journey-thread", identity=lambda: who.identity, held_by=lambda: "",
+                              store=lambda: s.store, resolver=ci_push_gate.default_resolver)
+    assert who.token_file is not None
+    with _as_actor(who.token_file):
+        return ci_push_claim.claim(s.topic, sha, code, deps)
+
+
+def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_clears_on_green(world: World) -> None:
+    """nexus-o5x5r end to end: the script-shaped record (no stamp, a commitment), the claim the Python tool writes and the Java
+    engine parses, a red on the tip, the thread (an ephemeral identity on no roster) named the owner with the leader next up, the
+    engine's one notice in its mailbox, its real ``nx ci ack``, and the clear on green."""
+    import hashlib  # noqa: PLC0415
+
+    with _scene(world, members=("beta",), ephemerals=("eph",), uuid_sessions=True) as s:
+        eph = s.actors["eph"]
+        p0, base = _sha(0xC01), _sha(0x1)
+        _script_record(s, p0, base, hashlib.sha256(CODE.encode()).hexdigest())
+        said = _claim(s, eph, p0, CODE)
+        assert said.startswith("CLAIM WRITTEN") and "stamp landed" in said and CODE not in said, said
+        s.verdict(p0, "failure")
+        (first,) = s.wait_for_rows(1)
+        kind, body, dims = first
+        assert (kind, dims["sha"], body["reason"], body["owner"], body["next"]) == ("owner", p0, "earliest_suspect", eph.identity, _alpha(s)), first
+        assert eph.identity not in _roster(s), "the owner is on no roster: a claimed ephemeral owns without joining"
+        (notice,) = s.mail_for(eph.identity)
+        assert notice.dims["from"] == "engine" and p0 in (notice.body or "") and "ack" in (notice.body or "") and "disclaim" in (notice.body or "")
+        acked = _command(eph, world, "ack", p0, "--base", s.topic)
+        assert acked.exit_code == 0, acked.output
+        s.verdict(p0, "success")
+        rows = s.wait_for_rows(2)
+        assert [k for k, _, _ in rows] == ["owner", "clear"], [(k, b.get("reason")) for k, b, _ in rows]
+        assert len(s.mail_for(eph.identity)) == 1, "one notice for the red, none for the clear"
+
+
+def row_a_codex_push_with_a_commitment_nobody_claimed_goes_to_the_leader_as_unclaimed(world: World) -> None:
+    """The unclaimed Codex push: a commitment in the record, no claim row. The leader owns the red with ``codex_push_unclaimed``
+    and no mail goes anywhere. A push with no commitment (a record from an older script) is still ``no_record``."""
+    import hashlib  # noqa: PLC0415
+
+    with _scene(world, members=("beta",), uuid_sessions=True) as s:
+        p0, p1 = _sha(0xC11), _sha(0xC12)
+        _script_record(s, p0, _sha(0x1), hashlib.sha256(CODE.encode()).hexdigest())
+        s.verdict(p0, "failure")
+        (first,) = s.wait_for_rows(1)
+        assert (first[1]["reason"], first[1]["owner"]) == ("codex_push_unclaimed", _alpha(s)), first
+        s.verdict(p0, "success")
+        s.wait_for_rows(2)
+        _script_record(s, p1, p0, None)
+        s.verdict(p1, "failure")
+        rows = s.wait_for_rows(3)
+        assert (rows[2][1]["reason"], rows[2][1]["owner"]) == ("no_record", _alpha(s)), rows[2]
+
+
 ROWS = (
     row_no_record_a_red_tip_with_no_push_record_hands_the_red_to_the_leader_not_the_earliest_suspect,
     row_chain_gap_a_break_in_the_push_chain_gives_the_red_to_the_leader,
@@ -440,4 +526,6 @@ ROWS = (
     row_check_hold_and_record_push_commands_run_against_the_engine_with_an_open_red,
     row_record_push_joins_an_outsider_seat_so_its_red_is_its_own_not_the_leaders,
     row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_record,
+    row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_clears_on_green,
+    row_a_codex_push_with_a_commitment_nobody_claimed_goes_to_the_leader_as_unclaimed,
 )

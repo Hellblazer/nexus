@@ -62,6 +62,8 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
+
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** read-only: change no file and make no Nexus write, because your parent stores every record; do not call the Serena tools (`mcp__serena__*`).
 
 ## Read-only reviewer (Codex)
@@ -71,7 +73,7 @@ You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, 
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
-Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__ci_push_claim`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
 both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other action is not). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
 it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
@@ -178,21 +180,6 @@ the two copy lines; `<repo>` is the root of the tree under review:
 D=$(mktemp -d); echo "$D"
 # a commit:
 git -C <repo> archive <sha> | tar -x -C "$D"
-# or the working tree, uncommitted and new files included:
-git -C <repo> ls-files -z -co --exclude-standard | tar -C <repo> --null -T - -cf - | tar -x -C "$D"
-ls "$D"
-```
-
-- Later commands do not keep `$D`: use the printed path. An empty listing means
-  the copy failed. A "cannot stat" from the second line is a file the change
-  deletes.
-- Install only inside the copy, never into a shared place (`mvn install`, a
-  global package directory), and leave shared databases and ports alone.
-- The copy has no `.git`, no ignored files and no build output. When the tests
-  need those, when a cold build costs more than the check is worth, or when the
-  brief rules out running anything, read instead and report it as not run.
-- Remove the copy when you finish.
-
 
 
 Next: full-skill-2.md

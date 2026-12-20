@@ -50,7 +50,7 @@ class OwnerDecisionCodexClaimTest {
 
     @Test
     void theSharedTestVectorHashesTheWayTheScriptAndTheToolDo() {
-        // The same code and hash are asserted in tests/test_git_push_develop_claim.py (shell) and
+        // The same code and hash are asserted in tests/scripts/test_git_push_develop_sh_claim.py (shell) and
         // tests/test_ci_push_claim.py (Python): a drift in the hash (a trailing newline, a case) breaks all three.
         assertThat(TokenHashing.sha256Hex(OwnerFixture.CODE)).isEqualTo(OwnerFixture.CODE_SHA256);
     }

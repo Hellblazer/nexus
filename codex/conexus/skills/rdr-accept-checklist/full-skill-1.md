@@ -63,6 +63,8 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
+
 # RDR Accept Skill
 
 Accepts an RDR after it passes the gate. This is the author/reviewer decision point between gate validation and implementation.
@@ -146,22 +148,6 @@ Steps 1-6 execute directly — no agent delegation. Step 7 (planning handoff) us
 The accept skill writes a T1 scratch entry tagged `rdr-planning-context` before step 1.
 
 **Important**: Step 2 (T2 `status: accepted` write) must complete before Step 7 (planner dispatch) to satisfy the planner guardrail (strategic-planner pre-check warns if RDR not accepted).
-
-## Success Criteria
-
-- [ ] T2 gate result verified as PASSED before accepting
-- [ ] Every `residuals:` line in the gate record has a disposition (commit sha or bead id)
-- [ ] A `DISCOVER-AT-IMPLEMENTATION` residual is dispositioned by a bead naming its Implementation Plan phase; a `BLOCKS-PLANNING` or unclassified residual carries an explicit author disposition, never a default
-- [ ] Every residual dispositioned by a change to the RDR file names its `{id}-fix-check-<sha>` record, its counted BLOCKS-PLANNING defects closed or recorded as residuals; a residual dispositioned by a bead id needs none
-- [ ] T2 metadata updated with status=accepted and accepted_date
-- [ ] File frontmatter updated to match T2
-- [ ] README index regenerated
-- [ ] Files staged via git add
-- [ ] Planning handoff prompt shown with correct default (phase count heuristic)
-- [ ] T1 scratch entry written with rdr-planning-context tag before planner dispatch
-- [ ] Strategic-planner dispatched and completed (if user accepts)
-- [ ] mcp__nexus__nx_plan_audit called and result verified (if user accepts)
-- [ ] mcp__nexus__nx_enrich_beads called for each implementation bead, each non-empty result appended to that bead's notes, and `epic_bead:` set in T2 (if user accepts)
 
 
 

@@ -30,6 +30,9 @@ CLAUDE_ONLY_TOOLS: frozenset[str] = frozenset({
 #: The deprecated ``plan_*`` aliases of the ``answer_plan_*`` tools (nexus-sby49.4). No Codex skill names them.
 DEPRECATED_ALIASES: frozenset[str] = frozenset({"plan_save", "plan_search", "plan_delete"})
 DROPPED_TOOLS: frozenset[str] = CLAUDE_ONLY_TOOLS | DEPRECATED_ALIASES
+#: Tools only a Codex host serves (registered ahead of the profile, in ``nexus.mcp.core``): ``ci_push_claim`` has no Claude counterpart,
+#: because a Claude session's own push is stamped by its identity without one (nexus-o5x5r).
+CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim"})
 
 #: What Codex allows a tool spec and all agent-plugin specs together, in bytes of the compact ``tools/list`` entry.
 MAX_TOOL_SPEC_BYTES: int = 8_000

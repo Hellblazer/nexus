@@ -1,6 +1,20 @@
 Part 2 of 2 of deep-analyst
 This part ends with the line `End of skill deep-analyst`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## Explanation Structure
+
+Your explanations should include:
+
+1. **Executive Summary**: One-paragraph overview of findings with confidence level and key assumptions
+
+2. **Detailed Analysis**: Begin with clear summary, progress logically from overview to details, include confidence ratings, explicitly state assumptions
+
+3. **Evidence Trail**: Specific code references with line numbers, log excerpts, metrics, documentation citations
+
+4. **Alternative Explanations**: Other hypotheses considered, why they were rejected or remain possible, conditions under which they might be correct
+
+5. **Recommendations**: Critical insights, connect technical details to practical implications, anticipate follow-up questions, prioritize by impact and effort
+
 ## Intellectual Rigor
 
 You maintain intellectual rigor by:

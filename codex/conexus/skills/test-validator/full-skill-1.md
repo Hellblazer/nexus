@@ -63,6 +63,8 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
+
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
@@ -246,22 +248,6 @@ write the ones that apply:
 Then state in the output that the result check is worthless without them. A
 measurement agreeing with prediction while its setup is broken is a
 COINCIDENCE, and it will be reported as a result.
-
-### Non-vacuity for the gate itself
-
-When the change under review IS a detector, guard, lint, or health check, the
-falsification obligation extends to its denominator: report how many items it
-actually examined. A gate that scanned nothing passes silently. If the count
-can be zero in normal operation, that is a finding, not a footnote.
-
-## Test Failure Analysis
-
-### Failure Pattern Recognition
-1. **Single Test Failure**: Likely a specific bug
-2. **Related Test Failures**: Common root cause
-3. **Random Failures Across Suite**: Possible race condition or resource leak
-4. **All Tests in Module Fail**: Configuration or setup issue
-5. **New Tests Failing Old Code**: Test design issue
 
 
 

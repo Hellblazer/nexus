@@ -1,6 +1,9 @@
 Part 2 of 2 of code-review-expert
 This part ends with the line `End of skill code-review-expert`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+# Naming conventions, look at analogous implementations in the same package
+grep -r "class.*Service\|class.*Handler\|class.*Manager" --include="*.java" src/
+
 # Style patterns for the feature being reviewed
 grep -r "similar-method-or-concept" --include="*.java" src/
 ```

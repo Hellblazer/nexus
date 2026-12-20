@@ -119,6 +119,8 @@ def test_a_codex_tool_keeps_its_arguments_and_the_start_of_its_description(codex
     for server in ("nexus", "nexus-catalog"):
         full = _by_name(claude[server])
         for tool in codex[server]:
+            if tool["name"] in codex_profile.CODEX_ONLY_TOOLS:
+                continue  # no Claude original to compare with; test_the_push_claim_tool_is_served_to_codex_only
             original = full[tool["name"]]
             where = f"{server}/{tool['name']}"
             kept_whole = codex_profile.KEEP_FULL_ARGUMENTS.get(tool["name"], frozenset())
@@ -298,3 +300,15 @@ def test_every_argument_the_wake_marker_spells_out_is_a_served_parameter(codex) 
         for name in names:
             assert name in properties, f"the marker tells the model to pass {name} to {tool}, which does not take it ({sorted(properties)})"
             assert name in text, f"{name} is expected in the marker for {tool}"
+
+
+def test_the_push_claim_tool_is_served_to_codex_only_and_never_asks_for_approval(codex, claude) -> None:
+    """nexus-o5x5r: a Claude host lists no ci_push_claim; a Codex host lists exactly the codex-only set, and the tool runs without
+    an approval prompt (it writes one row and reaches nothing outside the engine), as an unattended turn cannot answer one."""
+    assert codex_profile.CODEX_ONLY_TOOLS == {"ci_push_claim"}
+    served, kept = _by_name(codex["nexus"]), _by_name(claude["nexus"])
+    assert "ci_push_claim" not in kept
+    assert set(served) - set(kept) == codex_profile.CODEX_ONLY_TOOLS
+    tool = served["ci_push_claim"]
+    assert not _needs_approval(tool) and tool["annotations"]["readOnlyHint"] is False, "a write, said so, and still no prompt"
+    assert set(tool["inputSchema"]["properties"]) == {"base", "sha", "code"} and set(tool["inputSchema"]["required"]) == {"base", "sha", "code"}

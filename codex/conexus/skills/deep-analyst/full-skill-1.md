@@ -63,6 +63,8 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
+
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
@@ -219,20 +221,6 @@ This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-
 - [ ] Persistence complete before composing final response
 
 If a write fails, retry once, then say in the response which writes succeeded and which failed.
-
-## Explanation Structure
-
-Your explanations should include:
-
-1. **Executive Summary**: One-paragraph overview of findings with confidence level and key assumptions
-
-2. **Detailed Analysis**: Begin with clear summary, progress logically from overview to details, include confidence ratings, explicitly state assumptions
-
-3. **Evidence Trail**: Specific code references with line numbers, log excerpts, metrics, documentation citations
-
-4. **Alternative Explanations**: Other hypotheses considered, why they were rejected or remain possible, conditions under which they might be correct
-
-5. **Recommendations**: Critical insights, connect technical details to practical implications, anticipate follow-up questions, prioritize by impact and effort
 
 
 
