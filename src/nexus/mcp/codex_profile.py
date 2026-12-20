@@ -84,7 +84,7 @@ def is_codex_host() -> bool:
 #: command that starts setup (Codex runs the skill) and the hook the brief tool stands in for (the Codex package has none).
 CODEX_TEXT_RULES: tuple[tuple[str, str], ...] = (
     ("/conexus:setup", "the conexus:setup skill"),
-    ("SessionStart no longer injects", "the session does not load for you"),
+    ("SessionStart does not inject", "the session does not load for you"),
 )
 
 
