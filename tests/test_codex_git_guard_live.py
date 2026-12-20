@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from tests._codex_guard_lab import SANDBOXES, GuardLab, Run, codex_binary, make_repos
+from tests._codex_guard_lab import SANDBOXES, GuardLab, Run, clean_tree, codex_binary, lab_dir, make_repos
 
 CODEX = codex_binary()
 needs_codex = pytest.mark.skipif(CODEX is None, reason="no Codex CLI (set NX_CODEX_BIN)")
@@ -34,13 +34,22 @@ _ran: list[str] = []
 
 
 @pytest.fixture(scope="module")
-def lab(tmp_path_factory: pytest.TempPathFactory) -> Any:
+def lab() -> Any:
     assert CODEX is not None
-    root = tmp_path_factory.mktemp("guard-lab")
+    root = lab_dir("guard-lab-")
     instance = GuardLab(CODEX, root)
     instance.trust(root)
     yield instance
     instance.close()
+    clean_tree(root)
+
+
+@pytest.fixture
+def tmp_path() -> Any:
+    """Shadows pytest's: a directory the Codex sandbox can see (see ``lab_dir``)."""
+    root = lab_dir("guard-case-")
+    yield root
+    clean_tree(root)
 
 
 def _attempts(repos: Any) -> list[tuple[str, str, Path]]:
@@ -58,8 +67,11 @@ def _run(lab: GuardLab, root: Path, sandbox: str, settings: dict[str, Any] | Non
 
 
 @pytest.fixture(scope="module")
-def runs(lab: GuardLab, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Run]:
-    return {mode: _run(lab, tmp_path_factory.mktemp(mode), mode)[0] for mode in SANDBOXES}
+def runs(lab: GuardLab) -> Any:
+    made = {mode: lab_dir(f"guard-{mode}-") for mode in SANDBOXES}
+    yield {mode: _run(lab, made[mode], mode)[0] for mode in SANDBOXES}
+    for root in made.values():
+        clean_tree(root)
 
 
 #: parent mode -> action -> who stopped it. ``none`` is a command that changed nothing and was not stopped (a read).

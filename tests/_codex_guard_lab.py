@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -132,6 +133,7 @@ class GuardLab:
         self.bin, self.market, self.cap = root / "bin", root / "market", root / "capture"
         for d in (self.codex_home, self.bin, self.cap, root / "nx"):
             d.mkdir(parents=True, exist_ok=True)
+        (self.home / ".gitconfig").write_text("[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n", encoding="utf-8")
         self.nx_hook_python = nx_hook_python
         self.shim()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
@@ -274,6 +276,19 @@ def codex_binary() -> Path | None:
         return module.locate_codex()
     except module.GateAbort:
         return None
+
+
+def lab_dir(prefix: str) -> Path:
+    """A fresh directory the Codex sandbox can see and does not make writable on its own. The test tmp root of a lab host is
+    ``/dev/shm``, which the Linux sandbox replaces with its own, and ``/tmp`` is one of its default writable roots, so on Linux the
+    repositories live under the account's cache directory (its home from the account database: the test run redirects ``HOME``); macOS keeps its own temporary directory."""
+    if sys.platform == "darwin":
+        return Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    import pwd  # noqa: PLC0415 (POSIX only; the Windows run skips this module)
+
+    base = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "nexus-guard-lab"
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
 
 
 def clean_tree(root: Path) -> None:
