@@ -169,11 +169,12 @@
 # Codex push claim (nexus-o5x5r). A Codex shell holds no identity, so its record has no pusher and a red it causes goes to the
 # leader. When CODEX_THREAD_ID is set (a Codex shell tool sets it) the record also carries `--claim-sha256 <hex>`: the sha256 of a
 # 32-hex-digit one-time code generated here, hashed from stdin, never written to a file, a record or a command line. After the
-# last line of the script, three PUSH_CLAIM lines on stderr print the code once, as a `ci_push_claim(base, sha, code)` call the
+# last line of the script, PUSH_CLAIM lines on stderr print the code once, as a `ci_push_claim(base, sha, code)` call the
 # thread makes to be named the pusher (the engine counts a later row that carries the code as the pusher; RDR-252). They print
 # only when the record has no mapped owner (PUSH_RECORD_UNSTAMPED, PUSH_RECORD_FALLBACK, or OK with from=unknown) and carries the
-# commitment. No marker, no commitment (no sha256 tool, no random source, an installed nx without `--claim-sha256`, the legacy
-# write) and the record and the output are what they were.
+# commitment. With the marker and no claim to make (no installed nx, a failed record, the legacy write, an nx without
+# `--claim-sha256`, no sha256 tool or random source) one PUSH_CLAIM_UNAVAILABLE line says the push cannot be claimed. Without the
+# marker the record and the output are what they were.
 #
 # Stage 0 (nexus-zzbtl.1). The first step after the vouch checks, before the scope audit, the scrub gate, the develop-red hold, the
 # check gate and the lock: scripts/stage0_checks.py runs the seconds-scale checks together (the five RDR-229 census --check scripts, the
@@ -1481,18 +1482,31 @@ _claim_prepare() {
   _claim_hash="$hash"
 }
 
-# The claim call, the last lines the script prints (stderr), when the record carries the commitment and names no pusher.
+# The last lines the script prints (stderr), for a push made from a Codex shell (CODEX_THREAD_ID set) whose record names no pusher: the
+# claim call when the record carries the commitment, else one line saying the push cannot be claimed (no installed nx, a record that
+# failed, the legacy write, an nx that cannot write the commitment, no one-time code). A record that names its pusher prints nothing.
+# The wait line agrees with the PUSH_WAIT lines above it: a Codex thread has the shell tool, not a background-command tool, so it
+# runs the command in the shell tool and polls it (write_stdin) until it exits.
 _claim_print() {
-  [[ -n "$_claim_code" ]] || return 0
+  [[ -n "${CODEX_THREAD_ID:-}" && "$branch" == "develop" ]] || return 0
   case "$_claim_status" in
-    PUSH_RECORD_UNSTAMPED*|PUSH_RECORD_FALLBACK*) ;;
-    PUSH_RECORD_OK*" from=unknown"*) ;;
-    *) return 0 ;;
+    PUSH_RECORD_OK*" from=i"[0-9]*) return 0 ;;
   esac
+  local ready=0
+  if [[ -n "$_claim_code" ]]; then
+    case "$_claim_status" in
+      PUSH_RECORD_UNSTAMPED*|PUSH_RECORD_FALLBACK*|PUSH_RECORD_OK*" from=unknown"*) ready=1 ;;
+    esac
+  fi
+  if (( ! ready )); then
+    echo "PUSH_CLAIM_UNAVAILABLE this push cannot be claimed (no record that can carry a claim was written: see the PUSH_RECORD lines above), so a CI failure it causes goes to the leader. Do not call ci_push_claim." >&2
+    return 0
+  fi
   {
-    echo "PUSH_CLAIM this push has no pusher of record (a Codex shell holds no identity), so a CI failure it causes goes to the leader. To own it, call this tool once, now:"
-    echo "PUSH_CLAIM ci_push_claim(base=\"nexus-$branch\", sha=\"$tip\", code=\"$_claim_code\")"
-    echo "PUSH_CLAIM If ci_push_claim is not in your tool list, skip this. If you are a delegated agent, do not call it: hand these lines back in your report. Stay in this turn on: nx ci wait $tip --branch $branch (the owner is decided when CI goes red)."
+    echo "PUSH_CLAIM this push has no pusher of record (a Codex shell holds no identity), so a CI failure it causes goes to the leader."
+    echo "PUSH_CLAIM If you are a delegated agent (a child of another thread), do not call the tool: hand these lines back in your report. If ci_push_claim is not in your tool list, skip this too."
+    echo "PUSH_CLAIM Otherwise, to be named the owner if CI goes red, call it once, now: ci_push_claim(base=\"nexus-$branch\", sha=\"$tip\", code=\"$_claim_code\")"
+    echo "PUSH_CLAIM Then wait for CI: run \`nx ci wait $tip --branch $branch\` in your shell tool (the PUSH_WAIT background-command line above is for a session that has one) and poll it with write_stdin until it exits; it prints one line when CI ends. Do not end your turn before then."
   } >&2
 }
 
