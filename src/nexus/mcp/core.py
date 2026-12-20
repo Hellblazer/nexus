@@ -3642,10 +3642,10 @@ def _search_render(
                             "back from the reranker"
                         )
                     if degraded:
-                        # nexus-nnhwh: the search's rerank budget ran out; the whole page is unscored.
+                        # nexus-nnhwh: rerank stopped for this search (budget, engine deadline or ONNX queue); the whole page is unscored.
                         budget_spent = any(rerank_meta[c].get("rerank_budget_spent") for c in degraded)
                         rerank_note = (
-                            ("the rerank budget for this search ran out, so " if budget_spent else "")
+                            ("rerank stopped for this search (see search.rerank_budget_seconds), so " if budget_spent else "")
                             + f"lexical rerank degraded in {len(degraded)} collection(s) "
                             f"({', '.join(degraded[:3])}{', ...' if len(degraded) > 3 else ''}); "
                             + (

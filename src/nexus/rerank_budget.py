@@ -3,22 +3,38 @@
 
 The local engine bounds the rerank of ONE request at 30 s
 (``NX_RERANK_DEADLINE_MS``). A client search that fans out over many
-collections sends many requests, each with its own 30 s, so the bound a user
-meets is the sum: a ``corpus=all`` search with ``lexical=true`` made 73 rerank
-calls that each ran to their deadline and did not finish in seven minutes.
+collections sends many requests, each with its own 30 s, so the time a search
+can take is as long as the sum of its slow requests: one ``corpus=all`` search
+with ``lexical=true`` was reported (by the reporter, not measured here) to make
+73 rerank requests that each ran to their deadline and not finish in seven
+minutes. Measured on a local engine with a slow reranker (76 collections,
+lexical): 102.3 s and 81 rerank requests without this budget, 54.0 s and 21 with
+it.
 
-:class:`RerankBudget` is the bound the client adds. One instance is made per
-search (``search_cross_corpus`` makes it, or takes the one its caller made, so
-that a caller that runs the search again for more rows, as the MCP ``search``
-tool does, spends one budget on all of it). Every rerank request a search
-makes, on either route, in either leg, in a per-collection rerun, asks
-:meth:`RerankBudget.admit` first. The clock starts at the first admission.
-Past the budget no further rerank is requested: the retrieval still runs, the
-rows come back unranked, and :meth:`RerankBudget.skipped_meta` is the degrade
-state those collections report through the existing ``rerank_meta_out``.
+:class:`RerankBudget` is the bound the client adds: wall-clock time, from the
+search's first rerank request, retrieval included. It is not a sum of rerank
+times. One instance is made per search (``search_cross_corpus`` makes it, or
+takes the one its caller made, so that a caller that runs the search again for
+more rows, as the MCP ``search`` tool does, spends one budget on all of it).
+Every rerank request a search makes, on either route, in either leg, in a
+per-collection rerun, asks :meth:`RerankBudget.admit` first. Past the budget no
+further rerank is requested: the retrieval still runs, the rows come back
+unranked, and every collection of the search reports the same degrade through
+``rerank_meta_out`` (:meth:`RerankBudget.skipped_meta`), so the whole page is in
+the unscored order, even the part that was scored before the budget ran out.
+A healthy search that takes longer than the budget, and used to come back fully
+reranked, now comes back unscored: the default is 60 s so that a wide search on
+a healthy machine (measured 34 s on 76 collections) stays whole.
+
+A slow machine does not wait for the budget. The engine's own deadline
+degrade on any call (``rerank_error`` starting :data:`ENGINE_DEADLINE_MARKER`)
+ends the budget at once: a machine that cannot score one request in the engine's
+30 s will not score the next, so a slow search stops after about one engine
+deadline, whatever the budget is.
 
 What this does not bound, stated: a request admitted just before the budget
-ran out is already at the engine and runs to its own engine deadline; the
+ran out is already at the engine and runs to its own engine deadline, so a search
+can run one engine deadline (30 s) plus the resend waits past the budget. The
 request deadline header cannot shorten it, because the engine applies that
 deadline to the whole request, retrieval included (on ``/search-per-collection``
 a short one fails the embed and the arms).
@@ -26,15 +42,17 @@ a short one fails the embed and the arms).
 The gateway's 503 resend ladder in ``http_vector_client`` is below this layer, so
 a search binds its budget to the worker thread (:func:`bound`) and the ladder
 asks it before each send: a resend after the budget ran out drops the rerank
-fields from the body and goes out unranked. A rerank request the engine refuses
-with a 503 (its ONNX admission queue is full) is sent once more unranked and ends
-the budget, so the rows are served and nothing more is asked of a reranker that
-cannot take it.
+fields from the body and goes out unranked. When the ladder has used its resends
+on the engine's ONNX admission refusal (503 ``local ONNX admission queue full``,
+from the embed or the rerank: the body does not say which) and the request asked
+for rerank, it sends one last attempt without rerank, and the budget ends
+(:meth:`RerankBudget.note_onnx_admission_refusal`): the rows are served and nothing
+more is asked of a queue that cannot take it. Any other 503 is handled as before.
 
 The budget applies in local mode by default (the engine's 30 s exists for the
 local cross-encoder; Voyage reranks in about a second). ``search.rerank_budget_seconds``
-overrides it in either mode: a positive number is that many seconds, ``0``
-turns it off.
+overrides it in either mode: a positive number (or a numeric string, which is what
+``nx config set`` stores) is that many seconds, ``0`` turns it off.
 """
 from __future__ import annotations
 
@@ -51,6 +69,8 @@ import structlog
 __all__ = [
     "DEFAULT_BUDGET_SECONDS",
     "ENGINE_DEADLINE_MARKER",
+    "ONNX_ADMISSION_BODY_MARKER",
+    "REMEDY",
     "RerankBudget",
     "bound",
     "current",
@@ -58,8 +78,18 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-#: The engine's own limit per rerank request (``CrossEncoderReranker.DEFAULT_DEADLINE_BUDGET_MS``).
-DEFAULT_BUDGET_SECONDS: float = 30.0
+#: The default budget in local mode. Twice the engine's own 30 s per rerank request
+#: (``CrossEncoderReranker.DEFAULT_DEADLINE_BUDGET_MS``), so that a healthy wide search (76 collections
+#: measured 34 s) stays fully reranked; a slow machine stops sooner, at the engine's own deadline degrade.
+DEFAULT_BUDGET_SECONDS: float = 60.0
+
+#: The body of the engine's 503 for an interactive ONNX call that waited its whole admission timeout
+#: (``OnnxAdmissionReply.BODY``). The same body answers the query embed and the rerank, so it names neither.
+#: ``tests/test_nnhwh_rerank_budget.py`` pins it to the Java source.
+ONNX_ADMISSION_BODY_MARKER = "local ONNX admission queue full"
+
+#: What a reader can do about a spent budget, appended to every degrade reason.
+REMEDY = "search fewer collections, or raise search.rerank_budget_seconds"
 
 #: The start of the message the engine puts in ``rerank_error`` when its own deadline cut a rerank
 #: (``RerankDeadlineExceededException``). A degrade that carries it means this machine cannot score
@@ -97,6 +127,11 @@ class RerankBudget:
         configured = (cfg.get("search") or {}).get("rerank_budget_seconds")
         if configured is None:
             return cls(default, clock=clock)
+        if isinstance(configured, str):  # ``nx config set`` stores what was typed
+            try:
+                configured = float(configured.strip())
+            except ValueError:
+                pass
         if (isinstance(configured, (int, float)) and not isinstance(configured, bool)
                 and math.isfinite(configured) and configured >= 0):
             return cls(configured, clock=clock)
@@ -144,7 +179,7 @@ class RerankBudget:
     def _expire_locked(self, now: float) -> None:
         if self._reason is None and self._started_at is not None and now - self._started_at >= self._seconds:  # type: ignore[operator]
             self._reason = (
-                f"rerank budget of {self._seconds:g} s for this search spent after "
+                f"the {self._seconds:g} s rerank budget for this search ran out after "
                 f"{self._admitted} rerank request(s)"
             )
             _log.warning(
@@ -171,15 +206,18 @@ class RerankBudget:
             self._skipped += 1
             return True
 
-    def note_refusal(self, error: str) -> dict[str, Any]:
-        """The engine refused a rerank request (HTTP 503: its local admission queue is full). Ends the budget:
-        more rerank requests would only deepen the queue. Returns the degrade state of the unranked retry."""
+    def note_onnx_admission_refusal(self) -> None:
+        """The engine's ONNX admission queue refused a request that asked for rerank, through every resend, and the
+        HTTP layer is about to send it once more without. Ends the budget: more rerank requests would only deepen
+        the queue. The refusal does not say whether the embed or the rerank was refused, so the reason does not."""
         with self._lock:
             if self._reason is None:
-                self._reason = f"the engine refused a rerank request ({error[:120]})"
-                _log.warning("search_rerank_budget_spent", cause="engine_refused", admitted=self._admitted, error=error[:200])
+                self._reason = (
+                    f"the engine's ONNX queue stayed full for a request that asked for rerank, after "
+                    f"{self._admitted} rerank request(s)"
+                )
+                _log.warning("search_rerank_budget_spent", cause="onnx_admission", admitted=self._admitted)
             self._skipped += 1
-        return self.skipped_meta()
 
     def note_meta(self, meta: dict[str, Any]) -> None:
         """Read one rerank call's degrade state: the engine's own deadline firing ends the budget at once."""
@@ -189,34 +227,40 @@ class RerankBudget:
         if meta.get("degraded") and isinstance(error, str) and error.startswith(ENGINE_DEADLINE_MARKER):
             with self._lock:
                 if self._reason is None:
-                    self._reason = f"the engine's own rerank deadline fired after {self._admitted} rerank request(s)"
+                    self._reason = (
+                        f"the engine's own rerank deadline fired after {self._admitted} rerank request(s)"
+                    )
                     _log.warning("search_rerank_budget_spent", cause="engine_deadline", admitted=self._admitted)
 
     def skipped_meta(self) -> dict[str, Any]:
         """The degrade state of a call that was not sent for rerank, in the shape ``rerank_meta_out`` has."""
         return {
             "degraded": True,
-            "error": f"rerank not requested: {self._reason or 'budget spent'}; rows are in vector order",
+            "error": self._text(),
             "model": None,
             "retry_after_seconds": None,
             "rerank_budget_spent": True,
         }
+
+    def _text(self) -> str:
+        """The one degrade text every collection of a search with a spent budget reports, scored or not."""
+        return f"{self._reason or 'the rerank budget ran out'}, so the page is in vector order; {REMEDY}"
 
     def stamp(self, meta: dict[str, Any]) -> None:
         """Mark a call's degrade state as part of a search whose budget was spent.
 
         A call that was scored before the budget ran out still sits in a page whose other rows were not, so its
         scores are not comparable with theirs: it is a degrade too, which makes every consumer (``nx search``,
-        the MCP ``search`` tool, the enrichment cut) order the whole page by the unscored order. A reason the
-        call already reported is kept. Does nothing unless a request was actually refused: a search whose
+        the MCP ``search`` tool, the enrichment cut) order the whole page by the unscored order. Every such call
+        reports the budget's text, so the CLI shows one reason; a call that degraded for another reason keeps it. Does nothing unless a request was actually refused: a search whose
         requests all ran reports what the engine said, as it always did."""
         if self._skipped == 0:
             return
-        if not meta.get("degraded"):
+        error = meta.get("error")
+        if not meta.get("degraded") or (isinstance(error, str) and error.startswith(ENGINE_DEADLINE_MARKER)):
+            # scored in time, or cut by the engine's own deadline (which is the reason the budget gives):
+            # the page is in vector order either way, and every collection says it in the same words
             meta.update(self.skipped_meta())
-            meta["error"] = (
-                f"{self._reason}; this call was scored but the page is in vector order, since later calls were not"
-            )
         meta["rerank_budget_spent"] = True
 
 

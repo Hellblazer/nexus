@@ -1649,6 +1649,13 @@ def _request(
                     _log.warning("vector_boot_floor_wait", path=path, note="engine boot floor: waiting for it to lift")
                 if on_floor_schedule and delay is None:
                     note_boot_floor_exhausted(_attempt_url())   # nexus-p2m1x.35: the window is spent; later calls read /v1/status before they wait
+                if (
+                    exc.code == 503 and delay is None and not no_auto_retry
+                    and rerank_budget.ONNX_ADMISSION_BODY_MARKER.encode() in floor_body
+                    and _drop_rerank_after_onnx_refusal(path, body)
+                ):
+                    schedule, i = (None,), -1   # nexus-nnhwh: one last attempt, without rerank
+                    continue
                 if exc.code not in _GATEWAY_RETRY_CODES or delay is None or no_auto_retry:
                     raise
                 sent_to = _attempt_url()
@@ -2657,6 +2664,22 @@ def _drop_rerank_if_budget_spent(path: str, body: Any) -> None:
     for key in _RERANK_REQUEST_FIELDS:
         body.pop(key, None)
     _log.warning("vector_rerank_dropped_budget_spent", path=path, consequence="the request is sent unranked")
+
+
+def _drop_rerank_after_onnx_refusal(path: str, body: Any) -> bool:
+    """nexus-nnhwh: the resends are used up on the engine's ONNX admission refusal and the request asks for rerank:
+    drop the rerank fields (in place) so the caller can send it once more without, and end the search's budget. False
+    (nothing changed, the error goes on as before) when the request asks for no rerank or no budget is bound."""
+    if not isinstance(body, dict) or not body.get("rerank"):
+        return False
+    budget = rerank_budget.current()
+    if budget is None or not budget.active:
+        return False
+    budget.note_onnx_admission_refusal()
+    for key in _RERANK_REQUEST_FIELDS:
+        body.pop(key, None)
+    _log.warning("vector_rerank_dropped_onnx_admission", path=path, consequence="one last attempt, without rerank")
+    return True
 
 
 def _note_rerank_dropped(rerank_meta_out: dict | None) -> None:
