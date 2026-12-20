@@ -51,19 +51,19 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     private static final Duration SAMPLE_WINDOW = Duration.ofSeconds(4);
 
     private DataMoveWorker threaded(Integer sleepOverrideMs, Integer threadsOverride) {
-        var w = worker(installed(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
+        var w = worker(resetInstaller(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
         w.threadedMoves = label -> true;
         return w;
     }
 
     /** A worker whose vetted list is the product's: only the registered stamp moves run on more than one worker. */
     private DataMoveWorker vetted(Integer sleepOverrideMs, Integer threadsOverride) {
-        return worker(installed(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
+        return worker(resetInstaller(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
     }
 
     /** As {@link #threaded}, with the failure handler the engine runs: its retry count and backoff are the row's. */
     private DataMoveWorker engineHandled(Integer sleepOverrideMs, Integer threadsOverride) {
-        var w = worker(installed(), sleepOverrideMs, threadsOverride, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+        var w = worker(resetInstaller(), sleepOverrideMs, threadsOverride, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
             MoveFinisher.RUNS_ONLY);
         w.threadedMoves = label -> true;
         return w;
@@ -497,7 +497,7 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void aMoveThatCompletes_dropsItsOwnRunsFromTheLastAppliedMemory_andNoNearMiss() throws Exception {
         register("m-prune-rerun-1", "plain_rows", 2_000, 0);
-        var worker = worker(installed(), 0, 3, FailureHandler.BLOCK_ALWAYS, new MoveFinisher() {
+        var worker = worker(resetInstaller(), 0, 3, FailureHandler.BLOCK_ALWAYS, new MoveFinisher() {
             @Override
             public Result finish(Context context) {
                 return Result.completed();
@@ -526,7 +526,7 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         // 0.5 s a chunk: the chunk that does launch is still running when the next launch fails, and the coordinator drains it
         register("m-slots", "plain_rows", SLOW_CHUNK, 0, SLOW);
         var forgotten = new java.util.concurrent.CopyOnWriteArrayList<String>();
-        var worker = worker(installed(), 0, 3, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+        var worker = worker(resetInstaller(), 0, 3, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
             new MoveFinisher() {
                 @Override
                 public Result finish(Context context) {

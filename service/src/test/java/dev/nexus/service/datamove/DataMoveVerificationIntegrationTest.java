@@ -52,7 +52,7 @@ class DataMoveVerificationIntegrationTest extends DataMoveIntegrationBase {
     void everyRunCompleteAndEveryVerificationEmpty_completesTheMove_andLeavesNoVerificationConnection() throws Exception {
         var seen = new CopyOnWriteArrayList<FailureHandler.Failure>();
         register("v-ok", "tenant_rows", 50, 0);
-        var w = worker(installed(), null, handler(seen), new VerifyingFinisher());
+        var w = worker(resetInstaller(), null, handler(seen), new VerifyingFinisher());
 
         assertThat(w.runCycle()).isEqualTo(1);
 
@@ -68,7 +68,7 @@ class DataMoveVerificationIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void aMoveOverALeafedTable_isVerifiedThroughItsParent_perTenantAndTableWide() {
         register("v-leafed", "leafed", 50, 0, null, "stamp-template.sql", "verification-leafed.sql", 60_000, null);
-        var w = worker(installed(), null, handler(new CopyOnWriteArrayList<>()), new VerifyingFinisher());
+        var w = worker(resetInstaller(), null, handler(new CopyOnWriteArrayList<>()), new VerifyingFinisher());
 
         assertThat(w.runCycle()).isEqualTo(1);
 
@@ -82,7 +82,7 @@ class DataMoveVerificationIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void writersDuringAMove_leaveEverySurvivingRowInTheNewShape_andNewRowsTheirValues() throws Exception {
         register("v-writers", "tenant_rows", 20, 30, null, "idempotent-template.sql", "verification.sql", 60_000, null);
-        var w = worker(installed(), null, handler(new CopyOnWriteArrayList<>()), new VerifyingFinisher());
+        var w = worker(resetInstaller(), null, handler(new CopyOnWriteArrayList<>()), new VerifyingFinisher());
         var stop = new AtomicBoolean();
         var inserted = new AtomicInteger();
         var deleted = new AtomicInteger();
@@ -142,7 +142,7 @@ class DataMoveVerificationIntegrationTest extends DataMoveIntegrationBase {
         insertOldShapeRow("globex", 5001);
         insertOldShapeRow("globex", 5002);
         var seen = new CopyOnWriteArrayList<FailureHandler.Failure>();
-        var w = worker(installed(), null, handler(seen), new VerifyingFinisher());
+        var w = worker(resetInstaller(), null, handler(seen), new VerifyingFinisher());
 
         assertThat(w.runCycle()).isEqualTo(1);
 

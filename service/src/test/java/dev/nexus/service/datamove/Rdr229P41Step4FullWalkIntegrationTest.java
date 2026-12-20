@@ -31,7 +31,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.time.Instant;
@@ -75,8 +74,8 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         }
     }
 
-    private PostgreSQLContainer<?> pgR;
-    private PostgreSQLContainer<?> pgF;
+    /** The one booted store both are copied from, past the real drop: the two were built by the same steps up to the shape. */
+    private StoreClones stores;
     private Connection suR;
     private Connection suF;
     private DSLContext r;
@@ -90,11 +89,12 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     @BeforeAll
     void bootAndWalkOneStoreAndShapeTheOther() throws Exception {
-        pgR = BootedSchema.startContainer();
-        suR = pgR.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(suR);
-        functionsPreDrop = PgCatalogProbes.functionDefinitionsIn(DSL.using(suR, SQLDialect.POSTGRES), SCHEMA);
-        P41RealDrop.apply(suR);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
+        stores = StoreClones.boot(su -> {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            functionsPreDrop = PgCatalogProbes.functionDefinitionsIn(DSL.using(su, SQLDialect.POSTGRES), SCHEMA);
+            P41RealDrop.apply(su);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
+        });
+        suR = stores.copy();
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, suR);
         r = DSL.using(suR, SQLDialect.POSTGRES);
         plantTheCompletedDropMove();
@@ -105,10 +105,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         migrate();
         after = held(r);
 
-        pgF = BootedSchema.startContainer();
-        suF = pgF.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(suF);
-        P41RealDrop.apply(suF);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop; the move row is planted below
+        suF = stores.copy();
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, suF);
         f = DSL.using(suF, SQLDialect.POSTGRES);
     }
@@ -117,8 +114,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     void stop() throws Exception {
         if (suR != null) suR.close();
         if (suF != null) suF.close();
-        if (pgR != null) pgR.stop();
-        if (pgF != null) pgF.stop();
+        if (stores != null) stores.close();
     }
 
     // -- c1 ------------------------------------------------------------------------------------------------------------
@@ -378,7 +374,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         long id = r.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
             .and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
         var cfg = new HikariConfig();
-        cfg.setJdbcUrl(pgR.getJdbcUrl());
+        cfg.setJdbcUrl(suR.getMetaData().getURL());
         cfg.setUsername(PgContainerHelper.SVC_USERNAME);
         cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
         cfg.setMaximumPoolSize(4);
@@ -414,7 +410,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
             var ring = new dev.nexus.service.vectors.PciQueryRing(new dev.nexus.service.db.TenantScope(svc), indexes);
             // the reconciler Main builds, its latch (the one Main hands the ring) not yet fed by a gate 3 that holds
             dev.nexus.service.vectors.Embedder none = texts -> List.of();
-            var reconciler = dev.nexus.service.vectors.PciReconciler.create(svc, new dev.nexus.service.db.AdminConnection(pgR.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN,
+            var reconciler = dev.nexus.service.vectors.PciReconciler.create(svc, new dev.nexus.service.db.AdminConnection(suR.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN,
                 DmlUtilsTestFixtures.ADMIN_PASSWORD), "p41rn", sweep, settings, tenants -> 0, new dev.nexus.service.vectors.PgVectorRepository(scope, none, none), scope);
             // (2) before the latch is bound: the ring is not told about any latch, and the reconciler's latch does not hold yet
             ring.admit(tenant, query);

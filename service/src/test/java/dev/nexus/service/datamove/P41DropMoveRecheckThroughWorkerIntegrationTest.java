@@ -15,11 +15,13 @@ import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.time.Duration;
@@ -38,23 +40,28 @@ import java.time.Duration;
  * runs by restarting the engine, or {@code nx} building it) the next retry completes the drop with no manual reset: completion is what clears the
  * flag.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveRecheckThroughWorkerIntegrationTest {
 
     private static final String VERSION = "9.9.9-p41-recheck-worker";
     private static final String WORKER = "p41-recheck-worker-test";
 
-    private final DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
-    private PostgreSQLContainer<?> pg;
+    private DataMoveFailureIntegrationTest.MutableClock clock;   // a new one per test: the class's instance outlives a test
+    private StoreClones stores;
     private Connection su;
     private DSLContext ctx;
     private AdminConnection admin;
     private DataMoveWorker worker;
 
+    @BeforeAll
+    void bootTemplate() throws Exception {
+        stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+    }
+
     @BeforeEach
-    void boot() throws Exception {
-        pg = BootedSchema.startContainer();
-        su = pg.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+    void copy() throws Exception {
+        clock = new DataMoveFailureIntegrationTest.MutableClock();
+        su = stores.copy();
         ctx = DSL.using(su, SQLDialect.POSTGRES);
         admin = new AdminConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
         // the driving registry is empty, so the move has no run to make: it finishes on empty, which the test container has OFF (a fresh install has it on)
@@ -68,12 +75,17 @@ class P41DropMoveRecheckThroughWorkerIntegrationTest {
     void stop() throws Exception {
         if (worker != null) {
             worker.close();
+            worker = null;
         }
-        if (su != null) {
-            su.close();
+        if (stores != null) {
+            stores.dropCopies();
         }
-        if (pg != null) {
-            pg.stop();
+    }
+
+    @AfterAll
+    void stopTemplate() throws Exception {
+        if (stores != null) {
+            stores.close();
         }
     }
 

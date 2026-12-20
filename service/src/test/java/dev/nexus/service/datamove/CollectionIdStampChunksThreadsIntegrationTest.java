@@ -85,7 +85,7 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
     }
 
     private DataMoveWorker productionWorker(int sleepMs, Integer threads) {
-        return worker(installed(), sleepMs, threads, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+        return worker(resetInstaller(), sleepMs, threads, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
             new VerifyingFinisher());
     }
 
@@ -204,7 +204,7 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
         var before = StampMoveSeeds.rows(ctx(), TABLE, tenant);
         register(1);   // one row a chunk, each an insert into the HNSW graph, three at a time: the run is in flight for seconds
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), 0, 3, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);   // the engine that dies
+        var first = worker(resetInstaller(), 0, 3, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);   // the engine that dies
         var cycle = async(first::runCycle);
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (StampMoveSeeds.rows(ctx(), TABLE, tenant).values().stream().filter(r -> r.ids().values().stream().allMatch(java.util.Objects::nonNull))

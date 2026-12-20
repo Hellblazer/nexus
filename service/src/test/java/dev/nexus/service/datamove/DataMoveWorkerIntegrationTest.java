@@ -32,7 +32,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
     void hundredThousandRows_everyRowOnce_doneNeverFallsAndEqualsTotal_andChunksCommitWhileTheCallRuns()
             throws Exception {
         register("m-plain", "plain_rows", 5_000, 20);
-        var cycle = async(worker(installed(), null)::runCycle);
+        var cycle = async(worker(resetInstaller(), null)::runCycle);
         var samples = sampleUntilDone(cycle, "m-plain");
 
         assertDoneNeverFalls(samples);
@@ -54,7 +54,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
     void killedMidMove_nextBootResumesAtTheNextChunk_andEndsAsAnUninterruptedRun() throws Exception {
         register("m-kill", "plain_rows", 2_000, 100);
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), null);
+        var first = worker(resetInstaller(), null);
         var cycle = async(first::runCycle);
         awaitProgress("m-kill", 8);
         int pid = -1;
@@ -102,7 +102,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
         }
         assertThat(ctx().fetchCount(table("nexus", "service_tokens"), TENANT_ID.eq("orphan"))).isZero();
 
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
 
         assertThat(activeRuns("m-rls")).containsExactly("m-rls/acme", "m-rls/default", "m-rls/globex", "m-rls/orphan",
             "m-rls/sl/ash");
@@ -128,7 +128,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
             .as("the leaf list is per tenant").containsExactly("leafed_m1_acme", "leafed_m2_acme");
         assertThat(LeafCatalog.tenantLeaves(ctx(), "dm_test", "leafed", null)).hasSize(6);
 
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
 
         TreeSet<String> expected = new TreeSet<>();
         for (String tenant : List.of("default", "acme", "globex")) {
@@ -163,7 +163,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
 
         assertThat(LeafCatalog.tenantLeaves(ctx(), "dm_test", "chunk_leafed", "acme")).extracting(l -> l.leaf().name())
             .containsExactly("chunk_leafed_m1_acme", "chunk_leafed_m2_acme");
-        var cycle = async(worker(installed(), null)::runCycle);
+        var cycle = async(worker(resetInstaller(), null)::runCycle);
         var samples = sampleUntilDone(cycle, "m-chunks");
 
         assertDoneNeverFalls(samples);
@@ -192,7 +192,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
     void fourColumnKeyOnAPlainTable_whereTheFirstAndLastColumnsVary_everyRowOnce_andDoneEqualsTotal() throws Exception {
         register("m-four", "four_key_plain", 100, 0);
 
-        var cycle = async(worker(installed(), null)::runCycle);
+        var cycle = async(worker(resetInstaller(), null)::runCycle);
         var samples = sampleUntilDone(cycle, "m-four");
 
         assertDoneNeverFalls(samples);
@@ -208,7 +208,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void aLeafDroppedMidMove_hasItsActiveRunArchived_andTheMoveIsNotFailed() throws Exception {
         register("m-gone", "leafed", 50, 0);
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
         assertThat(activeRuns("m-gone")).contains("m-gone/globex/leafed_m2_globex");
         var before = progress("m-gone");
 
@@ -233,7 +233,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
             throws Exception {
         register("m-bloat", "plain_rows", 1_000, 30);
         long initial = relationSize("dm_test.plain_rows");
-        var cycle = async(worker(installed(), null)::runCycle);
+        var cycle = async(worker(resetInstaller(), null)::runCycle);
         List<Integer> xminAges = new ArrayList<>();
         int samples = 0;
         boolean vacuumedAtThird = false;
@@ -317,7 +317,7 @@ class DataMoveWorkerIntegrationTest extends DataMoveIntegrationBase {
         }
         assertThat(MovePreflight.freeWorkerSlots(ctx())).as("the test holds every slot").isZero();
 
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         assertThat(w.runCycle()).isEqualTo(1);
         assertThat(w.states().state("m-slot").orElseThrow().reason()).isEqualTo("waiting for a background worker slot");
         assertThat(countWhere("tenant_rows", N.ne(0))).isZero();

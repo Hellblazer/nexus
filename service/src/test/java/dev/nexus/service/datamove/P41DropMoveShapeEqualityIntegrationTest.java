@@ -9,7 +9,6 @@ import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.util.Arrays;
@@ -30,34 +29,29 @@ class P41DropMoveShapeEqualityIntegrationTest {
     @Test
     void theRealOnCompleteLeavesTheShapeTheFixtureStandsInFor() throws Exception {
         Map<String, String> real;
-        PostgreSQLContainer<?> a = BootedSchema.startContainer();
-        try (Connection su = a.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            su.setAutoCommit(false);
-            try {
-                // P4.1's starting state includes the name-key drop move (P3.7): the fixture's shaper plays it too (dropNameForeignKeys)
-                MoveSql.runOnComplete(su, NameKeyDropMove.onComplete());
-                su.commit();
-                P41RealDrop.apply(su);
-                su.commit();
-            } catch (Exception e) {
-                su.rollback();
-                throw e;
-            } finally {
-                su.setAutoCommit(true);
-            }
-            real = shape(DSL.using(su, SQLDialect.POSTGRES));
-        } finally {
-            a.stop();
-        }
         Map<String, String> fixture;
-        PostgreSQLContainer<?> b = BootedSchema.startContainer();
-        try (Connection su = b.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            Rdr229PostDropSchemaFixture.applyShapeOnly(Rdr229PostDropSchemaFixture.Shape.POST2, su);
-            fixture = shape(DSL.using(su, SQLDialect.POSTGRES));
-        } finally {
-            b.stop();
+        // two stores built the same way: one booted pre-drop store, copied for each
+        try (StoreClones stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore)) {
+            try (Connection su = stores.copy()) {
+                su.setAutoCommit(false);
+                try {
+                    // P4.1's starting state includes the name-key drop move (P3.7): the fixture's shaper plays it too (dropNameForeignKeys)
+                    MoveSql.runOnComplete(su, NameKeyDropMove.onComplete());
+                    su.commit();
+                    P41RealDrop.apply(su);
+                    su.commit();
+                } catch (Exception e) {
+                    su.rollback();
+                    throw e;
+                } finally {
+                    su.setAutoCommit(true);
+                }
+                real = shape(DSL.using(su, SQLDialect.POSTGRES));
+            }
+            try (Connection su = stores.copy()) {
+                Rdr229PostDropSchemaFixture.applyShapeOnly(Rdr229PostDropSchemaFixture.Shape.POST2, su);
+                fixture = shape(DSL.using(su, SQLDialect.POSTGRES));
+            }
         }
         assertThat(real.size()).as("non-vacuity: the shape read has columns, indexes, constraints, views and triggers").isGreaterThan(500);
         assertThat(real.keySet().stream().map(k -> k.substring(0, k.indexOf(' '))).collect(java.util.stream.Collectors.toSet()))

@@ -35,7 +35,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         register("b-plain", "tenant_plain", 20, 0);
 
         assertThat(MoveTenants.hasTenantColumn(ctx(), "dm_test", "tenant_plain")).isTrue();
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
 
         assertThat(activeRuns("b-plain")).as("a run per tenant would process every row three times")
             .containsExactly("b-plain");
@@ -53,7 +53,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         register("b-foreign", "unforced_foreign", 20, 0);
         register("b-owned", "unforced_owned", 20, 0);
 
-        var w = worker(installed(), null, capture, MoveFinisher.RUNS_ONLY);
+        var w = worker(resetInstaller(), null, capture, MoveFinisher.RUNS_ONLY);
         assertThat(w.runCycle()).isEqualTo(3);
 
         // FORCE and no policy for the migrating role, and row security on but not forced and owned by someone else:
@@ -76,7 +76,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         register("b-first", "tenant_rows", 50, 0);
         register("b-second", "plain_rows", 50_000, 0);
 
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(2);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(2);
 
         assertEveryRowMovedOnce("plain_rows", 100_000);
         // plain_rows ran on the connection tenant_rows' last tenant used: its rows carry that setting unless it was reset
@@ -88,7 +88,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void stop_cancelsTheCallInFlight_andTheThreadEnds() throws Exception {
         register("b-stop", "plain_rows", 1_000, 100);
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         w.start();
         awaitProgress("b-stop", 3);
         assertThat(callPid()).as("the CALL is in flight").isPositive();
@@ -112,7 +112,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void aPauseSetWhileARunIsInFlight_startsNoFurtherRun_andClearingItResumes() throws Exception {
         register("b-pause", "tenant_rows", 10, 40);
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         var cycle = async(w::runCycle);
         long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
         while (activeRuns("b-pause").isEmpty() && System.nanoTime() < deadline) {
@@ -149,7 +149,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
             }
         };
 
-        worker(installed(), null, FailureHandler.BLOCK_ALWAYS, recording).runCycle();
+        worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, recording).runCycle();
 
         assertThat(forgotten).as("the worker skipped finish() for the paused move and told the finisher").contains("b-forget");
     }
@@ -174,7 +174,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     void aMovePausedBetweenTheListAndTheReload_isForgottenByTheFinisher() throws Exception {
         register("b-forget-reload", "plain_rows", 10, 0);
         List<String> forgotten = new CopyOnWriteArrayList<>();
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS,
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS,
             forgetting(forgotten, c -> MoveFinisher.Result.leftOpen()));
         // the open list was read with the move running; the pause lands before the worker reads the row again (workMove's reload)
         w.beforeSessionOpenHook = () -> DataMoveTestFixtures.pause(ctx(), "b-forget-reload", true);
@@ -190,7 +190,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     void aMovePausedBetweenTwoRuns_isForgottenByTheFinisher() throws Exception {
         register("b-forget-run", "tenant_rows", 10, 0);
         List<String> forgotten = new CopyOnWriteArrayList<>();
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS,
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS,
             forgetting(forgotten, c -> MoveFinisher.Result.leftOpen()));
         // the pause lands after the first tenant's CALL: the next run's reload (runOne) sees it
         w.afterCallHook = () -> DataMoveTestFixtures.pause(ctx(), "b-forget-run", true);
@@ -207,7 +207,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         // 5 chunks of 20,000 rows: the finisher's outcome does not depend on the chunk count, and each extra chunk only costs time
         register("b-forget-out", "plain_rows", 20_000, 0);
         List<String> forgotten = new CopyOnWriteArrayList<>();
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS,
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS,
             forgetting(forgotten, c -> MoveFinisher.Result.paused(c.move())));
 
         assertThat(w.runCycle()).isEqualTo(1);
@@ -222,7 +222,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         register("b-forget-gone", "unforced_owned", 50, 0);
         register("b-forget-open", "tenant_rows", 50, 0);
         List<String> forgotten = new CopyOnWriteArrayList<>();
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, forgetting(forgotten, c -> switch (c.move().label()) {
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, forgetting(forgotten, c -> switch (c.move().label()) {
             case "b-forget-done" -> MoveFinisher.Result.completed();
             case "b-forget-gone" -> MoveFinisher.Result.gone();
             default -> MoveFinisher.Result.reopened();
@@ -238,7 +238,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     void aSupersedeInsertedWhileAnotherMoveRuns_isSeenAtTheSupersededMovesTurn() throws Exception {
         register("b-a", "plain_rows", 2_000, 100);
         register("b-b", "tenant_rows", 50, 0);
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         var cycle = async(w::runCycle);
         awaitProgress("b-a", 2);
         DataMoveTestFixtures.register(ctx(), "b-c", "tenant_rows", 50, 0, "b-b", "stamp-template.sql");
@@ -261,7 +261,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         while (MovePreflight.freeWorkerSlots(ctx()) > 0 && System.nanoTime() < deadline) {
             Thread.sleep(50);
         }
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         assertThat(w.runCycle()).isEqualTo(1);
         var first = w.states().state("b-since").orElseThrow();
         Thread.sleep(30);   // past the retry
@@ -277,7 +277,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
 
     @Test
     void theRegistrySessionIsKeptBetweenCycles_andClosedWithTheWorker() throws Exception {
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         for (int i = 0; i < 3; i++) {
             assertThat(w.runCycle()).isZero();
         }
@@ -306,7 +306,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
              Connection mine = DriverManager.getConnection(pg.getJdbcUrl(), own)) {
             assertThat(sessionsNamed("nexus-data-move-oldnonce-call")).isEqualTo(1);
 
-            var w = worker(installed(), null);
+            var w = worker(resetInstaller(), null);
             assertThat(w.terminateOrphans()).isEqualTo(1);
 
             long gone = System.nanoTime() + Duration.ofSeconds(10).toNanos();
@@ -327,7 +327,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         other.setProperty("ApplicationName", "nexus-data-move-livenonce-call");
         try (Connection live = DriverManager.getConnection(pg.getJdbcUrl(), other)) {
             // an engine that runs without the lock (the operator opted out, or a pooler): the other nonce may be a live engine
-            var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY, false);
+            var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY, false);
             assertThat(w.terminateOrphans()).isZero();
             Thread.sleep(300);
             assertThat(sessionsNamed("nexus-data-move-livenonce-call")).isEqualTo(1);
@@ -338,7 +338,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void aStopBetweenOpeningTheConnectionAndPublishingIt_startsNoCall() throws Exception {
         register("b-race", "plain_rows", 5_000, 0);
-        var w = worker(installed(), null);
+        var w = worker(resetInstaller(), null);
         w.afterConnectionOpenedHook = w::stop;   // stop() finds no connection yet to cancel
 
         assertThat(w.runCycle()).isEqualTo(1);
@@ -359,7 +359,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
             return FailureHandler.Disposition.failed("the handler's verdict");
         };
         DataMoveTestFixtures.register(ctx(), "b-bad", "leafed", 50, 0, null, "no-clause-template.sql");
-        var w = worker(installed(), null, failing, MoveFinisher.RUNS_ONLY);
+        var w = worker(resetInstaller(), null, failing, MoveFinisher.RUNS_ONLY);
 
         assertThat(w.runCycle()).isEqualTo(1);
 
@@ -395,7 +395,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
             return MoveFinisher.Result.failed("verification found old-shape rows");
         };
         register("b-fin", "tenant_rows", 50, 0);
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, finisher);
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, finisher);
 
         assertThat(w.runCycle()).isEqualTo(1);
 
@@ -419,7 +419,7 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
         };
         register("b-boom", "tenant_plain", 50, 0);
         register("b-after", "unforced_owned", 20, 0);
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, boom);
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, boom);
 
         assertThat(w.runCycle()).isEqualTo(2);
 

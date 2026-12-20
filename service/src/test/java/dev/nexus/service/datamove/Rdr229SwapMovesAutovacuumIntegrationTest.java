@@ -149,7 +149,7 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
     }
 
     private DataMoveWorker productionWorkerOnClock() throws Exception {
-        return worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)),
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)),
             new VerifyingFinisher(), true, clock);
     }
 

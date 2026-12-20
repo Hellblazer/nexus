@@ -14,10 +14,12 @@ import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.junit.jupiter.api.TestInstance;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -35,23 +37,28 @@ import java.time.Duration;
  * {@link DataMoveWorker} and {@link DataMoveFailureHandler} run it on a fixed clock. Every refusal leaves the name columns in place and writes no
  * {@code failed_at}.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveBuildsThroughWorkerIntegrationTest {
 
     private static final String VERSION = "9.9.9-p41-builds";
     private static final String WORKER = "p41-builds-worker-test";
 
-    private final DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
-    private PostgreSQLContainer<?> pg;
+    private DataMoveFailureIntegrationTest.MutableClock clock;   // a new one per test: the class's instance outlives a test
+    private StoreClones stores;
     private Connection su;
     private DSLContext ctx;
     private AdminConnection admin;
     private DataMoveWorker worker;
 
+    @BeforeAll
+    void bootTemplate() throws Exception {
+        stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+    }
+
     @BeforeEach
-    void boot() throws Exception {
-        pg = BootedSchema.startContainer();
-        su = pg.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+    void copy() throws Exception {
+        clock = new DataMoveFailureIntegrationTest.MutableClock();
+        su = stores.copy();
         ctx = DSL.using(su, SQLDialect.POSTGRES);
         admin = new AdminConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
         PgContainerHelper.setCompleteOnEmpty(su, true);   // the driving registry is empty: the move finishes on empty, which the test container has OFF
@@ -63,12 +70,17 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
     void stop() throws Exception {
         if (worker != null) {
             worker.close();
+            worker = null;
         }
-        if (su != null) {
-            su.close();
+        if (stores != null) {
+            stores.dropCopies();
         }
-        if (pg != null) {
-            pg.stop();
+    }
+
+    @AfterAll
+    void stopTemplate() throws Exception {
+        if (stores != null) {
+            stores.close();
         }
     }
 
@@ -127,23 +139,29 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
      */
     @Test
     void aRoleOrDatabaseDefaultOfTheSettingDoesNotOpenTheGate() throws Exception {
-        PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-builds-defaults.xml", "databasechangelog_test_p41_builds_defaults",
-            java.util.Map.of());
-        try (Connection fresh = java.sql.DriverManager.getConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD)) {
-            assertThat(settingOn(DSL.using(fresh, SQLDialect.POSTGRES))).as("non-vacuity: a new session of the worker's role reads the default as set").isEqualTo("on");
-        }
-        var w = workerOf(new VerifyingFinisher());
-        w.runCycle();
-        Record r = row();
-        assertThat(r.get(DATA_MOVES.COMPLETED_AT)).as("a worker that never declared its builds does not complete the row (failure: %s)", r.get(DATA_MOVES.FAILURE)).isNull();
-        assertThat(r.get(DATA_MOVES.LAST_TRANSIENT)).as("it is refused by the row's own gate").contains("stage B").contains("55P03");
-        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("nothing was dropped").isTrue();
+        // a role's settings belong to the cluster, which the other tests share: the role default is reset before the copy goes
+        try {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-builds-defaults.xml", "databasechangelog_test_p41_builds_defaults",
+                java.util.Map.of());
+            try (Connection fresh = java.sql.DriverManager.getConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD)) {
+                assertThat(settingOn(DSL.using(fresh, SQLDialect.POSTGRES))).as("non-vacuity: a new session of the worker's role reads the default as set").isEqualTo("on");
+            }
+            var w = workerOf(new VerifyingFinisher());
+            w.runCycle();
+            Record r = row();
+            assertThat(r.get(DATA_MOVES.COMPLETED_AT)).as("a worker that never declared its builds does not complete the row (failure: %s)", r.get(DATA_MOVES.FAILURE)).isNull();
+            assertThat(r.get(DATA_MOVES.LAST_TRANSIENT)).as("it is refused by the row's own gate").contains("stage B").contains("55P03");
+            assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("nothing was dropped").isTrue();
 
-        w.close();
-        clock.advance(Duration.ofHours(1));
-        var stageB = workerOf(new VerifyingFinisher(new P41DropPass.Builds(true, true)));
-        stageB.runCycle();
-        assertThat(row().get(DATA_MOVES.COMPLETED_AT)).as("a worker that declares both facts completes it with the defaults in place").isNotNull();
+            w.close();
+            clock.advance(Duration.ofHours(1));
+            var stageB = workerOf(new VerifyingFinisher(new P41DropPass.Builds(true, true)));
+            stageB.runCycle();
+            assertThat(row().get(DATA_MOVES.COMPLETED_AT)).as("a worker that declares both facts completes it with the defaults in place").isNotNull();
+        } finally {
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-builds-defaults-reset.xml",
+                "databasechangelog_test_p41_builds_defaults_reset", java.util.Map.of());
+        }
     }
 
     /** What an older engine's worker does with the same row, at the SQL: there is no setting, so the text refuses by itself. */
@@ -189,7 +207,7 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
     @Test
     void theSettingEndsWithTheTransactionOnTheSessionThatRanIt() throws Exception {
         DataMove move = DataMoveRegistry.reload(ctx, P41DropMove.LABEL).orElseThrow();
-        try (Connection session = pg.createConnection("")) {
+        try (Connection session = stores.sessionOf(su)) {
             DSLContext s = DSL.using(session, SQLDialect.POSTGRES);
             String[] inside = new String[2];
             s.transaction(cfg -> {

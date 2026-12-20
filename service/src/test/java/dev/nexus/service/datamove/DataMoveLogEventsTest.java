@@ -109,7 +109,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
     }
 
     private DataMoveWorker realWorker(MoveFinisher finisher) {
-        return worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(),
+        return worker(resetInstaller(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(),
             Duration.ofSeconds(3)), finisher, true, Clock.systemUTC());
     }
 
@@ -462,7 +462,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         // the handler reads the run's recorded errors and writes the retry count on the pass's connection: here it is down
         FailureHandler poisoned = f -> real.onFailure(new FailureHandler.Failure(f.move(), f.stage(), f.runLabel(),
             f.drivingSchema(), f.drivingTable(), f.tenant(), f.errorMark(), f.raised(), f.detail(), unreachableRegistry()));
-        var w = worker(installed(), null, poisoned, new VerifyingFinisher(), true, Clock.systemUTC());
+        var w = worker(resetInstaller(), null, poisoned, new VerifyingFinisher(), true, Clock.systemUTC());
 
         Logged logged = logged(() -> assertThat(w.runCycle()).isEqualTo(1));
 
@@ -565,7 +565,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         var clock = new DataMoveFailureIntegrationTest.MutableClock();
         DataMoveTestFixtures.register(ctx(), "le-twice", "tenant_plain", 50, 0, null, "fault-template.sql");
         fault("40001", 1);
-        var w = worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock,
+        var w = worker(resetInstaller(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock,
             Duration.ofSeconds(3)), new VerifyingFinisher(), true, clock);
 
         List<Event> events = capture(() -> {

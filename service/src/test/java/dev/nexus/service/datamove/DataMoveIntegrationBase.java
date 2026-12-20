@@ -62,6 +62,8 @@ abstract class DataMoveIntegrationBase {
     Connection su;
     AdminConnection adminConnection;
     private final List<DataMoveWorker> workers = new ArrayList<>();
+    /** The installer of the pass reset() ran, until a test boots (see {@link #resetInstaller()}). */
+    private DmlUtilsInstaller resetPass;
 
     @BeforeAll
     void start() throws Exception {
@@ -92,10 +94,11 @@ abstract class DataMoveIntegrationBase {
     void reset() throws Exception {
         DataMoveTestFixtures.releaseWorkerSlots(su);
         DmlUtilsTestFixtures.bootstrapDmlUtils(su);   // a scenario that dropped the roles left them gone
-        installed();                                   // and the libraries with them
+        var pass = installed();                        // and the libraries with them
         DataMoveTestFixtures.rebuild(su);
         ctx().deleteFrom(table("nexus", "data_moves")).execute();   // no earlier scenario's move is open
         ctx().deleteFrom(table("nexus", "service_tokens")).execute();   // nor its tenants
+        resetPass = pass.status().applied() ? pass : null;   // a pass that did not apply gets the test a fresh one, as before
     }
 
     @AfterEach
@@ -108,9 +111,21 @@ abstract class DataMoveIntegrationBase {
 
     /** A boot: the libraries are applied (or skipped) by the migration, and the installer keeps which. */
     DmlUtilsInstaller installed() {
+        resetPass = null;   // a boot by hand: reset's pass is no longer what the schema looks like
         var installer = new DmlUtilsInstaller(true);
         SchemaMigrator.migrate(adminPool, installer);
         return installer;
+    }
+
+    /**
+     * The installer for a test's first worker: reset()'s own, with no second migration pass. Once a test has booted (any
+     * {@link #installed()}) or has taken this, it is a boot again. A test that changes roles, libraries or changelog state
+     * before its first boot, or that tests the boot itself, calls {@link #installed()}.
+     */
+    DmlUtilsInstaller resetInstaller() {
+        var reused = resetPass;
+        resetPass = null;
+        return reused != null ? reused : installed();
     }
 
     DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs) {
@@ -265,7 +280,7 @@ abstract class DataMoveIntegrationBase {
 
     /** The runs of {@code label} done by a worker that stops there (no finisher): the state the finish starts from. */
     void runsOnly(String label) {
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
         assertThat(completedAt(label)).as("no completion without a finisher").isNull();
     }
 

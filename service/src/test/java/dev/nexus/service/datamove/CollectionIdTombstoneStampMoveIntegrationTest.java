@@ -82,7 +82,7 @@ class CollectionIdTombstoneStampMoveIntegrationTest extends DataMoveIntegrationB
     }
 
     private DataMoveWorker productionWorker(Integer sleepOverrideMs) {
-        return worker(installed(), sleepOverrideMs, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+        return worker(resetInstaller(), sleepOverrideMs, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
             new VerifyingFinisher());
     }
 
@@ -224,7 +224,7 @@ class CollectionIdTombstoneStampMoveIntegrationTest extends DataMoveIntegrationB
         }
         register(Map.of("chunk_size", 1));
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), 300);   // the engine that dies: the runs only, as the base's kill test builds it
+        var first = worker(resetInstaller(), 300);   // the engine that dies: the runs only, as the base's kill test builds it
         var cycle = async(first::runCycle);
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (whats.stream().noneMatch(w -> state(T1, w).supersededId() != null) && System.nanoTime() < deadline) {

@@ -78,7 +78,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
         var finisher = new DeferringFinisher();
         finisher.deferring.add("d-fail");
         finisher.at(T0);
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, finisher);
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, finisher);
 
         assertThat(w.runCycle()).isEqualTo(1);
         assertThat(reasonOfDeferral(w, "d-fail")).contains("deferred_minutes=0");
@@ -109,7 +109,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
         var finisher = new DeferringFinisher();
         finisher.deferring.add("d-old");
         finisher.at(T0);
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, finisher);
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, finisher);
 
         assertThat(w.runCycle()).isEqualTo(1);
         assertThat(reasonOfDeferral(w, "d-old")).contains("deferred_minutes=0");
@@ -133,7 +133,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
         var finisher = new DeferringFinisher();
         finisher.deferring.add("d-twice");
         finisher.at(T0);
-        var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS, finisher);
+        var w = worker(resetInstaller(), null, FailureHandler.BLOCK_ALWAYS, finisher);
 
         assertThat(w.runCycle()).isEqualTo(1);
         assertThat(reasonOfDeferral(w, "d-twice")).contains("deferred_minutes=0");
@@ -159,7 +159,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
     private DataMoveWorker pagedWorker(AtomicReference<MoveFinisher> next) throws Exception {
         FailureHandler paging = failure -> FailureHandler.Disposition.blocked("retry 3: on_complete lock timeout; needs an operator",
             "55P03", 3, PAGED);
-        return worker(installed(), null, paging, c -> next.get().finish(c));
+        return worker(resetInstaller(), null, paging, c -> next.get().finish(c));
     }
 
     private static MoveFinisher onCompleteTimeout() {
@@ -263,7 +263,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
     @Test
     void aFailureHandlerThatThrowsAfterAPage_keepsThePage_andLogsNoSecondOne() throws Exception {
         registerFailingCall("d-throws");
-        var w = worker(installed(), null, new PagesThenThrows(), MoveFinisher.RUNS_ONLY);
+        var w = worker(resetInstaller(), null, new PagesThenThrows(), MoveFinisher.RUNS_ONLY);
 
         List<String> first = pagesLogged(() -> assertThat(w.runCycle()).isEqualTo(1));
         assertThat(w.states().state("d-throws").orElseThrow().needsOperator()).as("non-vacuity: the first failure paged").isTrue();
@@ -284,7 +284,7 @@ class DataMoveWorkerDeferralForgetIntegrationTest extends DataMoveIntegrationBas
     void aStoppedPassAfterAPage_keepsThePage_andLogsNoSecondOne() throws Exception {
         registerFailingCall("d-stop");
         FailureHandler paging = failure -> FailureHandler.Disposition.blocked("retry 3: needs an operator", "55P03", 3, PAGED);
-        var w = worker(installed(), null, paging, MoveFinisher.RUNS_ONLY);
+        var w = worker(resetInstaller(), null, paging, MoveFinisher.RUNS_ONLY);
         // the first pass fails before any call connection is opened (the admin connection cannot be opened), and the handler pages it
         w.beforeSessionOpenHook = () -> {
             throw new IllegalStateException("no admin connection");

@@ -57,7 +57,7 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private DataMoveWorker workerOn(MutableClock clock, MoveFinisher finisher) throws Exception {
-        return worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, RECORDER_WAIT),
+        return worker(resetInstaller(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, RECORDER_WAIT),
             finisher, true, clock);
     }
 

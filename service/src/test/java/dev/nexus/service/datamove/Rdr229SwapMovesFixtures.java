@@ -283,7 +283,7 @@ abstract class Rdr229SwapMovesFixtures extends DataMoveIntegrationBase {
     }
 
     DataMoveWorker productionWorker(VerifyingFinisher finisher) {
-        return worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), finisher);
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), finisher);
     }
 
     /** Cycles until both swaps are completed or failed or three cycles have run (the validation moves registered along the way are worked too). */

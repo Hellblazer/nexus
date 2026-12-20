@@ -9,12 +9,14 @@ import dev.nexus.service.PgContainerHelper;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -30,12 +32,13 @@ import java.util.stream.Stream;
  * {@link P41DropMoveIntegrationTest}; {@link P41DropMoveRecheckPinsSpecsTest} holds all five to the pass's specs.) Each refusal is 55P03, names the
  * index, and changes nothing.
  *
- * <p>A store of its own for each test: a recheck that does NOT refuse commits the drop, which would leave every later test of a shared store on the
+ * <p>A copy of the booted store for each test: a recheck that does NOT refuse commits the drop, which would leave every later test of a shared store on the
  * dropped schema.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveIdIndexRecheckIntegrationTest {
 
-    private PostgreSQLContainer<?> pg;
+    private StoreClones stores;
     private Connection su;
     private DSLContext ctx;
     private String lastMessage;
@@ -46,25 +49,26 @@ class P41DropMoveIdIndexRecheckIntegrationTest {
             .flatMap(index -> Stream.of(Arguments.of(index, "missing"), Arguments.of(index, "invalid")));
     }
 
+    @BeforeAll
+    void boot() throws Exception {
+        stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+    }
+
     @BeforeEach
-    void boot() {
-        pg = BootedSchema.startContainer();
-        try {
-            su = pg.createConnection("");
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
-        Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+    void copy() throws Exception {
+        su = stores.copy();
         ctx = DSL.using(su, SQLDialect.POSTGRES);
     }
 
     @AfterEach
+    void dropCopy() throws Exception {
+        stores.dropCopies();
+    }
+
+    @AfterAll
     void stop() throws Exception {
-        if (su != null) {
-            su.close();
-        }
-        if (pg != null) {
-            pg.stop();
+        if (stores != null) {
+            stores.close();
         }
     }
 
