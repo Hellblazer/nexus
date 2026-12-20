@@ -44,6 +44,12 @@ T0 = "2026-11-17T08:00:00Z"
 MARGIN_S = 0.25
 #: The deadline the hang tests run under: short, so a failing test costs seconds. The assertions read the module's constant.
 TEST_DEADLINE_S = 0.6
+#: The deadline of a healthy peek that only sets a test up or checks what it left: no assertion times it, so a slow moment on a
+#: loaded runner must not fail it (CI 50583566225: the setup read took longer than 0.6 s).
+HEALTHY_DEADLINE_S = 20.0
+#: The attempt timeout where a hung attempt is followed by a healthy re-send under the same timeout: the hang costs this long,
+#: and the re-send has this long to answer, so it is not the 0.3 s of the rows that send no second attempt.
+RESEND_ATTEMPT_S = 1.5
 #: What the transport alone (no peek join) may spend past the deadline, and how long after a peek returned its abandoned
 #: worker may still run: the transport clamps each attempt to the deadline and the client does not re-send a read that
 #: timed out past it, so the worker ends with the peek. Loose enough for a loaded xdist worker, below a second 0.6 s attempt
@@ -199,9 +205,18 @@ def workers(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
 
 
 def peek_timed() -> tuple[str, float]:
+    assert mp.READ_DEADLINE_S == TEST_DEADLINE_S, "a healthy peek's long deadline is still set: the timing below would prove nothing"
     started = time.monotonic()
     result = mp.peek(mp.default_deps())
     return result, time.monotonic() - started
+
+
+def healthy_peek() -> str:
+    """A peek of an engine that answers, under :data:`HEALTHY_DEADLINE_S`; returns its context. The short deadline is back when
+    it returns, so the timed peek of the same test runs under :data:`TEST_DEADLINE_S`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mp, "READ_DEADLINE_S", HEALTHY_DEADLINE_S)
+        return context(mp.peek(mp.default_deps()))
 
 
 def assert_within_the_deadline(elapsed: float, *, waited: bool) -> None:
@@ -220,7 +235,7 @@ def assert_the_worker_ended(workers: list[threading.Thread]) -> None:
 
 def prime(engine: FakeEngine) -> dict[str, Any]:
     """One healthy peek, so the thread has a cursor; returns the ``since`` the next read must still carry."""
-    assert mp.REFERENCE_PREFIX + REF in context(mp.peek(mp.default_deps()))
+    assert mp.REFERENCE_PREFIX + REF in healthy_peek()
     cursor = mp._STATE.cursors[mp._scope()]
     return {"since": {"created_at": cursor[0], "id": cursor[1]}}
 
@@ -236,7 +251,7 @@ def assert_the_mail_is_still_pending(engine: FakeEngine, since: dict[str, Any]) 
     engine.release.set()
     engine.peek_modes = ["ok"]
     engine.version_mode = "ok"
-    assert mp.REFERENCE_PREFIX + REF in context(mp.peek(mp.default_deps()))
+    assert mp.REFERENCE_PREFIX + REF in healthy_peek()
     assert engine.bodies[-1] == since, "the next read did not ask from where the last good one stopped"
 
 
@@ -377,7 +392,7 @@ def test_a_timed_out_read_is_re_sent_when_no_deadline_is_minted_and_when_the_dea
         store = HttpTupleStore()
         try:
             with mint_deadline(deadline):
-                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=RESEND_ATTEMPT_S)
         finally:
             engine.release.set()
             store.close()
@@ -427,14 +442,16 @@ def test_a_connect_timeout_follows_the_same_rule_as_a_read_timeout(
     """Every ``httpx.TimeoutException`` is covered, not only ``ReadTimeout``: narrowing the rule's ``isinstance`` fails the
     first row; the other two keep the re-send for a ConnectTimeout that the deadline can hold or that has no deadline."""
     store = HttpTupleStore()
-    stalling = StallingConnect(store, stalls=1, timeout_s=0.3)
+    attempt_s = 0.3 if attempts == 1 else RESEND_ATTEMPT_S
+    stalling = StallingConnect(store, stalls=1, timeout_s=attempt_s)
     try:
         with mint_deadline(deadline):
             if attempts == 1:
                 with pytest.raises(httpx.ConnectTimeout):
-                    store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+                    store._post("/mailbox_peek", {}, mutates=False, timeout=attempt_s)
             else:
-                assert store._post("/mailbox_peek", {}, mutates=False, timeout=0.3) == {"messages": [reference()]}
+                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=attempt_s)
+                assert answer == {"messages": [reference()]}
     finally:
         store.close()
     assert stalling.attempts == attempts, f"{stalling.attempts} attempts under deadline={deadline}"

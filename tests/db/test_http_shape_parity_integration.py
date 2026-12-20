@@ -60,6 +60,8 @@ pytestmark = pytest.mark.integration
 _ORACLE_MEMORY_ROW: frozenset[str] = frozenset({
     "id", "project", "title", "session", "agent", "content",
     "tags", "timestamp", "ttl", "access_count", "last_accessed",
+    # RDR-271 (nexus-1gdv0.4.1): the chosen-read counter and its latest time, on every full-row memory route.
+    "chosen_count", "chosen_at",
 })
 _ORACLE_RELEVANCE_ROW: frozenset[str] = frozenset({
     "id", "query", "chunk_id", "collection", "action", "session_id", "timestamp",

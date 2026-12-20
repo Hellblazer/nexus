@@ -73,8 +73,8 @@ def test_a_tampered_limit_fails(page) -> None:
     ("telemetry", "Project", "| no | yes |", "| yes | yes |"),
     ("session_state_post", "Project", "| no | yes |", "| yes | yes |"),
     ("preflight", "User", "| yes | no |", "| yes | yes |"),
-    ("subagent_git", "Combination", "strictest wins", "last wins"),
-    ("subagent_git", "On a bad value", '`"strict"` |', '`"seatbelt"` |'),
+    ("subagent_git", "Combination", "one value", "last wins"),
+    ("subagent_git", "On a bad value", '| one value | `"seatbelt"` |', '| one value | `"strict"` |'),
 ])
 def test_a_tampered_column_fails(page, key, column, old, new) -> None:
     row = _row(page, key)

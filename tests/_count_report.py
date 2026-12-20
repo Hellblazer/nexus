@@ -5,7 +5,7 @@ A check built on it fails only when its count is above the alarm line and report
 (the pin). Each run builds one line in the shared report format (``tests/_report_mode.py``), lists the changes it found, appends
 both to the job summary (``$GITHUB_STEP_SUMMARY``) and to a history file when the check's own environment variable names one,
 and the test emits the line as a ``UserWarning``, which ``tests/_report_mode_plugin.py`` prints again at line start with a
-``::warning::`` annotation. ``scripts/check_review.py`` reads the line from the lint legs' log. The collection-name parse census
+``::warning::`` annotation. ``scripts/check_review.py`` reads the line from the lint legs' log, or the class-A report job's for a check marked ``class_a``. The collection-name parse census
 (``tests/_collection_name_census_report.py``) and the host-harness scratch-scope lint use it; each keeps its own counting, its own
 pins and its own line.
 

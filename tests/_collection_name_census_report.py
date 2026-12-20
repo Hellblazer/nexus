@@ -15,10 +15,10 @@ class and shape breakdowns, the per-file counts, the ledger's own sum against th
 ledger entry leaves the pins as they were), an unlabelled site, a stale entry and an anchor that no longer resolves.
 
 One line is printed on every run in the shared report format (``tests/_report_mode.py``). Where it goes: the pytest warnings
-summary of the ``test-lint`` log; a line of its own and a ``::warning::`` annotation from ``tests/_report_mode_plugin.py`` at
+summary of the ``test-class-a-report`` log; a line of its own and a ``::warning::`` annotation from ``tests/_report_mode_plugin.py`` at
 the end of the run; the job summary (``$GITHUB_STEP_SUMMARY``) when set; and a history file when ``NX_PARSE_CENSUS_HISTORY``
 names one (off by default; the delta and the trend read ``n/a`` without it). ``scripts/check_review.py`` reads the value line
-from the ``test-lint`` job log.
+from the ``test-class-a-report`` job log.
 
 NON-VACUITY, not an alarm line: :func:`check_resolved` fails a scan that examined nothing (no ledger entry resolved) or lost
 more than half the ledger's entries. A stale anchor or two is a report item; a scan that lost its ledger is broken.

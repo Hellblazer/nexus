@@ -58,11 +58,26 @@ def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> No
     # the run order is the Order table's: stage 0 and the push that opens the PR come before the battery and 6e; 6f left the
     # pre-tag run (it runs once after the deploy, in the last row)
     table = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
-    assert table.index("| 8, 7b (push and open) |") < table.index("| 8b, 1 |") < table.index("| 6e |") < table.index(
+    assert table.index("| 8, 6e (start), 7b (push and open) |") < table.index("| 8b, 1 |") < table.index("| 6e (verdict) |") < table.index(
         "| 7b (merge), 9 |"
     )
-    assert re.search(r"^\| 7 \| 6e \|", table, re.M), "the order table names 6e alone in its row"
+    assert re.search(r"^\| 7 \| 6e \(verdict\) \|", table, re.M), "the order table names 6e alone in its row"
     assert "6f" in table.split("| 7b (merge), 9 |")[1], "6f comes after the tag"
+
+
+def test_step_7b_opens_the_pr_only_once_6e_is_running() -> None:
+    """Sam, 2026-12-20: the release shards go ahead of hand runs, so a 6e still queued when the PR opens waits behind
+    them. The running check reads a line the rehearsal itself prints, so that line must stay in the script."""
+    text = SKILL.read_text(encoding="utf-8")
+    step = text[text.index("### 7b. ") :]
+    part1 = step[: step.index("\nPart 2. ")]
+    marks = ["1. Stage 0 is green", "2. Start 6e", "3. Confirm that every part has its lab grant", "4. Tell halcyon", "5. Push and open the PR"]
+    at = [part1.index(mark) for mark in marks]
+    assert at == sorted(at) and at[-1] < part1.index("gh pr create --base main")
+    assert "sam-ruling-chas-release-window-2026-12-20" in part1
+    running = "build the wheel under test"
+    assert f"grep -L '{running}'" in part1
+    assert running in (Path(__file__).resolve().parent / "e2e" / "upgrade-rehearsal.sh").read_text(encoding="utf-8")
 
 
 def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> None:

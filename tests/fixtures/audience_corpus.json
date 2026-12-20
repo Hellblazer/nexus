@@ -1,7 +1,6 @@
 {
- "comment": "Parity corpus for the audience helper (RDR-259 Decisions 1-4, 7 and 11; nexus-sby49.8). Each row lays out a tree under a tmp dir and names the user settings file and the account home. payload is a dict whose cwd is relative to tmp (raw_cwd: taken as written), or null (not a dict), or {} (no cwd). Layout kinds: dir; file (c as text, or bytes_b64 for raw bytes; pad_to appends spaces up to that many bytes); symlink or link (t, relative to tmp); fifo (posix only); rm (deletes a file); git (dir, args: runs git in tmp/dir with no global or system config). home_files use the same kinds, relative to the account home. user is null, an object (written as JSON), a raw string, or \"dir\" (a directory in its place). expect lists only the fields that differ from defaults; a listed field replaces the default whole. Compared fields: guard_mode, project, user, telemetry, t1_nudge, advice_blocked, brief_questions, integration_branch and problems (sorted [file, key] pairs); remote_test_hosts when a row lists it. Flags: head (readers called with head=True), needs_git (skipped without git on PATH), posix_only, env_project_dir (CLAUDE_PROJECT_DIR, relative to tmp), no_home (no account home), prev_release false (the previous release's helper cannot know the row, or answers it differently on purpose), covers (the Decision 4 and related cases the row exercises). Expectations were derived by hand from the RDR, not taken from running a reader.",
+ "comment": "Parity corpus for the audience helper (RDR-259 Decisions 1-4, 7 and 11; nexus-sby49.8; reworked in nexus-h0krx.3, when subagent_git lost its strict and target values: a file that used to say strict now says the pattern_kill advice row, so the walk, precedence and HEAD cases still have something to find). Each row lays out a tree under a tmp dir and names the user settings file and the account home. payload is a dict whose cwd is relative to tmp (raw_cwd: taken as written), or null (not a dict), or {} (no cwd). Layout kinds: dir; file (c as text, or bytes_b64 for raw bytes; pad_to appends spaces up to that many bytes); symlink or link (t, relative to tmp); fifo (posix only); rm (deletes a file); git (dir, args: runs git in tmp/dir with no global or system config). home_files use the same kinds, relative to the account home. user is null, an object (written as JSON), a raw string, or \"dir\" (a directory in its place). expect lists only the fields that differ from defaults; a listed field replaces the default whole. Compared fields: project, user, telemetry, t1_nudge, advice_blocked, brief_questions, integration_branch and problems (sorted [file, key] pairs). Flags: head (readers called with head=True), needs_git (skipped without git on PATH), posix_only, env_project_dir (CLAUDE_PROJECT_DIR, relative to tmp), no_home (no account home), prev_release false (the previous release's helper cannot know the row, or answers it differently on purpose), covers (the Decision 4 and related cases the row exercises). Expectations were derived by hand from the RDR, not taken from running a reader.",
  "defaults": {
-  "guard_mode": "seatbelt",
   "project": {},
   "user": {
    "subagent_git": "seatbelt",
@@ -42,7 +41,7 @@
    ]
   },
   {
-   "id": "plain-repo-user-strict",
+   "id": "plain-repo-user-marked",
    "layout": [
     {
      "p": "r/.git",
@@ -53,23 +52,28 @@
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
    },
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -137,28 +141,33 @@
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
    },
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "strict-project-repo-subdir",
+   "id": "marked-project-repo-subdir",
    "layout": [
     {
      "p": "r/.git",
@@ -167,7 +176,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "r/src/pkg",
@@ -179,15 +188,19 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "strict-project-repo-cwd-in-dot-git",
+   "id": "marked-project-repo-cwd-in-dot-git",
    "layout": [
     {
      "p": "r/.git/hooks",
@@ -196,7 +209,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -204,15 +217,19 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "strict-project-repo-cwd-gone",
+   "id": "marked-project-repo-cwd-gone",
    "layout": [
     {
      "p": "r/.git",
@@ -221,7 +238,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -229,15 +246,19 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "nested-repo-inside-strict-project-no-user-file",
+   "id": "nested-repo-inside-marked-project-no-user-file",
    "layout": [
     {
      "p": "r/.git",
@@ -246,7 +267,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "r/vendor/lib/.git",
@@ -259,7 +280,7 @@
    "user": null
   },
   {
-   "id": "nested-repo-inside-strict-project-user-strict",
+   "id": "nested-repo-inside-marked-project-user-marked",
    "layout": [
     {
      "p": "r/.git",
@@ -268,7 +289,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "r/vendor/lib/.git",
@@ -279,23 +300,28 @@
     "cwd": "r/vendor/lib"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
    },
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -309,7 +335,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "r/sub/.git",
@@ -323,7 +349,7 @@
    "user": null
   },
   {
-   "id": "linked-worktree-strict-project",
+   "id": "linked-worktree-marked-project",
    "layout": [
     {
      "p": "wt/.git",
@@ -333,7 +359,7 @@
     {
      "p": "wt/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -341,10 +367,14 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -363,7 +393,7 @@
    "user": null
   },
   {
-   "id": "linked-worktree-older-branch-user-strict",
+   "id": "linked-worktree-older-branch-user-marked",
    "layout": [
     {
      "p": "wt/.git",
@@ -375,23 +405,28 @@
     "cwd": "wt"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
    },
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -444,7 +479,7 @@
    "user": null
   },
   {
-   "id": "user-file-is-a-directory-gives-strict",
+   "id": "user-file-is-a-directory-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -459,16 +494,6 @@
     "user:not-regular"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -479,7 +504,7 @@
    "prev_release": false
   },
   {
-   "id": "symlinked-cwd-to-strict-project-repo",
+   "id": "symlinked-cwd-to-marked-project-repo",
    "layout": [
     {
      "p": "r/.git",
@@ -488,7 +513,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "elsewhere/here",
@@ -501,16 +526,20 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "posix_only": true,
    "prev_release": false
   },
   {
-   "id": "project-dir-env-names-a-strict-project-repo",
+   "id": "project-dir-env-names-a-marked-project-repo",
    "layout": [
     {
      "p": "r/.git",
@@ -519,16 +548,20 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {},
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "env_project_dir": "r",
    "prev_release": false
@@ -543,7 +576,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "p": "u/.git",
@@ -558,10 +591,14 @@
     "session-root-env-wins"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "env_project_dir": "r",
    "prev_release": false
@@ -585,7 +622,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 1, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -610,27 +647,32 @@
    "user": null
   },
   {
-   "id": "empty-payload-user-strict",
+   "id": "empty-payload-user-marked",
    "layout": [],
    "payload": {},
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
    },
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -639,51 +681,6 @@
    "layout": [],
    "payload": null,
    "user": null
-  },
-  {
-   "id": "hosts-file-lines-commas-comments",
-   "layout": [],
-   "payload": {},
-   "user": null,
-   "home_files": [
-    {
-     "p": ".config/nexus/remote-test-hosts",
-     "c": "chas, qwent # lab hosts\n# whole-line comment\nhellmini\n\n"
-    }
-   ],
-   "expect": {
-    "remote_test_hosts": [
-     "chas",
-     "hellmini",
-     "qwent"
-    ]
-   }
-  },
-  {
-   "id": "hosts-file-absent",
-   "layout": [],
-   "payload": {},
-   "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
-    "brief_questions": [],
-    "telemetry": false,
-    "t1_nudge": true
-   },
-   "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
-    "remote_test_hosts": []
-   },
-   "prev_release": false
   },
   {
    "id": "project-file-every-key",
@@ -695,7 +692,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 1, \"subagent_git\": \"strict\", \"preflight\": \"tools/pre.sh\", \"ci_wait\": \"ci <sha>\", \"credential_helper\": \"Use tools/c.sh.\", \"brief_questions\": [\"Q1?\"], \"advice_block\": [\"pattern_kill\"], \"integration_branch\": \"develop\"}"
+     "c": "{\"version\": 1, \"preflight\": \"tools/pre.sh\", \"ci_wait\": \"ci <sha>\", \"credential_helper\": \"Use tools/c.sh.\", \"brief_questions\": [\"Q1?\"], \"advice_block\": [\"pattern_kill\"], \"integration_branch\": \"develop\"}"
     }
    ],
    "payload": {
@@ -703,9 +700,7 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict",
      "preflight": "tools/pre.sh",
      "ci_wait": "ci <sha>",
      "credential_helper": "Use tools/c.sh.",
@@ -765,7 +760,7 @@
    "prev_release": false
   },
   {
-   "id": "project-file-malformed-gives-strict",
+   "id": "project-file-malformed-reads-nothing",
    "layout": [
     {
      "p": "r/.git",
@@ -785,10 +780,6 @@
     "project:notjson"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -799,7 +790,7 @@
    "prev_release": false
   },
   {
-   "id": "project-file-not-an-object-gives-strict",
+   "id": "project-file-not-an-object-reads-nothing",
    "layout": [
     {
      "p": "r/.git",
@@ -819,10 +810,6 @@
     "project:notobject"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -885,9 +872,7 @@
     "project:list-item-wrong"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict",
      "advice_block": [
       "pattern_kill"
      ]
@@ -911,6 +896,36 @@
      [
       ".nexus/project.json",
       "advice_block"
+     ]
+    ]
+   },
+   "prev_release": false
+  },
+  {
+   "id": "project-removed-strict-mode-is-a-problem",
+   "layout": [
+    {
+     "p": "r/.git",
+     "k": "dir"
+    },
+    {
+     "p": "r/.nexus/project.json",
+     "k": "file",
+     "c": "{\"version\": 1, \"subagent_git\": \"strict\"}"
+    }
+   ],
+   "payload": {
+    "cwd": "r"
+   },
+   "user": null,
+   "covers": [
+    "project:subagent-git-bad"
+   ],
+   "expect": {
+    "problems": [
+     [
+      ".nexus/project.json",
+      "subagent_git"
      ]
     ]
    },
@@ -1411,7 +1426,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": 2, \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": 2, \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -1422,15 +1437,19 @@
     "project:version-newer"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
+     "advice_block": [
+      "pattern_kill"
+     ]
     },
     "problems": [
      [
       ".nexus/project.json",
       "version"
      ]
+    ],
+    "advice_blocked": [
+     "pattern_kill"
     ]
    },
    "prev_release": false
@@ -1445,7 +1464,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"version\": \"x\", \"subagent_git\": \"strict\"}"
+     "c": "{\"version\": \"x\", \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -1456,15 +1475,19 @@
     "project:version-bad"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
+     "advice_block": [
+      "pattern_kill"
+     ]
     },
     "problems": [
      [
       ".nexus/project.json",
       "version"
      ]
+    ],
+    "advice_blocked": [
+     "pattern_kill"
     ]
    },
    "prev_release": false
@@ -1639,10 +1662,6 @@
     "project:symlink"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -1673,10 +1692,6 @@
     "project:not-regular"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -1706,10 +1721,6 @@
     "project:not-regular"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -1742,10 +1753,6 @@
     "project:oversize"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -1804,10 +1811,6 @@
     "project:unreadable-notutf8"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {
-     "subagent_git": "strict"
-    },
     "problems": [
      [
       ".nexus/project.json",
@@ -1827,7 +1830,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "bytes_b64": "77u/eyJzdWJhZ2VudF9naXQiOiAic3RyaWN0IiwgInByZWZsaWdodCI6ICJ0b29scy9wcmUuc2gifQ=="
+     "bytes_b64": "77u/eyJwcmVmbGlnaHQiOiAidG9vbHMvcHJlLnNoIiwgImFkdmljZV9ibG9jayI6IFsicGF0dGVybl9raWxsIl19"
     }
    ],
    "payload": {
@@ -1838,16 +1841,20 @@
     "project:bom"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict",
-     "preflight": "tools/pre.sh"
-    }
+     "preflight": "tools/pre.sh",
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "user-json-not-an-object-gives-strict",
+   "id": "user-json-not-an-object-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -1862,16 +1869,6 @@
     "user:notobject"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -1882,7 +1879,7 @@
    "prev_release": false
   },
   {
-   "id": "user-file-malformed-gives-strict",
+   "id": "user-file-malformed-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -1897,16 +1894,6 @@
     "user:notjson"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -1931,7 +1918,7 @@
    "home_files": [
     {
      "p": "dotfiles/conexus.json",
-     "c": "{\"subagent_git\": \"strict\", \"telemetry\": true}"
+     "c": "{\"advice_block\": [\"pattern_kill\"], \"telemetry\": true}"
     },
     {
      "k": "symlink",
@@ -1943,23 +1930,27 @@
     "user:symlink"
    ],
    "expect": {
-    "guard_mode": "strict",
     "telemetry": true,
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "posix_only": true,
    "prev_release": false
   },
   {
-   "id": "user-file-symlink-to-directory-gives-strict",
+   "id": "user-file-symlink-to-directory-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -1985,16 +1976,6 @@
     "user:not-regular"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -2006,7 +1987,7 @@
    "prev_release": false
   },
   {
-   "id": "user-file-fifo-gives-strict",
+   "id": "user-file-fifo-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -2027,16 +2008,6 @@
     "user:not-regular"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -2048,7 +2019,7 @@
    "prev_release": false
   },
   {
-   "id": "user-file-oversize-gives-strict",
+   "id": "user-file-oversize-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -2070,16 +2041,6 @@
     "user:oversize"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -2126,7 +2087,7 @@
    "prev_release": false
   },
   {
-   "id": "user-file-not-utf8-gives-strict",
+   "id": "user-file-not-utf8-gives-the-defaults",
    "layout": [
     {
      "p": "r/.git",
@@ -2147,16 +2108,6 @@
     "user:unreadable-notutf8"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -2202,7 +2153,7 @@
    "prev_release": false
   },
   {
-   "id": "user-subagent-git-bad-gives-strict",
+   "id": "user-subagent-git-bad-uses-the-seatbelt",
    "layout": [
     {
      "p": "r/.git",
@@ -2219,16 +2170,6 @@
     "user:subagent-git-bad"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -2236,6 +2177,54 @@
      ]
     ]
    },
+   "prev_release": false
+  },
+  {
+   "id": "user-removed-target-mode-is-a-problem",
+   "layout": [
+    {
+     "p": "r/.git",
+     "k": "dir"
+    }
+   ],
+   "payload": {
+    "cwd": "r"
+   },
+   "user": {
+    "subagent_git": "target"
+   },
+   "covers": [
+    "user:subagent-git-bad"
+   ],
+   "expect": {
+    "problems": [
+     [
+      "conexus.json",
+      "subagent_git"
+     ]
+    ]
+   },
+   "prev_release": false
+  },
+  {
+   "id": "user-retired-remote-test-hosts-file-decides-nothing",
+   "layout": [
+    {
+     "p": "r/.git",
+     "k": "dir"
+    }
+   ],
+   "payload": {
+    "cwd": "r"
+   },
+   "user": null,
+   "home_files": [
+    {
+     "p": ".config/nexus/remote-test-hosts",
+     "c": "chas\nqwent\n"
+    }
+   ],
+   "expect": {},
    "prev_release": false
   },
   {
@@ -2632,16 +2621,19 @@
    },
    "user": {
     "version": 2,
-    "subagent_git": "strict"
+    "advice_block": [
+     "pattern_kill"
+    ]
    },
    "covers": [
     "user:version-newer"
    ],
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
@@ -2653,6 +2645,9 @@
       "conexus.json",
       "version"
      ]
+    ],
+    "advice_blocked": [
+     "pattern_kill"
     ]
    },
    "prev_release": false
@@ -3010,7 +3005,7 @@
    "prev_release": false
   },
   {
-   "id": "user-seatbelt-does-not-loosen-a-strict-project",
+   "id": "user-without-rows-does-not-loosen-a-project-row",
    "layout": [
     {
      "p": "r/.git",
@@ -3019,7 +3014,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -3029,10 +3024,14 @@
     "subagent_git": "seatbelt"
    },
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -3072,7 +3071,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"preflight\": \"tools/pre.sh\", \"subagent_git\": \"strict\"}"
+     "c": "{\"preflight\": \"tools/pre.sh\", \"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -3080,16 +3079,20 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
      "preflight": "tools/pre.sh",
-     "subagent_git": "strict"
+     "advice_block": [
+      "pattern_kill"
+     ]
     },
     "problems": [
      [
       "environment",
       ""
      ]
+    ],
+    "advice_blocked": [
+     "pattern_kill"
     ]
    },
    "no_home": true,
@@ -3107,8 +3110,9 @@
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
@@ -3125,12 +3129,12 @@
    "prev_release": false
   },
   {
-   "id": "head-committed-strict-worktree-drops-the-key",
+   "id": "head-committed-row-worktree-drops-the-key",
    "layout": [
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -3175,22 +3179,24 @@
     "head-lowers-strict-cannot-lower-wt"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
      "preflight": "tools/pre.sh"
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
    "prev_release": false
   },
   {
-   "id": "head-committed-strict-worktree-seatbelt",
+   "id": "head-committed-row-worktree-says-seatbelt",
    "layout": [
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -3235,22 +3241,24 @@
     "head-lowers-strict-cannot-lower-wt"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
      "subagent_git": "seatbelt"
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
    "prev_release": false
   },
   {
-   "id": "head-committed-strict-worktree-file-deleted",
+   "id": "head-committed-row-worktree-file-deleted",
    "layout": [
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -3293,15 +3301,17 @@
    "covers": [
     "head-lowers-strict-cannot-lower-wt"
    ],
-   "expect": {
-    "guard_mode": "strict"
-   },
    "head": true,
    "needs_git": true,
-   "prev_release": false
+   "prev_release": false,
+   "expect": {
+    "advice_blocked": [
+     "pattern_kill"
+    ]
+   }
   },
   {
-   "id": "head-committed-without-strict-worktree-strict",
+   "id": "head-committed-without-row-worktree-has-it",
    "layout": [
     {
      "p": "r/.nexus/project.json",
@@ -3340,7 +3350,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -3351,10 +3361,14 @@
     "head-union"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
@@ -3420,7 +3434,7 @@
    "prev_release": false
   },
   {
-   "id": "head-unborn-head-is-not-strict",
+   "id": "head-unborn-head-is-no-copy",
    "layout": [
     {
      "p": "r/.nexus/project.json",
@@ -3455,7 +3469,7 @@
    "prev_release": false
   },
   {
-   "id": "head-committed-invalid-json-gives-strict",
+   "id": "head-committed-invalid-json-is-a-problem",
    "layout": [
     {
      "p": "r/.nexus/project.json",
@@ -3504,7 +3518,6 @@
     "head-invalid-json"
    ],
    "expect": {
-    "guard_mode": "strict",
     "problems": [
      [
       ".nexus/project.json at HEAD",
@@ -3517,7 +3530,7 @@
    "prev_release": false
   },
   {
-   "id": "head-committed-oversize-gives-strict",
+   "id": "head-committed-oversize-is-a-problem",
    "layout": [
     {
      "p": "r/.nexus/project.json",
@@ -3567,7 +3580,6 @@
     "head-oversize"
    ],
    "expect": {
-    "guard_mode": "strict",
     "problems": [
      [
       ".nexus/project.json at HEAD",
@@ -3814,7 +3826,7 @@
    "prev_release": false
   },
   {
-   "id": "cwd-checkout-strict-adds",
+   "id": "cwd-checkout-row-adds",
    "layout": [
     {
      "k": "git",
@@ -3839,7 +3851,7 @@
     {
      "p": "u/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -3850,8 +3862,10 @@
     "cwd-checkout-adds"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "project": {}
+    "project": {},
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
@@ -3859,7 +3873,7 @@
    "prev_release": false
   },
   {
-   "id": "cwd-checkout-seatbelt-cannot-lower-the-session-root",
+   "id": "cwd-checkout-without-rows-cannot-lower-the-session-root",
    "layout": [
     {
      "k": "git",
@@ -3874,7 +3888,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -3900,10 +3914,14 @@
     "cwd-checkout-cannot-lower"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
@@ -3962,7 +3980,7 @@
    "prev_release": false
   },
   {
-   "id": "cwd-checkout-unparseable-gives-strict",
+   "id": "cwd-checkout-unparseable-is-a-problem",
    "layout": [
     {
      "k": "git",
@@ -3995,7 +4013,6 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "problems": [
      [
       ".nexus/project.json (cwd checkout)",
@@ -4009,7 +4026,7 @@
    "prev_release": false
   },
   {
-   "id": "linked-worktree-session-root-is-the-strict-primary",
+   "id": "linked-worktree-session-root-is-the-marked-primary",
    "layout": [
     {
      "p": "p/README.md",
@@ -4048,7 +4065,7 @@
     {
      "p": "p/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -4087,10 +4104,14 @@
    },
    "user": null,
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "head": true,
    "needs_git": true,
@@ -4137,7 +4158,7 @@
     {
      "p": "p/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     },
     {
      "k": "git",
@@ -4193,10 +4214,7 @@
    "user": null,
    "covers": [
     "precedence-matrix"
-   ],
-   "expect": {
-    "guard_mode": "seatbelt"
-   }
+   ]
   },
   {
    "id": "matrix-project-absent-user-seatbelt",
@@ -4219,13 +4237,10 @@
    "covers": [
     "precedence-matrix"
    ],
-   "expect": {
-    "guard_mode": "seatbelt"
-   },
    "prev_release": false
   },
   {
-   "id": "matrix-project-absent-user-strict",
+   "id": "matrix-project-absent-user-row",
    "layout": [
     {
      "p": "r/.git",
@@ -4236,8 +4251,9 @@
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
@@ -4246,16 +4262,20 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -4275,16 +4295,6 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
-    },
     "problems": [
      [
       "conexus.json",
@@ -4315,7 +4325,6 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "seatbelt",
     "project": {
      "subagent_git": "seatbelt"
     }
@@ -4349,7 +4358,6 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "seatbelt",
     "project": {
      "subagent_git": "seatbelt"
     }
@@ -4357,7 +4365,7 @@
    "prev_release": false
   },
   {
-   "id": "matrix-project-seatbelt-user-strict",
+   "id": "matrix-project-seatbelt-user-row",
    "layout": [
     {
      "p": "r/.git",
@@ -4373,8 +4381,9 @@
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
@@ -4383,19 +4392,23 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
      "subagent_git": "seatbelt"
     },
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
@@ -4420,18 +4433,8 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
      "subagent_git": "seatbelt"
-    },
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
     },
     "problems": [
      [
@@ -4443,7 +4446,7 @@
    "prev_release": false
   },
   {
-   "id": "matrix-project-strict-user-absent",
+   "id": "matrix-project-row-user-absent",
    "layout": [
     {
      "p": "r/.git",
@@ -4452,7 +4455,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -4463,15 +4466,19 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "matrix-project-strict-user-seatbelt",
+   "id": "matrix-project-row-user-seatbelt",
    "layout": [
     {
      "p": "r/.git",
@@ -4480,7 +4487,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -4497,15 +4504,19 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    }
+     "advice_block": [
+      "pattern_kill"
+     ]
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "matrix-project-strict-user-strict",
+   "id": "matrix-project-row-user-row",
    "layout": [
     {
      "p": "r/.git",
@@ -4514,15 +4525,16 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
     "cwd": "r"
    },
    "user": {
-    "subagent_git": "strict",
-    "advice_block": [],
+    "advice_block": [
+     "pattern_kill"
+    ],
     "brief_questions": [],
     "telemetry": false,
     "t1_nudge": true
@@ -4531,24 +4543,30 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
+     "advice_block": [
+      "pattern_kill"
+     ]
     },
     "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
+     "subagent_git": "seatbelt",
+     "advice_block": [
+      "pattern_kill"
+     ],
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
      "board_reminder": true
-    }
+    },
+    "advice_blocked": [
+     "pattern_kill"
+    ]
    },
    "prev_release": false
   },
   {
-   "id": "matrix-project-strict-user-broken",
+   "id": "matrix-project-row-user-broken",
    "layout": [
     {
      "p": "r/.git",
@@ -4557,7 +4575,7 @@
     {
      "p": "r/.nexus/project.json",
      "k": "file",
-     "c": "{\"subagent_git\": \"strict\"}"
+     "c": "{\"advice_block\": [\"pattern_kill\"]}"
     }
    ],
    "payload": {
@@ -4568,24 +4586,19 @@
     "precedence-matrix"
    ],
    "expect": {
-    "guard_mode": "strict",
     "project": {
-     "subagent_git": "strict"
-    },
-    "user": {
-     "subagent_git": "strict",
-     "advice_block": [],
-     "brief_questions": [],
-     "telemetry": false,
-     "session_state_post": false,
-     "t1_nudge": true,
-     "board_reminder": true
+     "advice_block": [
+      "pattern_kill"
+     ]
     },
     "problems": [
      [
       "conexus.json",
       ""
      ]
+    ],
+    "advice_blocked": [
+     "pattern_kill"
     ]
    },
    "prev_release": false

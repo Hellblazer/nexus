@@ -172,6 +172,24 @@ def is_resume_pointer(tags: str, content: str) -> bool:
 _PARKED_CLIENT_GRACE_S: float = 35.0
 
 
+#: Most matches a tagged search asks the engine for (the engine's own MAX_QUERY_RESULTS).
+_TAG_SEARCH_MAX_FETCH = 300
+
+
+def normalize_tags(tags: "str | list[str] | None") -> list[str]:
+    """The distinct, trimmed tag names of *tags* (a list, or one comma-separated string), in order."""
+    if not tags:
+        return []
+    parts = tags.split(",") if isinstance(tags, str) else [p for t in tags for p in str(t).split(",")]
+    return list(dict.fromkeys(p.strip() for p in parts if p.strip()))
+
+
+def has_tags(entry: dict, wanted: list[str]) -> bool:
+    """True when *entry*'s comma-separated ``tags`` field holds every name in *wanted* as a whole tag."""
+    have = {t.strip() for t in str(entry.get("tags") or "").split(",")}
+    return all(w in have for w in wanted)
+
+
 class HttpScratchStore:
     """T1Database drop-in that delegates to the RDR-152 Java HTTP service.
 
@@ -928,19 +946,38 @@ class HttpScratchStore:
             return None
         return resp_data if resp_data else None
 
-    def search(self, query: str, n_results: int = 10) -> list[dict]:
+    def search(
+        self, query: str, n_results: int = 10, tags: "str | list[str] | None" = None,
+    ) -> list[dict]:
         """FTS search over content + tags, scoped to this session.
 
         BEHAVIOR CHANGE: was vector/cosine (ChromaDB ONNX); now FTS
-        (Postgres tsvector, OR: English stemmer + simple identifier config).
-        Results are ordered by ts_rank descending (best first).
+        (Postgres tsvector: English stemmer + simple identifier config).
+        An entry matches when it holds ANY word of *query* (nexus-k5dzn); the
+        ones holding more of them come first (ts_rank, best first).
+
+        *tags* (a list, or a comma-separated string): the entry must carry every
+        one, as a whole tag. The field goes to the engine and the answer is
+        filtered here again, because an engine from before the field existed
+        ignores it and returns its best matches without regard to tags. So that
+        a tagged entry ranked below untagged ones is still found, a search with
+        tags asks the engine for ``max(5 * n_results, 100)`` matches (at most
+        :data:`_TAG_SEARCH_MAX_FETCH`), filters them, and keeps the first
+        *n_results*; an old engine can still miss a tagged entry that ranks
+        below that many untagged ones. An empty *query* with tags lists the
+        tagged entries, newest first, from :meth:`list_entries` (an engine of
+        any age answers that).
         """
-        resp = self._post(
-            "/v1/t1/search",
-            {"query": query, "session_id": self._session_id, "limit": n_results},
-            mutates=False,
-        )
-        return resp.get("results", [])
+        wanted = normalize_tags(tags)
+        if wanted and not query.strip():
+            return [e for e in self.list_entries() if has_tags(e, wanted)][:n_results]
+        fetch = min(max(5 * n_results, 100), _TAG_SEARCH_MAX_FETCH) if wanted else n_results
+        payload: dict[str, Any] = {"query": query, "session_id": self._session_id, "limit": fetch}
+        if wanted:
+            payload["tags"] = wanted
+        resp = self._post("/v1/t1/search", payload, mutates=False)
+        results = resp.get("results", [])
+        return [e for e in results if has_tags(e, wanted)][:n_results] if wanted else results
 
     def list_entries(self) -> list[dict]:
         """Return all entries for this session (ordered ts desc)."""

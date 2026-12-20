@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """T5 and the SubagentStart half of the audience model (nexus-sby49.3; reworked in nexus-sby49.4).
 
-``_ORCH`` is one constant per row. Completion, Inbox and Search scope are every dispatch's; the Git row goes where the project
-or the user turned the strict subagent git guard on (``subagent_git``); the brief check is the four generic questions for every
+``_ORCH`` is one constant per row. Completion, Inbox and Search scope are every dispatch's (the Git row went with the strict
+and target modes, nexus-h0krx.3); the brief check is the four generic questions for every
 implementer dispatch plus the project's own ``brief_questions``; the Preflight row is the project's ``preflight`` command, and
 the Phase Boundary Gate block has one closing sentence for everyone. Nothing asks who the user is.
 
@@ -25,18 +25,12 @@ _ORCH_ROWS = (
     "| Inbox | Re-check inbox right before composing any hand-back; newest directive "
     "wins |\n"
 )
-_GIT_ROW = (
-    "| Git | The primary checkout is read-only for agents: a hook denies non-read git it can see; the "
-    "seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree "
-    "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
-)
 _SEARCH_ROW = (
     "| Search scope | Search only under the roots your brief names, or your working "
     "directory; never a whole-disk or whole-home search (`find /`, `find ~`, `grep -r /`, "
     "`mdfind`). A file you cannot find: hand back naming it |\n"
 )
 _PLAIN_ORCH = _ORCH_ROWS + _SEARCH_ROW
-_STRICT_ORCH = _ORCH_ROWS + _GIT_ROW + _SEARCH_ROW
 
 _GENERIC_BRIEF_CHECK = (
     "\n## Brief check (if you change code)\n\n"
@@ -70,22 +64,13 @@ def test_a_plain_session_gets_the_table_with_the_search_scope_row_and_no_git_row
     assert "primary checkout is read-only" not in table and "Search scope" in table
 
 
-def test_a_project_that_turns_the_strict_guard_on_gets_the_git_row(project_strict_repo) -> None:
-    assert subagent_start._orchestration({"cwd": str(project_strict_repo)}) == _STRICT_ORCH
-
-
-def test_a_project_that_turns_the_target_rule_on_gets_the_git_row(project_settings_repo) -> None:
-    repo = project_settings_repo(subagent_git="target")
-    assert subagent_start._orchestration({"cwd": str(repo)}) == _STRICT_ORCH
-
-
-def test_a_user_who_turns_the_strict_guard_on_gets_the_git_row_in_any_project(src_user_strict, tmp_path) -> None:
-    assert subagent_start._orchestration({"cwd": str(tmp_path)}) == _STRICT_ORCH
-
-
-def test_a_project_that_asks_for_the_seatbelt_does_not_get_the_git_row(project_settings_repo) -> None:
-    repo = project_settings_repo(subagent_git="seatbelt")
-    assert subagent_start._orchestration({"cwd": str(repo)}) == _PLAIN_ORCH
+def test_no_project_or_user_setting_adds_a_git_row(project_settings_repo, src_user_strict) -> None:
+    """``subagent_git`` has one value and the dispatch text no longer depends on it: a project or a user that sets it, or that
+    still sets a removed value, gets the same table as a plain session."""
+    for value in ("seatbelt", "strict", "target"):
+        repo = project_settings_repo(subagent_git=value)
+        assert subagent_start._orchestration({"cwd": str(repo)}) == _PLAIN_ORCH, value
+    assert subagent_start._orchestration({"cwd": "/nonexistent"}) == _PLAIN_ORCH
 
 
 def test_every_implementer_dispatch_gets_the_four_generic_questions(tmp_path) -> None:
@@ -147,31 +132,30 @@ def test_the_preflight_row_is_the_projects_command_and_only_then(project_setting
 
 def test_every_row_constant_is_a_whole_table_row() -> None:
     """A row that lost its newline would run into the next one in the table."""
-    for name in ("_ORCH_COMPLETION", "_ORCH_INBOX", "_ORCH_GIT", "_ORCH_SEARCH_SCOPE"):
+    for name in ("_ORCH_COMPLETION", "_ORCH_INBOX", "_ORCH_SEARCH_SCOPE"):
         row = getattr(subagent_start, name)
         assert row.startswith("| ") and row.endswith(" |\n") and row.count("\n") == 1, name
 
 
-# --- T8: a broken helper never thins the strict text ---------------------------------------------------------
+# --- T8: a broken helper adds no project text -----------------------------------------------------------------
 
 
-def test_a_helper_that_cannot_import_gives_the_strict_table_and_no_project_text(tmp_path) -> None:
-    """The module-level fallbacks: strict mode (the Git row), no project text. A broken ``_audience`` restores the full guard's
-    row, never a thinner one, and adds nothing the project did not write."""
+def test_a_helper_that_cannot_import_gives_the_plain_table_and_no_project_text(tmp_path) -> None:
+    """The module-level fallbacks: no project text. A broken ``_audience`` adds nothing the project did not write."""
     from tests._audience_fixtures import broken_audience_import  # noqa: PLC0415
 
     with broken_audience_import(subagent_start) as reloaded:
-        assert reloaded._guard_mode({"cwd": str(tmp_path)}) == "strict"
+        assert not hasattr(reloaded, "_guard_mode")
         assert reloaded._project_text({"cwd": str(tmp_path)}, "preflight") is None
         assert reloaded._project_brief_questions({"cwd": str(tmp_path)}) == []
         assert reloaded._user_brief_questions({"cwd": str(tmp_path)}) == []
         assert reloaded._provenance_label("preflight", "project", "x") is None
         assert reloaded._worktree_preflight_row({"cwd": str(tmp_path)}) == ""
         assert reloaded._brief_check({"cwd": str(tmp_path)}) == _GENERIC_BRIEF_CHECK
-        assert reloaded._orchestration({"cwd": str(tmp_path)}) == _STRICT_ORCH
+        assert reloaded._orchestration({"cwd": str(tmp_path)}) == _PLAIN_ORCH
 
 
-def test_a_reader_that_raises_gives_the_strict_table(monkeypatch, tmp_path) -> None:
+def test_a_reader_that_raises_gives_the_plain_table(monkeypatch, tmp_path) -> None:
     from nexus.hooks import _audience
 
     def boom(*_a, **_k):
@@ -179,7 +163,7 @@ def test_a_reader_that_raises_gives_the_strict_table(monkeypatch, tmp_path) -> N
 
     monkeypatch.setattr(_audience, "account_home", boom)
     monkeypatch.setattr(_audience, "_payload_cwd", boom)
-    assert subagent_start._orchestration({"cwd": str(tmp_path)}) == _STRICT_ORCH
+    assert subagent_start._orchestration({"cwd": str(tmp_path)}) == _PLAIN_ORCH
 
 
 # --- D10: the relay's Bead field; I3: no bead or RDR ids in any text ------------------------------------------
@@ -198,7 +182,7 @@ _LEXICON = re.compile(
 )
 
 _EVERY_CONSTANT = [
-    "_RELAY", "_ORCH_HEAD", "_ORCH_COMPLETION", "_ORCH_INBOX", "_ORCH_GIT", "_ORCH_SEARCH_SCOPE", "_NX_T1", "_NX_TIERS",
+    "_RELAY", "_ORCH_HEAD", "_ORCH_COMPLETION", "_ORCH_INBOX", "_ORCH_SEARCH_SCOPE", "_NX_T1", "_NX_TIERS",
     "_NX_TOOLS", "_NX_T3", "_NX_ANSWER", "_NX_AUTOLINK", "_PHASE_GATE", "_PHASE_GATE_NEUTRAL", "_OPERATORS", "_CATALOG_TOOLS",
     "_CATALOG_LINKING", "_BRIEF_CHECK_HEAD", "_BRIEF_Q_CONSUMERS", "_BRIEF_Q_FINAL_POINT", "_BRIEF_Q_BOUNDS", "_BRIEF_Q_STATE",
 ]

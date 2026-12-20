@@ -71,7 +71,7 @@ def test_settings_is_the_one_table_of_sixteen_keys(audience):
         "preflight": 160, "ci_wait": 200, "commit_scope_audit": 200, "credential_helper": 600, "integration_branch": 100,
     }
     assert s["brief_questions"].limit == 160 and audience.MAX_BRIEF_QUESTIONS == 3
-    assert s["subagent_git"].failure == "strict" and s["telemetry"].failure is False and s["t1_nudge"].failure is True
+    assert s["subagent_git"].failure == "seatbelt" and s["telemetry"].failure is False and s["t1_nudge"].failure is True
     assert s["board_reminder"].failure is True and s["board_reminder"].default is True
     assert s["session_state_post"].failure is False and s["session_state_post"].default is False
     assert s["subagent_git"].default == "seatbelt" and s["telemetry"].default is False and s["t1_nudge"].default is True
@@ -113,7 +113,7 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
 
 
 def test_a_valid_project_file_gives_every_key_and_its_source(audience, tmp_path):
-    repo = _repo(tmp_path / "r", subagent_git="strict", advice_block=["pattern_kill"], brief_questions=["One?"], preflight="tools/pre.sh",
+    repo = _repo(tmp_path / "r", subagent_git="seatbelt", advice_block=["pattern_kill"], brief_questions=["One?"], preflight="tools/pre.sh",
                  ci_wait="ci-wait <sha>", commit_scope_audit="tools/audit.sh <range> <pathspecs...>", credential_helper="Use tools/cred.sh.",
                  integration_branch="develop", release_tag_check=True)
     p = {"cwd": str(repo)}
@@ -131,11 +131,10 @@ def test_a_valid_project_file_gives_every_key_and_its_source(audience, tmp_path)
 
 
 def test_a_user_file_gives_the_user_only_keys(audience, tmp_path):
-    _user(audience.HOME, {"version": 1, "subagent_git": "strict", "telemetry": True, "t1_nudge": False, "advice_block": ["whole_disk_scan"],
+    _user(audience.HOME, {"version": 1, "subagent_git": "seatbelt", "telemetry": True, "t1_nudge": False, "advice_block": ["whole_disk_scan"],
                           "brief_questions": ["Q?"]})
     repo = _repo(tmp_path / "r")
     assert audience.telemetry_enabled() is True and audience.t1_nudge_enabled() is False
-    assert audience.guard_mode({"cwd": str(repo)}) == "strict"
     assert audience.advice_blocked({"cwd": str(repo)}) == frozenset({"whole_disk_scan"})
     assert audience.user_brief_questions() == ["Q?"]
 
@@ -162,38 +161,37 @@ def test_a_project_file_cannot_set_a_user_only_key_and_a_user_file_cannot_set_a_
 
 
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
-def test_a_fifo_where_the_project_file_belongs_returns_promptly_and_reads_strict(audience, tmp_path):
+def test_a_fifo_where_the_project_file_belongs_returns_promptly_and_reads_nothing(audience, tmp_path):
     repo = _repo(tmp_path / "r")
     (repo / ".nexus").mkdir()
     os.mkfifo(repo / ".nexus" / "project.json")
-    out: list[str] = []
-    t = threading.Thread(target=lambda: out.append(audience.guard_mode({"cwd": str(repo)})), daemon=True)
+    out: list[object] = []
+    t = threading.Thread(target=lambda: out.append(audience.advice_blocked({"cwd": str(repo)})), daemon=True)
     t.start()
     t.join(10)
     assert not t.is_alive(), "the reader blocked opening a FIFO"
-    assert out == ["strict"]
+    assert out == [frozenset()]
     assert _probs(audience.read_settings({"cwd": str(repo)})) == [(".nexus/project.json", "")]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs are POSIX")
-def test_a_fifo_behind_a_user_link_returns_promptly_and_reads_strict(audience, tmp_path):
+def test_a_fifo_behind_a_user_link_returns_promptly_and_reads_nothing(audience, tmp_path):
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
     f = audience.HOME / ".config" / "nexus" / "conexus.json"
     f.parent.mkdir(parents=True)
     f.symlink_to(fifo)
-    out: list[str] = []
-    t = threading.Thread(target=lambda: out.append(audience.guard_mode({"cwd": str(_repo(tmp_path / "r"))})), daemon=True)
+    out: list[object] = []
+    t = threading.Thread(target=lambda: out.append(audience.advice_blocked({"cwd": str(_repo(tmp_path / "r"))})), daemon=True)
     t.start()
     t.join(10)
-    assert not t.is_alive() and out == ["strict"]
+    assert not t.is_alive() and out == [frozenset()]
 
 
 def test_a_megabyte_project_file_is_not_read(audience, tmp_path):
     repo = _repo(tmp_path / "r")
     (repo / ".nexus").mkdir()
     (repo / ".nexus" / "project.json").write_text('{"version": 1}' + " " * (1 << 20))
-    assert audience.guard_mode({"cwd": str(repo)}) == "strict"
     assert _probs(audience.read_settings({"cwd": str(repo)})) == [(".nexus/project.json", "")]
 
 
@@ -205,7 +203,7 @@ def test_the_size_cap_is_64_kib_exactly(audience, tmp_path):
     f.write_text(body + " " * (65536 - len(body)))
     assert audience.read_settings({"cwd": str(repo)}).problems == []
     f.write_text(body + " " * (65537 - len(body)))
-    assert audience.guard_mode({"cwd": str(repo)}) == "strict"
+    assert _probs(audience.read_settings({"cwd": str(repo)})) == [(".nexus/project.json", "")]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -216,7 +214,7 @@ def test_a_project_symlink_is_not_followed_but_a_user_symlink_is(audience, tmp_p
     (repo / ".nexus").mkdir()
     (repo / ".nexus" / "project.json").symlink_to(target)
     s = audience.read_settings({"cwd": str(repo)})
-    assert s.values["subagent_git"] == "strict" and s.values["advice_block"] == []
+    assert s.values["subagent_git"] == "seatbelt" and s.values["advice_block"] == []
     assert _probs(s) == [(".nexus/project.json", "")]
     f = audience.HOME / ".config" / "nexus" / "conexus.json"
     f.parent.mkdir(parents=True)
@@ -229,12 +227,13 @@ def test_a_project_symlink_is_not_followed_but_a_user_symlink_is(audience, tmp_p
 def test_a_byte_order_mark_is_read_normally_with_no_problem(audience, tmp_path):
     repo = _repo(tmp_path / "r")
     (repo / ".nexus").mkdir()
-    (repo / ".nexus" / "project.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"version": 1, "subagent_git": "strict"}).encode())
+    (repo / ".nexus" / "project.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"version": 1, "subagent_git": "seatbelt"}).encode())
     _user(audience.HOME, "")
     f = audience.HOME / ".config" / "nexus" / "conexus.json"
     f.write_bytes(b"\xef\xbb\xbf" + json.dumps({"telemetry": True}).encode())
     s = audience.read_settings({"cwd": str(repo)})
-    assert s.values["subagent_git"] == "strict" and s.values["telemetry"] is True and s.problems == []
+    assert s.values["subagent_git"] == "seatbelt" and s.sources["subagent_git"] == "project"
+    assert s.values["telemetry"] is True and s.problems == []
 
 
 def test_an_absent_file_is_no_problem_and_no_account_home_is_one_environment_problem(audience, tmp_path, monkeypatch):
@@ -243,7 +242,7 @@ def test_an_absent_file_is_no_problem_and_no_account_home_is_one_environment_pro
     monkeypatch.setattr(audience, "account_home", lambda: None)
     s = audience.read_settings({"cwd": str(repo)})
     assert _probs(s) == [("environment", "")] and s.problems[0].category == "environment"
-    assert audience.guard_mode({"cwd": str(repo)}) == "seatbelt" and audience.telemetry_enabled() is False
+    assert audience.telemetry_enabled() is False
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +306,7 @@ def test_a_problem_names_the_file_the_key_what_was_wrong_and_what_is_used_instea
     repo = _repo(tmp_path / "r", subagent_git="loose")
     (p,) = audience.read_settings({"cwd": str(repo)}).problems
     assert (p.file, p.key) == (".nexus/project.json", "subagent_git")
-    assert "loose" in p.what and p.used == "strict" and p.forced_strict is True and p.category == "settings"
+    assert "loose" in p.what and p.used == "seatbelt" and p.category == "settings"
 
 
 def test_the_cut_of_file_controlled_text_in_a_problem_is_60_bytes_and_clean(audience, tmp_path):
@@ -354,18 +353,18 @@ def test_version_rules(audience, tmp_path):
     for version, probs in ((1, []), (2, bad), (0, bad), ("1", bad), (True, bad)):
         repo = _repo(tmp_path / ("v" + str(version) + type(version).__name__))
         (repo / ".nexus").mkdir()
-        (repo / ".nexus" / "project.json").write_text(json.dumps({"version": version, "subagent_git": "strict"}))
+        (repo / ".nexus" / "project.json").write_text(json.dumps({"version": version, "advice_block": ["pattern_kill"]}))
         s = audience.read_settings({"cwd": str(repo)})
         assert _probs(s) == probs, version
-        assert s.values["subagent_git"] == "strict", "known keys are read whatever the version"
+        assert s.values["advice_block"] == ["pattern_kill"], "known keys are read whatever the version"
 
 
 def test_a_missing_version_is_fine(audience, tmp_path):
     repo = _repo(tmp_path / "r")
     (repo / ".nexus").mkdir()
-    (repo / ".nexus" / "project.json").write_text(json.dumps({"subagent_git": "strict"}))
+    (repo / ".nexus" / "project.json").write_text(json.dumps({"advice_block": ["pattern_kill"]}))
     s = audience.read_settings({"cwd": str(repo)})
-    assert s.problems == [] and s.values["subagent_git"] == "strict"
+    assert s.problems == [] and s.values["advice_block"] == ["pattern_kill"]
 
 
 # ---------------------------------------------------------------------------
@@ -379,15 +378,13 @@ def test_every_reader_answers_its_failure_value_when_the_read_raises(audience, t
 
     monkeypatch.setattr(audience, "read_settings", boom)
     p = {"cwd": str(tmp_path)}
-    assert audience.guard_mode(p) == "strict" and audience.guard_mode(p, head=True) == "strict"
     assert audience.telemetry_enabled() is False and audience.t1_nudge_enabled() is True
     assert audience.advice_blocked(p) == frozenset() and audience.project_text(p, "ci_wait") is None
     assert audience.project_brief_questions(p) == [] and audience.user_brief_questions() == []
     assert audience.integration_branch(p) is None
-    assert audience.forced_strict_clause(p) is None
 
 
-def test_read_settings_itself_never_raises_and_reads_strict_when_a_stage_blows_up(audience, tmp_path, monkeypatch):
+def test_read_settings_itself_never_raises_and_reads_the_defaults_when_a_stage_blows_up(audience, tmp_path, monkeypatch):
     repo = _repo(tmp_path / "r", advice_block=["pattern_kill"])
 
     def boom(*a, **k):
@@ -395,8 +392,8 @@ def test_read_settings_itself_never_raises_and_reads_strict_when_a_stage_blows_u
 
     setattr_in(monkeypatch, audience, "os.path.realpath", boom)
     s = audience.read_settings({"cwd": str(repo)})
-    assert s.values["subagent_git"] == "strict"
-    assert any(p.forced_strict for p in s.problems)
+    assert s.values["subagent_git"] == "seatbelt" and s.values["advice_block"] == []
+    assert [(p.category, p.used) for p in s.problems] == [("settings", "defaults")]
 
 
 def test_the_home_lookup_raising_leaves_the_user_defaults_and_one_problem(audience, tmp_path, monkeypatch):
@@ -411,19 +408,8 @@ def test_the_home_lookup_raising_leaves_the_user_defaults_and_one_problem(audien
 
 
 # ---------------------------------------------------------------------------
-# The strict clause, the log, the labels
+# The log, the labels
 # ---------------------------------------------------------------------------
-
-
-def test_forced_strict_clause_names_the_file_and_the_reason_and_is_silent_otherwise(audience, tmp_path):
-    good = _repo(tmp_path / "good", subagent_git="strict")
-    assert audience.forced_strict_clause({"cwd": str(good)}) is None
-    bad = _repo(tmp_path / "bad")
-    (bad / ".nexus").mkdir()
-    (bad / ".nexus" / "project.json").write_text("{not json")
-    clause = audience.forced_strict_clause({"cwd": str(bad)})
-    assert clause is not None and clause.startswith("the full guard applies because ")
-    assert ".nexus/project.json" in clause and "could not be read" in clause and "\n" not in clause
 
 
 def test_note_problems_logs_each_problem_once_per_session(audience, tmp_path):

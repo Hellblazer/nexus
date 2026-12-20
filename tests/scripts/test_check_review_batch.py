@@ -184,7 +184,7 @@ def test_the_floor_names_what_stays_blocking_class_u_and_phase_2_included(tmp_pa
     base = cr.baseline_from_json({"other_runs": 5, "accounting_runs": {"1": ["wire pairing"], "2": ["uonly"], "3": ["cloud_leg"], "4": ["mystery"], "5": ["plain"]},
                                   "check_modules": {"uonly": ["tests/test_uonly.py"], "plain": ["tests/test_plain.py"], "wire pairing": [], "cloud_leg": [], "mystery": []}})
     out = cr.build_batch(base, _tree(tmp_path, {"uonly": "U", "plain": "A"}), size=3)
-    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
+    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0}
     text = cr.render_batch_markdown(out)
     assert "class U 1" in text and "Phase 2 1" in text and "Phase 4 1" in text
 
@@ -308,30 +308,95 @@ def test_every_java_gate_the_red_run_report_names_is_mapped_headed_and_in_the_ch
         assert rel in inventory, f"{rel} is not in scripts/check-modules.txt"
 
 
-def test_a_headed_class_a_java_gate_is_excluded_not_batched_and_its_runs_are_tallied(tmp_path):
-    """The class_a mark cannot demote a JUnit test, so a Java gate is listed under Excluded with its runs and never proposed."""
+_JAVA_BODY = """package dev.nexus.service.db;
+
+import org.junit.jupiter.api.Test;
+
+class RawSqlGateTest {
+    @Test
+    void mainTreeHasNoRawSql() {}
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("the test tree only shrinks")
+    void testTreeCountsOnlyShrink() {}
+
+    @ParameterizedTest
+    void everyRuleIsNamed(String rule) {}
+}
+"""
+
+
+def _plant_java(tree: Path, name: str, klass: str, body: str = _JAVA_BODY, *, tagged: bool = False) -> None:
+    rel = cr.JAVA_GATE_MODULES[name]
+    path = tree / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = f"// SPDX-License-Identifier: AGPL-3.0-or-later\n// owner: ci\n// guards: nexus-1; service/src/main/java\n// class: {klass}\n"
+    text = head + body.replace("class RawSqlGateTest", ("@Tag(\"class_a\")\nclass RawSqlGateTest" if tagged else "class RawSqlGateTest"))
+    path.write_text(text, encoding="utf-8")
+
+
+def test_a_headed_class_a_java_gate_is_batched_with_the_java_mechanics_a_class_u_one_stays_class_u(tmp_path):
+    """A JUnit gate is demoted by ``@Tag("class_a")`` (service/pom.xml excludes the group from the blocking run; service-ci.yml's report step
+    runs it behind class_a_report.py --surefire), so it is proposed like a pytest check, with the Java steps in its changes."""
     gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
     u_gate = cr.JAVA_GATE_MODULES["EgressGuardCensusTest"]
     base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest", "EgressGuardCensusTest"], "2": ["RawSqlGateTest"], "3": ["plain"]},
                                   "check_modules": {"plain": ["tests/test_plain.py"]}})
-    _plant(tmp_path, gate, "A")
-    _plant(tmp_path, u_gate, "U")
+    _plant_java(tmp_path, "RawSqlGateTest", "A")
+    _plant_java(tmp_path, "EgressGuardCensusTest", "U", _JAVA_BODY.replace("RawSqlGateTest", "EgressGuardCensusTest"))
     _plant(tmp_path, "tests/test_plain.py", "A")
     out = cr.build_batch(base, tmp_path, size=5)
-    assert [c["check"] for c in out["batch"]] == ["plain"], "the Java gate is not proposed"
-    assert {c["check"]: (c["red_runs"], c["why"]) for c in out["excluded"]} == {"RawSqlGateTest": (2, "Java gate: no report mode yet"), "EgressGuardCensusTest": (1, "class U")}, \
-        "a class U Java gate stays class U"
-    assert out["floor_runs_still_blocking_after_all_candidates"]["java_gate"] == 2
-    assert "`RawSqlGateTest` (2): Java gate: no report mode yet" in cr.render_batch_markdown(out)
+    assert [c["check"] for c in out["batch"]] == ["RawSqlGateTest", "plain"], "the Java gate is proposed, largest red-run count first"
+    assert {c["check"]: (c["red_runs"], c["why"]) for c in out["excluded"]} == {"EgressGuardCensusTest": (1, "class U")}, "a class U Java gate stays class U"
+    assert "java_gate" not in out["floor_runs_still_blocking_after_all_candidates"]
+    java = next(c for c in out["batch"] if c["check"] == "RawSqlGateTest")
+    text = "\n".join(java["changes"])
+    fqcn = "dev.nexus.service.db.RawSqlGateTest"
+    assert f"{gate}: add @Tag(\"class_a\") (org.junit.jupiter.api.Tag) to the class" in text
+    assert f"`--require {fqcn}=3`" in text, "the floor is the class's three test methods, counted from the source"
+    assert "Report the class-A Java gates" in text and "service-ci.yml" in text and "java-test-and-drift-guard" in text
+    assert "no pytest.mark" not in text and "pytest.mark.class_a" not in text, "no pytest advice for a Java gate"
+    md = cr.render_batch_markdown(out)
+    assert "`RawSqlGateTest`: 2 baseline red runs" in md and f"`--require {fqcn}=3`" in md and "Java gate: no report mode yet" not in md
 
 
-def test_a_class_a_check_with_a_python_and_a_java_module_is_not_excluded_as_a_java_gate(tmp_path):
+def test_a_java_gate_whose_baseline_names_some_of_its_tests_tags_only_those_methods(tmp_path):
+    gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest"]}, "check_modules": {},
+                                  "check_tests": {"RawSqlGateTest": ["dev.nexus.service.db.RawSqlGateTest.testTreeCountsOnlyShrink", "everyRuleIsNamed[1]"]}})
+    _plant_java(tmp_path, "RawSqlGateTest", "A")
+    (java,) = cr.build_batch(base, tmp_path, size=5)["batch"]
+    text = "\n".join(java["changes"])
+    fqcn = "dev.nexus.service.db.RawSqlGateTest"
+    assert f"{gate}: add @Tag(\"class_a\") to ONLY these method(s) (testTreeCountsOnlyShrink, everyRuleIsNamed)" in text
+    assert f"`--require {fqcn}::testTreeCountsOnlyShrink=1`" in text and f"`--require {fqcn}::everyRuleIsNamed=1`" in text
+    assert "the other 1 test(s) in the class stay blocking" in text and f"{fqcn}=3" not in text
+
+
+def test_a_java_gate_that_already_carries_the_tag_is_already_demoted_not_proposed_again(tmp_path):
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest"]}, "check_modules": {}})
+    _plant_java(tmp_path, "RawSqlGateTest", "A", tagged=True)
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert out["batch"] == [] and [(c["check"], c["why"]) for c in out["excluded"]] == [("RawSqlGateTest", "already demoted")]
+
+
+def test_a_class_a_check_with_a_python_and_a_java_module_gets_both_kinds_of_change(tmp_path):
     gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
     base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["mixed"]}, "check_modules": {"mixed": ["tests/test_mixed.py", gate]}})
     _plant(tmp_path, "tests/test_mixed.py", "A")
-    _plant(tmp_path, gate, "A")
+    _plant_java(tmp_path, "RawSqlGateTest", "A")
     out = cr.build_batch(base, tmp_path, size=5)
     assert [c["check"] for c in out["batch"]] == ["mixed"] and out["excluded"] == []
+    text = "\n".join(out["batch"][0]["changes"])
+    assert "tests/test_mixed.py: " in text and f"{gate}: add @Tag" in text, "the pytest module gets its pytest change, the Java module the Java one"
+
+
+def test_the_java_class_a_detection_reads_the_annotation_not_a_comment_or_a_string():
+    assert cr.applies_class_a('@Tag("class_a")\nclass X {}\n')
+    assert cr.applies_class_a('class X {\n    @Test @Tag("class_a")\n    void a() {}\n}\n')
+    assert not cr.applies_class_a('// @Tag("class_a") is how a gate is demoted\n/**\n * @Tag("class_a")\n */\nclass X {}\n')
+    assert not cr.applies_class_a("class X {}\n")
+    assert cr.java_test_methods(_JAVA_BODY) == ["mainTreeHasNoRawSql", "testTreeCountsOnlyShrink", "everyRuleIsNamed"]
 
 
 def test_the_windows_set_is_read_from_the_workflow_not_listed_here():

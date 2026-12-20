@@ -64,8 +64,8 @@ def test_the_project_strict_posture_shows_its_values_sources_and_labelled_texts(
     audience = pinned(project_strict_posture)
     report = audience.build_report(str(project_strict_posture.repo), versions=VERSIONS)
     by_key = {row["key"]: row for row in report["settings"]}
-    assert by_key["subagent_git"]["value"] == "strict" and by_key["subagent_git"]["source"] == "project"
-    assert by_key["advice_block"]["value"] == ["whole_disk_scan"]
+    assert by_key["subagent_git"]["value"] == "seatbelt" and by_key["subagent_git"]["source"] == "default"
+    assert by_key["advice_block"]["value"] == ["whole_disk_scan"] and by_key["advice_block"]["source"] == "project"
     assert by_key["preflight"]["value"] == PROJECT_STRICT_SETTINGS["preflight"] and by_key["telemetry"]["source"] == "default"
     labels = {(t["key"], t["source"]): t["text"] for t in report["texts"]}
     assert ("preflight", "project") in labels and ("brief_questions", "project") in labels
@@ -80,23 +80,23 @@ def test_the_user_strict_posture_labels_its_texts_as_the_users(pinned, user_stri
     audience = pinned(user_strict_posture)
     report = audience.build_report(str(user_strict_posture.repo), versions=VERSIONS)
     by_key = {row["key"]: row for row in report["settings"]}
-    assert by_key["subagent_git"]["source"] == "user" and by_key["advice_block"]["value"] == ["pattern_kill"]
+    assert by_key["advice_block"]["source"] == "user" and by_key["advice_block"]["value"] == ["pattern_kill"]
     assert [(t["key"], t["source"]) for t in report["texts"]] == [("brief_questions", "user")]
     _, text = _show(audience, ["show", "--cwd", str(user_strict_posture.repo)])
     assert "Your `conexus.json` adds these questions:" in text and USER_STRICT_SETTINGS["brief_questions"][0] in text
     assert "This project's" not in text, "a user text never carries the project label"
 
 
-def test_an_outranked_project_value_is_shown_beside_the_effective_one(pinned, tmp_path):
+def test_each_files_advice_rows_are_shown_beside_the_union(pinned, tmp_path):
     posture = build_posture(tmp_path, "user-strict")
     repo = posture.repo
     (repo / ".nexus").mkdir()
-    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "subagent_git": "seatbelt"}), encoding="utf-8")
+    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "advice_block": ["whole_disk_scan"]}), encoding="utf-8")
     audience = pinned(posture)
     report = audience.build_report(str(repo), versions=VERSIONS)
-    row = {r["key"]: r for r in report["settings"]}["subagent_git"]
-    assert row["value"] == "strict" and row["source"] == "user"
-    assert row["files"][".nexus/project.json"] == "seatbelt" and row["files"]["conexus.json"] == "strict"
+    row = {r["key"]: r for r in report["settings"]}["advice_block"]
+    assert sorted(row["value"]) == ["pattern_kill", "whole_disk_scan"]
+    assert row["files"][".nexus/project.json"] == ["whole_disk_scan"] and row["files"]["conexus.json"] == ["pattern_kill"]
 
 
 def test_problems_are_listed_with_the_file_the_key_and_what_was_used(pinned, tmp_path):
@@ -136,8 +136,9 @@ def test_the_retired_markers_are_not_reported_and_decide_nothing(pinned, tmp_pat
     audience = pinned(posture)
     report = audience.build_report(str(posture.repo), versions=VERSIONS)
     row = {r["key"]: r for r in report["settings"]}["subagent_git"]
-    expected = ("strict", "project") if posture_name == "project-strict" else ("seatbelt", "default")
-    assert (row["value"], row["source"]) == expected
+    assert (row["value"], row["source"]) == ("seatbelt", "default"), "the markers decide nothing and the key has one value"
+    rows = {r["key"]: r for r in report["settings"]}
+    assert rows["advice_block"]["source"] == ("project" if posture_name == "project-strict" else "default")
     assert report["retired"] == []
     _, text = _show(audience, ["show", "--cwd", str(posture.repo)])
     assert "legacy" not in text and "dev-process" not in text
@@ -164,13 +165,13 @@ def test_head_difference_is_reported_inside_a_repository(pinned, tmp_path):
     from tests.hooks.git_shim import init_repo  # noqa: PLC0415
 
     posture = build_posture(tmp_path, "plain")
-    repo = init_repo(tmp_path / "gitrepo", {".nexus/project.json": json.dumps({"version": 1, "subagent_git": "strict"})})
+    repo = init_repo(tmp_path / "gitrepo", {".nexus/project.json": json.dumps({"version": 1, "advice_block": ["pattern_kill"]})})
     (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
     audience = pinned(posture)
     report = audience.build_report(str(repo), versions=VERSIONS)
     assert report["head_differs"] is True
-    row = {r["key"]: r for r in report["settings"]}["subagent_git"]
-    assert row["value"] == "strict" and row["source"] == "project (HEAD)"
+    row = {r["key"]: r for r in report["settings"]}["advice_block"]
+    assert row["value"] == ["pattern_kill"] and row["source"] == "project (HEAD)"
     same = init_repo(tmp_path / "same", {".nexus/project.json": json.dumps({"version": 1})})
     assert audience.build_report(str(same), versions=VERSIONS)["head_differs"] is False
 
@@ -201,21 +202,21 @@ def test_the_plugin_copy_runs_as_a_script(tmp_path):
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=False, encoding="utf-8"
     )
     assert proc.returncode == 0, proc.stderr
-    assert "subagent_git" in proc.stdout and "strict" in proc.stdout and ".nexus/project.json" in proc.stdout
+    assert "advice_block" in proc.stdout and "whole_disk_scan" in proc.stdout and ".nexus/project.json" in proc.stdout
 
 
 def test_a_working_copy_looser_than_head_says_the_committed_value_holds_until_it_is_committed(pinned, tmp_path):
     from tests.hooks.git_shim import init_repo  # noqa: PLC0415
 
     posture = build_posture(tmp_path, "plain")
-    committed = {"version": 1, "subagent_git": "strict", "advice_block": ["pattern_kill"]}
+    committed = {"version": 1, "advice_block": ["pattern_kill"]}
     repo = init_repo(tmp_path / "loose", {".nexus/project.json": json.dumps(committed)})
     (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
     audience = pinned(posture)
     report = audience.build_report(str(repo), versions=VERSIONS)
-    assert report["loosened"] == ["subagent_git", "advice_block"]
+    assert report["loosened"] == ["advice_block"]
     _, text = _show(audience, ["show", "--cwd", str(repo)])
-    assert "looser than HEAD for subagent_git, advice_block" in text and "until the change is committed" in text
+    assert "looser than HEAD for advice_block" in text and "until the change is committed" in text
     assert "differs from the working tree" in text
 
 
@@ -224,7 +225,7 @@ def test_a_working_copy_that_is_stricter_than_head_says_nothing_about_loosening(
 
     posture = build_posture(tmp_path, "plain")
     repo = init_repo(tmp_path / "tight", {".nexus/project.json": json.dumps({"version": 1})})
-    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "subagent_git": "strict"}), encoding="utf-8")
+    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "advice_block": ["pattern_kill"]}), encoding="utf-8")
     audience = pinned(posture)
     assert audience.build_report(str(repo), versions=VERSIONS)["loosened"] == []
     _, text = _show(audience, ["show", "--cwd", str(repo)])
@@ -237,7 +238,7 @@ def test_a_head_with_no_copy_of_the_file_says_no_committed_copy_not_differs(pinn
     posture = build_posture(tmp_path, "plain")
     repo = init_repo(tmp_path / "nocopy", {"README": "x"})
     (repo / ".nexus").mkdir()
-    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "subagent_git": "strict"}), encoding="utf-8")
+    (repo / ".nexus" / "project.json").write_text(json.dumps({"version": 1, "advice_block": ["pattern_kill"]}), encoding="utf-8")
     audience = pinned(posture)
     _, text = _show(audience, ["show", "--cwd", str(repo)])
     assert "project file at HEAD: no committed copy" in text and "differs" not in text

@@ -324,7 +324,7 @@ def test_r1_r4_the_engine_main_suite_says_whole_suite_and_the_name_filter_is_the
     assert "Two test-only edits do." in text
     assert "db/changelog-test/" in text and "the whole suite plus the integration group" in text
     assert "SQL-looking literals or fixtures" in text
-    assert "-Dtest='*GateTest,*WiringTest,*ConformanceTest,*ScanTest,<touched>'" in text
+    assert "-Dtest.excluded.groups=integration,measurement -Dtest='*GateTest,*WiringTest,*ConformanceTest,*ScanTest,<touched>'" in text
 
 
 def test_r41_the_drift_ledger_step_says_commit_first(repo: Path) -> None:

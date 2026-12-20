@@ -174,6 +174,8 @@ from tests.catalog._route_census_exclusions import (  # noqa: E402 -- the tables
 )
 
 
+@pytest.mark.lint
+@pytest.mark.class_a
 def test_every_catalog_handler_route_is_faked_or_excluded() -> None:
     """The mechanized gate: every CatalogHandler.java route is either faked
     or excluded-with-reason, in BOTH directions.

@@ -16,8 +16,8 @@ The checks, each a way a rule can reach the wrong audience unnoticed:
 * a declared constant exists, and every module-level string constant of 40 characters or more in a hook module is declared
   as injected or as not injected, with a reason;
 * a module that imports the audience helper declares exactly the readers it imports, imports them inside a ``try`` whose
-  fallback is the contract's (strict for ``guard_mode``, ``False`` for ``telemetry_enabled``, ``True`` for ``t1_nudge_enabled``,
-  nothing for the project's text, an empty set for ``advice_blocked`` and ``remote_test_hosts``), never calls one at import
+  fallback is the contract's (``False`` for ``telemetry_enabled``, ``True`` for ``t1_nudge_enabled``,
+  nothing for the project's text, an empty set for ``advice_blocked``), never calls one at import
   time, and calls each only inside a function that sits under one of the accepted wrapper shapes (``run_hook``, ``never_fail``,
   a verb the dispatcher wraps, an ``mcp`` hook tool, a ``main`` with a ``try``/``except``, or a local ``try``/``except`` around
   the call);
@@ -41,7 +41,6 @@ WRAPPERS = ("run_hook", "never_fail", "entry", "mcp", "main_try", "local_try", "
 
 #: reader -> what its import fallback must return. ``"void"`` is a note writer: it returns nothing.
 PREDICATES: dict[str, str] = {
-    "guard_mode": "'strict'",
     "telemetry_enabled": "False",
     "session_state_post_enabled": "False",
     "telemetry_child_env": "None",
@@ -58,16 +57,14 @@ PREDICATES: dict[str, str] = {
     "release_tag_check": "False",
     "note_problems": "void",
     "advice_blocked": "frozenset()",
-    "remote_test_hosts": "frozenset()",
     "note_hook_error": "void",
-    "forced_strict_clause": "None",
     "settings_problems": "[]",
     "format_problem": "''",
     "claim_session_once": "None",
 }
 #: The settings an audience ``SETTING:<key>`` may name, and the reader a module must call for each.
 SETTING_READERS: dict[str, tuple[str, ...]] = {
-    "subagent_git": ("guard_mode",),
+    "subagent_git": (),  # one legal value, and no hook reads it: the guard is the seatbelt for everyone (nexus-h0krx.3)
     "telemetry": ("telemetry_enabled",),
     "session_state_post": ("session_state_post_enabled",),
     "t1_nudge": ("t1_nudge_enabled",),

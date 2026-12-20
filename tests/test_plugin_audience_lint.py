@@ -248,10 +248,10 @@ def test_a_constant_that_does_not_exist_fails(manifest, hooks_json) -> None:
 def test_a_new_string_constant_nobody_classified_fails(manifest, hooks_json) -> None:
     """The census: drop a declared constant and the lint names it as unclassified."""
     def drop(m):
-        m["constants"] = [c for c in m["constants"] if not c["id"].endswith(":_ORCH_GIT")]
+        m["constants"] = [c for c in m["constants"] if not c["id"].endswith(":_ORCH_INBOX")]
 
     found = _problems(_mutated(manifest, drop), hooks_json)
-    assert any("_ORCH_GIT" in p and "does not classify" in p for p in found), found
+    assert any("_ORCH_INBOX" in p and "does not classify" in p for p in found), found
 
 
 def test_a_live_setting_entry_in_a_module_that_never_reads_the_setting_fails(manifest, hooks_json) -> None:
@@ -277,7 +277,7 @@ def test_a_setting_entry_that_is_not_live_may_have_no_read_yet(manifest, hooks_j
 
 
 def test_a_module_that_declares_the_wrong_predicates_fails(manifest, hooks_json) -> None:
-    m = _mutated(manifest, lambda m: m["modules"]["nexus.hooks.subagent_start"].__setitem__("predicates", ["guard_mode"]))
+    m = _mutated(manifest, lambda m: m["modules"]["nexus.hooks.subagent_start"].__setitem__("predicates", ["telemetry_enabled"]))
     assert any("declares predicates" in p for p in _problems(m, hooks_json))
 
 
@@ -292,10 +292,10 @@ def test_a_module_with_text_and_no_entry_fails(manifest, hooks_json) -> None:
 _GOOD_GUARD = textwrap.dedent('''
     import sys
     try:
-        from _audience import guard_mode as _mode, telemetry_enabled as _telemetry, remote_test_hosts as _hosts, note_hook_error as _note, project_text as _text
+        from _audience import t1_nudge_enabled as _mode, telemetry_enabled as _telemetry, advice_blocked as _hosts, note_hook_error as _note, project_text as _text
     except BaseException:
-        def _mode(payload):
-            return "strict"
+        def _mode():
+            return True
 
         def _telemetry():
             return False
@@ -310,14 +310,14 @@ _GOOD_GUARD = textwrap.dedent('''
             return None
 
     def body(payload):
-        if _mode(payload) == "strict":
+        if _mode():
             return 1
 
     if __name__ == "__main__":
         _lib.run_hook(body)
 ''')
 
-_PREDICATES = ["guard_mode", "note_hook_error", "project_text", "remote_test_hosts", "telemetry_enabled"]
+_PREDICATES = ["advice_blocked", "note_hook_error", "project_text", "t1_nudge_enabled", "telemetry_enabled"]
 
 
 def _check(source: str, *, predicates=None, wrapper="run_hook", **kw) -> list[str]:
@@ -335,12 +335,12 @@ def test_an_unguarded_import_fails() -> None:
 
 
 def test_a_bare_module_import_fails() -> None:
-    src = "import _audience\n\ndef body(payload):\n    return _audience.guard_mode(payload)\n\n_lib.run_hook(body)\n"
+    src = "import _audience\n\ndef body(payload):\n    return _audience.telemetry_enabled()\n\n_lib.run_hook(body)\n"
     assert any("imports the audience helper as a module" in p for p in _check(src, predicates=[]))
 
 
 def test_a_tightening_reader_whose_fallback_loosens_fails() -> None:
-    src = _GOOD_GUARD.replace('def _mode(payload):\n        return "strict"', 'def _mode(payload):\n        return "seatbelt"')
+    src = _GOOD_GUARD.replace('def _mode():\n        return True', 'def _mode():\n        return False')
     assert any("the fallback for _mode returns" in p for p in _check(src))
 
 
@@ -354,8 +354,8 @@ def test_a_project_text_fallback_that_names_text_fails() -> None:
     assert any("the fallback for _text returns" in p for p in _check(src))
 
 
-def test_a_remote_hosts_fallback_that_names_a_host_fails() -> None:
-    src = _GOOD_GUARD.replace("return frozenset()", "return frozenset({'chas'})")
+def test_an_advice_blocked_fallback_that_names_a_row_fails() -> None:
+    src = _GOOD_GUARD.replace("return frozenset()", "return frozenset({'whole_disk_scan'})")
     assert any("_hosts" in p for p in _check(src))
 
 
@@ -370,12 +370,12 @@ def test_a_handler_that_catches_nothing_broad_fails() -> None:
 
 
 def test_a_predicate_call_at_import_time_fails() -> None:
-    src = _GOOD_GUARD + "\nSTARTUP = _mode({})\n"
+    src = _GOOD_GUARD + "\nSTARTUP = _mode()\n"
     assert any("runs at import time" in p for p in _check(src))
 
 
 def test_a_predicate_call_in_a_class_body_fails() -> None:
-    src = _GOOD_GUARD + "\nclass K:\n    on = _mode({})\n"
+    src = _GOOD_GUARD + "\nclass K:\n    on = _mode()\n"
     assert any("runs at import time" in p for p in _check(src))
 
 
@@ -436,7 +436,7 @@ def test_the_real_guard_and_the_real_lib_pass_t9() -> None:
     """The three real shapes, against the real files: the guard (run_hook), the routing library (local_try) and the src hooks."""
     for rel, wrapper, preds, dotted in (
         ("conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py", "run_hook",
-         ["forced_strict_clause", "guard_mode", "note_hook_error", "remote_test_hosts"], None),
+         ["note_hook_error"], None),
         ("conexus/hooks/scripts/routing/_lib.py", "local_try", ["telemetry_child_env", "telemetry_enabled"], None),
         ("src/nexus/hooks/agent_dispatch_record.py", "local_try", ["telemetry_child_env"], "nexus.hooks.agent_dispatch_record"),
         ("src/nexus/hooks/subagent_stop_t1_nudge.py", "never_fail", ["t1_nudge_enabled", "telemetry_enabled"], "nexus.hooks.subagent_stop_t1_nudge"),

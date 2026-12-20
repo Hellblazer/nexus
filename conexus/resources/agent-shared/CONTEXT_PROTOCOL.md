@@ -234,7 +234,7 @@ Use the right search form for the task:
 ## PRODUCE
 
 Agents produce artifacts based on their specialization:
-- **Git after a `cd`**: chain the git command with `&&` (`cd <worktree> && git ...`) or use `git -C <worktree>`. After `cd X; git ...`, or a newline in its place, a failed `cd` leaves git in the starting checkout, and a guard that resolves targets denies it.
+- **Git after a `cd`**: chain the git command with `&&` (`cd <worktree> && git ...`) or use `git -C <worktree>`. After `cd X; git ...`, or a newline in its place, a failed `cd` leaves git running in the starting checkout.
 - **Code Changes**: Left in the working tree for the caller, who runs the review gate, then commits with the bead reference (an implementer does not commit unless your brief tells you to commit; in a linked worktree your brief assigned you, commit as the brief says)
 - **Test Results**: Reported in the hand-back; the caller files or updates any bug bead
 - **Analysis/Research**: Store in T3 store with appropriate title pattern

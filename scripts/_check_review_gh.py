@@ -25,16 +25,22 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from _check_review_java import JAVA_ARTIFACT_PREFIX, JAVA_RUNS_FILE
+
 Row = dict[str, Any]
 ESCAPE_FLAG = "--allow-escape-sequences"
 RUN_LIST_CAP = 1000
 JOB_PAGES = 10
 ARTIFACT_PREFIX = "class-a-items"
 LOG_JOB = "pytest-gate"
-#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
+#: A numeric check that runs inside the blocking lint legs (the walk-site ratchet, RDR-258 Phase 0 step 5) prints its
 #: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
 LINT_LOG_JOB_PREFIX = "pytest (lint markers"
 LINT_LOG_NAME = "test-lint"
+#: A numeric check marked ``class_a`` (the collection-name parse census, the skip-bound lint) left those legs: it prints its line in
+#: the report job's log. The value is ci.yml's ``name:`` of the ``test-class-a-report`` job.
+CLASS_A_LOG_JOB = "class-A report (lint-marked checks)"
+CLASS_A_LOG_NAME = "test-class-a-report"
 #: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
 LOG_CONCLUSIONS = ("success", "failure")
 VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
@@ -87,7 +93,7 @@ def _jobs(gh: Callable[..., Any], slug: str, run_id: int) -> tuple[list[Row], bo
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
                     log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
     """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
+    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, those of the lint legs and those of the class-A report job. Writes ``_runs.json`` (head sha and
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap, the log ledger and every log that failed) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
@@ -127,7 +133,8 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                 by_file: dict[str, list[str]] = {}
                 for job in jobs:
                     name = job.get("name", "")
-                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
+                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) \
+                        else CLASS_A_LOG_NAME if name == CLASS_A_LOG_JOB else ""
                     if not stem:
                         continue
                     ledger["expected"] += 1
@@ -170,6 +177,55 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                      f"{len(ledger['dropped'])} dropped, {len(ledger['no_gate_job'])} run(s) with artifacts and no {log_job}, "
                      f"{len(ledger['jobs_truncated'])} job list(s) cut off at {JOB_PAGES} pages\n")
     return info
+
+
+def fetch_java_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh, workflow: str = "service-ci.yml") -> Row:
+    """Download the ``class-a-items-java*`` artifacts of develop's Service CI push runs in the window into ``out/<head sha>/`` (beside the
+    pytest ones) and write ``_runs_java.json``, every such run's id, head sha and creation time: Service CI runs only when ``service/``
+    changes, so a Java gate's evidence is owed only on those days. An expired artifact goes to ``_fetch.json``'s ``java_expired`` (a hole for
+    the Java checks only, as ``expired`` is for the pytest ones), and a run list at the API cap sets ``java_capped``; the rest of that file is kept.
+    No job log is read. Returns ``{"java_runs": n, "java_with_data": m, "capped": bool}``."""
+    rows: list[Row] = []
+    with_data = 0
+    expired: list[Row] = []
+    capped = False
+    page = 1
+    while True:
+        data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
+                  f"&created={since.isoformat()}..{until.isoformat()}&per_page=100&page={page}")
+        runs = data.get("workflow_runs", [])
+        for run in runs:
+            rows.append({"id": run["id"], "head_sha": run["head_sha"], "created_at": run.get("created_at", "")})
+            listing = gh(f"repos/{slug}/actions/runs/{run['id']}/artifacts?per_page=100")
+            wrote = False
+            for art in (a for a in listing.get("artifacts", []) if a["name"].startswith(JAVA_ARTIFACT_PREFIX)):
+                if art.get("expired"):
+                    expired.append({**rows[-1], "name": art["name"]})
+                    continue
+                with zipfile.ZipFile(io.BytesIO(gh(f"repos/{slug}/actions/artifacts/{art['id']}/zip", binary=True))) as z:
+                    for member in z.namelist():
+                        if member.endswith(".json"):
+                            (out / run["head_sha"]).mkdir(parents=True, exist_ok=True)
+                            (out / run["head_sha"] / Path(member).name).write_bytes(z.read(member))
+                            wrote = True
+            with_data += wrote
+        if len(runs) < 100:
+            break
+        if page * 100 >= RUN_LIST_CAP:
+            capped = int(data.get("total_count", 0) or 0) > RUN_LIST_CAP
+            break
+        page += 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / JAVA_RUNS_FILE).write_text(json.dumps(rows), encoding="utf-8")
+    try:
+        info = json.loads((out / "_fetch.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    info["java_expired"] = expired
+    info["java_capped"] = capped   # its own key: a capped Service CI list is no evidence gap for a pytest check
+    (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
+    sys.stderr.write(f"fetched {len(rows)} Service CI run(s): {with_data} with a {JAVA_ARTIFACT_PREFIX} artifact, {len(expired)} expired\n")
+    return {"java_runs": len(rows), "java_with_data": with_data, "capped": capped}
 
 
 def _inside(row: Row, since: date, until: date) -> bool:

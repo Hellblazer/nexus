@@ -9,7 +9,8 @@
 --
 -- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
 -- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
--- Follows the schema through changeset rdr229-p4g-quarantine-mover-refuse-non-quarantine (the last changeset before the grants blocks of db.changelog-master.xml; it is a post-drop
+-- Follows the schema through changeset memory-007-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds chosen_count and chosen_at to nexus.memory,
+-- RDR-271 nexus-1gdv0.4.1, a table this file does not name); before it, rdr229-p4g-quarantine-mover-refuse-non-quarantine (it is a post-drop
 -- CONTINUE changeset that redefines gc_quarantine_orphans, gc_quarantine_orphans_bounded and reaper_quarantine_chunks, and on the head schema this file is loaded against, where the drop move has not
 -- run, it is skipped, so the three keep the pre-drop bodies of vectors-099-1, -2 and -3 (RDR-229 P4.G, nexus-p2m1x.39): the same bodies as vectors-085's but for the refresh of a row that bears the sibling's name,
 -- which only a quarantine row receives, and a refusal (22023) of a sibling name held by a non-quarantine row or by chunks of another collection; this file seeds a sibling that is not held by either, so the

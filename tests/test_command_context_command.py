@@ -23,7 +23,6 @@ from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
-from tests._module_seam import setattr_in
 
 
 # ---------------------------------------------------------------------------
@@ -1153,6 +1152,7 @@ def stub_preflight_subprocess(monkeypatch) -> None:
     import subprocess as _sp
 
     from nexus.commands import command_context as cc
+    from nexus.commands import preflight_doctor
 
     def _fake_check_output(cmd, *args, **kwargs):
         return "stub 1.0.0\n"
@@ -1160,8 +1160,8 @@ def stub_preflight_subprocess(monkeypatch) -> None:
     def _fake_run(cmd, *args, **kwargs):
         return _sp.CompletedProcess(cmd, 0, stdout="doctor: ok\n", stderr="")
 
-    setattr_in(monkeypatch, cc, "subprocess.check_output", _fake_check_output)
-    setattr_in(monkeypatch, cc, "subprocess.run", _fake_run)
+    monkeypatch.setattr(cc, "_check_output", _fake_check_output)
+    monkeypatch.setattr(preflight_doctor, "run_bounded", _fake_run)  # ``nx doctor`` does not go through ``_check_output``
     # The doctor block probes the local engine before it runs doctor; no ambient engine state may reach these tests.
     from nexus import health
 
@@ -1511,7 +1511,7 @@ def stub_continuation_subprocess(monkeypatch) -> None:
 
     The continuation subcommand shells to git, gh, bd, and nx -- all of
     which are absent or slow in tmp_path.  This fixture stubs
-    subprocess.check_output and subprocess.run to return fast fallbacks,
+    ``_check_output`` (git, gh and nx) and ``run_bounded`` (bd) to return fast fallbacks,
     exercising the render structure without the live toolchain.
     """
     import subprocess as _sp
@@ -1531,8 +1531,6 @@ def stub_continuation_subprocess(monkeypatch) -> None:
             return "(no upstream)\n"
         if "git" in cmd_str and "rev-list" in cmd_str:
             return "0\n"
-        if "bd" in cmd_str:
-            return "(none)\n"
         if "nx" in cmd_str and "memory" in cmd_str:
             return "(no active-project memory)\n"
         if "gh" in cmd_str:
@@ -1542,8 +1540,8 @@ def stub_continuation_subprocess(monkeypatch) -> None:
     def _fake_run(cmd, *args, **kwargs):  # noqa: ANN001
         return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    setattr_in(monkeypatch, cc, "subprocess.check_output", _fake_check_output)
-    setattr_in(monkeypatch, cc, "subprocess.run", _fake_run)
+    monkeypatch.setattr(cc, "_check_output", _fake_check_output)
+    monkeypatch.setattr(cc, "run_bounded", _fake_run)
 
 
 # ---------------------------------------------------------------------------

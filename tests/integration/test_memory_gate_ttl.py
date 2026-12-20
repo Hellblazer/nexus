@@ -218,17 +218,44 @@ def test_ttl_three_records_get_ttl_30_with_every_other_field_unchanged(db: T2Dat
         db.put(project=REPO, title=name, content=_rows(db)[name]["content"], tags=_rows(db)[name]["tags"],
                agent=agent, session=session)
         backdate_memory(db, REPO, name, days=3 + i)
+        if i == 1:                                                   # a person's pick: chosen_count 2, chosen_at stamped
+            db.get(project=REPO, title=name, chosen=True)
+            db.get(project=REPO, title=name, chosen=True)
         set_memory_access_count(db, REPO, name, count)
         rewrite_memory_row(db, REPO, name, last_accessed="2026-11-01T12:00:00Z")
     before = _rows(db)
     assert {before[n]["agent"] for n in names} == {"agent-a", "agent-b", "agent-c"}
+    assert [before[n]["chosen_count"] for n in names] == [0, 2, 0] and before[names[1]]["chosen_at"] != ""
     out = _phase3("nexus-t0,nexus-t1,nexus-t2")
     after = _rows(db)
     assert "ttl: wrote 3" in out
+    assert {"chosen_count", "chosen_at"} <= set(gt.KEPT_FIELDS)     # the read-back compares the pair
+    assert (after[names[1]]["chosen_count"], after[names[1]]["chosen_at"]) == (2, before[names[1]]["chosen_at"])
     for n in names:
         assert after[n]["ttl"] == 30
         assert _same_but_ttl(after[n]) == _same_but_ttl(before[n]), n      # content, tags, agent, session, timestamp,
     # access_count and last_accessed included: the import wrote them as they were
+
+    # the client's import itself: an omitted pair keeps the stored one, a given pair is written as given
+    stamp, when = "2026-12-01T10:00:00Z", "2026-12-05T08:30:00Z"
+    db.put(project="pair-import", title="t", content="c")
+    for _ in range(3):
+        db.get(project="pair-import", title="t", chosen=True)
+
+    def pair() -> tuple[int, str]:
+        (row,) = db.memory.get_all("pair-import")
+        return row["chosen_count"], row["chosen_at"]
+
+    count, picked_at = pair()
+    assert count == 3 and picked_at != ""
+    db.memory.import_entry("pair-import", "t", "c", stamp, access_count=9)
+    assert pair() == (3, picked_at)
+    db.memory.import_entry("pair-import", "t", "c", stamp, chosen_count=7, chosen_at=when)
+    assert pair() == (7, when)
+    db.memory.import_entries_batch([HttpMemoryStore.build_import_row("pair-import", "t", "c", stamp)])
+    assert pair() == (7, when)
+    db.memory.import_entries_batch([HttpMemoryStore.build_import_row("pair-import", "t", "c", stamp, chosen_count=0)])
+    assert pair() == (0, "")                                              # a count with no time stores NULL
 
 
 def test_ttl_a_never_accessed_record_stays_never_accessed(db: T2Database) -> None:
@@ -302,8 +329,19 @@ def test_ttl_an_access_between_the_listing_and_the_import_keeps_its_count(
         return done
 
     monkeypatch.setattr(gr, "write_pointer", write_then_read)
-    _phase3("nexus-ac")
+    real_import, picked = HttpMemoryStore.import_entry, []
+
+    def pick_then_import(self, **kw):
+        if not picked:                         # a person's pick lands after the fresh read, right before the import
+            picked.append(db.get(project=REPO, title=name, chosen=True))
+        return real_import(self, **kw)
+
+    monkeypatch.setattr(HttpMemoryStore, "import_entry", pick_then_import)
+    out = _phase3("nexus-ac")
     assert _rows(db)[name]["access_count"] == 1 and _rows(db)[name]["ttl"] == 30
+    # the TTL write does not send the fresh read's pair (0, none), so the pick survives, and the read-back accepts it
+    assert picked and _rows(db)[name]["chosen_count"] == 1 and _rows(db)[name]["chosen_at"] != ""
+    assert "mismatch" not in out
 
 
 def test_dry_run_counts_exactly_the_record_past_its_effective_ttl_and_writes_nothing(db: T2Database) -> None:
@@ -369,7 +407,10 @@ def _sweep_after_each_import(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_readback_reports_a_row_the_sweep_already_quarantined_as_quarantined_not_a_mismatch(
         db: T2Database, monkeypatch: pytest.MonkeyPatch) -> None:
     old = _gate(db, "nexus-q1", age_days=40)                 # 40 days old, ttl 30: past its effective TTL
+    db.get(project=REPO, title=old, chosen=True)             # chosen_count 1: the quarantined row must still carry it
+    set_memory_access_count(db, REPO, old, 0)                # the read counted an access too, which would lift it past 40 d
     sent = dict(_rows(db)[old])
+    assert sent["chosen_count"] == 1 and sent["chosen_at"] != ""
     _sweep_after_each_import(monkeypatch)
     out = _phase3("nexus-q1")                                 # exit 0: nothing was lost
     assert old not in _rows(db)                               # the sweep hid it, so get_all cannot read it back
@@ -377,6 +418,7 @@ def test_readback_reports_a_row_the_sweep_already_quarantined_as_quarantined_not
     assert f"quarantined (restorable: nx memory restore" in out and old in out
     (back,) = [r for r in db.memory.list_quarantined(project=REPO) if r["title"] == old]
     assert back["ttl"] == 30 and {k: back[k] for k in gt.KEPT_FIELDS} == {k: sent[k] for k in gt.KEPT_FIELDS}
+    assert back["chosen_count"] == 1 and back["chosen_at"] == sent["chosen_at"]
 
 
 def test_readback_a_row_that_is_neither_live_nor_quarantined_is_a_mismatch(

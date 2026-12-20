@@ -791,7 +791,9 @@ from __future__ import annotations
 #: 0.1.210 engine work. Its release run's bundle canary measured 3160 migration DDL
 #: statements, the ceiling in tests/ddl_ceiling.toml.
 #: 0.1.215 (conexus 8.10.8): the GH #1716 local-rerank deadline and lexical-extras cap.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 215)
+#: 0.1.216 (conexus 8.10.10): the chosen-read count on T2 memory rows (RDR-271) and tags on the
+#: T1 scratch search (nexus-k5dzn). Its bundle canary measured 3174 migration DDL statements, as on 0.1.215.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 216)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

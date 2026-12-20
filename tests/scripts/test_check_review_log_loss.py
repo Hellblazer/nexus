@@ -200,6 +200,7 @@ def _main_with_fetch(monkeypatch, tmp_path: Path, logs: dict) -> tuple[int, str]
     repo, _, _ = numeric_repo(tmp_path)
     info = {"runs": 3, "with_data": 3, "expired": [], "missing": [], "total_count": 3, "capped": False, "log_errors": [], "logs": logs}
     monkeypatch.setattr(cr, "fetch_artifacts", lambda *a, **k: info)
+    monkeypatch.setattr(cr, "fetch_java_artifacts", lambda *a, **k: {"java_runs": 0, "java_with_data": 0})
     code = cr.main(["record", "--since", "2026-09-19", "--until", UNTIL.isoformat(), "--repo", str(repo), "--rev", "HEAD", "--format", "json"])
     return code, repo.name
 

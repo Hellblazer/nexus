@@ -30,8 +30,12 @@ from nexus.util.rdr_files import RDR_FILE_PATTERN, rdr_files, rdr_number
 
 SEVERITY = {"justified": 0, "partial": 1, "not-justified": 2}
 TTL_DAYS = 30
+#: The chosen pair (RDR-271) is kept by the import route's keep-on-omit rule, not sent (see ``write_ttl``); the
+#: read-back accepts it rising after the read and never falling (``_pair_fell``).
+CHOSEN_FIELDS = ("chosen_count", "chosen_at")
 #: The fields the TTL write must leave as they were; ``ttl`` itself must read 30.
-KEPT_FIELDS = ("content", "tags", "agent", "session", "timestamp", "access_count", "last_accessed")
+KEPT_FIELDS = ("content", "tags", "agent", "session", "timestamp", "access_count", "last_accessed",
+               "chosen_count", "chosen_at")
 
 
 @dataclass
@@ -352,6 +356,10 @@ def write_ttl(mem: Any, project: str, candidates: list[dict[str, Any]], fresh: d
     archived, and a TTL would retire text that has no archive. It is named, keeps no TTL, and a rerun archives its new
     text. Of the values sent, the content, tags, agent, session, ``access_count``, ``last_accessed`` and timestamp are
     the read's: a null agent or session is sent as absent so it stays NULL, and an empty ``last_accessed`` as ``None``.
+    ``chosen_count`` and ``chosen_at`` are NOT sent: an import row with no ``chosen_count`` makes the engine keep the
+    stored pair, so a chosen read that lands between the read and the import is not rolled back to the read's values.
+    ``read_back`` accepts a pair that rose after the read and names one that fell. Against an engine without the columns the rows carry neither
+    key and nothing is compared.
     The import route itself also clears the quarantine stamps, re-stamps the row's identity with the caller and
     truncates the timestamp to the second. Never ``put``: it fills a missing agent or session from the writer's
     environment."""
@@ -377,6 +385,25 @@ def write_ttl(mem: Any, project: str, candidates: list[dict[str, Any]], fresh: d
     return sent
 
 
+def _pair_fell(field_name: str, row: dict[str, Any], was: dict[str, Any]) -> bool:
+    """Whether a chosen field is lower than the value sent: the read-back accepts a count that rose and a time that moved
+    later, because a chosen read can land between the read and the import (the write leaves the pair to the engine's
+    keep-on-omit rule). A value that fell, moved earlier or went empty is a loss. A row with no such field (an older
+    engine) never fell."""
+    now, before = row.get(field_name) or None, was.get(field_name) or None
+    if before is None:
+        return False
+    if now is None:
+        return True
+    if field_name == "chosen_count":
+        return int(now) < int(before)
+    a, b = _parse_ts(str(now)), _parse_ts(str(before))
+    try:
+        return a < b if a is not None and b is not None else now != before
+    except TypeError:  # a naive and an aware time cannot be ordered: name the field, never crash the read-back
+        return now != before
+
+
 def read_back(mem: Any, project: str, sent: dict[str, dict[str, Any]], res: Result,
               quarantined: Callable[[], dict[str, dict[str, Any]]]) -> None:
     """Compare every field of each row written with what it was sent as; a mismatch names the title and the field and
@@ -395,7 +422,8 @@ def read_back(mem: Any, project: str, sent: dict[str, dict[str, Any]], res: Resu
         if row is None:
             res.mismatches.append(f"mismatch: {title!r} is not in the read after the write; it was {was}")
             continue
-        wrong = [f for f in KEPT_FIELDS if (row.get(f) or None) != (was.get(f) or None)]
+        wrong = [f for f in KEPT_FIELDS
+                 if (_pair_fell(f, row, was) if f in CHOSEN_FIELDS else (row.get(f) or None) != (was.get(f) or None))]
         if row.get("ttl") != TTL_DAYS:
             wrong.append("ttl")
         for f in wrong:

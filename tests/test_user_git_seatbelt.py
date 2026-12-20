@@ -59,7 +59,7 @@ def clean_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "userrepo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "f").write_text("one\n")
+    (repo / "f").write_text("one\n", encoding="utf-8")
     _git(repo, "add", "f")
     _git(repo, "commit", "-q", "-m", "init")
     return repo
@@ -67,8 +67,8 @@ def clean_repo(tmp_path: pathlib.Path) -> pathlib.Path:
 
 @pytest.fixture()
 def dirty_repo(clean_repo: pathlib.Path) -> pathlib.Path:
-    (clean_repo / "f").write_text("two\n")
-    (clean_repo / "untracked").write_text("u\n")
+    (clean_repo / "f").write_text("two\n", encoding="utf-8")
+    (clean_repo / "untracked").write_text("u\n", encoding="utf-8")
     return clean_repo
 
 
@@ -79,7 +79,7 @@ def pristine_repo(tmp_path: pathlib.Path) -> pathlib.Path:
     repo = tmp_path / "pristine"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
-    (repo / "f").write_text("one\n")
+    (repo / "f").write_text("one\n", encoding="utf-8")
     _git(repo, "add", "f")
     _git(repo, "commit", "-q", "-m", "init")
     return repo
@@ -89,7 +89,7 @@ def pristine_repo(tmp_path: pathlib.Path) -> pathlib.Path:
 def linked_dirty(clean_repo: pathlib.Path, tmp_path: pathlib.Path) -> pathlib.Path:
     wt = tmp_path / "userwt"
     _git(clean_repo, "worktree", "add", "-q", "-b", "wtb", str(wt))
-    (wt / "f").write_text("changed in the worktree\n")
+    (wt / "f").write_text("changed in the worktree\n", encoding="utf-8")
     return wt
 
 
@@ -292,21 +292,21 @@ def test_text_rows_deny_when_a_git_spawn_times_out(cmd, dirty_repo, monkeypatch)
 
 def test_clean_denies_only_when_its_own_dry_run_lists_something(clean_repo):
     assert sb.decide("git clean -fd", str(clean_repo)) is None
-    (clean_repo / "stray").write_text("x")
+    (clean_repo / "stray").write_text("x", encoding="utf-8")
     assert sb.decide("git clean -fd", str(clean_repo)) is not None
     assert sb.decide("git clean -n", str(clean_repo)) is None
     assert sb.decide("git clean --dry-run -fd", str(clean_repo)) is None
     # -x matters: an ignored file is listed only with it.
-    (clean_repo / ".gitignore").write_text("ign\n")
+    (clean_repo / ".gitignore").write_text("ign\n", encoding="utf-8")
     (clean_repo / "stray").unlink()
-    (clean_repo / "ign").write_text("x")
+    (clean_repo / "ign").write_text("x", encoding="utf-8")
     _git(clean_repo, "add", ".gitignore")
     assert sb.decide("git clean -fd", str(clean_repo)) is None
     assert sb.decide("git clean -fdx", str(clean_repo)) is not None
 
 
 def test_untracked_files_alone_are_not_something_to_lose_for_a_discard(clean_repo):
-    (clean_repo / "only-untracked").write_text("x")
+    (clean_repo / "only-untracked").write_text("x", encoding="utf-8")
     assert sb.decide("git reset --hard", str(clean_repo)) is None
     assert sb.decide("git stash", str(clean_repo)) is None
     assert sb.decide("git stash -u", str(clean_repo)) is not None
@@ -441,13 +441,12 @@ def _hook(cmd: str, cwd: pathlib.Path | None, home: pathlib.Path, *, agent: bool
         "NX_ROUTING_LOG_PATH": str(home / "routing.jsonl"),
         "NEXUS_CONFIG_DIR": str(home / "cfg"),
         "NX_DROPPED_WRITES_LOG_PATH": str(home / "dropped.jsonl"),
-        "NX_TEST_STRICT_LEGACY_ONLY": "1",  # RDR-260: strict runs the target rule too; these test the old scan's text
     }
     env.pop("NX_REMOTE_TEST_HOSTS", None)
     env.pop("NX_SERVICE_URL", None)
     proc = subprocess.run(
         [sys.executable, str(HARNESS), str(home), str(GUARD)],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env,
+        input=json.dumps(payload), capture_output=True, text=True, encoding="utf-8", timeout=30, env=env,
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)["hookSpecificOutput"] if proc.stdout else {}
@@ -491,22 +490,24 @@ def test_user_mode_records_no_telemetry(dirty_repo, no_flag_home):
     assert not (no_flag_home / "dropped.jsonl").exists()
 
 
-def test_an_account_with_the_strict_user_setting_gets_the_full_form_in_any_repo(clean_repo, tmp_path):
+def test_an_account_that_still_says_strict_gets_the_seatbelt_in_any_repo(dirty_repo, tmp_path):
+    """nexus-h0krx.3: the removed value is a settings problem and the guard is the seatbelt whatever the file says."""
     home = tmp_path / "strict-account"
     settings = home / ".config" / "nexus" / "conexus.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text('{"subagent_git": "strict"}')
-    out = _hook("git commit -am x", clean_repo, home)
-    assert out["permissionDecision"] == "deny"
-    assert "reads the raw command text" in out["permissionDecisionReason"]
+    settings.write_text('{"subagent_git": "strict"}', encoding="utf-8")
+    assert _hook("git commit -am x", dirty_repo, home) == {}
+    out = _hook("git checkout -- f", dirty_repo, home)
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
 
 
-def test_a_project_with_the_strict_setting_gets_the_full_form_on_a_plain_account(clean_repo, tmp_path):
-    (clean_repo / ".nexus").mkdir()
-    (clean_repo / ".nexus" / "project.json").write_text('{"subagent_git": "strict"}')
-    out = _hook("git commit -am x", clean_repo, tmp_path / "plain-account")
-    assert out["permissionDecision"] == "deny"
-    assert "reads the raw command text" in out["permissionDecisionReason"]
+def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(dirty_repo, tmp_path):
+    (dirty_repo / ".nexus").mkdir()
+    (dirty_repo / ".nexus" / "project.json").write_text('{"subagent_git": "target"}', encoding="utf-8")
+    home = tmp_path / "plain-account"
+    assert _hook("git commit -am x", dirty_repo, home) == {}
+    out = _hook("git checkout -- f", dirty_repo, home)
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
 
 
 # ---------------------------------------------------------------------------
@@ -609,7 +610,7 @@ CLEAN_QUIET = ["git clean -fdq", "git clean -f -q", "git clean --force --quiet",
 @pytest.mark.parametrize("cmd", CLEAN_QUIET)
 def test_clean_with_quiet_still_denies_when_the_dry_run_lists_something(cmd, clean_repo):
     assert sb.decide(cmd, str(clean_repo)) is None, f"{cmd!r} denied a tree with nothing to remove"
-    (clean_repo / "stray").write_text("x")
+    (clean_repo / "stray").write_text("x", encoding="utf-8")
     hit = sb.decide(cmd, str(clean_repo))
     assert hit is not None and hit.kind == "state", f"{cmd!r}: {hit}"
 
@@ -618,7 +619,7 @@ def test_clean_with_quiet_still_denies_when_the_dry_run_lists_something(cmd, cle
 def test_reading_the_state_does_not_run_the_repos_fsmonitor(dirty_repo, tmp_path):
     marker = tmp_path / "fsmonitor-ran"
     hook = tmp_path / "fsmon.sh"
-    hook.write_text(f"#!/bin/sh\necho ran > '{marker.as_posix()}'\n")
+    hook.write_text(f"#!/bin/sh\necho ran > '{marker.as_posix()}'\n", encoding="utf-8")
     hook.chmod(0o755)
     _git(dirty_repo, "config", "core.fsmonitor", hook.as_posix())
     hit = sb.decide("git reset --hard", str(dirty_repo))

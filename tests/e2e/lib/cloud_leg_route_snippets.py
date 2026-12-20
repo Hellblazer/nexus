@@ -479,6 +479,43 @@ else:
     raise SystemExit("doc/register accepted a document under an unregistered collection: the engine does not refuse it")
 """
 
+# RDR-271 (nexus-1gdv0.4.6): `chosen` on /get and /resolve. Each probe first reads a title no row has with chosen=true,
+# which shows only that the value is accepted: a miss counts nothing, so no stored counter moves. Then it sends
+# chosen=maybe: an engine that reads the parameter refuses it 400 before any lookup; one that ignores it, or an edge
+# that strips it, answers a miss and fails the probe. Counting itself is not probed here (MemoryChosenCountTest does).
+MEMORY_GET_CHOSEN = r"""
+import httpx
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+store, title = HttpMemoryStore(), "cloudleg-absent-@label@"
+row = store.get(project="threads", title=title, chosen=True)
+assert row is None, "a title no row has answered a row"
+for params in ({"project": "threads", "title": title}, {"id": "0"}):
+    try:
+        store._get("/v1/memory/get", params={**params, "chosen": "maybe"})
+    except httpx.HTTPStatusError as exc:
+        assert exc.response.status_code == 400, f"chosen=maybe answered {exc.response.status_code}, not 400: {params}"
+        assert "chosen" in exc.response.text, f"the 400 does not name chosen: {exc.response.text[:200]}"
+    else:
+        raise SystemExit(f"chosen=maybe was accepted on /get: the parameter is not read: {params}")
+print("memory get chosen absent:", row)
+"""
+
+MEMORY_RESOLVE_CHOSEN = r"""
+import httpx
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+store, title = HttpMemoryStore(), "cloudleg-absent-@label@"
+entry, candidates = store.resolve_title("threads", title, chosen=True)
+assert entry is None and candidates == [], "a title no row has resolved"
+try:
+    store._get("/v1/memory/resolve", params={"project": "threads", "title": title, "chosen": "maybe"})
+except httpx.HTTPStatusError as exc:
+    assert exc.response.status_code == 400, f"chosen=maybe answered {exc.response.status_code}, not 400"
+    assert "chosen" in exc.response.text, f"the 400 does not name chosen: {exc.response.text[:200]}"
+else:
+    raise SystemExit("chosen=maybe was accepted on /resolve: the parameter is not read")
+print("memory resolve chosen absent:", entry, len(candidates))
+"""
+
 #: RDR-229 P3.5a: the gc routes' registry-row wait answers 503 rename_busy (quarantine-restore keeps quarantine_restore_busy);
 #: route -> (step name, snippet, stdout the probe prints). Each is probed by a name nothing registers, so it cannot move anything.
 GC_PROBES = {
@@ -872,4 +909,6 @@ NOTICE_PROBES: dict[str, tuple[str, str, str]] = {
     "POST /v1/tuples/wait": ("route-notice-wait", NOTICE_WAIT, "notice wait results:"),
     "GET /v1/tuples/park_stats": ("route-park-stats", PARK_STATS, "park stats max_global:"),
     "GET /v1/memory/list": ("route-memory-list", MEMORY_LIST, "memory list threads rows:"),
+    "GET /v1/memory/get": ("route-memory-get-chosen", MEMORY_GET_CHOSEN, "memory get chosen absent:"),
+    "GET /v1/memory/resolve": ("route-memory-resolve-chosen", MEMORY_RESOLVE_CHOSEN, "memory resolve chosen absent:"),
 }

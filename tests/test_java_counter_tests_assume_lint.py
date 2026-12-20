@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 JAVA_TESTS = Path(__file__).resolve().parents[1] / "service" / "src" / "test" / "java"
 

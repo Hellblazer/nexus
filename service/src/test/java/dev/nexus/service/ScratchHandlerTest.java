@@ -171,6 +171,38 @@ class ScratchHandlerTest {
     }
 
     @Test
+    void search_multiWordQuery_and_tagsField() throws Exception {
+        String sess = "k5dzn-session-" + System.nanoTime();
+        String w1 = "wordone" + System.nanoTime();
+        String w2 = "wordtwo" + System.nanoTime();
+        String idTagged = uuid(), idPlain = uuid();
+        post("/v1/t1/put", TENANT, json("id", idTagged, "session_id", sess, "content", w1 + " here", "tags", "keep,x"));
+        post("/v1/t1/put", TENANT, json("id", idPlain, "session_id", sess, "content", w2 + " there", "tags", "x"));
+
+        var any = post("/v1/t1/search", TENANT, json("query", w1 + " " + w2, "session_id", sess, "limit", 10));
+        assertThat(any.statusCode()).isEqualTo(200);
+        assertThat(ids(any)).containsExactlyInAnyOrder(idTagged, idPlain);
+
+        var tagged = post("/v1/t1/search", TENANT,
+            mapper.writeValueAsString(Map.of("query", w1 + " " + w2, "session_id", sess, "limit", 10, "tags", List.of("keep"))));
+        assertThat(ids(tagged)).containsExactly(idTagged);
+
+        var tagOnly = post("/v1/t1/search", TENANT,
+            mapper.writeValueAsString(Map.of("query", "", "session_id", sess, "limit", 10, "tags", List.of("x"))));
+        assertThat(tagOnly.statusCode()).isEqualTo(200);
+        assertThat(ids(tagOnly)).containsExactlyInAnyOrder(idTagged, idPlain);
+
+        var emptyNoTags = post("/v1/t1/search", TENANT, json("query", "", "session_id", sess, "limit", 10));
+        assertThat(emptyNoTags.statusCode()).as("an empty query without tags stays a 400").isEqualTo(400);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> ids(java.net.http.HttpResponse<String> resp) throws Exception {
+        return ((List<Map<String, Object>>) mapper.readValue(resp.body(), MAP_T).get("results"))
+            .stream().map(e -> (String) e.get("id")).toList();
+    }
+
+    @Test
     void search_sessionScoped_doesNotReturnOtherSession() throws Exception {
         String term = "crosssessionftstest" + System.nanoTime();
         String idA = uuid();

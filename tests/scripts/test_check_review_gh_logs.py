@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 from _check_review_fixture import UNTIL, check, history, load, numeric_repo, record
 
 cr = load()
@@ -123,3 +124,30 @@ def test_an_ansi_wrapped_value_line_from_gh_reaches_the_numeric_row_end_to_end(t
     rec = cr.build_record(repo, "HEAD", UNTIL.replace(month=9, day=19), UNTIL, art)
     values = check(rec, "_storage_touch_fan_in")["values"]
     assert values and values[-1]["value"] == 5400 and values[-1]["alarm_line"] == 5544
+
+
+def test_fetch_reads_the_class_a_report_jobs_log_for_a_demoted_numeric_checks_value_line(tmp_path):
+    """A numeric check marked ``class_a`` leaves the lint legs, so its value line is in the report job's log and nowhere else
+    (batch 3's parse census and batch 4's skip-bound lint; nexus-2jomg.2)."""
+    line = "skip_bound_lint value=12 baseline=12 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=19 verdict: ok"
+    jobs = [{"id": 30, "name": gh_module.CLASS_A_LOG_JOB, "conclusion": "success"}, {"id": 9, "name": "pytest-gate", "conclusion": "success"}]
+    logs = {30: f"noise\n{line}\n", 9: "no value line here\n"}
+
+    def gh(endpoint: str, binary: bool = False):
+        if "/workflows/ci.yml/runs" in endpoint:
+            return {"workflow_runs": [{"id": 11, "head_sha": "1" * 40, "created_at": "2026-11-20T10:00:00Z"}], "total_count": 1}
+        if endpoint.endswith("/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"jobs": jobs}
+        return logs[int(endpoint.split("/jobs/")[1].split("/")[0])].encode()
+
+    info = cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, tmp_path, gh=gh)
+    assert (tmp_path / ("1" * 40) / "test-class-a-report.log").read_text().splitlines() == [line]
+    assert (info["logs"]["expected"], info["logs"]["read"], info["logs"]["with_values"]) == (2, 2, 1)
+
+
+def test_the_class_a_log_job_is_the_report_jobs_name_in_ci_yml():
+    """The fetch finds the job by its display name: a rename in ci.yml alone would lose every demoted numeric check's line."""
+    ci = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert ci["jobs"]["test-class-a-report"]["name"] == gh_module.CLASS_A_LOG_JOB

@@ -135,6 +135,8 @@ def test_the_memory_verbs_on_the_engine(
     assert _access_count(db, "lv-ac-exact", "entry.md") == 0
     _call("memory.get", "lv-ac-exact", "entry.md")
     assert _access_count(db, "lv-ac-exact", "entry.md") == 1, "exact hit counts one"
+    (row,) = db.memory.get_all("lv-ac-exact")
+    assert row["chosen_count"] == 0 and row["chosen_at"] == "", "a procedure's read is not a chosen read"
 
     # ... one on a unique-prefix hit
     title = "088-research-1: full title"

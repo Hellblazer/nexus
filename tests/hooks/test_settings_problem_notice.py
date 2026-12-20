@@ -174,7 +174,7 @@ def test_a_user_file_problem_names_conexus_json(tmp_path):
 def test_a_file_that_cannot_be_read_says_why_and_what_is_used(tmp_path):
     repo = _repo(tmp_path / "repo", raw=b"{not json")
     message = _out(_run(tmp_path, repo, _home(tmp_path / "home")))["systemMessage"]
-    assert ".nexus/project.json" in message and "not valid JSON" in message and "subagent_git strict" in message
+    assert ".nexus/project.json" in message and "not valid JSON" in message and "the file is ignored" in message
 
 
 def test_each_problem_is_a_line_and_the_count_is_in_the_model_line(tmp_path):
@@ -204,7 +204,7 @@ def test_no_account_home_is_reported_as_the_environment(tmp_path):
 
 
 def test_no_problem_is_no_output_and_exit_zero(tmp_path):
-    repo = _repo(tmp_path / "repo", {"version": 1, "subagent_git": "strict"})
+    repo = _repo(tmp_path / "repo", {"version": 1, "subagent_git": "seatbelt"})
     proc = _run(tmp_path, repo, _home(tmp_path / "home", {"version": 1}))
     assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
 
@@ -264,7 +264,7 @@ def test_a_later_prompt_exits_before_it_reads_any_settings_or_asks_nx(tmp_path):
 
 
 def test_a_clean_first_prompt_is_silent_and_still_marks_the_session(tmp_path):
-    repo = _repo(tmp_path / "repo", {"version": 1, "subagent_git": "strict"})
+    repo = _repo(tmp_path / "repo", {"version": 1, "subagent_git": "seatbelt"})
     home = _home(tmp_path / "home", logs=True)
     proc = _run(tmp_path, repo, home, session_id="s-clean")
     assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
@@ -423,7 +423,7 @@ def test_a_value_in_a_problem_is_quoted_and_cut(tmp_path):
     repo = _repo(tmp_path / "repo", {"version": 1, "subagent_git": "x" * 500})
     message = _out(_run(tmp_path, repo, _home(tmp_path / "home")))["systemMessage"]
     assert "x" * 61 not in message
-    assert "subagent_git" in message and "strict" in message
+    assert "subagent_git" in message and "seatbelt" in message
 
 
 # -- the bound -------------------------------------------------------------------------------------------------------------

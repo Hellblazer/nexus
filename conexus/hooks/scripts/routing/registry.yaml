@@ -23,8 +23,8 @@
 #   audience:         who the hook fires for: EVERY-USER (every hook here
 #                     fires for everyone). The registration's audience as
 #                     the plugin audience manifest (kept in the source repository, not shipped) declares it; a
-#                     rule inside the hook that a setting turns on (the git
-#                     guard's strict form) is its own entry there.
+#                     rule inside the hook that a setting turns on is
+#                     its own entry there.
 #
 # Example shape (commented; not yet active):
 #
@@ -43,32 +43,14 @@ rules:
     matcher: Bash
     mode: block
     rationale: >-
-      where `subagent_git` is `target` (RDR-260: deny by resolved target, in
-      _git_target.py) or `strict` (the scan below and the target rule; set in the project's tracked
-      .nexus/project.json or conexus.json, or in the user's own conexus.json;
-      the default is a short deny list, see _user_git_seatbelt.py), subagents
-      never write the index/history OR
-      destroy the working tree in the shared tree — hand-back is diffs+paths and the orchestrator commits
-      pathspec-limited (RDR-184 Gap-4, nexus-s88vq; verb set widened by
-      nexus-ays2l from {commit,add} to also cover checkout/restore/stash/
-      clean/reset/rm; nexus-3c92m round 4 replaced structural parsing with a
-      structure-agnostic proximity scan as the deciding rule, after three
-      review rounds each found a new bypass in the structural approach — see
-      the hook's own module docstring). Read-only git (status/diff/log/show/
-      blame/rev-parse/ls-files) and text commands (grep, cat, echo, ls) may
-      spell a verb word in their arguments when no interpreter, pipe, file or
-      variable can run it (nexus-5y47c, segment admission in _git_admit.py);
-      writes pass when aimed at a linked worktree git proves, along `&&`
-      chains, with nothing else in the command that could change the cwd, a
-      path, the environment or HEAD first; a command the admission does not
-      read keeps the proximity scan's verdict. Linked-worktree agents are
-      exempt when the worktree is positively proven.
-    escape_token: "# routing-allow:"
+      a subagent never runs a git form that cannot be undone: force pushes,
+      `branch -D`, reflog and gc pruning, writes to hook paths and global git
+      config, discarding uncommitted work. The rules are the short deny list in
+      _user_git_seatbelt.py; everything else (commit, add, push, rebase, merge)
+      passes. `subagent_git` has one value, `seatbelt`; the `strict` and
+      `target` modes of RDR-184 and RDR-260 were removed (nexus-h0krx.3).
+    escape_token: "none (the seatbelt's deny offers no escape; the main conversation is never gated)"
     # Hook-level: a crash in the guard must not brick every agent's Bash.
-    # An UNDETERMINABLE worktree state fails CLOSED for every write verb
-    # (nexus-3c92m round 4 retired the older commit/add fail-open split).
-    # The full rule runs where `subagent_git` is strict; elsewhere the short
-    # seatbelt in _user_git_seatbelt.py answers (nexus-sby49).
     fail_closed: false
     audience: EVERY-USER
   credential_print_guard:
@@ -88,7 +70,7 @@ rules:
     # The marker-scoped fail-closed/fail-open split lives INSIDE the hook
     # itself (see its own module docstring, "FAILURE BEHAVIOUR") — the
     # all-or-nothing run_hook(fail_closed=...) wrapper stays False here,
-    # exactly like subagent_git_write_requires_orchestrator's split above.
+    # like subagent_git_write_requires_orchestrator above.
     fail_closed: false
     audience: EVERY-USER
   destructive_action_advice:

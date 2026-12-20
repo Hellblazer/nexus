@@ -8173,7 +8173,7 @@ def memory_get(
         with _t2_ctx() as db:
             if title:
                 entry, candidates = db.resolve_title(
-                    project=project, title=title,
+                    project=project, title=title, chosen=True,
                 )
                 if entry is not None:
                     return (
@@ -8403,9 +8403,9 @@ def memory_consolidate(
 def scratch(
     action: Annotated[str, Field(description="One of \"put\", \"search\", \"list\", \"get\", \"delete\".")],
     content: Annotated[str, Field(description="Content to store (for \"put\").")] = "",
-    query: Annotated[str, Field(description="Search query (for \"search\").")] = "",
-    tags: Annotated[str, Field(description="Comma-separated tags (for \"put\").")] = "",
-    entry_id: Annotated[str, Field(description="Entry id or unique prefix (for \"get\", \"delete\").")] = "",
+    query: Annotated[str, Field(description="Search query (for \"search\"): an entry holding any of its words matches, the ones holding more come first.")] = "",
+    tags: Annotated[str, Field(description="Comma-separated tags: stored with \"put\"; for \"search\", keep only entries carrying every one (query may then be empty).")] = "",
+    entry_id: Annotated[str, Field(description="Entry id or unique prefix (for \"get\", \"delete\"); \"get\" takes several, comma-separated, and returns them all.")] = "",
     limit: Annotated[int, Field(description="Max results for \"search\"/\"list\".")] = 10,
     agent: Annotated[str, Field(
         description="Optional subagent/role attribution for \"put\" (e.g. \"developer\"). Falls back to NX_AGENT env.",
@@ -8464,9 +8464,9 @@ def scratch(
             return f"{prefix}Stored: {doc_id}"
 
         elif action == "search":
-            if not query:
-                return _fail("Error: query is required for search")
-            results = t1.search(query, n_results=limit)
+            if not query and not tags:
+                return _fail("Error: query is required for search (or tags)")
+            results = t1.search(query, n_results=limit, **({"tags": tags} if tags else {}))
             if not results:
                 return f"{prefix}No results."
             lines: list[str] = []
@@ -8495,6 +8495,27 @@ def scratch(
         elif action == "get":
             if not entry_id:
                 return _fail("Error: entry_id is required for get")
+            wanted_ids = [i.strip() for i in entry_id.split(",") if i.strip()]
+            if len(wanted_ids) > 1:
+                parts = []
+                for one in wanted_ids:
+                    found = t1.get(one)
+                    if found:
+                        parts.append(f"=== {found['id']} ===\n{found['content']}")
+                        continue
+                    # nexus-zpw6: name the candidates of an ambiguous prefix, as the single-id path does.
+                    candidates = t1.resolve_prefix_candidates(one)
+                    if len(candidates) > 1:
+                        listed = ", ".join(c[:8] for c in candidates[:5])
+                        more = "" if len(candidates) <= 5 else f" (+{len(candidates) - 5} more)"
+                        note = (f"Ambiguous prefix {one!r}; matches: {listed}{more}. "
+                                f"Pass a longer prefix or full UUID.")
+                    else:
+                        note = f"Not found: {one}"
+                    parts.append(f"=== {one} ===\n{note}")
+                return _cap_text_result(f"{prefix}" + "\n\n".join(parts), "scratch")
+            if wanted_ids:
+                entry_id = wanted_ids[0]  # "abc," is the one id "abc"
             entry = t1.get(entry_id)
             if entry is None:
                 # nexus-zpw6: surface candidate list when the prefix

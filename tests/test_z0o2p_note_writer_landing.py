@@ -530,6 +530,8 @@ class TestEveryProducerUsesTheSharedHelpers:
         tree = ast.parse((_SRC / "catalog" / "recovery_bundle.py").read_text())
         assert "_fire_post_store_hooks" not in {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_no_other_source_function_calls_put_note(self):
         """The five producers are the whole list: a sixth is a new writer and must be added above, with
         the vw594 fence gate and the drift guard told about it."""

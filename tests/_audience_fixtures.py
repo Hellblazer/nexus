@@ -11,8 +11,9 @@ fixtures: **plain** (the default), **project-strict** and **user-strict**.
   reads its default;
 * ``src_user_settings(**settings)`` (and ``src_user_strict``): an account whose ``conexus.json`` carries *settings* (the src
   helper);
-* ``project_strict_repo``: a directory shaped like a project whose tracked ``.nexus/project.json`` turns the strict subagent
-  git guard on, to pass as the payload's ``cwd``; ``project_settings_repo(**settings)`` writes other keys;
+* ``project_strict_repo``: a directory shaped like a project with a tracked ``.nexus/project.json`` (it says ``subagent_git``
+  ``seatbelt``; the name is from when ``strict`` was a value), to pass as the payload's ``cwd``;
+  ``project_settings_repo(**settings)`` writes other keys;
 * ``plugin_account(**settings)``: the same for the plugin copy of the helper;
 * ``plain_posture``, ``project_strict_posture``, ``user_strict_posture`` (nexus-sby49.8, RDR-259 Decision 11): the three
   postures as a :class:`Posture` (a repository, an account home and the payload to hand a hook). Their settings are the
@@ -37,11 +38,11 @@ import pytest
 #: The project-strict posture's ``.nexus/project.json`` and the user-strict posture's ``conexus.json`` (Decision 11): the advice
 #: rows differ, and each file carries texts the provenance labels introduce.
 PROJECT_STRICT_SETTINGS: "dict[str, object]" = {
-    "version": 1, "subagent_git": "strict", "advice_block": ["whole_disk_scan"],
+    "version": 1, "advice_block": ["whole_disk_scan"],
     "preflight": "scripts/agent-worktree-preflight.sh", "brief_questions": ["Does this change touch the cloud path?"],
 }
 USER_STRICT_SETTINGS: "dict[str, object]" = {
-    "version": 1, "subagent_git": "strict", "advice_block": ["pattern_kill"],
+    "version": 1, "advice_block": ["pattern_kill"],
     "brief_questions": ["Which test command did you run?"],
 }
 
@@ -108,13 +109,13 @@ def plain_posture(tmp_path) -> Posture:
 
 @pytest.fixture
 def project_strict_posture(tmp_path) -> Posture:
-    """``project.json`` with ``subagent_git`` strict, the advice row ``whole_disk_scan``, a preflight and one question."""
+    """``project.json`` with the advice row ``whole_disk_scan``, a preflight and one question."""
     return build_posture(tmp_path, "project-strict")
 
 
 @pytest.fixture
 def user_strict_posture(tmp_path) -> Posture:
-    """``conexus.json`` with ``subagent_git`` strict, the advice row ``pattern_kill`` and one question."""
+    """``conexus.json`` with the advice row ``pattern_kill`` and one question."""
     return build_posture(tmp_path, "user-strict")
 
 
@@ -163,8 +164,8 @@ def src_user_settings(monkeypatch, tmp_path_factory):
 
 @pytest.fixture
 def src_user_strict(src_user_settings):
-    """The src helper sees an account whose user settings turn the strict subagent git guard on (the user-strict fixture)."""
-    return src_user_settings(subagent_git="strict")
+    """The src helper sees an account with a user settings file (``subagent_git`` seatbelt; the user-strict fixture)."""
+    return src_user_settings(subagent_git="seatbelt")
 
 
 @pytest.fixture
@@ -185,8 +186,8 @@ def project_settings_repo(tmp_path):
 
 @pytest.fixture
 def project_strict_repo(project_settings_repo):
-    """A project whose tracked settings turn the strict subagent git guard on (the project-strict fixture)."""
-    return project_settings_repo(subagent_git="strict")
+    """A project with a tracked settings file (``subagent_git`` seatbelt; the project-strict fixture)."""
+    return project_settings_repo(subagent_git="seatbelt")
 
 
 def _plugin_audience():

@@ -94,69 +94,9 @@ def _post_through(monkeypatch, lib, fake_urlopen) -> list[str]:
 # the gated subagent as its own move.
 # ---------------------------------------------------------------------------
 
-#: The phrase every live deny message that offers the `# routing-allow:` escape carries, so the
-#: escape reads as the user's to use and never the subagent's.
-_ROUTING_ALLOW_OWNERSHIP_PHRASE = "not yours to reach for"
-
-#: Live guards whose deny message offers the `# routing-allow:` escape and
-#: must therefore carry the ownership phrase. They stay in ONE list rather than being
-#: checked by each guard's own test file: S8 shipped inconsistently in the first place
-#: precisely because each site was looked at on its own.
-_LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE = (
-    PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing"
-    / "subagent_git_write_requires_orchestrator.py",
-)
-
-
-def test_the_escape_offering_guards_are_still_enumerated() -> None:
-    """Non-vacuity floor for the parametrize below.
-
-    The list names files by path, and a path that stops resolving makes
-    the check below pass by examining nothing — which is exactly what a
-    port does to a list of filenames. The guards moved once already.
-    """
-    assert len(_LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE) == 1, (
-        "the routing framework has one guard offering the escape; if one "
-        "was added or removed, say so here rather than letting the parity "
-        "check below quietly cover less"
-    )
-
-
-#: A command a subagent's guard denies in a strict project, and the same shape with an expansion spliced into the verb: the two
-#: deny messages that carry the escape clause.
-_SUBAGENT_DENIED_COMMANDS = ("git checkout -- f.py", "git re${x}set --hard")
-
-
-@pytest.mark.parametrize("command", _SUBAGENT_DENIED_COMMANDS)
-@pytest.mark.parametrize("hook_path", _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE, ids=lambda p: p.name)
-def test_live_hook_deny_for_a_subagent_does_not_hand_it_the_escape(hook_path, command, tmp_path) -> None:
-    """Run each live guard that offers the escape on a payload it denies for a subagent and read the deny's reason: it names the
-    escape and says whose it is."""
-    from tests.hooks.audience_harness import mark_strict, plain_home  # noqa: PLC0415 -- fixtures used by this one test
-
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    mark_strict(repo)
-    home = plain_home(tmp_path / "home")
-    payload = {
-        "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo),
-        "agent_id": "a-routing-parity", "agent_type": "worker-x",
-    }
-    # The escape clause is in the old scan's deny wording; the target rule's own deny (RDR-260) offers no escape, so the case asks
-    # for the old scan alone, as the guard's other tests do.
-    env = {**os.environ, "NX_HOOK_PYTHON": sys.executable, "NEXUS_CONFIG_DIR": str(tmp_path / "cfg"), "NX_TEST_STRICT_LEGACY_ONLY": "1"}
-    proc = subprocess.run(
-        [sys.executable, str(PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"), str(home), str(hook_path)],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env, encoding="utf-8", check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny", (hook_path.name, command, proc.stdout)
-    reason = out["permissionDecisionReason"]
-    assert "routing-allow" in reason and _ROUTING_ALLOW_OWNERSHIP_PHRASE in reason, (
-        f"{hook_path.name}: the deny offers the escape without saying it is not the subagent's to reach for: {reason}"
-    )
+# The subagent git guard used to offer the `# routing-allow:` escape in its deny text and carried a test that the text said whose
+# escape it is. Its deny is the seatbelt's short text, which offers no escape (nexus-h0krx.3); the one guard that still offers it,
+# destructive_action_advice, says itself that the escape is used only on the user's explicit instruction.
 
 
 # ---------------------------------------------------------------------------
@@ -496,7 +436,7 @@ def test_log_routing_event_drop_record_preserves_rule_outcome_and_escape_reason(
     tmp_path, monkeypatch,
 ):
     """nexus-gjv9b review fold-in round 6, found via a full-suite red on
-    tests/test_routing_subagent_git_write.py: the drop-meter record must
+    an escape-token test: the drop-meter record must
     carry the ORIGINAL event's rule/outcome/escape_reason, not just a
     generic error/cause -- an escape-token fire (nexus-mzvwa.9's
     over-use-visibility concern) that hits an engine-down window must

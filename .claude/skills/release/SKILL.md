@@ -19,9 +19,9 @@ Every gate judges one commit, the release commit, and the cut bead records it be
 | 2 | 0 | Engine freshness. A release that pairs with a new engine tag moves the engine pin and `tests/ddl_ceiling.toml`, once that tag is published |
 | 3 | 2, 3, 4, 4a, 4b, 5 | Docs audit, the eight version targets, the changelog fold, the privacy date, the wire-ledger move to Shipped, `uv sync` and the constraints regen |
 | 4 | 5a | One `chore(release)` commit holds all of it, the relay attestation included (Part 1 of the relay records it before this commit, Step 5a). Record `RELEASE_SHA` and its tree on the cut bead. A paired cut that opens its PR before the engine tag makes two commits instead, a prep commit without the pin and a pin commit after the tag, and `RELEASE_SHA` is the pin commit (rule 2 of "The go and the rules of a cut") |
-| 5 | 8, 7b (push and open) | Stage 0 on the release commit (the version greps, the parity and constraints tests, the floor check, the first-run gate and the plugins static pass in one report), then push and open the release PR, so PR CI runs beside the gates and not after them. On an early-open paired cut the PR opens on the prep commit first, and stage 0 runs on the pin commit |
+| 5 | 8, 6e (start), 7b (push and open) | Stage 0 on the release commit (the version greps, the parity and constraints tests, the floor check, the first-run gate and the plugins static pass in one report); then start 6e and see every part running, not queued (Step 7b, Part 1); then push and open the release PR, so PR CI runs beside the gates and not after them. On an early-open paired cut the PR opens on the prep commit first, stage 0 runs on the pin commit, and 6e is running before the pin commit is pushed |
 | 6 | 8b, 1 | The MinerU weights upload (only when the PR's `release-preflight-unique` job reports `mineru-weights-published` red; otherwise a no-op), the battery |
-| 7 | 6e | Upgrade rehearsal; it carries the decisions for a release that ships a data migration. It is the one gate Part 2 of the relay (the deploy request) waits for |
+| 7 | 6e (verdict) | Upgrade rehearsal, started in row 5: read its verdict. It carries the decisions for a release that ships a data migration. It is the one gate Part 2 of the relay (the deploy request) waits for |
 | 8 | 7b (merge), 9 | Read `release-preflight-unique` and run the admin-token pins by hand, merge when the gates and PR CI are green, tag |
 | 9 | 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a | Publish, back-merge, published-bytes gates, meta-test manifest rebuild, the seed bake for the version just published, the cloud leg after the deploy, local install, curation report |
 
@@ -38,7 +38,7 @@ Why the release commit comes first. These are measured from the scripts, not gue
 
 - The `wire-ledger-shipped` leg (the `release-preflight-unique` job on the PR, Step 8) is NOT-APPLICABLE until `pyproject.toml` is newer than the newest `v*` tag, so before the bump it passes over nothing; it only checks Step 4b's work on the bumped tree.
 - `tests/test_engine_version.py::test_pinned_floor_is_current` reads the engine pairing from the newest released `CHANGELOG.md` section: a pin bump with no section yet is red at stage 0.
-- Stage 0 (Step 8: the version greps, the parity and constraints tests, the floor check) and the PR's CI run on the release commit too, and they cost far less than a gate, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started (an emergency cut's draft-engine 6e and mvv start earlier, on an interim sha: Step 6e). Stage 0's `--paired-deploy` form reads the relay attestation, and Part 1 of the relay records it before the pin commit exists (Step 5a), so stage 0 never waits on 6e.
+- Stage 0 (Step 8: the version greps, the parity and constraints tests, the floor check) and the PR's CI run on the release commit too, and they cost far less than a gate, so stage 0 goes before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started. The PR's CI starts once 6e is running (Step 7b, Part 1), and a red there that needs a commit is judged by the table too (an emergency cut's draft-engine 6e and mvv start earlier, on an interim sha: Step 6e). Stage 0's `--paired-deploy` form reads the relay attestation, and Part 1 of the relay records it before the pin commit exists (Step 5a), so stage 0 never waits on 6e.
 - 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f runs later, on the tag's tree, and reads the `## Shipped` ledger entries Step 4b writes.
 
 The tag lands on the merge commit of the PR. When `origin/main` has no commit the branch lacks, that merge commit's tree equals the gated tree; Step 9 refuses to tag otherwise. When main has moved, merge it into the branch again and treat what it brought as a change class below.
@@ -145,6 +145,7 @@ The Sam rulings found that the steps rely on (T2 was searched for each row; "non
 | 1200 s for every start's `nx upgrade` (item 1); the engine's autovacuum fix goes in the next engine cut (item 2) | `nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14` (supersedes `nexus/sam-ruling-880-776-ceiling-2026-12-14`) | 2026-12-14 | item 1 standing until moved; item 2 one cut | 6e |
 | Local data-move pace near 0; a measured run before the tag | `nexus/sam-ruling-880-local-move-pacing-2026-12-14` | 2026-12-14 | pace standing; the measured run is the cut that ships it, and 6e records it | 6e |
 | The 6e gate may be per-start runs on different hosts whose verdicts a merge combines | `nexus/sam-ruling-parallel-6e-2026-12-14` | 2026-12-14 | standing | 6e |
+| 6e is running, not queued, before the release PR opens, and halcyon may then ask all sessions to keep long benchmarks off chas | `nexus/sam-ruling-chas-release-window-2026-12-20` | 2026-12-20 | standing | 7b, 6e |
 | Iteration: "you run the rehearsal N times and another release is N + 1" | halcyon's session (none found in T2) | 2026-12-14 | standing | iterate |
 | Cloud leg in an announced window, test tenant only (run once, after the deploy, since 2026-12-15) | `nexus/sam-ruling-cloud-leg-and-test-seats-2026-11-19` | 2026-11-19 | standing | 6f |
 | The plugin ledger check (pinned-tag freshness, `conexus/PENDING_RELEASE.md`) blocks a PR into main; `NX_LEDGER_MODE=block` rests on it | `nexus/sam-ruling-rdr258-plugin-ledger-release-gate-2026-11-27` | 2026-11-27 | standing | 7b |
@@ -158,7 +159,7 @@ The Sam rulings found that the steps rely on (T2 was searched for each row; "non
 
 ## Steps
 
-**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran, and the 2026-12-15 deep cut removed three more steps and put the cheap checks of the old Step 8 and the old preflight into stage 0 (the history file names each and why); the numbers were left as they were, and Step 8 now names stage 0. The battery is two legs: the fresh-install MVV (mvv) and the plugin out-of-repo gate (plugins); it runs no preflight (nexus-zzbtl.15: lsg and dual run in the nightly local-service workflow, pkgup's published form at Step 11c, the constraints resolve in PR CI). Steps that remain, in the order they run (the Order table above is the same list, and a test keeps the two equal; 7b appears twice, its push-and-open half and its merge half): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 8b, 1, 6e, 7b, 9, 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a.
+**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran, and the 2026-12-15 deep cut removed three more steps and put the cheap checks of the old Step 8 and the old preflight into stage 0 (the history file names each and why); the numbers were left as they were, and Step 8 now names stage 0. The battery is two legs: the fresh-install MVV (mvv) and the plugin out-of-repo gate (plugins); it runs no preflight (nexus-zzbtl.15: lsg and dual run in the nightly local-service workflow, pkgup's published form at Step 11c, the constraints resolve in PR CI). Steps that remain, in the order they run (the Order table above is the same list, and a test keeps the two equal; 6e appears twice, its start and its verdict, and so does 7b, its push-and-open half and its merge half): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 6e, 7b, 8b, 1, 6e, 7b, 9, 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a.
 
 **RDR-237 prerequisite (the release that first carries MinerU-only extraction).** That release (every PDF through MinerU, the old extractor removed, no default-on MinerU end-to-end check in PR CI) has one more prerequisite, checked before Step 1 and not discovered at Step 11c: the RDR-237 Minimum Viable Validation (nexus-tr1rj.6, real MinerU on the laptop and chas, numbers in T2 `nexus_rdr/237-mvv-<date>`) must be done and its bead closed before the tag. After the publish, Step 11c's formula-PDF check on the published bytes is required as well (default-on; a skip needs a recorded reason). Later releases need only Step 11c's check.
 
@@ -378,7 +379,7 @@ RELEASE_SHA=$(git rev-parse HEAD); git rev-parse HEAD^{tree}   # write both on t
 
 A paired cut that opens its PR before the engine tag makes two commits, not one (rule 2 of "The go and the rules of a cut"). The prep commit is everything above except the engine pin, `tests/ddl_ceiling.toml`, the new engine's pairing line in the release section and the relay attestation; it is `chore(release): conexus X.Y.Z (prep)`. The pin commit adds those four after the engine tag is published, and `RELEASE_SHA` is the pin commit. Every other cut makes the one commit above.
 
-Stage 0 (Step 8), the battery and 6e judge `RELEASE_SHA`. Stage 0 and the push that opens the PR (Step 7b, part 1) come next, before any long gate. A further commit voids gates per "What a change voids"; if one lands, record the new `RELEASE_SHA` on the bead with the gates it voided.
+Stage 0 (Step 8), the battery and 6e judge `RELEASE_SHA`. Stage 0 comes next, before any long gate; then 6e starts, and once it is running the push that opens the PR (Step 7b, part 1). A further commit voids gates per "What a change voids"; if one lands, record the new `RELEASE_SHA` on the bead with the gates it voided.
 
 
 ### 8. Stage 0 on the release commit (report mode, owner release)
@@ -480,7 +481,7 @@ If a PR CI unit shard on Py3.13 (the release runs no hand unit suite) surfaces a
 
 Why (Sam, 2026-11-10): two upgrades to 8.0.0 each rewrote the local store for about 20 minutes at the first engine boot, with nothing on screen, and no gate looked at what a user sees. This one takes a real install of each of several previous releases with a sizeable local store, upgrades it the way a user does, and times what the user waits through.
 
-Run it on `RELEASE_SHA`, in the release worktree, through `lab-remote`. It outruns a 10-minute foreground call, so start it as a background command with its output in a file, and read the file when the notice comes (never poll):
+Start it as soon as stage 0 is green on `RELEASE_SHA`, before the release PR opens: Step 7b, Part 1, opens the PR only once every part is running. Run it on `RELEASE_SHA`, in the release worktree, through `lab-remote`. It outruns a 10-minute foreground call, so start it as a background command with its output in a file, and read the file when the notice comes (never poll):
 
 ```bash
 lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh > /tmp/upgrade-rehearsal-X.Y.Z.out 2>&1   # run_in_background
@@ -601,7 +602,22 @@ The plugin-only fast lane does not run it: the wheel and engine that lane ships 
 
 ### 7b. Push, open the release PR, merge (nexus-mkj6u: replaces direct-to-main)
 
-Part 1 (push and open the PR) runs right after Step 8 and before the battery: `git rev-parse HEAD` equals `RELEASE_SHA` and stage 0 has run. A paired cut that opens early does it in two pushes (rule 2 of "The go and the rules of a cut"): the prep commit first, which opens the PR before the engine tag and runs PR CI only, then the pin commit, which is `RELEASE_SHA`, once the tag is published and stage 0 has run on it. Part 2 (merge) runs after the battery and 6e are green on `RELEASE_SHA` and PR CI is green. A commit made in between, for a gate red or a CI red, is a change class in "What a change voids"; push it and rerun what the table marks.
+Part 1 (push and open the PR) runs after Step 8 and the start of 6e, and before the battery: `git rev-parse HEAD` equals `RELEASE_SHA`, stage 0 has run and is green, and 6e is running. A paired cut that opens early does it in two pushes (rule 2 of "The go and the rules of a cut"): the prep commit first, which opens the PR before the engine tag and runs PR CI only, then the pin commit, which is `RELEASE_SHA`, once the tag is published and stage 0 has run on it. Part 2 (merge) runs after the battery and 6e are green on `RELEASE_SHA` and PR CI is green. A commit made in between, for a gate red or a CI red, is a change class in "What a change voids"; push it and rerun what the table marks.
+
+**6e is running before the PR opens** (Sam, 2026-12-20, T2 `nexus/sam-ruling-chas-release-window-2026-12-20`). Once a release PR is open, its CI shards go ahead of every hand run on the lab hosts for up to about 70 minutes, and 6e is a hand run, so a 6e that is still queued then waits behind them: a replay of the 8.10.6 cut, where the two started together, ended about 12 minutes later than the real one (T2 `nexus/release-window-lab-proposal-2026-12-19`). In this order:
+
+1. Stage 0 is green on `RELEASE_SHA` (Step 8).
+2. Start 6e in the parallel form (Step 6e), in the background. It runs from the local commit, so it needs no push.
+3. Confirm that every part has its lab grant and is running. A part that is running has printed the rehearsal's own first line, `── build the wheel under test ──`, in its `part-N.out`; a part whose last line is `lab-run: waiting for a ... grant` is queued. This lists the parts that have not started, and prints nothing when all have (a part that has already ended needs a look at its `part-N.rc`):
+   ```bash
+   : "${OUT:?set it to the output/upgrade-rehearsal-parallel directory the run printed}"
+   grep -L 'build the wheel under test' "$OUT"/part-*.out
+   ```
+   Wait for a queued part with a background command that ends when the line appears, never by rereading the file. Do not cancel a queued part: a new request goes to the back.
+4. Tell halcyon that the PR is about to open. halcyon asks all sessions to keep long benchmarks and hand runs over 4 GB off chas until the PR's CI is done. It is a request: no run is stopped, and the push does not wait for replies.
+5. Push and open the PR (below).
+
+Record on the cut bead when each part started and when the PR opened. Any later push to the PR that voids 6e follows the same order: start 6e on the new `RELEASE_SHA`, see it running, then push. A paired cut that opens early has no published engine for 6e to install when its prep commit opens the PR, so there the order binds the push of the pin commit: 6e is running on the pin commit before that commit is pushed, and halcyon is told before the prep commit opens the PR. An emergency cut's 6e started earlier, on its interim sha (Step 6e). The plugin-only lane runs no 6e and only tells halcyon.
 
 **When this release pins a NEW engine tag, the commit that moves the pin is pushed only after that tag is published** (draft=false, every asset attached). The PR itself may open earlier, on the prep commit (rule 2 of "The go and the rules of a cut"): PR CI then runs on the prep tree beside the engine gates, and the pin commit is one more commit on the open branch, judged by PR CI at this step:
 ```bash

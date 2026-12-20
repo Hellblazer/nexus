@@ -161,7 +161,7 @@ import pytest
 from tests import _pipefail_or_true_report as or_true_report
 from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

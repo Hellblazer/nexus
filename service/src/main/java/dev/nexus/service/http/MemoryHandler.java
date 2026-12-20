@@ -334,23 +334,35 @@ public final class MemoryHandler implements HttpHandler {
     }
 
     /**
-     * GET /v1/memory/get?project=&title= or ?id=
+     * RDR-271: the optional {@code chosen} query parameter of {@code /get} and {@code /resolve}. Absent or exactly
+     * {@code false} is false, exactly {@code true} is true; any other value is a 400 and counts nothing.
+     */
+    private static boolean parseChosen(Map<String, String> params) {
+        String v = params.get("chosen");
+        if (v == null || "false".equals(v)) return false;
+        if ("true".equals(v)) return true;
+        throw new IllegalArgumentException("chosen must be true or false");
+    }
+
+    /**
+     * GET /v1/memory/get?project=&title= or ?id=   (optional &chosen=true: also count a chosen read, RDR-271)
      * Response 200: {entry} or 404 {"error":"not found"}
      */
     private void handleGet(HttpExchange ex, String tenant, String method) throws IOException {
         requireMethod(ex, method, "GET");
         Map<String, String> params = queryParams(ex.getRequestURI());
+        boolean chosen = parseChosen(params);
 
         Optional<MemoryRecord> row;
         if (params.containsKey("id")) {
             long id = parseLong(params.get("id"), "id");
-            row = repo.findById(tenant, id);
+            row = repo.findById(tenant, id, chosen);
         } else {
             String project = requireParam(params, "project");
             String title   = requireParam(params, "title");
             // nexus-kp0xx: a board-read credential is read-only, so its /get records no access (/all and /list never do).
             boolean track = !dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope());
-            row = repo.findByTitle(tenant, project, title, track);
+            row = repo.findByTitle(tenant, project, title, track, chosen);
         }
 
         if (row.isEmpty()) {
@@ -361,7 +373,7 @@ public final class MemoryHandler implements HttpHandler {
     }
 
     /**
-     * GET /v1/memory/resolve?project=&title=
+     * GET /v1/memory/resolve?project=&title=   (optional &chosen=true: also count a chosen read, RDR-271)
      * Response 200: {"entry": {...} | null, "candidates": [...]}
      */
     private void handleResolve(HttpExchange ex, String tenant, String method) throws IOException {
@@ -369,8 +381,9 @@ public final class MemoryHandler implements HttpHandler {
         Map<String, String> params = queryParams(ex.getRequestURI());
         String project = requireParam(params, "project");
         String title   = requireParam(params, "title");
+        boolean chosen = parseChosen(params);
 
-        var result = repo.resolveTitle(tenant, project, title);
+        var result = repo.resolveTitle(tenant, project, title, chosen);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("entry", result.entry() != null ? recordToMap(result.entry()) : null);
         resp.put("candidates", result.candidates().stream().map(this::recordToMap).toList());
@@ -750,6 +763,10 @@ public final class MemoryHandler implements HttpHandler {
      *   ttl          Integer (optional)
      *   access_count Integer (optional, default 0)
      *   last_accessed String ISO-8601 UTC or null/absent (optional, null means never accessed)
+     *   chosen_count Integer, 0 or more (optional, RDR-271). Present: it and chosen_at are written verbatim on insert
+     *                and on conflict. Absent: a new row stores 0 and NULL and a conflict keeps the stored pair.
+     *                null, a fraction, a negative or an out-of-int-range value is a 400
+     *   chosen_at    String ISO-8601 UTC or null/"" for NULL (optional); only with chosen_count, else a 400
      * </pre>
      *
      * <p>Response 200: {"id": <long>}
@@ -760,7 +777,7 @@ public final class MemoryHandler implements HttpHandler {
         fence.threadsWrite(ex, tenant, r.project(), r.title(), r.content(), null);
         long id = imports.importRow(tenant, r.project(), r.title(), r.content(), r.tags(),
                                     r.session(), r.agent(), r.ttlDays(), r.timestamp(),
-                                    r.accessCount(), r.lastAccessed());
+                                    r.accessCount(), r.lastAccessed(), r.chosenCount(), r.chosenAt());
         fence.stamp(tenant, id);
         HttpUtil.send(ex, 200, json(Map.of("id", id)));
     }
@@ -813,11 +830,18 @@ public final class MemoryHandler implements HttpHandler {
 
         List<MemoryImports.ImportRow> valid = new ArrayList<>(rows.size());
         List<String> skipped = new ArrayList<>();
+        Set<List<String>> seen = new HashSet<>();
         for (MemoryImports.ImportRow r : rows) {
             Integer ttl = r.ttlDays();
             if (ttl != null && ttl <= 0) {
                 skipped.add(r.project() + "/" + r.title());
             } else {
+                // RDR-271: a batch is written as one statement per kind of row (with and without the chosen pair), so a
+                // title named twice would land by group order, not request order. Refused before any write.
+                if (!seen.add(List.of(r.project(), r.title()))) {
+                    throw new IllegalArgumentException(
+                        "import_batch names " + r.project() + "/" + r.title() + " more than once");
+                }
                 valid.add(r);
             }
         }
@@ -896,6 +920,20 @@ public final class MemoryHandler implements HttpHandler {
         return ttl;
     }
 
+    /**
+     * An import integer field: a JSON number or a numeric string that is a whole number within int range.
+     * A decimal fraction, a value outside int range, null or any other type is a 400, never a wrap or truncation.
+     */
+    private static int importInt(Object v, String field) {
+        try {
+            if (v instanceof Number n) return new java.math.BigDecimal(n.toString()).intValueExact();
+            if (v instanceof String str) return Integer.parseInt(str);
+        } catch (ArithmeticException | NumberFormatException e) {
+            // falls through to the one message below
+        }
+        throw new IllegalArgumentException("field '" + field + "' must be an integer within int range");
+    }
+
     /** Parse + validate one import row (shared by /import and /import_batch). */
     private MemoryImports.ImportRow parseImportRow(Map<String, Object> body) {
         String project  = requireString(body, "project");
@@ -914,16 +952,7 @@ public final class MemoryHandler implements HttpHandler {
             throw new IllegalArgumentException("field 'timestamp' must be ISO-8601 UTC, got: " + tsRaw);
         }
 
-        int accessCount = 0;
-        Object acVal = body.get("access_count");
-        if (acVal instanceof Number n) {
-            accessCount = n.intValue();
-        } else if (acVal != null) {
-            try { accessCount = Integer.parseInt(acVal.toString()); }
-            catch (NumberFormatException e) {
-                throw new IllegalArgumentException("field 'access_count' must be an integer");
-            }
-        }
+        int accessCount = body.get("access_count") != null ? importInt(body.get("access_count"), "access_count") : 0;
 
         OffsetDateTime lastAccessed = null;
         String laRaw = optStringOrNull(body, "last_accessed");
@@ -935,8 +964,30 @@ public final class MemoryHandler implements HttpHandler {
             }
         }
 
+        // RDR-271: a row carries the chosen pair when it has a chosen_count key; without the key a conflict keeps
+        // the stored pair. chosen_at alone is a 400: there is no count to pair it with.
+        Integer chosenCount = null;
+        OffsetDateTime chosenAt = null;
+        if (body.containsKey("chosen_count")) {
+            chosenCount = importInt(body.get("chosen_count"), "chosen_count");
+            if (chosenCount < 0) {
+                throw new IllegalArgumentException("field 'chosen_count' must not be negative");
+            }
+            String caRaw = optStringOrNull(body, "chosen_at");
+            if (caRaw != null && !caRaw.isBlank()) {
+                try {
+                    chosenAt = OffsetDateTime.parse(caRaw).withOffsetSameInstant(ZoneOffset.UTC);
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("field 'chosen_at' must be ISO-8601 UTC or null, got: " + caRaw);
+                }
+            }
+        } else if (body.containsKey("chosen_at")) {
+            throw new IllegalArgumentException("field 'chosen_at' needs 'chosen_count'");
+        }
+
         return new MemoryImports.ImportRow(project, title, content, tags, session,
-                                              agent, ttl, timestamp, accessCount, lastAccessed);
+                                              agent, ttl, timestamp, accessCount, lastAccessed,
+                                              chosenCount, chosenAt);
     }
 
     // ── Serialization helpers ─────────────────────────────────────────────────
@@ -980,6 +1031,11 @@ public final class MemoryHandler implements HttpHandler {
         // last_accessed: empty string when null (SQLite default is '' not NULL)
         m.put("last_accessed", r.getLastAccessed() != null
             ? MemoryRepository.UTC_SECOND.format(r.getLastAccessed().withOffsetSameInstant(ZoneOffset.UTC))
+            : "");
+        // RDR-271: the chosen-read counter and its latest time, "" when NULL, on every full-row route.
+        m.put("chosen_count", r.getChosenCount());
+        m.put("chosen_at", r.getChosenAt() != null
+            ? MemoryRepository.UTC_SECOND.format(r.getChosenAt().withOffsetSameInstant(ZoneOffset.UTC))
             : "");
         return m;
     }

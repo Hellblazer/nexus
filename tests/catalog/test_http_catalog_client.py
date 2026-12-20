@@ -2456,6 +2456,8 @@ class TestFactorySeam:
         assert writer.routed is True
         writer.close()
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_no_production_bypass_of_factory(self) -> None:
         """No Python source file in src/ should bare-construct HttpCatalogClient
         outside of factory.py (seam audit).

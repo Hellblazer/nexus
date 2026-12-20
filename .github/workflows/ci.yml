@@ -2048,6 +2048,20 @@ jobs:
             --require "tests/db/test_fake_engine_constraint_parity::test_the_engine_holds_no_constraint_a_fake_ledger_does_not_name=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_the_scan_read_the_changelogs_and_every_ledger_table_has_constraints=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_no_statement_on_a_ledger_table_is_in_a_shape_the_scan_cannot_read=1" \
+            --require tests/test_engine_test_http_timeout_lint=4 \
+            --require tests/test_skip_bound_lint=11 \
+            --require "tests/test_z0o2p_note_writer_landing::TestEveryProducerUsesTheSharedHelpers::test_no_other_source_function_calls_put_note=1" \
+            --require "tests/catalog/test_fake_catalog_handler_route_census::test_every_catalog_handler_route_is_faked_or_excluded=1" \
+            --require "tests/catalog/test_http_catalog_client::TestFactorySeam::test_no_production_bypass_of_factory=1" \
+            --require tests/test_stale_dim_table_reference_lint=6 \
+            --require tests/test_bounded_subprocess_lint=9 \
+            --require tests/test_child_pytest_lease_isolation_lint=1 \
+            --require tests/scripts/test_ci_pyc_shm_lint=28 \
+            --require tests/test_java_counter_tests_assume_lint=2 \
+            --require tests/test_pipefail_early_exit_consumer_lint=26 \
+            --require tests/test_structlog_event_names=24 \
+            --require tests/test_thread_target_patch_lint=45 \
+            --require tests/test_web_install_size_rows=5 \
             --items-out class-a-items.json \
             -- uv run pytest -m class_a -q -p no:cacheprovider
 

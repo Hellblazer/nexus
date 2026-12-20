@@ -53,7 +53,7 @@ MIN_PREVIOUS_ROWS = 12
 
 #: The fields the readers are compared on, in the order the corpus states them.
 COMPARED = (
-    "guard_mode", "project", "user", "telemetry", "t1_nudge", "advice_blocked", "brief_questions",
+    "project", "user", "telemetry", "t1_nudge", "advice_blocked", "brief_questions",
     "integration_branch", "problems",
 )
 _LAYOUT_KINDS = {"dir", "file", "link", "symlink", "fifo", "rm", "git"}
@@ -204,7 +204,6 @@ def _drop_empty_lists(values: dict) -> dict:
 def _answers(mod: ModuleType, payload: object, head: bool) -> dict:
     settings = mod.read_settings(payload, head=head)
     return {
-        "guard_mode": mod.guard_mode(payload, head=head),
         "project": _drop_empty_lists(mod.project_settings(payload)),
         "user": _drop_empty_lists(mod.user_settings()),
         "telemetry": mod.telemetry_enabled(),
@@ -248,7 +247,7 @@ def test_the_corpus_is_big_enough_and_complete(corpus: dict) -> None:
     assert len(ids) == len(set(ids)), "duplicate corpus row ids"
     assert set(COMPARED) <= set(corpus["defaults"]), "the corpus defaults must state every compared field"
     for row in rows:
-        assert set(row.get("expect", {})) <= set(COMPARED) | {"remote_test_hosts"}, row["id"]
+        assert set(row.get("expect", {})) <= set(COMPARED), row["id"]
         for entry in row["layout"]:
             assert entry["k"] in _LAYOUT_KINDS, (row["id"], entry)
     # The retired markers are named once, in the corpus: a marker no row builds is untested, and the readers no longer know them.
@@ -299,17 +298,16 @@ def _drive(
         expect["problems"] = sorted(expect["problems"])
         expect["advice_blocked"] = sorted(expect["advice_blocked"])
         if previous:
-            # Releases before 8.5.9 carry nexus_repo(); from 8.5.9 the helper answers through guard_mode() (RDR-259).
-            # Either way the previous release is asked only what it can know: is the guard strict for this payload.
+            # Releases before 8.5.9 carry nexus_repo(); from 8.5.9 the helper answers through guard_mode() (RDR-259). The
+            # previous release is asked only what it can know: is the guard strict for this payload. The corpus has no row
+            # where a file says strict any more (the value was removed in nexus-h0krx.3), and every row the previous
+            # release would answer differently on is flagged prev_release false, so on the rows it examines the answer is no.
             strict = mod.nexus_repo(payload) if hasattr(mod, "nexus_repo") else mod.guard_mode(payload) == "strict"
             got = {"strict": strict}
-            want = {"strict": expect["project"].get("subagent_git") == "strict"}
+            want = {"strict": False}
         else:
             got = _answers(mod, payload, bool(row.get("head")))
             want = {key: expect[key] for key in COMPARED}
-            if "remote_test_hosts" in row.get("expect", {}):
-                got["remote_test_hosts"] = sorted(mod.remote_test_hosts())
-                want["remote_test_hosts"] = sorted(row["expect"]["remote_test_hosts"])
         if got != want:
             wrong.append(f"{row['id']}: got {got}, corpus says {want}")
         examined += 1

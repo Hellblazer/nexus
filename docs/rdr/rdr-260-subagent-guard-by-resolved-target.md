@@ -38,6 +38,88 @@ move a checkout's HEAD. The guard's modes come from the `subagent_git`
 setting (RDR-259): **seatbelt**, the default, denies a short list of
 unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
+## Amendment 2026-12-20: the target and strict modes are deleted
+
+Approved by Sam on 2026-12-20 (T2 `nexus/sam-ruling-delete-target-strict-guard-2026-12-20`). Bead nexus-h0krx.3.
+
+**Change.** The guard has one mode, the seatbelt. The `target` rule, the proximity scan that `strict` ran, the segment
+admission module, the soak oracle and the soak report script are deleted. This replaces Phase 3, which would have deleted the scan
+and kept `strict` as a name for the target rule. Decision 3 no longer holds.
+
+**The setting.** `subagent_git` stays a key with one legal value, `"seatbelt"`, which is also its default and the value
+a bad one falls to. A file that still says `"strict"` or `"target"` is reported as a settings problem that names the
+removal: the session notice shows it and `nx settings check` exits 1. The seatbelt applies.
+
+**What a user loses.** A project or user that had set `strict` or `target` no longer has subagent writes in the primary
+checkout blocked, only the seatbelt's short list. A settings file that cannot be read used to force `strict`; it is now
+reported and its keys fall to their defaults. A seatbelt module that cannot be imported used to bring in the full scan;
+the guard now records a hook error and passes the command.
+
+**What stays.** `advice_block` still combines the working tree, the copy at `HEAD`, the checkout a command runs in and
+the user file, so the `HEAD` read stays. `.config/nexus/remote-test-hosts` has no effect, and `nx settings show` says so.
+
+**Going back.** Revert the deletion and release. The amendment of 2026-12-19 says when to reopen the question, and to
+test a `git` wrapper before any more text rules.
+
+Sections below that describe `target`, `strict` or the soak are kept as the record of what was built and tried.
+
+## Amendment 2026-12-19: nexus returns to the seatbelt
+
+Accepted by Sam on 2026-12-19 (T2 `nexus/sam-ruling-rdr260-seatbelt-only-2026-12-19`).
+
+**Change.** nexus sets `subagent_git` back to `"seatbelt"`, row A retires, and Phase 2's soak ends without a pass.
+A report-only check tells a session when the primary is no longer a clean `develop`.
+
+**Why.** Row A cannot meet its own bar, and what it protects is mostly recoverable.
+
+| Measured on nexus subagents | Row A (8.10.7) | Seatbelt alone |
+| --- | --- | --- |
+| Denials in the failed soak, 2026-12-17 to 2026-12-19 (replay) | 144, about 70 a day | 4, about 2 a day |
+| Denials a day over the 30 days to 2026-12-18 (replay) | 124, inflated (see below) | 3.9 |
+
+- The soak's bar is under 10 denials a day. Row A with two more fixes (unquoted variables in reads, a trusted `cd`)
+  still leaves about 26 a day.
+- Of the 28 denials in the soak outside the two largest causes, 7 were correct, all routine: `worktree remove --force`
+  three times, `fetch --tags` twice, `update-ref -d`, and a fast-forward. The seatbelt stops 4 of those 7.
+- The analysis of 2026-11-30 (T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`) found no recorded incident the
+  guard had prevented, and that its real catches were all recoverable.
+- Row A reads shell text before the command runs. Each fix adds a reading rule, and reading rules have had holes:
+  8.10.7 allows `git log --decorate-refs -- --output=<file in the primary>`.
+- The 30-day figure for row A counts commands whose worktree has since been deleted, which replay as denied.
+
+**What subagents can do again in the primary.** `add`, `commit`, `switch`, `checkout <branch>`, `merge`, plain `push`,
+`fetch` and `worktree add`. In the 30 days, about 80 such commands aimed at the primary would have passed the seatbelt
+(of 151 row A denied there). 14 were `git checkout --detach`, run by subagents that started in the primary: about one
+every two days. Each would have moved the primary off `develop`, and changed its files, under every session rooted
+there. `git switch develop` undoes it. This is the main cost of the change. No `add` or `commit` written plainly against the primary was among them;
+one that reaches it because a `cd` failed is not counted here.
+
+**What the seatbelt still stops.** Force and destructive pushes, branch and stash deletion, `worktree remove --force`,
+history and reflog destruction, dangerous config writes, and `checkout -- <file>`, `restore`, `reset --hard`, `clean`
+and `stash` when the checkout has something to lose.
+
+**The check.** `scripts/git-push-develop.sh` gets one step after `PUSH_OK`. It reads the primary and prints a warning when
+HEAD is not on `develop`, or when a tracked file is staged or modified, with the command that shows it. It never refuses
+a push and never repairs anything. It needs no plugin release. It sees a problem only at the next push, so a change made
+and undone between two pushes is missed.
+
+**Steps, each its own commit:**
+
+1. Add the check, with tests.
+2. Set `"subagent_git": "seatbelt"` in `.nexus/project.json`. A session picks it up when the primary is fast-forwarded,
+   with no plugin release. The strictest project copy wins, so a command run from a worktree whose copy still says
+   `target` stays under row A until that worktree takes develop.
+3. Close nexus-h0krx.2 and nexus-h0krx.8 as ended without a pass. Drop the unmerged row A work on
+   `fix/h0krx-readonly-words`.
+
+**Not part of this.** Deleting the `target` and `strict` code (about 4,900 lines of rule, 3,800 of target modules, and
+their tests) removes public setting values, so it is a separate decision. Until then `target` stays available, with the
+hole above open in it.
+
+**Going back.** Revert step 2. Reopen the question if the check reports a subagent's write in the primary that cost work,
+or more than one unexplained primary change in a week. If a block is wanted then, test a `git` wrapper that judges the
+real arguments and directory when git runs, before any more text rules.
+
 ## Amendment 2026-11-30: row A only
 
 Sam ruled that this RDR shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`, "go with A"). `subagent_git:
@@ -1831,3 +1913,5 @@ temporary log.
   found an `env -S` operand attached to the flag (`env -S"HOME=<dir>" git status`) and a name reference (`declare -n r=HOME;
   r=<dir>`) still passing; both now deny, with a real-git run each, and an `env -S` naming a git dir is unresolved for every
   target (nexus-h0krx.21).
+- 2026-12-20: Amendment: the `target` and `strict` modes are deleted and the seatbelt is the guard's only mode
+  (nexus-h0krx.3; T2 `nexus/sam-ruling-delete-target-strict-guard-2026-12-20`).

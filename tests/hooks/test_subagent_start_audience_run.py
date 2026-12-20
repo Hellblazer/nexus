@@ -40,30 +40,21 @@ def _context(*, payload: dict | None = None, account_home: str | None = None) ->
 
 class TestOrchestrationRowsBySetting:
     def test_a_plain_session_gets_the_search_scope_row_and_no_guard_row(self) -> None:
-        """The Search scope row is process, for every dispatch. The Git row is the prompt half of the strict guard, which
-        is a setting: a plain session has the seatbelt and no such row."""
+        """The Search scope row is process, for every dispatch. There is no Git row: the prompt half of the strict guard went
+        with it."""
         ctx = _context()
         assert "| Directive | Rule |" in ctx
         assert "| Git |" not in ctx
         assert "The primary checkout is read-only for agents" not in ctx
         assert "| Search scope |" in ctx
 
-    def test_a_project_with_the_strict_setting_gets_the_guard_row(self, project_strict_repo: Path) -> None:
-        ctx = _context(payload={**json.loads(STDIN_PAYLOAD), "cwd": str(project_strict_repo)})
-        assert "| Git |" in ctx
-        assert "The primary checkout is read-only for agents" in ctx
-        assert "hand back diffs+paths unless your brief says to commit" in ctx
-        assert "| Search scope |" in ctx
-
-    def test_a_repository_strict_only_at_head_gets_the_guard_row_the_guard_denies_for(self, tmp_path: Path) -> None:
-        """The guard reads the committed copy, so a working copy that dropped the strict key still denies; the row says so too."""
-        from tests.hooks.audience_harness import write_project_settings
-        from tests.hooks.git_shim import init_repo
-
-        repo = init_repo(tmp_path / "r", {".nexus/project.json": json.dumps({"version": 1, "subagent_git": "strict"})})
-        write_project_settings(repo, subagent_git="seatbelt")
+    @pytest.mark.parametrize("value", ["seatbelt", "strict", "target"])
+    def test_a_project_that_sets_subagent_git_gets_no_guard_row(self, project_settings_repo, value: str) -> None:
+        """The Git row went with the strict and target modes (nexus-h0krx.3): no value of the key adds a row."""
+        repo = project_settings_repo(subagent_git=value)
         ctx = _context(payload={**json.loads(STDIN_PAYLOAD), "cwd": str(repo)})
-        assert "| Git |" in ctx and "The primary checkout is read-only for agents" in ctx
+        assert "| Git |" not in ctx and "The primary checkout is read-only for agents" not in ctx
+        assert "| Search scope |" in ctx
 
     def test_a_plain_repository_gets_no_guard_row_from_the_head_read(self, tmp_path: Path) -> None:
         from tests.hooks.git_shim import init_repo
@@ -72,9 +63,9 @@ class TestOrchestrationRowsBySetting:
         ctx = _context(payload={**json.loads(STDIN_PAYLOAD), "cwd": str(repo)})
         assert "| Git |" not in ctx
 
-    def test_a_user_with_the_strict_setting_gets_the_guard_row_in_any_project(self, tmp_path: Path) -> None:
+    def test_a_user_with_a_subagent_git_setting_gets_no_guard_row(self, tmp_path: Path) -> None:
         ctx = _context(account_home=_strict_home(tmp_path))
-        assert "The primary checkout is read-only for agents" in ctx
+        assert "| Git |" not in ctx and "The primary checkout is read-only for agents" not in ctx
         assert "| Search scope |" in ctx
 
     def test_the_relay_bead_field_takes_a_tracking_id(self) -> None:

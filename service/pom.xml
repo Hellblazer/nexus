@@ -70,12 +70,17 @@
         <onnx.native.dir>linux-x64</onnx.native.dir>
         <djl.native.dir>linux-x86_64</djl.native.dir>
 
-        <!-- Surefire tag exclusion: skip @Tag("integration") and @Tag("measurement") by default -->
+        <!-- Surefire tag exclusion: skip @Tag("integration"), @Tag("measurement") and @Tag("class_a") by default -->
         <!-- Override with: mvn test -Dtest.excluded.groups="" -Dgroups=integration -->
+        <!-- RDR-258 Phase 1 (nexus-2jomg.2): "class_a" is a class-A gate in report mode. It leaves the blocking main run and runs in
+             service-ci.yml's non-blocking step behind scripts/class_a_report.py: -Dgroups=class_a -Dtest.excluded.groups=integration,measurement
+             -Dnexus.surefire.reports.dir=target/surefire-reports-class-a (the step's own reports directory, so the reporter reads only
+             that run's TEST-*.xml). Tagging a gate class_a is its demotion. -->
         <!-- nexus-4lnn1.1.6: "measurement" is a slow, hand-run substrate measurement (PciIndexBytesPerRowChurnMeasurementTest).
              The integration group's -Dgroups=integration selects by tag, so it never picks a measurement class up;
              run one with -Dtest.excluded.groups= -Dgroups=measurement -Dtest=<Class>. -->
-        <test.excluded.groups>integration,measurement</test.excluded.groups>
+        <test.excluded.groups>integration,measurement,class_a</test.excluded.groups>
+        <nexus.surefire.reports.dir>${project.build.directory}/surefire-reports</nexus.surefire.reports.dir>
         <!-- The fork bound in seconds (see forkedProcessTimeoutInSeconds below); a measurement run lifts it with
              -Dnexus.test.fork.timeout=0 (0 = never).
              3600 since 2026-12-07 (Sam, ask linda/java-ci-fork-bound option 1, nexus-p2m1x.35): the main suite's
@@ -395,6 +400,7 @@
                          The Postgres containers run in dockerd, outside the cap. -->
                     <argLine>-Xmx2g -Duser.timezone=UTC -Djava.util.logging.config.file=${project.basedir}/src/test/resources/logging-quiet-liquibase.properties</argLine>
                     <excludedGroups>${test.excluded.groups}</excludedGroups>
+                    <reportsDirectory>${nexus.surefire.reports.dir}</reportsDirectory>
                     <!-- nexus-9meyc: the BACKSTOP for a wedged fork, and the only
                          layer needing no cooperation from test code. Three runs hung
                          on 2026-09-07/08 (28 min, about 1h40, and 30+ min), each at

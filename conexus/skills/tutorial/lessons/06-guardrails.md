@@ -25,49 +25,41 @@ Now write a project settings file, `<sandbox>/repo/.nexus/project.json`, with th
 ```json
 {
   "version": 1,
-  "subagent_git": "target"
+  "advice_block": ["whole_disk_scan"]
 }
 ```
 
-Commit it, and add a second working directory of the same repository, called a worktree, beside the repository, not inside it:
+Commit it:
 
 ```text
 git -C "<sandbox>/repo" add .nexus/project.json
 git -C "<sandbox>/repo" commit -m "add project settings"
-git -C "<sandbox>/repo" worktree add --detach "<sandbox>/wt"
 git -C "<sandbox>/repo" status --short
 ```
 
-Write the `created: worktree <sandbox>/wt` line now. The last command prints nothing: the repository is clean. Now ask nexus what applies there:
+The last command prints nothing: the repository is clean. Now ask nexus what applies there:
 
 ```text
 nx settings show --cwd "<sandbox>/repo"
 ```
 
-The `files:` block names two files, the project file and your own user file. To see what each one says about git, run `grep subagent_git` on each path. No match means that file sets nothing.
+The `files:` block names two files, the project file and your own user file. To see what each one says about advice rows, run `grep advice_block` on each path. No match means that file sets nothing.
 
 ## Check
 
 Run `nx settings check --cwd "<sandbox>/repo"` and read its exit code. Exit 0 and the words `no problems` mean both files were read without a fault.
 
-Then read the `subagent_git` line of the `nx settings show` output. Pass is `subagent_git = target` or `subagent_git = strict`, with a source in parentheses. The line says where the value came from: `(source: project)` when your user file sets nothing stricter, so the project file decided. A line that reads `seatbelt  (source: default)` means the project file was not read: check that it is committed at `.nexus/project.json` inside `repo`.
+Then read the `advice_block` line of the `nx settings show` output. Pass is a line that lists `whole_disk_scan`, with a source in parentheses. The source names the files the row came from: `project` is the project file in the working tree, and `project (HEAD)` is its committed copy, so a line that ends `(source: project+project (HEAD))` means both were read. A line that reads `(none)  (source: default)` means the project file was not read: check that it is committed at `.nexus/project.json` inside `repo`.
 
-Nexus takes the strictest value of the files and the default, from loosest to strictest: `seatbelt`, `target`, `strict`. For example, if your own user file said `"subagent_git": "strict"`, the line would read `subagent_git = strict  (source: user)`, followed by an `in the files:` line that lists each file's value. This is an example of the rule; do not edit your settings file to see it.
+Nexus takes the union of the files: a file can add a row and none can remove a row another file added. For example, if your own user file also listed `pattern_kill`, the line would list both rows and name `user` in its source, followed by an `in the files:` line that lists each file's value. This is an example of the rule; do not edit your settings file to see it.
 
 ## Why
 
-Subagents run git for you, and a guard decides which git commands they may run. With `seatbelt`, the default, a short list of dangerous commands is denied, such as a force push. `target` adds one rule to that list: a git command run in the primary checkout, the repository directory itself, may only read, so an agent that must commit works in a linked worktree, like the one this lesson makes. `strict` runs the full guard as well as that rule. A project file can only tighten what you have, because the strictest value wins, so a repository you open cannot weaken your own protection.
+Some commands are risky enough that nexus says so before they run, such as a scan of the whole disk. These are advice rows, and by default a row only warns. A setting called `advice_block` turns a row into a deny. Subagents also run git for you, and a guard denies a short list of dangerous git commands for them, such as a force push; that list has no setting. A project file can only tighten what you have, because the rows of every file are added together, so a repository you open cannot weaken your own protection.
 
 ## Undo
 
-Remove the worktree, if its real path lies inside the real path of the `sandbox_dir:` that holds it, which is the one you just made (the cleanup guards in the skill apply), then delete its `created: worktree` line:
-
-```text
-git -C "<sandbox>/repo" worktree remove "<sandbox>/wt"
-git -C "<sandbox>/repo" worktree list
-```
-
-The list shows only `repo`. The sandbox directory stays for lessons 7 and 8.
+Nothing in this lesson needs undoing: it only wrote and committed a file inside the sandbox. The sandbox directory stays for lessons 7 and 8.
 
 ## Deeper
 

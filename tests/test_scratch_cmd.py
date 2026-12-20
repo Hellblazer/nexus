@@ -387,3 +387,4 @@ def test_scratch_put_service_mode_no_endpoint_clean_error(
     # ClickException — no RuntimeError should escape to the CLI runner.
     assert not isinstance(result.exception, RuntimeError), result.exception
     assert "nx daemon service start" in result.output
+

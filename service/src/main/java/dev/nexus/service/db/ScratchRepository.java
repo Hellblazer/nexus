@@ -145,30 +145,95 @@ public final class ScratchRepository {
     }
 
     /**
-     * FTS search over content + tags, scoped to (tenant, session_id).
-     * Returns up to {@code limit} results ordered by ts_rank descending.
-     *
-     * <p>BEHAVIOR CHANGE: was vector/cosine (ChromaDB ONNX), now FTS.
-     * OR-query: english plainto_tsquery (prose stemming) + simple (identifiers/tags).
+     * FTS search over content + tags with no tag filter; see {@link #search(String, String, String, int, List)}.
      */
     public List<Map<String, Object>> search(
             String tenant, String sessionId, String query, int limit) {
+        return search(tenant, sessionId, query, limit, List.of());
+    }
+
+    /** Most distinct whitespace-separated words of a query that take part in a search. */
+    private static final int MAX_QUERY_TERMS = 12;
+
+    /**
+     * FTS search over content + tags, scoped to (tenant, session_id).
+     * Returns up to {@code limit} results, best first.
+     *
+     * <p>A multi-word query matches an entry that holds ANY of its words (nexus-k5dzn: the old
+     * plainto_tsquery ANDed them, so most agent searches came back empty). Each whitespace-separated word
+     * is parsed on its own, by english (prose stemming) and simple (identifiers, tags); the content part
+     * of the vector is english, so a stop word in the content matches nothing and the simple arm can only
+     * hit tags. The rank is the sum, over the words an entry holds, of the BM25 idf of the word within this
+     * (tenant, session): a rare word outweighs several common ones, so a short entry with an identifier is
+     * not buried under long entries that repeat the common words. {@code ts_rank} (length-normalised)
+     * breaks ties. The words reach the engine as bind parameters.
+     *
+     * <p>{@code tags}: the entry must carry every listed tag, compared as whole comma-separated tokens
+     * (so {@code alpha} does not match {@code alphabet}). An empty or blank {@code query} with tags lists
+     * the tagged entries, newest first, and does not count as a read of them; an empty query without tags
+     * is refused.
+     */
+    public List<Map<String, Object>> search(
+            String tenant, String sessionId, String query, int limit, List<String> tags) {
+        List<String> wanted = tags == null ? List.of()
+            : tags.stream().map(String::trim).filter(t -> !t.isEmpty()).distinct().toList();
+        boolean noQuery = query == null || query.isBlank();
+        if (noQuery && wanted.isEmpty()) {
+            throw new IllegalArgumentException("a search needs a query or tags");
+        }
         return tenantScope.withTenant(tenant, T1_TENANT_GUC, dsl -> {
-            var englishQuery = plaintoTsquery(inline("english"), inline(query));
-            var simpleQuery  = plaintoTsquery(inline("simple"),  inline(query));
-            var ftsVector    = field("fts_vector", Object.class);
-            // Conditions: use condition() to wrap raw SQL boolean expressions
-            var englishMatch = condition("{0} @@ {1}", ftsVector, englishQuery);
-            var simpleMatch  = condition("{0} @@ {1}", ftsVector, simpleQuery);
-            var tsCondition  = ftsVector.isNotNull()
-                .and(SCRATCH.SESSION_ID.eq(sessionId))
-                .and(englishMatch.or(simpleMatch));
-            var rankField = field("ts_rank(fts_vector, {0} || {1})",
-                Double.class, englishQuery, simpleQuery);
+            Condition cond = SCRATCH.SESSION_ID.eq(sessionId);
+            for (String tag : wanted) {
+                // tags is "a, b ,c": trim around the commas, then match one whole element.
+                cond = cond.and(condition(
+                    "{0} = ANY(string_to_array(regexp_replace(btrim({1}), '[[:space:]]*,[[:space:]]*', ',', 'g'), ','))",
+                    val(tag), SCRATCH.TAGS));
+            }
+            if (noQuery) {
+                return dsl.selectFrom(SCRATCH)
+                    .where(cond)
+                    .orderBy(SCRATCH.TS.desc(), SCRATCH.ID.asc())
+                    .limit(limit)
+                    .fetch()
+                    .stream().map(this::toRow).toList();
+            }
+
+            var ftsVector = field("fts_vector", Object.class);
+            List<String> words = queryTerms(query);
+            List<Field<Object>> wordQueries = words.stream().map(ScratchRepository::termTsquery).toList();
+
+            // df of each word within the session, one scan: count(*), then count(*) FILTER per word.
+            List<Field<?>> counts = new ArrayList<>();
+            counts.add(count());
+            for (Field<Object> q : wordQueries) {
+                counts.add(count().filterWhere(condition("{0} @@ {1}", ftsVector, q)));
+            }
+            var row = dsl.select(counts).from(SCRATCH).where(SCRATCH.SESSION_ID.eq(sessionId)).fetchOne();
+            long n = row == null ? 0 : row.get(0, Long.class);
+
+            Condition anyWord = falseCondition();
+            Field<Double> score = inline(0.0);
+            List<Field<Object>> live = new ArrayList<>();
+            for (int i = 0; i < wordQueries.size(); i++) {
+                long df = row.get(i + 1, Long.class);
+                if (df == 0) continue;               // no entry holds this word: it cannot match or rank
+                Field<Object> q = wordQueries.get(i);
+                Condition holds = condition("{0} @@ {1}", ftsVector, q);
+                double idf = Math.log(1.0 + (n - df + 0.5) / (df + 0.5));
+                anyWord = anyWord.or(holds);
+                score = score.add(case_().when(holds, inline(idf)).otherwise(inline(0.0)));
+                live.add(q);
+            }
+            if (live.isEmpty()) return List.<Map<String, Object>>of();
+            Field<Object> allWords = live.get(0);
+            for (int i = 1; i < live.size(); i++) {
+                allWords = field("({0} || {1})", Object.class, allWords, live.get(i));
+            }
+            var tieRank = field("ts_rank(fts_vector, {0}, 1)", Double.class, allWords);
 
             List<ScratchRecord> recs = dsl.selectFrom(SCRATCH)
-                .where(tsCondition)
-                .orderBy(rankField.desc(), SCRATCH.ID.asc())
+                .where(ftsVector.isNotNull().and(cond).and(anyWord))
+                .orderBy(score.desc(), tieRank.desc(), SCRATCH.ID.asc())
                 .limit(limit)
                 .fetch();
 
@@ -454,12 +519,20 @@ public final class ScratchRepository {
 
     // ── Static import helpers for tsvector FTS ─────────────────────────────────
 
+    /** The distinct whitespace-separated words of {@code query}, lower-cased, at most {@link #MAX_QUERY_TERMS}. */
+    private static List<String> queryTerms(String query) {
+        return java.util.Arrays.stream(query.trim().split("\\s+"))
+            .map(w -> w.toLowerCase(java.util.Locale.ROOT)).filter(w -> !w.isEmpty())
+            .distinct().limit(MAX_QUERY_TERMS).toList();
+    }
+
     /**
-     * {@code plainto_tsquery(config, query)} SQL function.
-     * Returns an untyped field (PG tsquery type has no Java mapping in jOOQ).
+     * One word as a tsquery under both configs, OR-ed: {@code plainto_tsquery(english, w) ||
+     * plainto_tsquery(simple, w)}. The word is a bind parameter. A stop word under english is the empty
+     * tsquery, which matches nothing. Untyped field (PG tsquery has no jOOQ mapping).
      */
-    private static org.jooq.Field<Object> plaintoTsquery(
-            org.jooq.Field<String> config, org.jooq.Field<String> query) {
-        return field("plainto_tsquery({0}, {1})", Object.class, config, query);
+    private static Field<Object> termTsquery(String word) {
+        return field("(plainto_tsquery({0}::regconfig, {2}) || plainto_tsquery({1}::regconfig, {2}))",
+            Object.class, val("english"), val("simple"), val(word));
     }
 }

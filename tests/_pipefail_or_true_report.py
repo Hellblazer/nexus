@@ -20,7 +20,7 @@ entries, ceiling 37, no move since 09-23), which line 9 does not cover. One line
     pipefail_early_exit_consumer_lint value=4 baseline=4 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=6 verdict: ok
 
 The counting-agnostic half is ``tests/_count_report.py``. This module only names the check and builds its verdict, so the lint
-module (over its size cap) takes three lines for it. ``scripts/check_review.py`` reads the line from the ``test-lint`` job log.
+module (over its size cap) takes three lines for it. ``scripts/check_review.py`` reads the line from the ``test-class-a-report`` job log.
 """
 from __future__ import annotations
 

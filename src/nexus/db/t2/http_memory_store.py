@@ -376,6 +376,8 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         session: str | None = None,
         access_count: int = 0,
         last_accessed: str | None = None,
+        chosen_count: int | None = None,
+        chosen_at: str | None = None,
     ) -> int:
         """Fidelity-preserving ETL import (bead nexus-gmiaf.8, RDR-152 P1.8).
 
@@ -404,11 +406,18 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             access_count:  Source access count (default 0).
             last_accessed: ISO-8601 UTC string or ``None``
                            (``None`` means never accessed — stored as SQL NULL).
+            chosen_count:  Source chosen count (RDR-271). ``None`` (default)
+                           sends neither this nor *chosen_at*, so the engine
+                           keeps the stored pair; a number is written verbatim.
+            chosen_at:     ISO-8601 UTC string of the last chosen read, sent
+                           as JSON null when ``None``. Needs *chosen_count*:
+                           without one it raises ``ValueError``.
 
         Returns:
             The Postgres row id (BIGSERIAL, always positive).
         """
         _check_identity_notes_write(project)
+        _check_chosen_pair(chosen_count, chosen_at)
         payload: dict[str, Any] = {
             "project":      project,
             "title":        title,
@@ -424,6 +433,9 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["session"] = session
         if last_accessed is not None:
             payload["last_accessed"] = last_accessed
+        if chosen_count is not None:
+            payload["chosen_count"] = chosen_count
+            payload["chosen_at"] = chosen_at
 
         resp = self._post("/v1/memory/import", payload)
         return int(resp["id"])
@@ -440,9 +452,14 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         session: str | None = None,
         access_count: int = 0,
         last_accessed: str | None = None,
+        chosen_count: int | None = None,
+        chosen_at: str | None = None,
     ) -> dict[str, Any]:
         """Build one ``import_entries_batch`` row dict (same field shape as
-        :meth:`import_entry`'s payload). Optional fields omitted when ``None``."""
+        :meth:`import_entry`'s payload). Optional fields omitted when ``None``;
+        a row with no *chosen_count* carries neither chosen key, so the engine
+        keeps the stored pair (see :meth:`import_entry`)."""
+        _check_chosen_pair(chosen_count, chosen_at)
         row: dict[str, Any] = {
             "project": project, "title": title, "content": content,
             "tags": tags or "", "ttl": ttl, "timestamp": timestamp,
@@ -454,6 +471,9 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             row["session"] = session
         if last_accessed is not None:
             row["last_accessed"] = last_accessed
+        if chosen_count is not None:
+            row["chosen_count"] = chosen_count
+            row["chosen_at"] = chosen_at
         return row
 
     def import_entries_batch(self, rows: list[dict[str, Any]]) -> int:
@@ -481,10 +501,17 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         title: str | None = None,
         id: int | None = None,
         *,
+        chosen: bool = False,
         timeout: float | None = None,
         retry_read_timeout: bool = True,
     ) -> dict[str, Any] | None:
         """Retrieve a single entry by (project, title) or by numeric ID.
+
+        ``chosen`` (RDR-271): ``True`` marks the read as a person's pick and
+        the engine also counts it in ``chosen_count`` / ``chosen_at``. It is
+        sent as ``chosen=true`` only then; ``False`` sends no parameter, so
+        the request is the one an older engine already answers (it ignores
+        a parameter it does not know).
 
         ``timeout`` (nexus-8t9w8 fold-in): the same optional per-request
         override ``_get``/``_post`` have carried since nexus-y9t08/
@@ -509,6 +536,8 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             params = {"project": project, "title": title}
         else:
             raise ValueError("Provide either id or both project and title.")
+        if chosen:
+            params["chosen"] = "true"
 
         # The mixin's _get raises httpx.HTTPStatusError on ANY non-2xx
         # (including 404 — self-heal retry only applies to 401/connection
@@ -534,10 +563,13 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         project: str,
         title: str,
         *,
+        chosen: bool = False,
         timeout: float | None = None,
         retry_read_timeout: bool = True,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """Exact-then-prefix title resolution.
+
+        ``chosen``: see :meth:`get` (the engine counts only the resolved entry).
 
         Returns ``(entry, [])`` on unique match,
         ``(None, candidates)`` on multiple prefix matches,
@@ -546,9 +578,12 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         ``timeout``/``retry_read_timeout``: see :meth:`get`'s identical
         parameters (``None``/``True`` ride the client defaults unchanged).
         """
+        params = {"project": project, "title": title}
+        if chosen:
+            params["chosen"] = "true"
         data = self._get(
             "/v1/memory/resolve",
-            params={"project": project, "title": title},
+            params=params,
             timeout=timeout,
             retry_read_timeout=retry_read_timeout,
         )
@@ -1204,6 +1239,11 @@ def _title_matches_any(row: dict[str, Any], kinds: tuple[str, ...]) -> bool:
     return any(_TITLE_KIND_TESTS[k](title) for k in kinds)
 
 
+def _check_chosen_pair(chosen_count: int | None, chosen_at: str | None) -> None:
+    if chosen_at is not None and chosen_count is None:
+        raise ValueError("chosen_at needs chosen_count: the engine refuses a time with no count")
+
+
 def _normalize(row: dict[str, Any] | None) -> dict[str, Any] | None:
     """Convert a service response row to MemoryStore-compatible dict.
 
@@ -1214,6 +1254,8 @@ def _normalize(row: dict[str, Any] | None) -> dict[str, Any] | None:
       fallback to ``""`` here for defence-in-depth
     - ``last_accessed``: Java service sends ``""`` when NULL (matching SQLite
       ``DEFAULT ''``); ensure it's always a string (never ``None`` in the dict)
+    - ``chosen_count``, ``chosen_at`` (RDR-271): cast to ``int`` / ``""`` for NULL when
+      present; a row from an engine without the columns keeps neither key
     - ``timestamp``: Java service sends UTC second-precision ISO string
       (``"YYYY-MM-DDTHH:MM:SSZ"``); pass through as-is
     """
@@ -1226,6 +1268,12 @@ def _normalize(row: dict[str, Any] | None) -> dict[str, Any] | None:
         row["access_count"] = int(row["access_count"])
     if "ttl" in row and row["ttl"] is not None:
         row["ttl"] = int(row["ttl"])
+    # chosen pair (RDR-271): present only from an engine that has the columns; an older engine's row keeps neither
+    # key. chosen_at is "" for NULL, as last_accessed is.
+    if "chosen_count" in row and row["chosen_count"] is not None:
+        row["chosen_count"] = int(row["chosen_count"])
+    if "chosen_count" in row and row.get("chosen_at") is None:
+        row["chosen_at"] = ""
     # tags: always a string (Java service guarantees ""; defence-in-depth)
     if row.get("tags") is None:
         row["tags"] = ""

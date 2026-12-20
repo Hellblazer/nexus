@@ -167,31 +167,54 @@ def _resolve_entry_id(t1: Any, entry_id: str) -> str:
 
 
 @scratch.command("get")
-@click.argument("entry_id", metavar="ID")
+@click.argument("entry_ids", metavar="ID...", nargs=-1, required=True)
 @_clean_service_errors
-def get_cmd(entry_id: str) -> None:
-    """Retrieve a scratch entry by ID prefix (as shown by 'nx scratch list')."""
+def get_cmd(entry_ids: tuple[str, ...]) -> None:
+    """Retrieve scratch entries by ID prefix (as shown by 'nx scratch list').
+
+    With several IDs each entry prints under a "=== ID ===" line; an ID that
+    is not found is reported after the rest are printed, and the exit status is 1.
+    """
+    ids = [i.strip() for arg in entry_ids for i in arg.split(",") if i.strip()]
+    if not ids:
+        raise click.UsageError("give at least one ID")
     t1 = _t1()
-    full_id = _resolve_entry_id(t1, entry_id)
-    result = t1.get(full_id)
-    if result is None:
-        raise click.ClickException(f"scratch entry {entry_id!r} not found — use: nx scratch list")
-    click.echo(result["content"])
+    problems: list[str] = []
+    for entry_id in ids:
+        try:
+            full_id = _resolve_entry_id(t1, entry_id)
+            result = t1.get(full_id)
+            if result is None:
+                raise click.ClickException(f"scratch entry {entry_id!r} not found — use: nx scratch list")
+        except click.ClickException as exc:
+            if len(ids) == 1:
+                raise
+            problems.append(exc.message)  # an ambiguous prefix keeps its own wording
+            continue
+        if len(ids) > 1:
+            click.echo(f"=== {full_id} ===")
+        click.echo(result["content"])
+    if problems:
+        raise click.ClickException("; ".join(problems))
 
 
 @scratch.command("search")
-@click.argument("query")
+@click.argument("query", required=False, default="")
 @click.option("--n", default=10, show_default=True, help="Max results")
+@click.option("--tags", default="", help="Comma-separated tags: keep only entries carrying every one (QUERY may then be omitted)")
 @_clean_service_errors
-def search_cmd(query: str, n: int) -> None:
+def search_cmd(query: str, n: int, tags: str) -> None:
     """Search T1 scratch entries.
 
-    Semantic (cosine distance) on the vector-backed path; full-text
+    An entry holding ANY word of QUERY matches; the ones holding more words
+    come first. Semantic (cosine distance) on the vector-backed path; full-text
     (Postgres tsvector, ranked server-side by ts_rank) on the service-backed
     path — the service does not expose that rank score to clients, so no
     score is shown for service-backed results. See ``HttpScratchStore.search``.
     """
-    results = _t1().search(query, n_results=n)
+    if not query and not tags:
+        raise click.UsageError("give a QUERY or --tags")
+    results = _t1().search(query, n_results=n, **({"tags": tags} if tags else {}))
     if not results:
         click.echo("No results.")
         return

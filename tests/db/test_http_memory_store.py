@@ -106,7 +106,18 @@ def _make_entry(project: str, title: str, content: str, **kwargs: Any) -> dict[s
         "access_count": 0,
         # Java sends "" for never-accessed rows (not null) — matches SQLite DEFAULT ''
         "last_accessed": "",
+        # RDR-271: every full-row route carries the chosen pair; chosen_at is "" while NULL
+        "chosen_count": 0,
+        "chosen_at": "",
     }
+
+
+def _track(entry: dict[str, Any], params: dict[str, str]) -> None:
+    """One tracked read: both counters rise when the read carries ``chosen=true`` (Java ``trackAccess``)."""
+    entry["access_count"] += 1
+    if params.get("chosen") == "true":
+        entry["chosen_count"] += 1
+        entry["chosen_at"] = "2026-06-07T00:00:00Z"
 
 
 class _FakeMemoryHandler(FakeT2HandlerBase):
@@ -414,7 +425,7 @@ class _FakeMemoryHandler(FakeT2HandlerBase):
                         for entry in entries.values():
                             if entry["id"] == search_id:
                                 # Access tracking: increment on GET (mirrors Java MemoryRepository.findById)
-                                entry["access_count"] += 1
+                                _track(entry, params)
                                 self._send(200, dict(entry))
                                 return
                 self._send(404, {"error": "not found"})
@@ -425,7 +436,7 @@ class _FakeMemoryHandler(FakeT2HandlerBase):
                     entry = _STORE.get(project, {}).get(title)
                     if entry:
                         # Access tracking: increment on GET (mirrors Java MemoryRepository.findByTitle)
-                        entry["access_count"] += 1
+                        _track(entry, params)
                         self._send(200, dict(entry))
                     else:
                         self._send(404, {"error": "not found"})
@@ -438,7 +449,7 @@ class _FakeMemoryHandler(FakeT2HandlerBase):
                 exact = proj_entries.get(title)
                 if exact:
                     # Access tracking for exact match (mirrors Java resolveTitle)
-                    exact["access_count"] += 1
+                    _track(exact, params)
                     self._send(200, {"entry": dict(exact), "candidates": []})
                     return
                 # Prefix match
@@ -447,7 +458,7 @@ class _FakeMemoryHandler(FakeT2HandlerBase):
                 ]
                 if len(candidates) == 1:
                     # Access tracking for unique prefix match
-                    candidates[0]["access_count"] += 1
+                    _track(candidates[0], params)
                     self._send(200, {"entry": dict(candidates[0]), "candidates": []})
                 else:
                     self._send(200, {"entry": None, "candidates": [dict(c) for c in candidates]})
@@ -1050,6 +1061,17 @@ class TestNormalization:
         assert e2["access_count"] > e1["access_count"], (
             "access_count must increment on each GET"
         )
+
+    def test_only_a_chosen_read_raises_the_chosen_pair(self, store):
+        """RDR-271: a plain read leaves the pair at 0 and ""; ``chosen=True`` on get and resolve raises it."""
+        store.put("norm", "c1", "content", ttl=30)
+        plain = store.get(project="norm", title="c1")
+        assert (plain["chosen_count"], plain["chosen_at"]) == (0, "")
+        picked = store.get(project="norm", title="c1", chosen=True)
+        assert picked["chosen_count"] == 1 and picked["chosen_at"]
+        resolved, _ = store.resolve_title("norm", "c", chosen=True)
+        assert resolved["chosen_count"] == 2
+        assert store.get_all("norm")[0]["chosen_count"] == 2
 
 
 class TestAuthAndConfig:

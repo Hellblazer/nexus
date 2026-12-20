@@ -14,12 +14,13 @@ which file may set it, how two values combine, the failure value and the limit (
 
 Which project copy is read: the *session root* is the checkout at or above ``CLAUDE_PROJECT_DIR`` (the primary, which stays put
 for a worktree subagent), else the one at or above the payload's ``cwd``. The text and list keys come from the session root's
-working-tree file. The strictness keys (``subagent_git``, ``advice_block``) combine, tighter wins, the session root's working
+working-tree file. ``advice_block`` (and ``subagent_git``, which has one value) is read from the session root's working
 tree, its file at ``HEAD`` (one git process, only when the caller asks and a project file may exist: see
-``read_settings``) and the working tree of the checkout the payload's ``cwd`` sits in when that is a different one.
+``read_settings``) and the working tree of the checkout the payload's ``cwd`` sits in when that is a different one, and the rows
+union. A file that still says ``subagent_git`` ``strict`` or ``target`` gets a problem and the seatbelt.
 
-Failure: a safety key fails toward the protection (``subagent_git`` strict), the rest to the default. Every problem is a
-``Problem`` in the result's list; nothing here raises.
+Failure: a key whose value is bad, or a file that cannot be read, falls to its default (``subagent_git`` to ``seatbelt``, the one
+value it has). Every problem is a ``Problem`` in the result's list; nothing here raises.
 
 The account home comes from the OS account database (``pwd`` on POSIX, the known-folder API on Windows), never from ``HOME``,
 ``USERPROFILE``, ``XDG_CONFIG_HOME`` or ``NEXUS_CONFIG_DIR``: a repository's own settings can set an environment variable, so no
@@ -45,29 +46,18 @@ from typing import Mapping, NamedTuple
 #: In-process test seam. ``None`` reads the real account home; a path replaces it.
 _ACCOUNT_HOME_OVERRIDE: "str | os.PathLike[str] | None" = None
 
-#: In-process test seam (RDR-260). ``subagent_git`` strict runs the old proximity scan AND the target rule during the soak;
-#: ``False`` here runs the old scan alone, so the tests of the old scan keep testing it. Never read from the environment;
-#: ``tests/hooks/audience_harness.py`` sets it. Phase 3 deletes the scan and this seam with it.
-TARGET_IN_STRICT_OVERRIDE: "bool | None" = None
-
 #: Relative to the checkout root.
 PROJECT_FILE_PARTS: tuple[str, ...] = (".nexus", "project.json")
 
 #: Files an earlier release read that nothing reads now; ``show`` lists one that still exists as having no effect.
-RETIRED_USER_FILES: tuple[str, ...] = ("maintainer-profile",)
+RETIRED_USER_FILES: tuple[str, ...] = ("maintainer-profile", "remote-test-hosts")
 
 #: Relative to the account home.
 USER_FILE_PARTS: tuple[str, ...] = (".config", "nexus", "conexus.json")
 
-#: ssh host aliases a subagent's git write may name: one per line or comma-separated, ``#`` starts a comment. Read from the
-#: account home, never from the environment: a project's own settings can set env.
-REMOTE_HOSTS_PARTS: tuple[str, ...] = (".config", "nexus", "remote-test-hosts")
-
-STRICT = "strict"
-TARGET = "target"
 SEATBELT = "seatbelt"
-#: ``subagent_git`` values from the loosest to the strictest (RDR-260): the strictest of the files wins.
-GUARD_RANK: "dict[str, int]" = {SEATBELT: 0, TARGET: 1, STRICT: 2}
+#: ``subagent_git`` values an earlier release read and this one does not: a file that holds one gets a problem and the seatbelt.
+REMOVED_GUARD_MODES: tuple[str, ...] = ("strict", "target")
 
 #: A settings file over this is not read (a FIFO or a huge file must not stall a hook).
 MAX_FILE_BYTES = 64 * 1024
@@ -112,7 +102,7 @@ SETTINGS: "dict[str, Setting]" = {
     s.key: s
     for s in (
         Setting("version", "int", KNOWN_VERSION, True, True, "per file", KNOWN_VERSION),
-        Setting("subagent_git", "enum", SEATBELT, True, True, "strictest wins", STRICT),
+        Setting("subagent_git", "enum", SEATBELT, True, True, "one value", SEATBELT),
         Setting("advice_block", "ids", [], True, True, "union", []),
         Setting("brief_questions", "lines", [], True, True, "append", [], 160),
         Setting("preflight", "line", None, True, False, "project only", None, 160),
@@ -139,7 +129,7 @@ class Problem(NamedTuple):
 
     ``category`` is ``"settings"`` for a fault in a file and ``"environment"`` for one in the machine (no account home, a
     repository owned by another user, a remote branch that is absent): ``nx settings check`` leaves the second out of its exit
-    code. ``forced_strict`` marks a problem that made ``subagent_git`` strict.
+    code.
     """
 
     file: str
@@ -147,7 +137,6 @@ class Problem(NamedTuple):
     what: str
     used: str
     category: str = "settings"
-    forced_strict: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -375,14 +364,13 @@ class _FileRead:
         self.values: "dict[str, object]" = {}
         self.problems: "list[Problem]" = []
         self.raw: "bytes | None" = None
-        self.forced = False  # a value here forced subagent_git strict
 
     def as_dict(self) -> dict:
         return {"role": self.role, "label": self.label, "path": self.path, "state": self.state, "exists": self.state != "absent"}
 
 
 def _file_problem(label: str, reason: str, used: str) -> Problem:
-    return Problem(label, "", "could not be read: " + reason, used, "settings", True)
+    return Problem(label, "", "could not be read: " + reason, used, "settings")
 
 
 def _load_json(path: str, *, follow: bool) -> "tuple[str, object, str, bytes | None]":
@@ -477,18 +465,17 @@ def _rules_path_fault(text: str, root: "str | None") -> "str | None":
 
 def _validate(
     raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = None, root: "str | None" = None,
-) -> "tuple[dict[str, object], list[Problem], bool]":
-    """The valid values of a parsed file, the problems found, and whether a bad ``subagent_git`` forced strict.
+) -> "tuple[dict[str, object], list[Problem]]":
+    """The valid values of a parsed file and the problems found.
 
     *who* is ``project`` or ``user``. With *keys*, only those keys are kept and only their problems reported. *root* is the
     checkout the file sits in, which ``subagent_rules`` is checked against.
     """
     values: "dict[str, object]" = {}
     problems: "list[Problem]" = []
-    forced = False
 
-    def add(key: str, what: str, used: str, forced_strict: bool = False) -> None:
-        problems.append(Problem(label, key, what, used, "settings", forced_strict))
+    def add(key: str, what: str, used: str) -> None:
+        problems.append(Problem(label, key, what, used, "settings"))
 
     for key, value in raw.items():
         if not isinstance(key, str) or key.startswith("$"):
@@ -513,12 +500,12 @@ def _validate(
             else:
                 add(key, "version must be an integer of 1 or more, got " + _value_text(value), "version 1")
         elif spec.kind == "enum":
-            if value in (STRICT, TARGET, SEATBELT) and isinstance(value, str):
+            if value == SEATBELT:
                 values[key] = value
+            elif isinstance(value, str) and value in REMOVED_GUARD_MODES:
+                add(key, "the " + quoted(value) + " mode was removed; the only value is \"seatbelt\"", "seatbelt")
             else:
-                add(key, 'must be "strict", "target" or "seatbelt", got ' + _value_text(value), "strict", True)
-                values[key] = STRICT
-                forced = True
+                add(key, 'must be "seatbelt", got ' + _value_text(value), "seatbelt")
         elif spec.kind == "ids":
             if not isinstance(value, list):
                 add(key, "must be a list, got " + _value_text(value), "empty list")
@@ -572,7 +559,7 @@ def _validate(
                 add(key, "must be true or false, got " + _value_text(value), "false" if spec.default is False else "true")
     if values.get("subagent_rules_agents") and "subagent_rules" not in values and not any(p.key == "subagent_rules" for p in problems):
         add("subagent_rules_agents", "lists agent types but subagent_rules names no file", "no rules are injected")
-    return values, problems, forced
+    return values, problems
 
 
 def _read_file(label: str, path: str, role: str, *, who: str, follow: bool, keys: "tuple[str, ...] | None" = None) -> _FileRead:
@@ -580,13 +567,10 @@ def _read_file(label: str, path: str, role: str, *, who: str, follow: bool, keys
     state, parsed, reason, raw = _load_json(path, follow=follow)
     fr.state, fr.raw = state, raw
     if state == "broken":
-        used = "subagent_git strict; other keys absent" if who == "project" else "subagent_git strict; other keys at their defaults"
-        fr.problems.append(_file_problem(label, reason, used))
-        fr.values = {"subagent_git": STRICT}
-        fr.forced = True
+        fr.problems.append(_file_problem(label, reason, "the file is ignored" if who == "project" else "defaults"))
     elif state == "ok":
         root = os.path.dirname(os.path.dirname(path)) if who == "project" else None
-        fr.values, fr.problems, fr.forced = _validate(parsed, label, who, keys, root)  # type: ignore[arg-type]
+        fr.values, fr.problems = _validate(parsed, label, who, keys, root)  # type: ignore[arg-type]
     return fr
 
 
@@ -609,7 +593,7 @@ def index_names_project(gitdir: str) -> str:
     ``.nexus/`` (a sparse index folds the directory into one) sorts before the file and is "unknown", because the file may be
     under it. Version 4 (prefix-compressed), a split index (``sharedindex.*``), a sparse checkout, a scan that reaches
     ``INDEX_SEARCH_MAX_BYTES`` before it passes the path, a malformed entry and any read error are "unknown", which the caller
-    treats as "may name it": git is then asked, and only a failure of git itself makes it strict.
+    treats as "may name it": git is then asked.
     """
     try:
         try:
@@ -663,9 +647,8 @@ def index_names_project(gitdir: str) -> str:
         return "unknown"
 
 
-def _head_problem(what: str, forced: bool = True, category: str = "settings") -> Problem:
-    used = "subagent_git strict" if forced else "the working-tree value"
-    return Problem(HEAD_LABEL, "", what, used, category, forced)
+def _head_problem(what: str, category: str = "settings") -> Problem:
+    return Problem(HEAD_LABEL, "", what, "the working-tree values", category)
 
 
 _HEAD_SPEC = b"HEAD:.nexus/project.json"
@@ -713,13 +696,13 @@ def _read_head(root: str, gitdir: str) -> _FileRead:
 
     One git process, ``cat-file --batch``. Told apart by what ran and its exit code, never by git's message (locale
     dependent): exit 128 (not a repository) or ``<spec> missing`` (no such path, an unborn HEAD) means no committed copy; a blob
-    that does not parse, a non-blob at the path, or any other failure, means ``subagent_git`` strict, reported.
+    that does not parse, a non-blob at the path, or any other failure, is a problem and the working-tree values are used.
     """
     fr = _FileRead(HEAD_LABEL, PROJECT_LABEL + " at HEAD", "head")
     try:
         uid = _posix_uid()
         if uid is not None and os.stat(root).st_uid != uid:
-            fr.problems.append(_head_problem("the repository is owned by another user; the committed copy was not read", False, "environment"))
+            fr.problems.append(_head_problem("the repository is owned by another user; the committed copy was not read", "environment"))
             return fr
         proc = _run_cat_file(root, gitdir)
         if proc.returncode == 128:
@@ -730,15 +713,15 @@ def _read_head(root: str, gitdir: str) -> _FileRead:
         if committed is None:
             return fr
     except subprocess.TimeoutExpired:
-        fr.state, fr.forced, fr.values = "broken", True, {"subagent_git": STRICT}
+        fr.state = "broken"
         fr.problems.append(_head_problem("could not be read: git timed out after " + str(GIT_TIMEOUT_S) + " seconds"))
         return fr
     except _GitFailure as exc:
-        fr.state, fr.forced, fr.values = "broken", True, {"subagent_git": STRICT}
+        fr.state = "broken"
         fr.problems.append(_head_problem("could not be read: " + str(exc)))
         return fr
     except OSError as exc:
-        fr.state, fr.forced, fr.values = "broken", True, {"subagent_git": STRICT}
+        fr.state = "broken"
         fr.problems.append(_head_problem("could not be read: git could not be run (" + type(exc).__name__ + ")"))
         return fr
     if len(committed) > MAX_FILE_BYTES:
@@ -747,9 +730,8 @@ def _read_head(root: str, gitdir: str) -> _FileRead:
         state, parsed, reason, raw = _parse_bytes(committed)
     fr.state, fr.raw = state, raw
     if state == "ok":
-        fr.values, fr.problems, fr.forced = _validate(parsed, HEAD_LABEL, "project", _STRICTNESS_KEYS)  # type: ignore[arg-type]
+        fr.values, fr.problems = _validate(parsed, HEAD_LABEL, "project", _STRICTNESS_KEYS)  # type: ignore[arg-type]
     else:
-        fr.values, fr.forced = {"subagent_git": STRICT}, True
         fr.problems.append(_head_problem("could not be read: " + reason))
     return fr
 
@@ -785,7 +767,6 @@ class Settings:
         self.payload_root: "str | None" = None
         self.head: "_FileRead | None" = None
         self.head_read = False
-        self.explicit_strict = False  # some file asked for strict outright, not only through a failure
 
 
 def _default_of(spec: Setting) -> object:
@@ -794,10 +775,7 @@ def _default_of(spec: Setting) -> object:
 
 def _failed(exc: BaseException) -> Settings:
     s = Settings()
-    s.values["subagent_git"] = STRICT
-    s.sources["subagent_git"] = "default"
-    s.project = {"subagent_git": STRICT}
-    s.problems.append(Problem(ENVIRONMENT_LABEL, "", "the settings could not be read (" + type(exc).__name__ + ")", "subagent_git strict", "settings", True))
+    s.problems.append(Problem(ENVIRONMENT_LABEL, "", "the settings could not be read (" + type(exc).__name__ + ")", "defaults", "settings"))
     return s
 
 
@@ -822,20 +800,12 @@ def _read_project_copy(root: str, label: str, role: str, keys: "tuple[str, ...] 
 
 
 def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_FileRead | None", user: _FileRead) -> None:
-    """Fold the copies into ``s``: the strictest ``subagent_git``, the union of ``advice_block``, the text keys from the
-    session root, the questions appended, the user-only keys from the user file."""
-    explicit_seatbelt = ""
+    """Fold the copies into ``s``: ``subagent_git`` (always the seatbelt; the source is the first file that names it), the union
+    of ``advice_block``, the text keys from the session root, the questions appended, the user-only keys from the user file."""
     for source, fr in copies:
-        value = fr.values.get("subagent_git")
-        if value in (STRICT, TARGET):
-            if GUARD_RANK[str(value)] > GUARD_RANK[str(s.values["subagent_git"])]:
-                s.values["subagent_git"], s.sources["subagent_git"] = value, source
-            if value == STRICT and not fr.forced:
-                s.explicit_strict = True
-        elif value == SEATBELT and not explicit_seatbelt:
-            explicit_seatbelt = source
-    if s.values["subagent_git"] == SEATBELT and explicit_seatbelt:
-        s.sources["subagent_git"] = explicit_seatbelt
+        if fr.values.get("subagent_git") == SEATBELT:
+            s.sources["subagent_git"] = source
+            break
     rows: "list[str]" = []
     contributors: "list[str]" = []
     for source, fr in copies:
@@ -876,24 +846,21 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     s.user.update({k: v for k, v in user.values.items() if k in s.user})
 
 
-def read_settings(payload: object, head: bool = False, full: bool = False, advice: bool = False) -> Settings:
-    """Read both files and return the effective settings. Never raises: a failure answers ``subagent_git`` strict.
+def read_settings(payload: object, head: bool = False, full: bool = False) -> Settings:
+    """Read both files and return the effective settings. Never raises: a failure answers the defaults, with a problem.
 
-    With *head*, the strictness keys' ``HEAD`` read runs when it can change the answer and a project file may exist (the
-    working-tree file exists, or the git index names it): the result is not already strict and, for a checkout with no
-    working-tree file, the index check allows it. A repository with no settings file therefore runs no git process. *full* reads
-    ``HEAD`` whatever the working tree says (``show`` and ``check``). *advice* says the answer uses ``advice_block``, which takes the
-    union of the copies, so a ``HEAD`` row can add to it even when ``subagent_git`` is already strict; without it a strict reading
-    skips ``HEAD``, since nothing in ``HEAD`` can loosen it. Call it with *head* only where the decision depends on it:
-    a guard about to pass a command the strict scan would deny, an advice row that would only warn.
+    With *head*, the ``HEAD`` read of ``advice_block`` runs when a project file may exist (the working-tree file exists, or the
+    git index names it): a repository with no settings file runs no git process. A committed row can add to the union, so the
+    read runs whatever the working tree says. *full* reads ``HEAD`` whatever the index says (``show`` and ``check``). Call it
+    with *head* only where the decision depends on it: an advice row that would only warn.
     """
     try:
-        return _read_settings(payload, head or full, full, advice)
+        return _read_settings(payload, head or full, full)
     except BaseException as exc:  # noqa: BLE001 -- the reader never raises
         return _failed(exc)
 
 
-def _read_settings(payload: object, head: bool, full: bool, advice: bool = False) -> Settings:
+def _read_settings(payload: object, head: bool, full: bool) -> Settings:
     s = Settings()
     user = _read_user()
     root = session_root(payload)
@@ -906,9 +873,8 @@ def _read_settings(payload: object, head: bool, full: bool, advice: bool = False
         copies.append(("project", session))
     if cwdc is not None:
         copies.append(("project (cwd checkout)", cwdc))
-    already_strict = any(fr.values.get("subagent_git") == STRICT for _, fr in copies) or user.values.get("subagent_git") == STRICT
     headc = None
-    if head and root and session is not None and (full or advice or not already_strict):
+    if head and root and session is not None:
         wt_exists = os.path.lexists(os.path.join(root, *PROJECT_FILE_PARTS))
         gd = git_dir(root)
         if gd is not None and (wt_exists or index_names_project(gd) != "no"):
@@ -933,11 +899,11 @@ def _read_settings(payload: object, head: bool, full: bool, advice: bool = False
 
 
 def project_settings(payload: object) -> "dict[str, object]":
-    """The session root's project file as validated (no ``version``); ``{}`` when it has none; the strict reading on a failure."""
+    """The session root's project file as validated (no ``version``); ``{}`` when it has none or on a failure."""
     try:
         return dict(read_settings(payload).project)
     except BaseException:  # noqa: BLE001
-        return {"subagent_git": STRICT}
+        return {}
 
 
 def _user_values() -> "dict[str, object]":
@@ -948,46 +914,18 @@ def _user_values() -> "dict[str, object]":
 
 
 def user_settings() -> "dict[str, object]":
-    """The account's ``conexus.json`` with the defaults filled in; a broken file reads strict, the rest at its defaults."""
+    """The account's ``conexus.json`` with the defaults filled in; a broken file reads as the defaults."""
     try:
         return _user_values()
     except BaseException:  # noqa: BLE001
-        return {"subagent_git": STRICT, "advice_block": [], "brief_questions": [], "telemetry": False,
+        return {"subagent_git": SEATBELT, "advice_block": [], "brief_questions": [], "telemetry": False,
                 "session_state_post": False, "t1_nudge": True, "board_reminder": True}
-
-
-def guard_mode(payload: object, head: bool = False) -> str:
-    """The strictest ``subagent_git`` of the files: ``"strict"`` (the full guard), ``"target"`` (the resolved-target rule,
-    RDR-260) or ``"seatbelt"``. Strict on any error.
-
-    Pass ``head=True`` only where the answer depends on it (see ``read_settings``): the default reads no ``HEAD``.
-    """
-    try:
-        value = read_settings(payload, head=head).values["subagent_git"]
-        return str(value) if value in GUARD_RANK else STRICT
-    except BaseException:  # noqa: BLE001 -- a tightening reader answers strict
-        return STRICT
-
-
-def forced_strict_clause(payload: object, head: bool = False) -> "str | None":
-    """For a deny: ``the full guard applies because `<file>` could not be read: <reason>`` when the strict reading comes only
-    from a file that could not be read; None when a file asked for strict or nothing is wrong."""
-    try:
-        s = read_settings(payload, head=head)
-        if s.explicit_strict or s.values["subagent_git"] != STRICT:
-            return None
-        for p in s.problems:
-            if p.forced_strict and not p.key:
-                return "the full guard applies because `" + p.file + "` " + clean_text(p.what, 160)
-        return None
-    except BaseException:  # noqa: BLE001
-        return None
 
 
 def advice_blocked(payload: object, head: bool = False) -> "frozenset[str]":
     """The advice row ids a project or the user switched to block. Empty on any error (a row only warns)."""
     try:
-        return frozenset(str(r) for r in read_settings(payload, head=head, advice=head).values["advice_block"])  # type: ignore[union-attr]
+        return frozenset(str(r) for r in read_settings(payload, head=head).values["advice_block"])  # type: ignore[union-attr]
     except BaseException:  # noqa: BLE001
         return frozenset()
 
@@ -1279,28 +1217,6 @@ def claim_session_once(kind: str, payload: object) -> "bool | None":
         return None
 
 
-def remote_test_hosts() -> "frozenset[str]":
-    """The ssh aliases named in ``<account home>/.config/nexus/remote-test-hosts``.
-
-    Loosening, so any error, a missing home or a missing file answers the empty
-    set (no host exempt). The file holds one alias per line or comma-separated
-    aliases; ``#`` starts a comment.
-    """
-    try:
-        home = account_home()
-        if not home:
-            return frozenset()
-        with open(os.path.join(home, *REMOTE_HOSTS_PARTS), encoding="utf-8") as handle:
-            text = handle.read()
-        hosts: set[str] = set()
-        for line in text.splitlines():
-            for name in line.split("#", 1)[0].replace(",", " ").split():
-                hosts.add(name)
-        return frozenset(hosts)
-    except BaseException:  # noqa: BLE001 -- a loosening reader answers "none"
-        return frozenset()
-
-
 # ---------------------------------------------------------------------------
 # show: the report (``nx settings show`` imports build_report and render_report)
 # ---------------------------------------------------------------------------
@@ -1371,8 +1287,6 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
         if head_copy:
             head_differs = (session.raw if session else None) != s.head.raw
             wt = session.values if session else {}
-            if GUARD_RANK.get(str(s.head.values.get("subagent_git")), 0) > GUARD_RANK.get(str(wt.get("subagent_git")), 0):
-                loosened.append("subagent_git")
             if set(map(str, s.head.values.get("advice_block") or [])) - set(map(str, wt.get("advice_block") or [])):  # type: ignore[call-overload]
                 loosened.append("advice_block")
     files = [
@@ -1443,8 +1357,8 @@ def render_report(report: dict) -> str:
     out.append("  project file at HEAD: " + state)
     if report.get("loosened"):
         out.append(
-            "  the working copy is looser than HEAD for " + ", ".join(report["loosened"]) + ": the committed value holds, for the guard "
-            "and the advice hook, until the change is committed"
+            "  the working copy is looser than HEAD for " + ", ".join(report["loosened"]) + ": the committed value holds, for the advice "
+            "hook, until the change is committed"
         )
     out.append("settings:")
     for row in report["settings"]:

@@ -10,7 +10,7 @@ a test that IMPORTS the script (``spec_from_file_location`` + ``exec_module``):
 ``sys.argv[0]`` is then pytest, so a resolved interpreter that differs from the
 venv's replaces pytest. On Windows an ``execv`` is a spawn followed by an exit, so
 pytest's own output is lost and the run exits 0 with no summary (found on qwent: every
-run of ``tests/test_routing_subagent_git_write.py`` stopped at the test that imports
+run of the git guard's tests stopped at the test that imports
 the guard, about 97 percent of the way through).
 
 The rule: the call re-execs only when its caller is the process's ``__main__``. It lives

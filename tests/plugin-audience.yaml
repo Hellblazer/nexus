@@ -227,7 +227,7 @@ registrations:
   - nexus.hooks.subagent_start
   audience: EVERY-USER
   gate: none
-  evidence: 'I3: every dispatch gets the T1 contract, the relay and the tiers; the Git row is the strict guard''s prompt half, by setting, and each row is a constant below'
+  evidence: 'I3: every dispatch gets the T1 contract, the relay and the tiers; each row is a constant below'
   target_state: as is
   phase: '-'
 - key: SubagentStart mcp_tool plugin:conexus:nexus hook_subagent_rules
@@ -252,7 +252,6 @@ registrations:
   - subagent-stop-t1-nudge
   modules:
   - hooks/scripts/nx_hook_shim.py
-  - hooks/scripts/routing/_git_target_oracle.py
   - nexus.hooks.subagent_stop_t1_nudge
   audience: EVERY-USER
   gate: none
@@ -269,7 +268,7 @@ registrations:
   - hooks/scripts/routing/subagent_git_write_requires_orchestrator.py
   audience: EVERY-USER
   gate: none
-  evidence: 'U1b: the user seatbelt (D1''s list) runs for everyone; the full guard U1a is a rule below'
+  evidence: 'U1b: the seatbelt (D1''s list) runs for everyone; it is the whole guard since nexus-h0krx.3'
   target_state: as is
   phase: '-'
   decision: D1
@@ -531,17 +530,9 @@ modules:
   hooks/scripts/routing/subagent_git_write_requires_orchestrator.py:
     wrapper: run_hook
     predicates:
-    - forced_strict_clause
-    - guard_mode
     - note_hook_error
-    - remote_test_hosts
     not_injected:
-      RULE_NAME: a rule identifier or a regular-expression fragment the scanner compiles; never injected
-      _VERB_ALT_HEAD: a rule identifier or a regular-expression fragment the scanner compiles; never injected
-      _VERB_ALT_TAIL: a rule identifier or a regular-expression fragment the scanner compiles; never injected
-      _HOOK_NAMES: a rule identifier or a regular-expression fragment the scanner compiles; never injected
-      _DASHED_LEAD_WORDS: a rule identifier or a regular-expression fragment the scanner compiles; never injected
-      _MASK_DELIM: a rule identifier or a regular-expression fragment the scanner compiles; never injected
+      RULE_NAME: a rule identifier; never injected
   hooks/scripts/routing/destructive_action_advice.py:
     wrapper: run_hook
     predicates:
@@ -554,48 +545,6 @@ modules:
     - telemetry_child_env
     - telemetry_enabled
   hooks/scripts/routing/_user_git_seatbelt.py:
-    wrapper: none
-    predicates: []
-  hooks/scripts/routing/_git_admit.py:
-    wrapper: none
-    predicates: []
-  hooks/scripts/routing/_git_target.py:
-    wrapper: none
-    predicates: []
-    not_injected:
-      FORCED_CLAUSE_MIN: a byte count measured from the forced-strict clause text the gate appends; never injected
-  hooks/scripts/routing/_git_target_gate.py:
-    wrapper: none
-    predicates: []
-  hooks/scripts/routing/_git_target_oracle.py:
-    wrapper: local_try
-    predicates:
-    - guard_mode
-    not_injected:
-      _RULE: the routing-log rule name the SubagentStop comparison writes its candidate line under; never injected
-  hooks/scripts/routing/_git_target_parse.py:
-    wrapper: none
-    predicates: []
-  hooks/scripts/routing/_git_target_resolver.py:
-    wrapper: none
-    predicates: []
-  hooks/scripts/routing/_git_target_tables.py:
-    wrapper: none
-    predicates: []
-    not_injected:
-      _DIFF: the flag names of a read-only allowlist row; matched against the command, never injected
-      _LOG: the flag names of a read-only allowlist row; matched against the command, never injected
-      _READ: the flag names of a read-only allowlist row; matched against the command, never injected
-      _BRANCH_LIST: the flag names of a read-only allowlist row; matched against the command, never injected
-      _TAG_LIST: the flag names of a read-only allowlist row; matched against the command, never injected
-      _FETCH_OK: the flag names of a read-only allowlist row; matched against the command, never injected
-      _WORKTREE_ADD: the flag names of a read-only allowlist row; matched against the command, never injected
-      _CONFIG_READ: the flag names of a read-only allowlist row; matched against the command, never injected
-      _NEW_REPO: the flag names clone and init accept outside the primary; matched against the command, never injected
-      _APPLY: the flag names of a read-only allowlist row; matched against the command, never injected
-      _MERGE_FILE: the flag names of a read-only allowlist row; matched against the command, never injected
-      _MERGE_TREE: the flag names of a read-only allowlist row; matched against the command, never injected
-  hooks/scripts/routing/_git_target_words.py:
     wrapper: none
     predicates: []
   hooks/scripts/_audience.py:
@@ -619,7 +568,6 @@ modules:
     wrapper: mcp
     predicates:
     - clean_text
-    - guard_mode
     - project_brief_questions
     - project_text
     - provenance_label
@@ -720,12 +668,6 @@ constants:
   evidence: 'I3: the Completion and Inbox rows are product'
   target_state: as is
   phase: '-'
-- id: nexus.hooks.subagent_start:_ORCH_GIT
-  audience: SETTING:subagent_git
-  gate: setting
-  evidence: The prompt half of the subagent git guard (RDR-260 Decision 4), the primary is read-only to subagent git commands the hook can see, the seatbelt list applies, shared state is guidance only, injected where the project or the user sets subagent_git to target or strict
-  target_state: the Git row only where the target rule or the full guard runs
-  phase: '3'
 - id: nexus.hooks.subagent_start:_ORCH_SEARCH_SCOPE
   audience: EVERY-USER
   gate: none
@@ -1021,12 +963,6 @@ constants:
   evidence: The credential guard refuses for everyone; a project adds its own helper text with credential_helper
   target_state: as is
   phase: '3'
-- id: hooks/scripts/routing/_git_target_tables.py:NEW_REPO_SHAPE
-  audience: EVERY-USER
-  gate: none
-  evidence: 'RDR-260 row A: the git guard tells every user''s subagent the clone or init shape that passes when it denies one; names no nexus path or host'
-  target_state: as is
-  phase: '3'
 - id: nexus.hooks.codex_session_start:_FIXED_LINES
   audience: EVERY-USER
   gate: none
@@ -1070,14 +1006,6 @@ constants:
   target_state: as is
   phase: '-'
 rules:
-- id: U1a
-  module: hooks/scripts/routing/subagent_git_write_requires_orchestrator.py
-  audience: SETTING:subagent_git
-  gate: setting
-  evidence: 'The target and strict subagent git guard: a subagent may not run a git command it can see that is not a read in the primary checkout, and the seatbelt''s short deny list applies; shared state is guidance, not enforced; the seatbelt is the default (D1, RDR-260)'
-  target_state: the target rule or the full guard only where subagent_git is target or strict in the project or the user settings
-  phase: '3'
-  decision: D1
 - id: U1b
   module: hooks/scripts/routing/_user_git_seatbelt.py
   audience: EVERY-USER
