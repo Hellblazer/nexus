@@ -89,14 +89,16 @@ class Scene:
                            nonce=f"push-{sha}")
 
     def verdict(self, sha: str, outcome: str) -> None:
-        """The CI adapter's ``--done`` row for *sha*: no identity token, ``from=github``, the result as dims and runs in the body.
+        """The CI adapter's ``--done`` row for *sha*: no identity token, ``from=github``, the result as dims, and the body the adapter
+        writes (``state``, ``n``, ``runs``, ``sha``, ``url``; ``nx ci wait`` reads the sha from the body).
         Every call is a new row (a rerun of the same tip is one)."""
         self._nonce += 1
         conclusion = "success" if outcome == "success" else "failure"
         with _as_actor(self.world.tmp / "no-such-token"):
             self.store.out(f"board/ci/{self.topic}--done", {"topic": f"{self.topic}--done"},
                            {"from": "github", "kind": "sha", "sha": sha, "outcome": outcome},
-                           json.dumps({"state": "completed", "n": 1, "runs": [[1, 1, "CI", conclusion]]}),
+                           json.dumps({"state": "completed", "n": 1, "runs": [[1, 1, "CI", conclusion]], "sha": sha,
+                                       "url": f"https://github.com/acme/nexus/commit/{sha}"}),
                            nonce=f"done-{sha}-{self._nonce}")
 
     def state_rows(self) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
