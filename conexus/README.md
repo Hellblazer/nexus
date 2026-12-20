@@ -465,7 +465,7 @@ The plugin ships `.mcp.json` which Claude Code picks up automatically on install
 | Orchestration (RDR-080) | `nx_answer`, `nx_answer_report`, `nx_tidy`, `nx_enrich_beads`, `nx_plan_audit` |
 | Admin | `daemon_uninstall` |
 | Setup (RDR-228) | `setup`, `setup_status` |
-| Session context | `brief` (your startup note, topic `me`; the same text as `nx brief me`) |
+| Session context | `brief` (your startup note; the same text as `nx brief me`) |
 
 **`nx_answer`** is the retrieval entry point for multi-step questions.
 It matches a saved plan from the library, runs it, and falls through to an
