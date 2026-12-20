@@ -717,21 +717,24 @@ def decide(command: str, cwd: "str | None") -> "Hit | None":
     return _scan(command, cwd, 0)
 
 
-#: Offered for a refused single-file restore. ``cat-file --filters`` and not ``git show``: ``show`` skips the
-#: repository's filters, so it would write an LFS pointer over the file.
+#: The command offered for a refused file restore. ``cat-file --filters`` and not ``git show``: ``show`` skips the
+#: repository's filters, so it would write an LFS pointer over the file. ``&&``: the shell empties the file before
+#: git runs, so nothing may write to it until the copy exists.
+RESTORE_COMMAND = "cp <file> <copy> && git cat-file --filters HEAD:./<file> > <file>"
 _RESTORE_ROUTE = (
-    "To restore a file, first copy it outside the repository, then run "
-    "git cat-file --filters <commit>:./<file> > <file>. "
+    "To put one file back to its committed version, keep a copy outside the repository: "
+    f"{RESTORE_COMMAND}. If that fails, put the copy back. Say in your report where the copy is. "
+    "For anything else, ask the user to run it. "
 )
 _RESTORE_LABELS = frozenset({"checkout of a path", "restore"})
 
 
 def deny_text(hit: Hit) -> str:
     """The short deny: what was stopped, why, the safe route where there is one, and what stays allowed."""
-    route = _RESTORE_ROUTE if hit.label in _RESTORE_LABELS else ""
+    route = _RESTORE_ROUTE if hit.label in _RESTORE_LABELS else "If you mean it, ask the user to run it. "
     return (
         f"git {hit.label} was stopped: it can destroy history or uncommitted work that "
-        f"cannot be recovered. {route}If you mean it, ask the user to run it. Commit, add, push, "
+        f"cannot be recovered. {route}Commit, add, push, "
         "pull, fetch, rebase, merge, branch and tag operations, reset --soft and --mixed "
         "and read-only commands are not blocked."
     )

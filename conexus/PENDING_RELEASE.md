@@ -143,6 +143,9 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/writing-nx-skills/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `conexus/hooks/scripts/routing/_user_git_seatbelt.py` (nexus-h0krx): a refused file checkout or
   restore names the safe route: copy the file outside the repository, then write the committed version back.
+- `conexus/hooks/scripts/routing/destructive_action_advice.py` (nexus-h0krx): the stash advice gives the same restore command.
+- `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` (nexus-h0krx): the generated copy of the line below.
+- `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` (nexus-h0krx): the mutation-test restore gives the same command.
 
 ## Deferred to the next client release
 

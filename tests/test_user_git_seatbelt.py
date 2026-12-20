@@ -39,6 +39,8 @@ for _p in (str(ROUTING), str(SCRIPTS)):
         sys.path.insert(0, _p)
 import _user_git_seatbelt as sb  # noqa: E402
 
+from tests import _git_bash  # noqa: E402
+
 #: Words a user must never meet in a deny: the plan's lexicon (section 5).
 LEXICON = re.compile(
     r"\bnexus-[a-z0-9]{4,}\b|RDR-\d+|\bbd\b|\bSam\b|\bHal\b|orchestrator|develop/main|"
@@ -426,9 +428,10 @@ def test_deny_text_is_short_and_free_of_the_lexicon():
 def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
     for label in ("checkout of a path", "restore"):
         text = sb.deny_text(sb.Hit(label, "state"))
-        assert "first copy it outside the repository" in text
-        assert "git cat-file --filters <commit>:./<file> > <file>" in text
-        assert len(text) < 560, len(text)
+        assert "keep a copy outside the repository" in text
+        assert sb.RESTORE_COMMAND in text
+        assert "ask the user" in text
+        assert len(text) < 600, len(text)
         assert not LEXICON.search(text), LEXICON.search(text)
     for label in ("checkout -f", "reset --hard", "branch -D/-M", "worktree remove --force"):
         assert "cat-file" not in sb.deny_text(sb.Hit(label, "state"))
@@ -448,11 +451,18 @@ def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters
 
     sub = str(target.parent)
     assert sb.decide("git checkout -- a.up", sub).label == "checkout of a path"
-    assert sb.decide("cp a.up /elsewhere/a.up && git cat-file --filters HEAD:./a.up > a.up", sub) is None
-    restored = subprocess.run(
-        ["git", "cat-file", "--filters", "HEAD:./a.up"], cwd=sub, capture_output=True, check=True
-    ).stdout
-    assert restored == b"HELLO\n"
+    copy = dirty_repo.parent / "a.up.copy"
+    command = sb.RESTORE_COMMAND.replace("<copy>", copy.as_posix()).replace("<file>", "a.up")
+    assert "<" not in command
+    assert sb.decide(command, sub) is None
+    subprocess.run([_git_bash.bash(), "-c", command], cwd=sub, check=True)
+    assert target.read_bytes() == b"HELLO\n"
+    assert copy.read_bytes() == b"CHANGED\n"
+
+    target.write_bytes(b"CHANGED\n")
+    no_copy = sb.RESTORE_COMMAND.replace("<copy>", (copy.parent / "missing" / "a").as_posix()).replace("<file>", "a.up")
+    assert subprocess.run([_git_bash.bash(), "-c", no_copy], cwd=sub, capture_output=True).returncode != 0
+    assert target.read_bytes() == b"CHANGED\n", "a failed copy must leave the file alone"
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +511,7 @@ def test_a_dirty_user_checkout_gets_the_short_deny(dirty_repo, no_flag_home):
     assert out["permissionDecision"] == "deny"
     reason = out["permissionDecisionReason"]
     assert "git cat-file --filters" in reason
-    assert len(reason) < 560 and not LEXICON.search(reason)
+    assert len(reason) < 600 and not LEXICON.search(reason)
 
 
 def test_a_user_branch_delete_gets_the_short_deny(clean_repo, no_flag_home):
@@ -531,7 +541,7 @@ def test_an_account_that_still_says_strict_gets_the_seatbelt_in_any_repo(dirty_r
     settings.write_text('{"subagent_git": "strict"}', encoding="utf-8")
     assert _hook("git commit -am x", dirty_repo, home) == {}
     out = _hook("git checkout -- f", dirty_repo, home)
-    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 600
 
 
 def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(dirty_repo, tmp_path):
@@ -540,7 +550,7 @@ def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(d
     home = tmp_path / "plain-account"
     assert _hook("git commit -am x", dirty_repo, home) == {}
     out = _hook("git checkout -- f", dirty_repo, home)
-    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 600
 
 
 # ---------------------------------------------------------------------------
