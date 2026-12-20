@@ -187,7 +187,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 - Added on develop after the first sweep (rebase, 2026-12-03): eight marked modules and three listed ones (`check_engine_release_pairing`,
   `changelog_coverage`, `test_plugin_ledger_gate_wiring`) joined the table. Left out by the same rule: `scripts/ledger_mode.py`
   and the `tests/_*ledger*` helpers (switches and shared fixtures, not checks); the report writers (`class_a_report`,
-  `check_review`, `quarantine_report`, `red_run_*`, `git_target_soak_report`, `denial_reroute_scan`), which measure the checks
+  `check_review`, `quarantine_report`, `red_run_*`, `denial_reroute_scan`), which measure the checks
   and gate nothing; and the unit tests of those scripts, which share the script's header (`test_ledger_mode`,
   `test_push_check_gate_ledger`, `test_changelog_coverage`, `test_check_review*`, `test_class_a_*`, `test_*_report_mode`
   beyond the marked ones).

@@ -50,18 +50,13 @@ maintainer's decision of 2026-10-25):
 | sn | 0 | 0 | 0 |
 | **Aggregate** | | | **3** |
 
-**The subagent git-write guard is frozen** (maintainer, 2026-10-25). The
-integrity check that used to back it is gone, so the guard is the only line,
-and it changes only for a real incident. Routes it does not cover are known
-and accepted, and are not to be patched with more spellings: raw writes into
-`.git/config` and `.git/hooks`; index, ref and HEAD writers reached through
-plumbing; verbs held in `$VAR`; decode-then-exec; and writing a script and
-then running it. The guard's own KNOWN LIMITS docstring carries the same list.
-The maintainer lifted the freeze once, for six named fixes (2026-11-25): the admission module
-`_git_admit.py` adds passes (read-only git and verb words in text, chained writes
-in a worktree git proves, a plain fetch, a detached worktree outside every repo, a
-scratch repository, a push of the worktree's own branch) and never removes a
-denial; the freeze otherwise stands.
+**The subagent git guard is the seatbelt and nothing else.** It denies a short list
+of forms that cannot be undone, in `_user_git_seatbelt.py`, and passes the rest. The
+`strict` and `target` modes of `subagent_git` (the full verb scan and its admission
+module `_git_admit.py`, and the resolved-target rule of RDR-260) were removed
+(nexus-h0krx.3); a settings file that still names one gets a problem and the seatbelt.
+Routes the seatbelt does not cover are known and accepted, and are not to be patched
+with more spellings: its module docstring carries the list of accepted gaps.
 
 **`destructive_action_advice` is one hook, not eight**. It is a
 table: each `Row` in the script's `ROWS` names a rule (and where that rule comes
