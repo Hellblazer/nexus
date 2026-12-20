@@ -593,7 +593,7 @@ def index_names_project(gitdir: str) -> str:
     ``.nexus/`` (a sparse index folds the directory into one) sorts before the file and is "unknown", because the file may be
     under it. Version 4 (prefix-compressed), a split index (``sharedindex.*``), a sparse checkout, a scan that reaches
     ``INDEX_SEARCH_MAX_BYTES`` before it passes the path, a malformed entry and any read error are "unknown", which the caller
-    treats as "may name it": git is then asked, and only a failure of git itself makes it strict.
+    treats as "may name it": git is then asked.
     """
     try:
         try:
