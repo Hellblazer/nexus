@@ -6,8 +6,10 @@
 ``tuple_ack`` with ``reply`` to ``mailbox/i999`` used to consume the request and write a row nobody could read; the
 sender's ``mailbox_send`` to the same id wrote one too. The refusal comes before the write, names the target and says
 what to do next; for ``tuple_ack`` it comes before the ack, so the request stays claimed and ackable. An identity the
-engine knows but nobody holds (a seat) and an agent id (which has no record) are still reachable, and a check that
-cannot run (the lookup fails, or an engine without the route) lets the mail through.
+engine knows but nobody holds (a seat) and an agent id (which has no record) are still reachable. The engine makes the
+same refusal for every writer (nexus-7zu1h), so a client check that cannot run (the lookup fails, or an engine without
+the route) no longer lets mail to an unknown identity through, and raw ``tuple_out`` is refused too; a known identity
+still gets its mail.
 """
 from __future__ import annotations
 
@@ -25,6 +27,23 @@ UNKNOWN = "i987654321"
 
 def _uniq(label: str) -> str:
     return f"{label}-{uuid.uuid4().hex[:10]}"
+
+
+#: A client check that cannot run, in the four ways it can.
+_CHECK_FAILURES = [
+    IdentityUnavailableError("ConnectError: refused"),
+    IdentityApiError(404, None, "Not Found"),  # an engine without the identity routes answers a bare 404
+    IdentityApiError(503, "unavailable", "engine busy"),
+    TimeoutError("lookup took too long"),
+]
+_CHECK_FAILURE_IDS = ["unreachable", "route-missing", "engine-error", "timeout"]
+
+
+def _fails_with(failure: Exception):
+    def _fails(_identity: str):
+        raise failure
+
+    return _fails
 
 
 @pytest.fixture
@@ -76,20 +95,23 @@ class TestSend:
         assert "error" not in result and result["address_kind"] == "agent"
         assert tuple_stats(f"mailbox/{agent}")["total"] == 1
 
-    @pytest.mark.parametrize("failure", [
-        IdentityUnavailableError("ConnectError: refused"),
-        IdentityApiError(404, None, "Not Found"),  # an engine without the identity routes answers a bare 404
-        IdentityApiError(503, "unavailable", "engine busy"),
-        TimeoutError("lookup took too long"),
-    ], ids=["unreachable", "route-missing", "engine-error", "timeout"])
-    def test_a_check_that_cannot_run_lets_the_send_through(self, sender, monkeypatch, failure) -> None:
-        def _fails(_identity: str):
-            raise failure
-
-        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails)
+    @pytest.mark.parametrize("failure", _CHECK_FAILURES, ids=_CHECK_FAILURE_IDS)
+    def test_a_check_that_cannot_run_meets_the_engines_refusal_of_an_unknown_identity(
+        self, sender, monkeypatch, failure,
+    ) -> None:
+        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails_with(failure))
         result = mailbox_send(UNKNOWN, body="hello")
-        assert "error" not in result and result["to"] == UNKNOWN
-        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 1
+        assert "tuple_id" not in result and "unknown_identity" in result["error"], result
+        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 0
+
+    @pytest.mark.parametrize("failure", _CHECK_FAILURES, ids=_CHECK_FAILURE_IDS)
+    def test_a_check_that_cannot_run_lets_a_send_to_a_known_identity_through(
+        self, sender, seat, monkeypatch, failure,
+    ) -> None:
+        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails_with(failure))
+        result = mailbox_send(seat, body="hello")
+        assert "error" not in result and result["to"] == seat
+        assert tuple_stats(f"mailbox/{seat}")["total"] == 1
 
 
 class TestReply:
@@ -173,17 +195,43 @@ class TestReply:
         assert tuple_ack(claim_id, claimant).startswith("Acked claim")
         assert asked == []
 
-    @pytest.mark.parametrize("failure", [
-        IdentityUnavailableError("ConnectError: refused"),
-        IdentityApiError(404, None, "Not Found"),
-        IdentityApiError(503, "unavailable", "engine busy"),
-        TimeoutError("lookup took too long"),
-    ], ids=["unreachable", "route-missing", "engine-error", "timeout"])
-    def test_a_check_that_cannot_run_lets_the_reply_through(self, sender, monkeypatch, failure) -> None:
-        def _fails(_identity: str):
-            raise failure
-
-        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails)
+    @pytest.mark.parametrize("failure", _CHECK_FAILURES, ids=_CHECK_FAILURE_IDS)
+    def test_a_check_that_cannot_run_meets_the_engines_refusal_and_the_claim_stays_ackable(
+        self, sender, monkeypatch, failure,
+    ) -> None:
+        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails_with(failure))
         claim_id, claimant = _claimed_request()
-        assert "with reply" in tuple_ack(claim_id, claimant, reply=_reply_to(UNKNOWN))
-        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 1
+        msg = tuple_ack(claim_id, claimant, reply=_reply_to(UNKNOWN))
+        assert msg.startswith("Error") and "unknown_identity" in msg, msg
+        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 0
+        assert tuple_ack(claim_id, claimant).startswith("Acked claim")  # the engine refused before the ack
+
+    @pytest.mark.parametrize("failure", _CHECK_FAILURES, ids=_CHECK_FAILURE_IDS)
+    def test_a_check_that_cannot_run_lets_a_reply_to_a_known_identity_through(
+        self, sender, seat, monkeypatch, failure,
+    ) -> None:
+        monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: _fails_with(failure))
+        claim_id, claimant = _claimed_request()
+        assert "with reply" in tuple_ack(claim_id, claimant, reply=_reply_to(seat))
+        assert tuple_stats(f"mailbox/{seat}")["total"] == 1
+
+
+class TestEngineRefusesEveryWriter:
+    """The engine's refusal (nexus-7zu1h) covers the writers the client check does not: raw ``tuple_out`` in both
+    modes. Nothing is stored."""
+
+    def test_a_raw_out_to_an_unknown_identity_is_refused_and_writes_nothing(self, sender) -> None:
+        msg = tuple_out(f"mailbox/{UNKNOWN}", {"to": UNKNOWN}, {"from": "raw"}, "lost", nonce=_uniq("nonce"))
+        assert msg.startswith("Error") and "unknown_identity" in msg, msg
+        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 0
+
+    def test_a_raw_out_replace_to_an_unknown_identity_is_refused_and_writes_nothing(self, sender) -> None:
+        msg = tuple_out(
+            f"mailbox/{UNKNOWN}", {"to": UNKNOWN}, {"from": "raw"}, "lost", nonce=_uniq("nonce"), mode="replace",
+        )
+        assert msg.startswith("Error") and "unknown_identity" in msg, msg
+        assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 0
+
+    def test_a_raw_out_to_a_known_identity_nobody_holds_is_written(self, sender, seat) -> None:
+        assert not tuple_out(f"mailbox/{seat}", {"to": seat}, {"from": "raw"}, "kept", nonce=_uniq("nonce")).startswith("Error")
+        assert tuple_stats(f"mailbox/{seat}")["total"] == 1

@@ -337,8 +337,15 @@ def _board_entry(topic: str) -> dict[str, str]:
 
 
 def _identity() -> str:
-    """A fresh identity id: ``i`` and digits, so a scenario's mailbox is its own."""
-    return f"i{uuid.uuid4().int % 10**12}"
+    """A fresh identity the engine has a record of (a seat nobody holds), so a scenario's mailbox is its own. The
+    engine refuses mail to an ``i<digits>`` id it has no record of (nexus-7zu1h), so an invented id would not do."""
+    from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415 — test-local
+
+    client = IdentityClient.from_config()
+    try:
+        return client.create_seat(f"tw-{uuid.uuid4().hex[:10]}")["id"]
+    finally:
+        client.close()
 
 
 def _wait(
