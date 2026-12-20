@@ -195,3 +195,36 @@ def test_in_a_codex_shell_the_read_is_not_chosen_unless_chosen_is_passed(
     assert _counts(cli_db, "cli.md") == (2, 1)                        # the same terminals in a Codex tool call
     assert CliRunner().invoke(main, _by_id(row_id) + ["--chosen"]).exit_code == 0
     assert _counts(cli_db, "cli.md") == (3, 2)
+
+
+@pytest.mark.t2_tenant
+def test_the_cloud_leg_probes_prove_chosen_is_read_and_move_no_counter() -> None:
+    """The release leg runs these two snippets against a hosted engine: they must pass on an engine that reads
+    ``chosen``, fail on one that does not, and leave every stored row as it was."""
+    import importlib.util
+    from pathlib import Path
+
+    from nexus.db.t2.http_memory_store import HttpMemoryStore
+
+    path = Path(__file__).parent / "e2e" / "lib" / "cloud_leg_route_snippets.py"
+    spec = importlib.util.spec_from_file_location("cloud_leg_route_snippets_1gdv0", path)
+    snippets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(snippets)
+    probes = [s.replace("@label@", "chosen-probe") for s in (snippets.MEMORY_GET_CHOSEN, snippets.MEMORY_RESOLVE_CHOSEN)]
+
+    store = HttpMemoryStore()
+    store.put("threads", "cloudleg-chosen-probe", "a row beside the absent title")
+    before = store.get_all("threads")
+    for probe in probes:
+        exec(compile(probe, "probe", "exec"), {})  # noqa: S102 — the leg runs the same text with python -c
+    assert store.get_all("threads") == before
+
+    real = HttpMemoryStore._get
+
+    def ignores_chosen(self, path, params=None, **kw):
+        return real(self, path, params={k: v for k, v in (params or {}).items() if k != "chosen"}, **kw)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HttpMemoryStore, "_get", ignores_chosen)
+        with pytest.raises(SystemExit, match="chosen=maybe was accepted on /resolve"):
+            exec(compile(probes[1], "probe", "exec"), {})  # noqa: S102
