@@ -6,6 +6,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.10.9] - 2026-12-19
+
+Pairs with engine-service-v0.1.215, the engine 8.10.8 shipped on; no engine change.
+
+### Changed
+
+- **The review agents leave the tree they review alone.** `code-review-expert`, `substantive-critic` and `test-validator` never change a checkout they did not create and never build in it; to run or break the code they work in their own copy of the commit. The code reviewer now breaks the code there for the tests the acceptance bar rests on, where it used to judge them by reading only (nexus-0eqo9, nexus-vg31n).
+- **The orchestration skill says how to read a reviewer's Verdict block**: `ship_blockers` answers the acceptance bar and `outcome` is severity (nexus-5otj0).
+
+### Fixed
+
+- **An armed Codex mail watcher now survives temporary gateway errors on reads.** After HTTP 502, 503 or 504 it rechecks the original mailbox binding before delivery. It never retries a queue submission (nexus-5movx).
+- **The compaction checkpoint checks bead refs in a repository whose bead prefix has a capital letter**, such as `Luciferase-rfxk9`; its ids were skipped in the board check, the in-progress list, worktree matching and the resume line. The check also names what it could not read as written, such as `PR 366` or a bead id without its prefix (nexus-kekjy).
+
 ## [8.10.8] - 2026-12-19
 
 Pairs with engine-service-v0.1.215 (8.10.7 shipped on 0.1.214), which bounds how long a local rerank can hold a search (GH #1716).
