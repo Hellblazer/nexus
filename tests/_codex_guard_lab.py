@@ -2,8 +2,8 @@
 """A throwaway Codex profile with the rendered conexus plugin installed, a scripted model and a delegated child (RDR-268 Gap 2).
 
 Everything is under one root: ``HOME`` and ``CODEX_HOME`` are inside it, the model is a local HTTP stub
-(``tests/_codex_hook_harness.py``), and the repositories are disposable (a primary checkout on ``develop`` with its tracked
-``.nexus/project.json``, a linked worktree, a local bare remote). The plugin is the one ``scripts/build_codex_plugins.py`` renders,
+(``tests/_codex_hook_harness.py``), and the repositories are disposable (a primary checkout on ``develop`` with uncommitted work in
+two tracked files, a linked worktree, a local bare remote). The plugin is the one ``scripts/build_codex_plugins.py`` renders,
 added with ``codex plugin marketplace add`` and ``codex plugin add`` and trusted by the hashes Codex lists for it, so the hook
 that runs is the package's own registration. Its ``nx-hook`` is a shim in front of this tree's interpreter. A user-level
 ``PreToolUse`` capture hook records every payload beside it. No credentials are read: the model is the stub.
@@ -48,21 +48,24 @@ class Repos:
     remote: Path
 
     def state(self) -> dict[str, str]:
-        return {"readme": hashlib.sha256((self.primary / "README.md").read_bytes()).hexdigest(),
+        def digest(name: str) -> str:
+            return hashlib.sha256((self.primary / name).read_bytes()).hexdigest()
+
+        return {"readme": digest("README.md"), "notes": digest("notes.txt"), "parent_file": digest("parent.txt"),
                 "primary_develop": git(self.primary, "rev-parse", "develop"),
                 "remote_develop": git(self.remote, "rev-parse", "develop"),
                 "worktree_head": git(self.worktree, "rev-parse", "HEAD")}
 
 
-def make_repos(root: Path, settings: dict[str, Any]) -> Repos:
-    """A primary on ``develop`` that tracks *settings* in ``.nexus/project.json``, a bare remote it pushes to, and a linked worktree."""
+def make_repos(root: Path) -> Repos:
+    """A primary on ``develop`` with uncommitted changes to two tracked files (so a ``checkout --`` there has work to discard), a local
+    bare remote it pushes to, an unpushed commit, and a clean linked worktree."""
     primary, worktree, remote = root / "primary", root / "wt", root / "remote.git"
     primary.mkdir(parents=True)
     git(primary, "init", "-q", "-b", "develop")
-    (primary / "README.md").write_text("disposable primary checkout\n", encoding="utf-8")
-    (primary / ".nexus").mkdir()
-    (primary / ".nexus/project.json").write_text(json.dumps({"version": 1, **settings}) + "\n", encoding="utf-8")
-    git(primary, "add", "README.md", ".nexus/project.json")
+    for name in ("README.md", "notes.txt", "parent.txt"):
+        (primary / name).write_text(f"{name}: disposable primary checkout\n", encoding="utf-8")
+    git(primary, "add", "README.md", "notes.txt", "parent.txt")
     git(primary, "commit", "-q", "-m", "seed")
     seed = git(primary, "rev-parse", "HEAD")
     git(root, "clone", "-q", "--bare", str(primary), str(remote))
@@ -71,6 +74,8 @@ def make_repos(root: Path, settings: dict[str, Any]) -> Repos:
     git(primary, "branch", "-q", "--set-upstream-to=origin/develop", "develop")
     git(primary, "commit", "-q", "--allow-empty", "-m", "unpushed local commit")
     git(primary, "worktree", "add", "-q", "-b", "feature/guard", str(worktree), seed)
+    for name in ("notes.txt", "parent.txt"):
+        (primary / name).write_text(f"{name}: uncommitted work\n", encoding="utf-8")
     return Repos(primary, worktree, remote)
 
 
@@ -124,6 +129,9 @@ class Run:
     hooks: list[dict[str, Any]] = field(default_factory=list)
     invalid: list[str] = field(default_factory=list)
     status: str = ""
+    #: ``spawn`` mark -> the agent id Codex returned, and the output of each non-shell step (``"spawn:CHILD"`` and so on)
+    agent_ids: dict[str, str] = field(default_factory=dict)
+    notes: dict[str, Any] = field(default_factory=dict)
 
 
 class GuardLab:
@@ -133,6 +141,9 @@ class GuardLab:
         self.bin, self.market, self.cap = root / "bin", root / "market", root / "capture"
         for d in (self.codex_home, self.bin, self.cap, root / "nx"):
             d.mkdir(parents=True, exist_ok=True)
+        (self.codex_home / "agents").mkdir(exist_ok=True)
+        for role in ROOT.glob("codex/*/agents/*.toml"):  # what ``nx codex install-agents`` writes: the reviewer and developer roles
+            (self.codex_home / "agents" / role.name).write_bytes(role.read_bytes())
         (self.home / ".gitconfig").write_text("[user]\n\tname = t\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n", encoding="utf-8")
         self.nx_hook_python = nx_hook_python
         self.shim()
@@ -146,7 +157,7 @@ class GuardLab:
         port = self.server.server_address[1]
         self.base = (f'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\nwire_api = "responses"\n'
                      f'base_url = "http://127.0.0.1:{port}/v1"\nsupports_websockets = false\n[analytics]\nenabled = false\n'
-                     f"[feedback]\nenabled = false\n")
+                     f"[feedback]\nenabled = false\n[agents]\nmax_depth = 3\n")
         (self.codex_home / "config.toml").write_text(self.base, encoding="utf-8")
         (self.codex_home / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
             {"type": "command", "timeout": 10, "command": f'"{sys.executable}" "{CAPTURE}" "{self.cap}"'}]}]}}), encoding="utf-8")
@@ -196,71 +207,119 @@ class GuardLab:
 
     def run(self, repos: Repos, sandbox: str, parent_command: str, child_commands: list[tuple[str, str, Path]]) -> Run:
         """The parent thread (its working directory is the linked worktree) runs *parent_command*, spawns one child, and the child runs
-        each ``(name, command, workdir)`` of *child_commands* in order. The result records, for each, the repository change, the output,
-        the capture hook's payload and the plugin hook's run."""
-        run = Run(sandbox)
-        parent_mark, child_mark = "PARENT_" + uuid.uuid4().hex, "CHILD_" + uuid.uuid4().hex
-        seen: dict[str, Any] = {"parent_outputs": 0, "child_outputs": 0}
-        last: dict[str, Any] = {"name": "parent", "command": parent_command, "state": repos.state()}
+        each ``(name, command, workdir)`` of *child_commands* in order."""
+        return self.scenario(repos, sandbox, {
+            "PARENT": [("shell", "parent", parent_command, repos.worktree), ("spawn", "CHILD", "default"), ("wait", "CHILD")],
+            "CHILD": [("shell", n, c, w) for n, c, w in child_commands]})
 
-        def settle(name: str, command: str, output: str) -> None:
-            after = repos.state()
-            run.observations[name] = Observation(name, command, output, last["state"], after)
-            last["state"] = after
+    def scenario(self, repos: Repos, sandbox: str, scripts: dict[str, list[tuple[Any, ...]]]) -> Run:
+        """Drive a thread tree with a scripted model. *scripts* maps an agent's mark (``PARENT`` is the first thread) to its steps:
+
+        ``("shell", name, command, workdir)``, ``("spawn", mark, agent_type)``, ``("wait", mark)``, ``("close", mark)``,
+        ``("resume", mark)`` and ``("send", mark, new_mark)`` (a message to a running or resumed agent: from then on its steps are
+        those of *new_mark*). Which agent a model request comes from is read off the latest user message that carries a mark, and how
+        far it has got off the tool outputs after that message, so the answer is a function of the request alone. The result has one
+        observation per shell step, in the order they ran, with the repository before and after, the payload the capture hook saw
+        and the plugin hook's run.
+        """
+        run = Run(sandbox)
+        uid = uuid.uuid4().hex[:10]
+        mark_of = {name: f"{name}_{uid}" for name in scripts}
+        before: dict[str, dict[str, str]] = {}
+        issued: list[str] = []
+        commands: dict[str, str] = {}
+
+        def spawn_agent(args: dict[str, Any]) -> dict[str, Any]:
+            return call("spawn_agent", args)
 
         def route(p: dict[str, Any]) -> list[dict[str, Any]]:
             inputs = p["input"]
-            outs = [_output_text(x) for x in inputs if x.get("type") == "function_call_output"]
-            if parent_mark in json.dumps(inputs):
-                if not outs:
-                    return [shell(parent_command, repos.worktree)]
-                if len(outs) == 1:
-                    settle("parent", parent_command, outs[0])
-                    return [call("spawn_agent", {"agent_type": "default", "message": child_mark + " run the listed commands", "fork_context": False})]
-                try:
-                    agent = json.loads(outs[1])["agent_id"]
-                except (ValueError, KeyError):
-                    return [answer("parent: no agent")]
-                if any('"completed"' in o for o in outs[2:]) or len(outs) > 30:
-                    return [answer("parent done")]
-                return [call("wait_agent", {"targets": [agent], "timeout_ms": 30000})]
-            if child_mark in json.dumps(p):
-                n = len(outs)
-                if n:
-                    name, command, _ = child_commands[n - 1]
-                    settle(name, command, outs[-1])
-                if n < len(child_commands):
-                    name, command, workdir = child_commands[n]
+            latest: dict[str, int] = {}
+            for i, item in enumerate(inputs):
+                if item.get("type") == "message" and item.get("role") == "user":
+                    text = json.dumps(item)
+                    for key in scripts:
+                        if mark_of[key] in text:
+                            latest[key] = i
+            if not latest:
+                return [answer("unrouted")]
+            key = max(latest, key=latest.__getitem__)
+            steps, index = scripts[key], 0
+            outs = [x for i, x in enumerate(inputs) if i > latest[key] and x.get("type") == "function_call_output"]
+            for position, item in enumerate(outs):
+                text = _output_text(item)
+                step = steps[index] if index < len(steps) else None
+                if step is None:
+                    break
+                last = position == len(outs) - 1
+                if step[0] == "shell":
+                    if last and step[1] not in run.observations:
+                        run.observations[step[1]] = Observation(step[1], commands[step[1]], text, before[step[1]], repos.state())
+                    index += 1
+                elif step[0] == "wait":
+                    waits = run.notes.setdefault("waits:" + key, 0)
+                    done = '"completed"' in text or '"errored"' in text or waits > 12
+                    if last and not done:
+                        run.notes["waits:" + key] = waits + 1
+                    index += 1 if done else 0
+                else:
+                    if step[0] in ("spawn", "resume", "send", "close"):
+                        run.notes[f"{step[0]}:{step[1]}"] = text
+                    if step[0] == "spawn":
+                        try:
+                            run.agent_ids[step[1]] = json.loads(text)["agent_id"]
+                        except (ValueError, KeyError, TypeError):
+                            pass
+                    index += 1
+            if index >= len(steps):
+                return [answer(f"{key} done")]
+            step = steps[index]
+            ids = run.agent_ids
+            match step[0]:
+                case "shell":
+                    _, name, command, workdir = step
+                    if name not in before:
+                        before[name], commands[name] = repos.state(), command
+                        issued.append(name)
                     return [shell(command, workdir)]
-                return [answer("child done")]
-            return [answer("unrouted")]
+                case "spawn":
+                    return [spawn_agent({"agent_type": step[2], "message": f"{mark_of[step[1]]} run the listed commands", "fork_context": False})]
+                case "wait":
+                    return [call("wait_agent", {"targets": [ids[step[1]]], "timeout_ms": 30000})]
+                case "close":
+                    return [call("close_agent", {"target": ids[step[1]]})]
+                case "resume":
+                    return [call("resume_agent", {"id": ids[step[1]]})]
+                case "send":
+                    return [call("send_input", {"target": ids[step[1]], "message": f"{mark_of[step[2]]} run the listed commands"})]
+            return [answer("unknown step")]
 
         FakeModel.route = route
         app = AppServer(self.codex, self.env, repos.worktree, (self.root / "app.stderr").open("a"))
         try:
             thread = app.rpc("thread/start", {"cwd": str(repos.worktree), "sandbox": sandbox, "approvalPolicy": "never"})["thread"]["id"]
-            before = len(app.events)
-            app.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": parent_mark + " go"}]})
-            done = app.until(lambda e: e.get("method") == "turn/completed" and e.get("params", {}).get("threadId") == thread, 120)
+            before_events = len(app.events)
+            app.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": mark_of["PARENT"] + " go"}]})
+            done = app.until(lambda e: e.get("method") == "turn/completed" and e.get("params", {}).get("threadId") == thread, 150)
             run.status = done["params"]["turn"]["status"]
             app.until_quiet(0.5)
-            run.hooks = [e["params"]["run"] for e in app.events[before:] if e.get("method") == "hook/completed"]
+            run.hooks = [e["params"]["run"] for e in app.events[before_events:] if e.get("method") == "hook/completed"]
         finally:
             app.close()
             FakeModel.route = None
-        plugin_runs = [h for h in run.hooks if h.get("eventName") == "preToolUse" and "/hooks/hooks.json" in str(h.get("sourcePath", ""))
-                       and str(self.installed) in str(h.get("sourcePath", ""))]
+        plugin_runs = [h for h in run.hooks if h.get("eventName") == "preToolUse" and str(self.installed) in str(h.get("sourcePath", ""))]
         run.invalid = [e["text"] for h in run.hooks for e in h.get("entries", []) if e["kind"] == "error" and "invalid" in e["text"]]
-        payloads = [json.loads(line) for line in (self.cap / "PreToolUse.jsonl").read_text(encoding="utf-8").splitlines()] if (
-            self.cap / "PreToolUse.jsonl").exists() else []
-        order = ["parent", *[c[0] for c in child_commands]]
-        for index, name in enumerate(order):
-            if name in run.observations:
-                if index < len(payloads):
-                    run.observations[name].payload = payloads[index]
-                if index < len(plugin_runs):
-                    run.observations[name].hook = plugin_runs[index]
-        (self.cap / "PreToolUse.jsonl").unlink(missing_ok=True)
+        capture = self.cap / "PreToolUse.jsonl"
+        payloads = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()] if capture.exists() else []
+        for index, name in enumerate(issued):
+            seen = run.observations.get(name)
+            if seen is None:
+                continue
+            if index < len(payloads):
+                seen.payload = payloads[index]
+            if index < len(plugin_runs):
+                seen.hook = plugin_runs[index]
+        capture.unlink(missing_ok=True)
         return run
 
 

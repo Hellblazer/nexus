@@ -37,7 +37,7 @@ Codex allows four active agents in all, and the one you are counts as one, so at
 and report missing capabilities. Claude permissions, Claude model names, Claude
 hook events and channels do not apply here. This package registers six Codex hooks of its own: at the start of a thread
 (the Codex notes and your threads-board entry), at each prompt (the mail notice),
-before a shell command (the project's Git rules for a dispatched agent's writes and pushes),
+before a shell command (a check of a dispatched agent's destructive Git commands),
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it

@@ -18,14 +18,14 @@
     "hooks": [
      {
       "command": "nx-hook codex-git-guard --codex",
-      "statusMessage": "Checking Git use against the project rules",
+      "statusMessage": "Checking a dispatched agent's destructive Git commands",
       "timeout": 10,
       "type": "command"
      }
     ],
     "matcher": "Bash"
    },
-   "hash": "sha256:9af161e1822f29ddd5a0766f6d3f9c4fb598daaf60d270cf835e8870ddaa22af"
+   "hash": "sha256:47fa3005e1d265b03d3e00bdd0d56fbb07487c5f153bca6fb3988278323f4db7"
   },
   "SessionEnd": {
    "group": {
