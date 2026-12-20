@@ -28,6 +28,7 @@ from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON
 from nexus.db.http_vector_client import VectorServiceError
 from nexus.rerank_budget import ONNX_ADMISSION_BODY_MARKER, REMEDY, RerankBudget
 from nexus.search_engine import search_cross_corpus
+from tests._module_seam import setattr_in
 
 _REPO = Path(__file__).resolve().parent.parent
 _COL = "knowledge__1-1__voyage-context-3__v1"
@@ -94,7 +95,7 @@ class _Wire:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> hvc.HttpVectorClient:
     monkeypatch.setattr(hvc, "_GATEWAY_RETRY_SLEEPS", (0.0, 0.0, 0.0))
-    monkeypatch.setattr(hvc.time, "sleep", lambda s: None)
+    setattr_in(monkeypatch, hvc, "time.sleep", lambda s: None)
     c = hvc.HttpVectorClient(tenant="default")
     c.supports_rerank_sensitive_exclusion = lambda: True  # type: ignore[method-assign]
     c._per_collection_confirmed = True  # the route is known present: no single-flight probe
