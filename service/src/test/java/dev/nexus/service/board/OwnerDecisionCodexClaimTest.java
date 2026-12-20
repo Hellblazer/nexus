@@ -293,6 +293,7 @@ class OwnerDecisionCodexClaimTest {
         OwnerDecision.Decision nudge = f.now(E0.plus(Duration.ofMinutes(10))).decide();
         assertThat(nudge.post().kind()).isEqualTo("nudge");
         assertThat(OwnerFixture.bodyOf(nudge.post())).containsEntry("owner", "E").containsEntry("next", "L");
+        f.recordNow(nudge);   // the engine posts the nudge row once; a decision that is not told of it still finds it due
 
         OwnerDecision.Decision before = f.now(E0.plus(Duration.ofMinutes(19))).onDeadline();
         assertThat(before.post()).isNull();
@@ -326,7 +327,8 @@ class OwnerDecisionCodexClaimTest {
     @Test
     void theHardCapEscalatesAtOneHundredTwentyWhateverTheSigns() {
         OwnerFixture f = claimedAndOwned();
-        f.at(E0.plus(Duration.ofMinutes(70))).ack("E", "X");
+        f.at(E0.plus(Duration.ofMinutes(15))).ack("E", "X");   // before the hand-off at 20, so E still owns the red
+        f.at(E0.plus(Duration.ofMinutes(70))).ack("E", "X");   // inside the stall window of the first ack
 
         assertThat(f.now(E0.plus(Duration.ofMinutes(119))).onDeadline().post()).isNull();
         OwnerDecision.Decision cap = f.now(E0.plus(Duration.ofMinutes(120))).onDeadline();
