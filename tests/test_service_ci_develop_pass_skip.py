@@ -198,9 +198,11 @@ def test_a_failed_run_listing_runs_the_suite(repo: Path) -> None:
 
 
 def test_a_failed_job_listing_runs_the_suite(repo: Path) -> None:
-    passed, stdout, _ = _run(repo, [_r(7, _tested(repo))], {7: None})
+    """The newest run with these inputs cannot be read, so it may be red: an older green one does not stand in for it."""
+    sha = _tested(repo)
+    passed, stdout, _ = _run(repo, [_r(9, sha), _r(7, sha)], {9: None, 7: GREEN})
     assert passed == "false"
-    assert "cannot read the jobs" in stdout
+    assert "cannot read the jobs of develop run 9" in stdout
 
 
 def test_no_runs_at_all_runs_the_suite(repo: Path) -> None:
@@ -208,8 +210,19 @@ def test_no_runs_at_all_runs_the_suite(repo: Path) -> None:
 
 
 def test_a_commit_missing_from_the_checkout_is_passed_over(repo: Path) -> None:
-    passed, _, _ = _run(repo, [_r(9, "f" * 40), _r(7, _tested(repo))], {9: GREEN, 7: GREEN})
+    missing = _r(9, "f" * 40)
+    assert _run(repo, [missing], {9: GREEN})[0] == "false"
+    passed, stdout, _ = _run(repo, [missing, _r(7, _tested(repo))], {9: GREEN, 7: GREEN})
     assert passed == "true"
+    assert "/actions/runs/7" in stdout
+
+
+def test_the_lookups_ask_for_completed_develop_pushes_and_the_latest_attempt(repo: Path) -> None:
+    _, _, (runs, jobs) = _run(repo, [_r(7, _tested(repo))], {7: GREEN})
+    for want in ("-X GET", "branch=develop", "event=push", "status=completed", "per_page=100"):
+        assert want in runs
+    for want in ("-X GET", "filter=latest", "per_page=100"):
+        assert want in jobs
 
 
 @pytest.mark.parametrize("kw", [{"event": "push", "base_ref": ""}, {"event": "workflow_dispatch", "base_ref": ""}, {"base_ref": "develop"},

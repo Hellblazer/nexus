@@ -195,6 +195,8 @@ jobs:
       #   older one is green.
       #   What is compared: HEAD, the merge of the pull request into main, which is the tree the suite would test here.
       #   Every doubt (a failed API call, a commit not in this checkout, no match) runs the suite.
+      # Not compared: the other files the Java job reads (scripts/gate_equivalence.py, the engine-java list). CHANGELOG.md is one
+      # and changes in every release, so comparing them would end the skip. The paths filter above ignores them too.
       # A pull request that changes service-ci.yml skips only after develop has passed with that same file.
       - name: Did the Java suite already pass on develop with these inputs? (pull requests into main, nexus-m6m69)
         id: develop_pass

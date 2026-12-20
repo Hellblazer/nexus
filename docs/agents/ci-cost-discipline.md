@@ -56,6 +56,10 @@ PRs #1375/#1376):
   `service-ci.yml` and maven-cache action is green (nexus-m6m69, Sam 2026-12-20). The
   `service change detection` job prints the commit, and for the second the run, it
   relied on. A changed `service-ci.yml` therefore needs one green develop run first.
+  Neither lookup compares the other files the Java job reads (the `engine-java` list
+  in `scripts/gate_equivalence.py`: `CHANGELOG.md`, `docs/rdr/`, some scripts and
+  fixtures). The push paths filter does not either, so a change to only those files
+  never runs the suite on develop.
 - **Full matrix breadth only at merge boundaries.** PRs run the full
   matrix; interior branch pushes run the minimal representative.
 - **Tag cadence is a cost decision.** Batch related work into one cut.
