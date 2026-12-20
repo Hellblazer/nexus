@@ -116,7 +116,7 @@ In 8.5.0 the conexus plugin started assigning a separate identity at startup. Ru
 
 Use `nx scratch --scope identity` for notes you want to keep across `/clear` and a restart. `nx memory put --mine` writes to a project named for the identity. To move a seat to your current session, run `nx identity claim SEAT --take-over`. The other seat commands are `create`, `release`, `rename`, `promote` and `purge`. Cloud installs gained seats in 8.5.1.
 
-After `/clear`, SessionStart prints one line that says where the session left off (8.5.3). On a resume, a clear or a fork, SessionStart also prints about half as much as before. It carries the rules and this session's state. The reference context loads on demand with `nx brief [TOPIC]`, whose topics are `memory`, `beads`, `caps`, `map`, `rdr` and `me`. After 8.10, five of these topics were removed and only `me` is left.
+After `/clear`, SessionStart prints one line that says where the session left off (8.5.3). On a resume, a clear or a fork, SessionStart also prints about half as much as before. It carries the rules and this session's state. The reference context loads on demand with `nx brief [TOPIC]`, whose topics are `memory`, `beads`, `caps`, `map`, `rdr` and `me`. In the first release after 8.10.10, five of these topics were removed and only `me` is left.
 
 ## Settings, permissions and credentials
 

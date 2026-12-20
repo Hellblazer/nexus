@@ -25709,7 +25709,7 @@
     "tests/test_context.py::TestServiceModeL1::test_service_rows_sorted_client_side": 0.231,
     "tests/test_context.py::TestSessionHookInjection::test_hook_emits_knowledge_map": 0.011,
     "tests/test_context.py::TestSessionHookInjection::test_hook_reads_the_cache_from_nexus_config_dir": 0.01,
-    "tests/test_context.py::TestSubagentHookInjection::test_both_hooks_read_the_cache_as_utf8_under_a_non_utf8_locale": 0.171,
+    "tests/test_context.py::TestSubagentHookInjection::test_the_subagent_hook_reads_the_cache_as_utf8_under_a_non_utf8_locale": 0.171,
     "tests/test_context.py::TestSubagentHookInjection::test_hook_does_not_fall_back_to_global": 0.012,
     "tests/test_context.py::TestSubagentHookInjection::test_hook_emits_knowledge_map": 0.01,
     "tests/test_context.py::TestSubagentHookInjection::test_hook_reads_the_cache_as_utf8": 0.018,

@@ -817,8 +817,8 @@ REAL_KERNEL_PATTERNS = (
     "tests.test_pg_ctl_console_isolation_real_windows.TestRealWindows",
     "tests.test_off_cwd_resolver_real_windows.TestRealWindows",
     "tests.hooks.test_hook_launcher_cwd_real_windows.TestRealWindows",
-    # nexus-3fme8: the hooks' Knowledge Map read under a locale that is not UTF-8.
-    "test_both_hooks_read_the_cache_as_utf8_under_a_non_utf8_locale",
+    # nexus-3fme8: the SubagentStart hook's Knowledge Map read under a locale that is not UTF-8.
+    "test_the_subagent_hook_reads_the_cache_as_utf8_under_a_non_utf8_locale",
     # RDR-228 Phase 3: the PowerShell installer, whose cases skip where there is no pwsh.
     "test_help_states_the_autostart_default_and_installs_nothing",
     "test_a_run_leaves_the_user_path_and_the_registry_alone",
