@@ -387,7 +387,7 @@ public final class OwnerStamper implements OwnerOutHook {
             }
             OwnerDecision.Post post = ev.decision().post();
             Instant episode = Instant.parse((String) post.body().get("episode_at"));
-            String body = OwnerNotice.body(base, post.sha(),
+            String body = OwnerNotice.body(base, post.sha(), episode,
                 episode.plus(java.time.Duration.ofMinutes(ev.group().deadlineMinutes(base))));
             notices.send(tenant, owner, noticeNonce(tenant, base, post, owner), body);
         } catch (Throwable t) {

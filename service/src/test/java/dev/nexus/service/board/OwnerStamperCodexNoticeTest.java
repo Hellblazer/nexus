@@ -93,7 +93,7 @@ class OwnerStamperCodexNoticeTest {
             .contains("tuple_out(subspace=\"board/ci/" + BASE + "--owner\", keys={\"topic\": \"" + BASE + "--owner\"}, "
                 + "dims={\"kind\": \"ack\", \"sha\": \"X\"}")
             .contains("dims={\"kind\": \"disclaim\", \"sha\": \"X\"}")
-            .contains("nonce=\"ack-X\"").contains("nonce=\"disclaim-X\"")
+            .containsPattern("nonce=\"ack-X-[0-9a-z]+\"").containsPattern("nonce=\"disclaim-X-[0-9a-z]+\"")
             .contains("Your push is the earliest suspect")
             .contains("does not acknowledge the red")
             .doesNotContain("<any new value>").doesNotContain("broke");
@@ -229,19 +229,70 @@ class OwnerStamperCodexNoticeTest {
 
     @Test
     void theTwoBoardCallsInTheNoticeCarryDistinctConcreteNonces() {
-        String text = OwnerNotice.body(BASE, "0123456789abcdef0123456789abcdef01234567", Instant.parse("2026-12-20T12:20:00Z"));
+        String text = OwnerNotice.body(BASE, "0123456789abcdef0123456789abcdef01234567", Instant.parse("2026-12-20T12:00:00Z"),
+            Instant.parse("2026-12-20T12:20:00Z"));
 
-        assertThat(text).contains("nonce=\"ack-0123456789ab\")").contains("nonce=\"disclaim-0123456789ab\")")
+        String suffix = "0123456789ab-" + Long.toString(Instant.parse("2026-12-20T12:00:00Z").toEpochMilli(), 36);
+        assertThat(text).contains("nonce=\"ack-" + suffix + "\")").contains("nonce=\"disclaim-" + suffix + "\")")
             .doesNotContain("any new value");
+        String later = OwnerNotice.body(BASE, "0123456789abcdef0123456789abcdef01234567", Instant.parse("2026-12-20T13:00:00Z"),
+            Instant.parse("2026-12-20T13:20:00Z"));
+        assertThat(later).as("another episode of the same tip names other nonces").doesNotContain("nonce=\"ack-" + suffix + "\"");
+    }
+
+    private static String nonceIn(String notice, String kind) {
+        var m = java.util.regex.Pattern.compile("nonce=\"(" + kind + "-[^\"]+)\"").matcher(notice);
+        assertThat(m.find()).as(notice).isTrue();
+        return m.group(1);
+    }
+
+    private int ackRows(String tenant) {
+        return (int) se.tuples.rdp(tenant, "board/ci/" + BASE + "--owner", Map.of(), 200, null).stream()
+            .filter(r -> "ack".equals(r.dims().get("kind"))).count();
+    }
+
+    /**
+     * nexus-o5x5r review round 2: the nonces the notice names repeated for a second red on the same tip and owner, so the
+     * second ack was the first one's tuple and wrote no row. The episode is in both nonces now.
+     */
+    @Test
+    void aSecondRedOnTheSameTipAndOwnerGetsFreshNoncesAndItsAckWritesANewRow() {
+        String[] f = claimedPush();
+        String topic = BASE + "--owner";
+
+        se.done(f[0], BASE, "X", "failure");
+        String first = mail(f[0], f[3]).getFirst().body();
+        String ack1 = nonceIn(first, "ack");
+        se.tuples.out(f[0], "board/ci/" + topic, Map.of("topic", topic), Map.of("from", f[3], "kind", "ack", "sha", "X"), "{}", ack1,
+            null, "sess-codex");
+        assertThat(ackRows(f[0])).isEqualTo(1);
+
+        se.env.ids.clock.advance(java.time.Duration.ofMinutes(1));
+        se.done(f[0], BASE, "X", "success");
+        se.env.ids.clock.advance(java.time.Duration.ofMinutes(1));   // a later red is another episode; the leases still hold
+        se.done(f[0], BASE, "X", "failure");
+
+        var notices = mail(f[0], f[3]);
+        assertThat(notices).as("a second episode, a second notice").hasSize(2);
+        String second = notices.get(1).body();
+        String ack2 = nonceIn(second, "ack");
+        assertThat(ack2).isNotEqualTo(ack1);
+        assertThat(nonceIn(second, "disclaim")).isNotEqualTo(nonceIn(first, "disclaim"));
+        se.tuples.out(f[0], "board/ci/" + topic, Map.of("topic", topic), Map.of("from", f[3], "kind", "ack", "sha", "X"), "{}", ack2,
+            null, "sess-codex");
+        assertThat(ackRows(f[0])).as("the second ack is a new row, so it counts").isEqualTo(2);
+        se.tuples.out(f[0], "board/ci/" + topic, Map.of("topic", topic), Map.of("from", f[3], "kind", "ack", "sha", "X"), "{}", ack1,
+            null, "sess-codex");
+        assertThat(ackRows(f[0])).as("non-vacuity: the first red's nonce again is no new row").isEqualTo(2);
     }
 
     @Test
     void theNoticeBodyIsAPureFunctionOfTheOwnerRow() {
         Instant at = Instant.parse("2026-12-20T12:20:00Z");
 
-        assertThat(OwnerNotice.body(BASE, "X", at)).isEqualTo(OwnerNotice.body(BASE, "X", at))
+        assertThat(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at)).isEqualTo(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at))
             .contains("2026-12-20T12:20:00Z").contains("\"sha\": \"X\"");
-        assertThat(OwnerNotice.body(BASE, "X", at).getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+        assertThat(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at).getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
             .as("inside the mailbox body cap").isLessThan(4096);
     }
 }

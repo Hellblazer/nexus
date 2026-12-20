@@ -536,8 +536,10 @@ def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_c
         (notice,) = s.mail_for(eph.identity)
         text = notice.body or ""
         assert notice.dims["from"] == "engine" and p0 in text and "earliest suspect" in text
-        ack_nonce, disclaim_nonce = f"ack-{p0[:12]}", f"disclaim-{p0[:12]}"
-        assert f'nonce="{ack_nonce}"' in text and f'nonce="{disclaim_nonce}"' in text
+        found = re.search(r'nonce="(ack-' + p0[:12] + r'-[0-9a-z]+)"', text), re.search(r'nonce="(disclaim-' + p0[:12] + r'-[0-9a-z]+)"', text)
+        assert all(found), f"the notice names a concrete ack and disclaim nonce, the episode in each: {text}"
+        ack_nonce, disclaim_nonce = found[0].group(1), found[1].group(1)
+        assert ack_nonce != disclaim_nonce
         assert eph.token_file is not None
         with _as_actor(eph.token_file):
             mail = s.store.in_(f"mailbox/{eph.identity}", {"to": eph.identity}, claimant="journey-thread", lease_s=60)
