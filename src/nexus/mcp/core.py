@@ -3446,8 +3446,9 @@ def _search_render(
             threshold-drop on dense-prose collections.
     """
     try:
-        from nexus.config import get_tuning_config, load_config  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
+        from nexus.config import get_tuning_config, is_local_mode, load_config  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
         from nexus.filters import sanitize_query  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
+        from nexus.rerank_budget import RerankBudget  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
         from nexus.search_engine import (  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
             apply_file_diversity_cap,
             apply_ranking_boosts,
@@ -3539,6 +3540,8 @@ def _search_render(
         # collapse leaves fewer rows than the page needs and the engine was not exhausted, fetch
         # again, deeper (critique of 0f2e04cae).
         raw_n = 0
+        # nexus-nnhwh: the refetch rounds below are one client search, so they spend one rerank budget.
+        rerank_budget = RerankBudget.for_search(cfg, local_mode=is_local_mode())
         for _round in range(_COLLAPSE_REFETCH_ROUNDS + 1):
             cached = _page_cache_get(cache_key, need) if (use_page_cache and _round == 0) else None
             #: nexus-ml9vu: the row-preferred model resolver the retrieval builds,
@@ -3585,6 +3588,7 @@ def _search_render(
                     per_collection_k_cap=None if lexical_rerank else _MCP_PER_COLLECTION_K,
                     model_of_out=model_of_out,
                     sensitivity=sensitivity,
+                    rerank_budget=rerank_budget,
                 )
                 # hybrid scoring + RDR-055 E2 quality boost — parity
                 # with the CLI (search_cmd.py), which has applied both since

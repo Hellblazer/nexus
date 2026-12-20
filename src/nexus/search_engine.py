@@ -49,6 +49,7 @@ from nexus.db.http_vector_client import (
     route_lexical_enabled,
 )
 from nexus.errors import SearchEmbeddingProfileMismatchError, is_embedding_profile_mismatch_error_text
+from nexus.rerank_budget import RerankBudget
 from nexus.topic_route import TopicRouteTally, is_prose, unrouted_reason
 from nexus.topic_route import validate as validate_topic_route
 from nexus.types import SearchResult
@@ -1491,8 +1492,15 @@ def search_cross_corpus(
     *,
     topic_route: dict | None = None,
     sensitivity: ReadSensitivity,
+    rerank_budget: RerankBudget | None = None,
 ) -> list[SearchResult]:
     """Query each collection, returning combined raw results.
+
+    *rerank_budget* (nexus-nnhwh, GH #1716) is the one rerank time budget of this search, spent by every rerank
+    request it makes (both routes, both legs, per-collection reruns). ``None`` makes one from
+    ``search.rerank_budget_seconds`` (30 s in local mode, none in cloud mode). A caller that searches more than
+    once for one answer passes the same budget to each call. Past it no further rerank is requested: the rest
+    of the retrieval runs unranked and every collection's ``rerank_meta_out`` entry reports the degrade.
 
     *sensitivity* (RDR-243 Phase 2, nexus-rfvyy.7.8) is required and has no default. It is handed to every read
     this call makes, in every pool task, as an ARGUMENT: a worker thread started without a context copy does not
@@ -1747,6 +1755,8 @@ def search_cross_corpus(
 
     # RDR-188: only a capability-marked backend is asked to rerank.
     server_rerank = rerank and getattr(t3, "supports_server_rerank", False)
+    # nexus-nnhwh: one rerank budget for the whole search. The closures below run in pool workers and share it.
+    budget = rerank_budget if rerank_budget is not None else RerankBudget.for_search(cfg, local_mode=is_local_mode())
     # The vector legs' rerank scores at most this many rows (None: all). The
     # lexical leg is not capped by this: a lexical-only hit can sit deep in the
     # distance order. It sends rerank_skip_ids instead, and the local engine
@@ -1870,19 +1880,24 @@ def search_cross_corpus(
             # rerank_lexical_extras_unscored; this client does not read
             # that field. An engine that predates the field ignores it and
             # scores every row, as before.
-            if server_rerank:
+            if server_rerank and budget.admit():
                 lex_meta: dict = {}
                 lex_raw = t3.hybrid_search(
                     query, cols, n_results=per_k, where=effective_where,
                     rerank=True, rerank_skip_ids=list(held_ids),
                     rerank_meta_out=lex_meta, sensitivity=sensitivity, **chash_kw,
                 )
+                budget.note_meta(lex_meta)
                 # A degrade on EITHER leg is a degrade for this batch;
                 # merged rather than overwritten so the vector leg's
                 # state cannot be masked by the lexical leg's success.
                 if lex_meta.get("degraded"):
                     rerank_meta.update(lex_meta)
             else:
+                if server_rerank:
+                    # nexus-nnhwh: the search's rerank budget is spent. The leg still runs, for its rows; they
+                    # come back unscored and the batch reports the degrade.
+                    rerank_meta.update(budget.skipped_meta())
                 lex_raw = t3.hybrid_search(query, cols, n_results=per_k,
                                            where=effective_where, sensitivity=sensitivity, **chash_kw)
         except SensitivityExcludeUnavailable:
@@ -1935,11 +1950,15 @@ def search_cross_corpus(
         #: also returned them. Read by the threshold filter below.
         lexical_ids: set[str] = set()
         try:
-            if server_rerank:
+            if server_rerank and budget.admit():
                 raw = t3.search(query, cols, n_results=per_k, where=effective_where,
                                 rerank=True, rerank_meta_out=rerank_meta, sensitivity=sensitivity,
                                 **rerank_cap_kw, **chash_kw)
+                budget.note_meta(rerank_meta)
             else:
+                if server_rerank:
+                    # nexus-nnhwh: budget spent. The candidates are fetched as deep as before; they are not scored.
+                    rerank_meta.update(budget.skipped_meta())
                 raw = t3.search(query, cols, n_results=per_k, where=effective_where,
                                 sensitivity=sensitivity, **chash_kw)
             if lexical:
@@ -2233,13 +2252,18 @@ def search_cross_corpus(
             if t is not None and math.isfinite(t):
                 thresholds[c] = t
         rerank_meta: dict = {}
+        # nexus-nnhwh: this request's rerank counts against the search's budget. The sizes above keep the
+        # reranked depth either way, so a refused rerank costs the page its order and not its rows.
+        send_rerank = bool(server_rerank) and budget.admit()
+        if server_rerank and not send_rerank:
+            rerank_meta.update(budget.skipped_meta())
         try:
             envelope = t3.search_per_collection(
                 query, group, per_collection_k=per_collection_k, limit=limit,
                 thresholds=thresholds or None, where=effective_where,
-                rerank=bool(server_rerank), rerank_meta_out=rerank_meta,
+                rerank=send_rerank, rerank_meta_out=rerank_meta,
                 sensitivity=sensitivity,
-                **rerank_cap_kw, **chash_kw, **topic_kw,
+                **(rerank_cap_kw if send_rerank else {}), **chash_kw, **topic_kw,
                 # nexus-tao37: only when the caller shows snippets; absent keeps the request byte-identical.
                 **({"content_chars": content_chars} if content_chars is not None else {}),
                 # nexus-xd2rc: the lexical arms can ride the same request; absent keeps it byte-identical.
@@ -2290,6 +2314,8 @@ def search_cross_corpus(
                 _record_mixed_model_group(group)
                 return _split_per_collection()
             return [_failed_part(c, exc) for c in group]
+        if send_rerank:
+            budget.note_meta(rerank_meta)
         if envelope is None:
             return None
 
@@ -2588,10 +2614,13 @@ def search_cross_corpus(
         )
         diag_kept[col] = part["kept"]
         min_raw_per_collection[col] = part["min_raw_distance"]
-        if rerank_meta_out is not None and part.get("rerank_meta"):
-            rerank_meta_out[col] = part["rerank_meta"]
         if part.get("rerank_meta"):
+            # nexus-nnhwh: a collection scored before the budget ran out sits in a page whose other rows were
+            # not scored, so its scores cannot be compared with theirs: it reports the degrade too.
+            budget.stamp(part["rerank_meta"])
             rerank_meta_by_col[col] = part["rerank_meta"]
+            if rerank_meta_out is not None:
+                rerank_meta_out[col] = part["rerank_meta"]
         total_raw += part["raw_count"]
         total_dropped += part["dropped"]
         if part["dropped"]:
@@ -2934,8 +2963,8 @@ def benign_held_degrades(rerank_meta: dict[str, dict], results: list[SearchResul
     a held row (sensitive, no ``rerank_score``). A collection with any other contentful row is a real degrade."""
     benign: set[str] = set()
     for col, meta in rerank_meta.items():
-        if not meta.get("degraded"):
-            continue
+        if not meta.get("degraded") or meta.get("rerank_budget_spent"):
+            continue  # a refused rerank (nexus-nnhwh) is a real degrade, whatever the rows hold
         rows = [r for r in results if r.collection == col and (r.content or "").strip()]
         if rows and all(r.metadata.get("sensitive") is True and "rerank_score" not in r.metadata for r in rows):
             benign.add(col)
