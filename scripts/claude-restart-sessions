@@ -317,6 +317,10 @@ def read(path: Path) -> dict | None:
         return None
 
 
+UNREADABLE_ARGV = ("could not read the arguments it was started with, so a relaunch could change its permissions; "
+                   "left running, not restarted")
+
+
 def sessions() -> list[dict]:
     found = []
     for path in sorted(SESSIONS.glob("*.json")):
@@ -341,7 +345,11 @@ def sessions() -> list[dict]:
         if newest.get(s.get("sessionId")) is not s:
             log(f"SKIP {s.get('name') or '?'} (pid {s['pid']}, pane {s['pane']}): session {str(s.get('sessionId'))[:8]} "
                 f"is also live as {newest[s.get('sessionId')].get('name')}; resuming it twice would fork it")
-    return [s for s in found if newest.get(s.get("sessionId")) is s]
+    # Left out here, so nothing types an ask into a session that restart() would then refuse.
+    for s in found:
+        if newest.get(s.get("sessionId")) is s and not s["argv"]:
+            log(f"SKIP {s.get('name') or '?'} (pid {s['pid']}, pane {s['pane']}): {UNREADABLE_ARGV}")
+    return [s for s in found if newest.get(s.get("sessionId")) is s and s["argv"]]
 
 
 def last_permission_mode(sid: str) -> str:
@@ -1378,8 +1386,7 @@ def restart(s: dict, handoff: str = "") -> bool:
     """Exit an idle session and resume it in its pane (or, with a handoff path, start it fresh on that handoff)."""
     name = label(s)
     if not s.get("argv"):
-        log(f"SKIP {name}: could not read the arguments it was started with, so a relaunch could change its "
-            "permissions; left running, not restarted")
+        log(f"SKIP {name}: {UNREADABLE_ARGV}")
         return False
     if handoff:
         try:

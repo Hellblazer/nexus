@@ -175,6 +175,19 @@ def test_sessions_skips_a_gone_pid_and_keeps_the_newest_of_a_duplicated_id(crs, 
     assert "is also live as new_pane; resuming it twice would fork it" in (tmp_path / "restart.log").read_text()
 
 
+def test_sessions_leaves_out_one_whose_arguments_cannot_be_read(crs, monkeypatch, tmp_path) -> None:
+    """Left out of the list, so no handoff ask is typed into a session that is then not restarted."""
+    monkeypatch.setattr(crs, "SESSIONS", tmp_path)
+    monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
+    me, parent = os.getpid(), os.getppid()
+    _session_file(tmp_path, "readable", "sid-1", me, 1000.0)
+    _session_file(tmp_path, "unreadable", "sid-2", parent, 1000.0)
+    monkeypatch.setattr(crs, "_process_argv", lambda pid: ["claude"] if pid == me else None)
+    assert [s["name"] for s in crs.sessions()] == ["readable"]
+    said = (tmp_path / "restart.log").read_text()
+    assert said.count("SKIP") == 1 and "SKIP unreadable" in said and "could not read the arguments" in said
+
+
 def test_pane_has_draft_reads_the_pane_with_its_escapes(crs, monkeypatch) -> None:
     """The fix is the -e: without it the dim suggestion arrives as plain text (nexus-nuyju)."""
     seen: list[list[str]] = []
