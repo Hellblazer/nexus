@@ -34,7 +34,7 @@
           {
             "type": "command",
             "command": "nx-hook codex-git-guard --codex",
-            "timeout": 10,
+            "timeout": 15,
             "statusMessage": "Checking a dispatched agent's destructive Git commands"
           }
         ]

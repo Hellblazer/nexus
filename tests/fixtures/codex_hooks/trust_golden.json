@@ -19,13 +19,13 @@
      {
       "command": "nx-hook codex-git-guard --codex",
       "statusMessage": "Checking a dispatched agent's destructive Git commands",
-      "timeout": 10,
+      "timeout": 15,
       "type": "command"
      }
     ],
     "matcher": "Bash"
    },
-   "hash": "sha256:47fa3005e1d265b03d3e00bdd0d56fbb07487c5f153bca6fb3988278323f4db7"
+   "hash": "sha256:14804fe54bbae11fe28c38149f00db5d4351b5029d89c21bf55ccae2c3938916"
   },
   "SessionEnd": {
    "group": {

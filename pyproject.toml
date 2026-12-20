@@ -315,7 +315,9 @@ exclude = [
 "conexus/daemon" = "nexus/_resources/daemon"
 # nexus-e7rm4: the subagent Git guard's script and the modules it imports, for ``nx-hook codex-git-guard`` (a Codex child's
 # shell call). One source, the plugin's: the wheel maps it, nothing copies it. Editable installs use a
-# ``src/nexus/_resources/hook-scripts`` symlink back into ``conexus/hooks/scripts``.
+# ``src/nexus/_resources/hook-scripts`` symlink back into ``conexus/hooks/scripts``. The whole directory ships, not the dozen
+# files the guard imports today: a file the guard starts to import and the wheel lacks would not fail, it would silently turn off
+# part of the rules (the script passes a call when an import fails).
 "conexus/hooks/scripts" = "nexus/_resources/hook-scripts"
 
 [tool.hatch.build.targets.sdist]

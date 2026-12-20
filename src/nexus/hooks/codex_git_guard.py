@@ -26,9 +26,13 @@ adds, for a child's call, is a ``systemMessage`` saying that the guard did not r
 not run at all (not trusted, ``nx-hook`` not on its ``PATH``) prints nothing, because nothing of ours runs. The script itself exits 0
 silently when its rules fail to load and notes the error in ``hook.log``.
 
-TIME. Codex ends the hook at its registered timeout and runs the command, so the whole call has to finish before that. A hung script
-is killed at :data:`GUARD_TIMEOUT_S`, and ``run_bounded`` then reaps it for up to its own ``REAP_TIMEOUT_S``; the two and the start of
-this process add up to less than the registration's timeout (tests/hooks/test_codex_git_guard.py).
+TIME. Codex ends the hook at its registered timeout (15 s) and runs the command, so the whole call has to finish before that. A hung
+script is killed at :data:`GUARD_TIMEOUT_S`, with the git process it started (they share a process group), and ``run_bounded`` then reaps
+it for up to its own ``REAP_TIMEOUT_S``; the two and the start of this process add up to less than the registration's timeout
+(tests/hooks/test_codex_git_guard.py). What hitting the limit costs: the call is answered with the notice and no verdict, so the
+command is not checked at all. A slow first git probe, which the state rules make for ``checkout --``, ``reset --hard`` and the like,
+also leaves every later command on the same line unchecked, a force push after it included, because the script is killed before it
+reads them.
 """
 from __future__ import annotations
 
@@ -41,9 +45,10 @@ from nexus._hook_runtime._io import HookResult
 
 #: The rule script, relative to the wheel's hook-scripts directory.
 RULE_SCRIPT: tuple[str, ...] = ("routing", "subagent_git_write_requires_orchestrator.py")
-#: The first call of a session pays this process's start and the script's imports (about 0.2 s measured). With the 5 s the helper
-#: allows for reaping a killed script this stays under the registration's 10 s, with a second for this process to start.
-GUARD_TIMEOUT_S: float = 3.5
+#: Longer than the script's own 5 s limit on one git probe, so a slow probe fails open inside the script (the command passes, the error is
+#: noted) before this limit is reached. With the 5 s the helper allows for reaping a killed script it stays under the registration's 15 s,
+#: with a second for this process to start.
+GUARD_TIMEOUT_S: float = 8.0
 #: The shape of the notice when the guard could not decide.
 NOT_RUN: str = "The conexus Git guard did not run ({why}); this shell command was not checked against the subagent Git rules."
 

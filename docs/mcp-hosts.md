@@ -114,7 +114,7 @@ errors, times out or is skipped leaves the thread running without it.
 |---|---|---|
 | SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (two engine requests, the identity index then the board search, under one 1.5 s deadline, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
 | UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
-| PreToolUse | On a `Bash` call made by a delegated agent (the payload carries `agent_id`), runs the Claude plugin's subagent Git guard and denies the Git forms that cannot be undone, such as a force push (see [the Git guard](#the-git-guard-for-delegated-agents)). The parent thread is never checked. For a delegated agent's call, a guard that did not run adds a notice and lets the command run. | 10 s |
+| PreToolUse | On a `Bash` call made by a delegated agent (the payload carries `agent_id`), runs the Claude plugin's subagent Git guard and denies the Git forms that cannot be undone, such as a force push (see [the Git guard](#the-git-guard-for-delegated-agents)). The parent thread is never checked. For a delegated agent's call, a guard that did not run adds a notice and lets the command run. | 15 s |
 | PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
 | Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
 | SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
@@ -163,9 +163,19 @@ nothing of the kind in the parent thread's. The hook treats a call as a child's 
 parent's call at once, before it starts anything. Observed on Codex 0.179.0-alpha.5.1 with a scripted model: every child
 call carried both fields and the parent's own calls carried neither. The same held for a child's own child, for a child
 resumed after it was closed (same `agent_id`), and for a reviewer role installed with `nx codex install-agents` (its
-`agent_type` is the role's name). The `cwd` of the payload is the command's own working directory (a `workdir` argument
+`agent_type` is the role's name; "reviewer role" in this section always means such a role, not Codex's own `/review`). A child
+that inherited the parent's conversation carries `agent_id` too: see **Forked children** below. The `cwd` of the payload is the command's own working directory (a `workdir` argument
 changes it) and `tool_input` holds only `command`, a string. The guard reads the checkout from that `cwd`, or from the
 command's `-C` path.
+
+**Forked children.** A spawn can start the child on its prompt alone or hand it the parent's conversation, and which one
+happens by default depends on the multi-agent tool set. Observed on Codex 0.179.0-alpha.5.1 with the tools' own schemas:
+the default tools take `fork_context` (true forks the parent's history; false or omitted starts on the prompt alone) and
+ignore `fork_turns`; the tools behind `features.multi_agent_v2` take `fork_turns` (`all` by default, or `none`) and no
+`fork_context`. The live test spawns a child both ways on each tool set (the default, an explicit fork, and for the v2 tools
+`none`), checks from the child's first model request that it did or did not carry the parent's prompt, and requires a
+non-empty `agent_id` and a hook denial in every case: all five carried an `agent_id` and were denied. Nothing in the guard
+depends on how the child was started.
 
 **What it did**, with a scripted child spawned by a parent whose working directory is a linked worktree, in disposable
 repositories with a local bare remote and uncommitted work in the primary
@@ -188,14 +198,37 @@ hold where the repositories are outside Codex's default writable roots (on Linux
 account's cache directory). With a full-access parent and the hook failing in each of the ways below, the discard
 landed, so the hook is what stopped it in the table.
 
+**Depth.** A child's own child is a child too and is checked, but Codex lets it spawn only when `agents.max_depth` in
+`config.toml` is raised above its default (the live test sets `[agents] max_depth = 3`). Without that setting a child's
+`spawn_agent` call fails and no grandchild exists.
+
+**When the state cannot be read.** The rules for discarding work (`checkout --`, `reset --hard`, `clean` and the like) ask
+git whether the checkout has anything to lose, and let the command through when they cannot find out: no `cwd` in the
+payload, a path that is not a repository, git failing to start or taking more than 5 s. The text rules (force push,
+`branch -D`, reflog and gc pruning, global config) need no state and deny in any directory.
+
+**A deny in Claude's format.** A hook that answers in the format Claude Code uses (a deny with a `reason` key) is refused
+by Codex as invalid output and the command runs. This verb's answer goes through the Codex adapter for that reason; a hook
+written by hand for this event has to do the same.
+
+**An older `nx-hook`.** An installed `nx` older than the plugin does not know the `codex-git-guard` verb. It answers every
+`Bash` call, the parent's included, with a notice that the plugin is ahead of the CLI and the verb was skipped, and checks
+nothing. `nx upgrade` fixes it.
+
 **When the hook fails or does not run.** Codex runs the command unless the hook prints a parsed deny or exits 2 with a
 message. Observed (a child's discard under a full-access parent): exit 1, a missing `nx-hook`, no output, plain text, a
 deny object Codex cannot parse, and a hook that outlives its timeout each let the command run (Codex recorded `failed` or
 `completed`). The guard fails open. `nx-hook` exits 0 on every error. When the script cannot run (missing, no answer
-within 3.5 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
+within 8 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
 only. When Codex does not run the hook at all (it is not trusted, an upgrade changed the plugin and your approvals lapsed,
 or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. The script itself exits 0
 without a word if its rules fail to load, and notes the error in its `hook.log`.
+
+**Time.** The registration gives the hook 15 s; the verb kills a script that has not answered after 8 s (and the git process
+it started), then waits up to 5 s for it to end, which leaves a second for this process to start. Hitting the limit has two
+costs: that command is not checked, and a slow first git probe also leaves the later commands on the same line unchecked
+(`git checkout -- f && git push --force` reads only as far as the first), because the script is killed before it reads
+them.
 
 **Not covered.** The guard sees a shell command line and nothing else. These routes reach the primary checkout, or the
 remote, unchecked:
@@ -205,6 +238,11 @@ remote, unchecked:
 - A script or interpreter that writes files or runs Git (`python -c`, an editor, a make target), unless the shell
   command line itself names a form the guard denies, and the other gaps the guard's own rules list (`bash -c`, `eval`,
   `xargs git`, aliases and the like).
+- Codex's own `/review`. The app server's `review/start` accepts `inline` delivery only on 0.179.0-alpha.5.1 (`detached` is
+  refused as an unknown variant), and an inline review runs as a turn of the thread it is given, so its shell commands
+  carry no `agent_id` and the guard treats them as the parent's and does not look at them (driven with a scripted model,
+  `test_codexs_own_review_runs_in_the_parents_thread_and_is_not_checked`). A detached review, which a Codex client may
+  offer, was not tested.
 - Any MCP tool, including Nexus tools.
 - The parent thread's own commands.
 - A plain commit, add or push (see above).

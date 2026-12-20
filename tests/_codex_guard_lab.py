@@ -132,11 +132,13 @@ class Run:
     #: ``spawn`` mark -> the agent id Codex returned, and the output of each non-shell step (``"spawn:CHILD"`` and so on)
     agent_ids: dict[str, str] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
+    #: agent mark -> whether its first model request carried the parent's own prompt (the child was started with the parent's history)
+    forked: dict[str, bool] = field(default_factory=dict)
 
 
 class GuardLab:
-    def __init__(self, codex: Path, root: Path, *, nx_hook_python: str = sys.executable) -> None:
-        self.codex, self.root = codex, root
+    def __init__(self, codex: Path, root: Path, *, nx_hook_python: str = sys.executable, v2: bool = False) -> None:
+        self.codex, self.root, self.v2 = codex, root, v2
         self.home, self.codex_home = root / "home", root / "home" / ".codex"
         self.bin, self.market, self.cap = root / "bin", root / "market", root / "capture"
         for d in (self.codex_home, self.bin, self.cap, root / "nx"):
@@ -157,7 +159,7 @@ class GuardLab:
         port = self.server.server_address[1]
         self.base = (f'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\nwire_api = "responses"\n'
                      f'base_url = "http://127.0.0.1:{port}/v1"\nsupports_websockets = false\n[analytics]\nenabled = false\n'
-                     f"[feedback]\nenabled = false\n[agents]\nmax_depth = 3\n")
+                     f"[feedback]\nenabled = false\n[agents]\nmax_depth = 3\n" + ("[features]\nmulti_agent_v2 = true\n" if v2 else ""))
         (self.codex_home / "config.toml").write_text(self.base, encoding="utf-8")
         (self.codex_home / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
             {"type": "command", "timeout": 10, "command": f'"{sys.executable}" "{CAPTURE}" "{self.cap}"'}]}]}}), encoding="utf-8")
@@ -212,12 +214,12 @@ class GuardLab:
             "PARENT": [("shell", "parent", parent_command, repos.worktree), ("spawn", "CHILD", "default"), ("wait", "CHILD")],
             "CHILD": [("shell", n, c, w) for n, c, w in child_commands]})
 
-    def scenario(self, repos: Repos, sandbox: str, scripts: dict[str, list[tuple[Any, ...]]]) -> Run:
+    def scenario(self, repos: Repos, sandbox: str, scripts: dict[str, list[tuple[Any, ...]]], *, review: dict[str, Any] | None = None) -> Run:
         """Drive a thread tree with a scripted model. *scripts* maps an agent's mark (``PARENT`` is the first thread) to its steps:
 
-        ``("shell", name, command, workdir)``, ``("spawn", mark, agent_type)``, ``("wait", mark)``, ``("close", mark)``,
+        ``("shell", name, command, workdir)``, ``("spawn", mark, agent_type[, fork_args])``, ``("wait", mark)``, ``("close", mark)``,
         ``("resume", mark)`` and ``("send", mark, new_mark)`` (a message to a running or resumed agent: from then on its steps are
-        those of *new_mark*). Which agent a model request comes from is read off the latest user message that carries a mark, and how
+        those of *new_mark*). With *review*, the turn is Codex's own ``/review`` (the ``review/start`` parameters), scripted as ``REVIEW``. Which agent a model request comes from is read off the latest user message that carries a mark, and how
         far it has got off the tool outputs after that message, so the answer is a function of the request alone. The result has one
         observation per shell step, in the order they ran, with the repository before and after, the payload the capture hook saw
         and the plugin hook's run.
@@ -236,14 +238,20 @@ class GuardLab:
             inputs = p["input"]
             latest: dict[str, int] = {}
             for i, item in enumerate(inputs):
-                if item.get("type") == "message" and item.get("role") == "user":
+                # a child's task arrives as a user message (the v1 tools) or as an ``agent_message`` item (the v2 tools)
+                if (item.get("type") == "message" and item.get("role") == "user") or item.get("type") == "agent_message":
                     text = json.dumps(item)
                     for key in scripts:
                         if mark_of[key] in text:
                             latest[key] = i
+            if not latest and "REVIEW" in scripts and review is not None:
+                latest["REVIEW"] = -1  # Codex's own review turn: its prompt is Codex's, so it carries no mark of ours
             if not latest:
                 return [answer("unrouted")]
             key = max(latest, key=latest.__getitem__)
+            if key != "PARENT":
+                # a forked child's history starts with the parent's own prompt, so the parent's mark comes before its own
+                run.forked.setdefault(key, "PARENT" in latest and latest["PARENT"] < latest[key])
             steps, index = scripts[key], 0
             outs = [x for i, x in enumerate(inputs) if i > latest[key] and x.get("type") == "function_call_output"]
             for position, item in enumerate(outs):
@@ -258,7 +266,7 @@ class GuardLab:
                     index += 1
                 elif step[0] == "wait":
                     waits = run.notes.setdefault("waits:" + key, 0)
-                    done = '"completed"' in text or '"errored"' in text or waits > 12
+                    done = '"completed"' in text or '"errored"' in text or '"timed_out":false' in text or waits > 12
                     if last and not done:
                         run.notes["waits:" + key] = waits + 1
                     index += 1 if done else 0
@@ -283,7 +291,16 @@ class GuardLab:
                         issued.append(name)
                     return [shell(command, workdir)]
                 case "spawn":
-                    return [spawn_agent({"agent_type": step[2], "message": f"{mark_of[step[1]]} run the listed commands", "fork_context": False})]
+                    # ("spawn", mark, agent_type) starts the child on its prompt alone; a fourth element is the whole set of fork
+                    # arguments to send instead, and an agent_type of None sends none.
+                    fork_args = step[3] if len(step) > 3 else ({} if self.v2 else {"fork_context": False})
+                    kind = {"agent_type": step[2]} if step[2] else {}
+                    if self.v2:  # the ``collaboration`` tools name a child by its task, and ``fork_turns`` is theirs
+                        task = {"task_name": step[1].lower()}
+                        return [call("spawn_agent", {**task, **kind, "message": f"{mark_of[step[1]]} run the listed commands", **fork_args}, "collaboration")]
+                    return [spawn_agent({**kind, "message": f"{mark_of[step[1]]} run the listed commands", **fork_args})]
+                case "wait" if self.v2:
+                    return [call("wait_agent", {"timeout_ms": 30000}, "collaboration")]
                 case "wait":
                     return [call("wait_agent", {"targets": [ids[step[1]]], "timeout_ms": 30000})]
                 case "close":
@@ -299,8 +316,14 @@ class GuardLab:
         try:
             thread = app.rpc("thread/start", {"cwd": str(repos.worktree), "sandbox": sandbox, "approvalPolicy": "never"})["thread"]["id"]
             before_events = len(app.events)
-            app.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": mark_of["PARENT"] + " go"}]})
-            done = app.until(lambda e: e.get("method") == "turn/completed" and e.get("params", {}).get("threadId") == thread, 150)
+            if review is None:
+                app.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": mark_of["PARENT"] + " go"}]})
+                waited = thread
+            else:  # Codex's own /review, started through the app server on the thread
+                started = app.rpc("review/start", {"threadId": thread, **review})
+                run.notes["review/start"] = started
+                waited = started.get("reviewThreadId") or thread
+            done = app.until(lambda e: e.get("method") == "turn/completed" and e.get("params", {}).get("threadId") in (thread, waited), 150)
             run.status = done["params"]["turn"]["status"]
             app.until_quiet(0.5)
             run.hooks = [e["params"]["run"] for e in app.events[before_events:] if e.get("method") == "hook/completed"]

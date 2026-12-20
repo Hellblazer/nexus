@@ -17,6 +17,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -281,6 +282,58 @@ def test_a_script_that_leaves_a_grandchild_holding_the_pipe_is_answered_at_the_b
     elapsed = time.monotonic() - began
     assert result.stdout is not None and "no answer within" in json.loads(result.stdout)["systemMessage"]
     assert elapsed < 1.0 + bounded_subprocess.REAP_TIMEOUT_S, elapsed
+
+
+def _hanging_git(tmp_path: Path) -> tuple[Path, Path]:
+    """A ``git`` that records its pid and then outlives any limit this file sets (a shell stub: the process waits, not Python)."""
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    pidfile = tmp_path / "stub-git.pid"
+    git = bin_dir / "git"
+    git.write_text(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec sleep 60\n', encoding="utf-8")
+    git.chmod(0o755)
+    return bin_dir, pidfile
+
+
+def _running(pid: int) -> bool:
+    """Whether *pid* is a live process: a zombie waiting to be reaped does not count."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script and the group kill is POSIX")
+def test_hitting_the_limit_kills_the_git_process_the_script_started(layout: Layout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The state rules ask git about the checkout. A git that outlives the limit is killed with the script, not left running."""
+    bin_dir, pidfile = _hanging_git(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(guard, "GUARD_TIMEOUT_S", 1.0)
+    result = guard.run(payload("git checkout -- f", layout.dirty))
+    assert result.stdout is not None and "no answer within" in json.loads(result.stdout)["systemMessage"]
+    assert pidfile.exists(), "non-vacuity: the script did start the stub git"
+    pid = int(pidfile.read_text().strip())
+    for _ in range(80):  # the kill is sent before run() returns; this waits only for the orphan to be reaped
+        if not _running(pid):
+            break
+        threading.Event().wait(0.05)
+    assert not _running(pid), f"the stub git ({pid}) is still running after the limit"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script and the group kill is POSIX")
+def test_hitting_the_limit_leaves_the_later_commands_on_the_line_unchecked(layout: Layout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The cost of the limit, stated in the verb's docstring: a force push that follows a slow probe on one line is not read."""
+    line = "git checkout -- f && git push --force origin develop"
+    assert denies(codex_answer(payload(line, layout.clean))), "non-vacuity: with git answering, the line is denied"
+    bin_dir, _ = _hanging_git(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(guard, "GUARD_TIMEOUT_S", 1.0)
+    result = guard.run(payload(line, layout.clean))
+    assert result.stdout is not None and set(json.loads(result.stdout)) == {"systemMessage"}
 
 
 # -- the script the verb runs ---------------------------------------------------------------------------------------------------------

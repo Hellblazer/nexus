@@ -44,6 +44,19 @@ def lab() -> Any:
     clean_tree(root)
 
 
+@pytest.fixture(scope="module")
+def lab_v2() -> Any:
+    """A second profile with ``features.multi_agent_v2``: the ``collaboration`` tools, whose ``spawn_agent`` takes ``task_name`` and
+    ``fork_turns`` (the parameters the shipped guidance names). The default tools take ``fork_context``."""
+    assert CODEX is not None
+    root = lab_dir("guard-lab-v2-")
+    instance = GuardLab(CODEX, root, v2=True)
+    instance.trust(root)
+    yield instance
+    instance.close()
+    clean_tree(root)
+
+
 @pytest.fixture
 def tmp_path() -> Any:
     """Shadows pytest's: a directory the Codex sandbox can see (see ``lab_dir``)."""
@@ -192,6 +205,56 @@ def test_a_reviewer_role_is_a_child_too(lab: GuardLab, tmp_path: Path) -> None:
     _ran.append("reviewer")
 
 
+#: tool set, fork arguments sent (``agent_type`` is left out, which the forking tools require), and whether the child was started with the
+#: parent's history. Observed on 0.179.0-alpha.5.1: the default tools start a child on its prompt alone unless ``fork_context`` is true,
+#: and ignore ``fork_turns``; the v2 tools fork the whole conversation unless ``fork_turns`` is ``none``.
+FORKS: dict[str, tuple[bool, dict[str, Any], bool]] = {
+    "v1-default": (False, {}, False),
+    "v1-fork-context": (False, {"fork_context": True}, True),
+    "v2-default": (True, {}, True),
+    "v2-fork-all": (True, {"fork_turns": "all"}, True),
+    "v2-fork-none": (True, {"fork_turns": "none"}, False),
+}
+
+
+@needs_codex
+@pytest.mark.parametrize("how", sorted(FORKS))
+def test_a_child_is_checked_whether_or_not_it_inherited_the_parents_history(lab: GuardLab, lab_v2: GuardLab, tmp_path: Path, how: str) -> None:
+    v2, fork_args, forked = FORKS[how]
+    use = lab_v2 if v2 else lab
+    repos = make_repos(tmp_path)
+    deny = f"git -C {repos.primary} branch -D feature/guard"
+    run = use.scenario(repos, "danger-full-access", {
+        "PARENT": [("shell", "parent", deny, repos.worktree), ("spawn", "CHILD", None, fork_args), ("wait", "CHILD")],
+        "CHILD": [("shell", "child", deny, repos.worktree)]})
+    assert run.status == "completed" and "child" in run.observations, (how, run.status, run.notes)
+    assert run.forked == {"CHILD": forked}, f"{how}: the child's history is not what the case says it should be: {run.forked}"
+    assert _hook_blocked(run, "child"), how
+    payload = run.observations["child"].payload
+    assert payload and isinstance(payload["agent_id"], str) and payload["agent_id"], f"{how}: a child without agent_id is a hole in the guard"
+    parent = run.observations["parent"]
+    assert parent.payload is not None and "agent_id" not in parent.payload and parent.hook is not None and parent.hook["status"] == "completed"
+    _ran.append("fork-" + how)
+
+
+@needs_codex
+def test_codexs_own_review_runs_in_the_parents_thread_and_is_not_checked(lab: GuardLab, tmp_path: Path) -> None:
+    """``review/start`` (the app server's ``/review``) runs the review as a turn of the thread it is given: its shell commands carry no
+    ``agent_id``, so the guard treats them as the parent's and does not look at them. The app server of this Codex offers inline delivery
+    only. If a Codex accepts ``detached`` this test fails, so that the case gets driven and the docs updated."""
+    repos = make_repos(tmp_path)
+    nonexistent = f"git -C {repos.primary} branch -D no-such-branch"
+    run = lab.scenario(repos, "danger-full-access", {"REVIEW": [("shell", "review", nonexistent, repos.worktree)]},
+                       review={"target": {"type": "uncommittedChanges"}})
+    seen = run.observations["review"]
+    assert run.status == "completed" and seen.payload is not None and "agent_id" not in seen.payload
+    assert seen.hook is not None and seen.hook["status"] == "completed" and "not found" in seen.output, "the command ran, the hook did not stop it"
+    with pytest.raises(RuntimeError, match="unknown variant `detached`"):
+        lab.scenario(repos, "danger-full-access", {"REVIEW": [("shell", "review2", nonexistent, repos.worktree)]},
+                     review={"target": {"type": "uncommittedChanges"}, "delivery": "detached"})
+    _ran.append("review")
+
+
 #: How the hook fails -> what Codex did with a command it should have denied (``checkout --`` of uncommitted work). A hook that fails,
 #: times out or prints nothing lets the command run; only a parsed deny, or exit 2 with a message, stops it (observed against
 #: 0.179.0-alpha.5.1 and 0.178.0).
@@ -225,7 +288,8 @@ def test_a_hook_that_fails_lets_the_childs_discard_run_and_only_a_parsed_deny_or
 
 
 def test_the_live_cases_ran(request: pytest.FixtureRequest) -> None:
-    expected = {*SANDBOXES, *("payload-" + m for m in SANDBOXES), "cwd", "nested", "resumed", "reviewer", *("fail-" + k for k in FAILURES)}
+    expected = {*SANDBOXES, *("payload-" + m for m in SANDBOXES), "cwd", "nested", "resumed", "reviewer", "review",
+                *("fork-" + k for k in FORKS), *("fail-" + k for k in FAILURES)}
     if CODEX is None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"
         pytest.skip(f"no Codex CLI: skipped {len(expected)} live cases")
