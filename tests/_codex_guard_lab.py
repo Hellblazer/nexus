@@ -203,6 +203,14 @@ class GuardLab:
         config.write_text(config.read_text(encoding="utf-8") + text, encoding="utf-8")
         return listed
 
+    def retrust(self, cwd: Path) -> None:
+        """Trust what the installed package holds now. A hook's trust covers the plugin's contents, scripts included, so a changed
+        script (or a removed one) leaves the hook awaiting approval and Codex skips it until this runs."""
+        config = self.codex_home / "config.toml"
+        config.write_text(re.sub(r'\n\[hooks\.state\.[^\n]*\]\ntrusted_hash = [^\n]*\n(?:trusted_content_hash = [^\n]*\n)?', "",
+                                 config.read_text(encoding="utf-8")), encoding="utf-8")
+        self.trust(cwd)
+
     def close(self) -> None:
         self.server.shutdown()
 

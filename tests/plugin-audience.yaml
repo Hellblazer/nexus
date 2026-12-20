@@ -613,7 +613,7 @@ modules:
     wrapper: none
     predicates: []
     not_injected:
-      RULE_SCRIPT: the path of the rule script inside the wheel; never injected
+      RULE_SCRIPT: the path of the rule script inside the Codex package's hooks/scripts directory; never injected
   nexus.hooks.codex_binding:
     wrapper: none
     predicates: []

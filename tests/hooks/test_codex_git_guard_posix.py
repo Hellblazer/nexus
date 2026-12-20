@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from nexus.hooks import codex_git_guard as guard
-from tests.hooks.test_codex_git_guard import Layout, codex_answer, denies, layout, payload  # noqa: F401 -- layout is a fixture
+from tests.hooks.test_codex_git_guard import Layout, _isolated, codex_answer, denies, layout, payload  # noqa: F401 -- _isolated and layout are fixtures
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script and the group kill is POSIX")
 

@@ -1,1 +1,0 @@
-../../../../conexus/hooks/scripts/_endpoint_resolve.py

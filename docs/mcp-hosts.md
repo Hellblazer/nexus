@@ -148,9 +148,11 @@ verdict, and does not see edits made through a shell command.
 #### The Git guard for delegated agents
 
 The conexus plugin registers a `PreToolUse` hook on `Bash` (`nx-hook codex-git-guard --codex`). It runs the Claude plugin's
-subagent Git guard (`subagent_git_write_requires_orchestrator.py`, the same file, carried in the `conexus` wheel as
-`nexus/_resources/hook-scripts`) with the Codex payload on stdin, then passes the answer through the Codex response adapter,
-which drops the `reason` key Codex refuses. No second copy of the rules exists, and the guard reads no setting.
+subagent Git guard (`subagent_git_write_requires_orchestrator.py`, with the nine hook scripts it imports, carried in the Codex
+package as `hooks/scripts/`, byte for byte from `conexus/hooks/scripts/`) with the Codex payload on stdin, then passes the answer through
+the Codex response adapter, which drops the `reason` key Codex refuses. The hook finds the scripts through `PLUGIN_ROOT`, which Codex sets
+to the installed package; a repository's own Codex settings cannot change it. The `nx` wheel carries none of them, so a fix to one is a
+plugin-only release. The rules are the plugin's own and the guard reads no setting.
 
 **What it stops.** The guard is a seatbelt against accidents, not a boundary. For a delegated agent's shell command it denies
 the Git forms that cannot be undone: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global Git
@@ -211,9 +213,15 @@ payload, a path that is not a repository, git failing to start or taking more th
 by Codex as invalid output and the command runs. This verb's answer goes through the Codex adapter for that reason; a hook
 written by hand for this event has to do the same.
 
-**An older `nx-hook`.** An installed `nx` older than the plugin does not know the `codex-git-guard` verb. It answers every
-`Bash` call, the parent's included, with a notice that the plugin is ahead of the CLI and the verb was skipped, and checks
-nothing. `nx upgrade` fixes it.
+**Version skew.** The scripts come from the package and the verb from the client, so each can be older than the other.
+
+- A client with this verb and a package without the scripts, or with `PLUGIN_ROOT` unset: a delegated agent's call prints a notice that
+  the guard did not run and why (`PLUGIN_ROOT is not set`, or the package "has no guard script, so it is older than this nx; update the
+  conexus plugin"). The command runs. A parent's call prints nothing.
+- A package with the scripts and a client without the verb (8.10.10 and older): that client's `nx-hook` exits 0 and prints "conexus
+  plugin is ahead of the installed nx CLI: hook verb 'codex-git-guard' is not in this CLI and was skipped. Run `nx upgrade` ..." for
+  every `Bash` call, the parent's included, and checks nothing. Codex accepts it, runs the command, and records the notice on the hook
+  run. `nx upgrade` fixes it.
 
 **When the hook fails or does not run.** Codex runs the command unless the hook prints a parsed deny or exits 2 with a
 message. Observed (a child's discard under a full-access parent): exit 1, a missing `nx-hook`, no output, plain text, a
@@ -221,7 +229,7 @@ deny object Codex cannot parse, and a hook that outlives its timeout each let th
 `completed`). The guard fails open. `nx-hook` exits 0 on every error. When the script cannot run (missing, no answer
 within 8 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
 only. When Codex does not run the hook at all (it is not trusted, an upgrade changed the plugin and your approvals lapsed,
-or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. The script itself exits 0
+or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included, and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked). The script itself exits 0
 without a word if its rules fail to load, and notes the error in its `hook.log`.
 
 **Time.** The registration gives the hook 15 s; the verb kills a script that has not answered after 8 s (and the git process

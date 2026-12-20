@@ -57,21 +57,7 @@ ALLOWED_EXACT: tuple[str, ...] = (".claude-plugin/marketplace.json", ".agents/pl
 #: Wheel content living inside the plugin trees (hatch force-include
 #: ships them as package data), carved OUT of the channel: a plugin cut
 #: may never alter wheel behaviour.
-#: The nine hook scripts are the Codex Git guard's (``nx-hook codex-git-guard``);
-#: every other file under conexus/hooks/scripts/ stays in the channel.
-DENIED_PREFIXES: tuple[str, ...] = (
-    "conexus/plans/",
-    "conexus/daemon/",
-    "conexus/hooks/scripts/_append_atomic.py",
-    "conexus/hooks/scripts/_audience.py",
-    "conexus/hooks/scripts/_audience_profile.py",
-    "conexus/hooks/scripts/_endpoint_resolve.py",
-    "conexus/hooks/scripts/_exec_path.py",
-    "conexus/hooks/scripts/_interpreter.py",
-    "conexus/hooks/scripts/routing/_lib.py",
-    "conexus/hooks/scripts/routing/_user_git_seatbelt.py",
-    "conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py",
-)
+DENIED_PREFIXES: tuple[str, ...] = ("conexus/plans/", "conexus/daemon/")
 
 #: The marketplace plugin each allowlist prefix is installed as. No code
 #: moves refs by it any more; tests/test_plugin_channel.py pins it against

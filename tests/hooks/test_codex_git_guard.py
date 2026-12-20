@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -34,6 +35,9 @@ from tests._module_seam import setattr_in
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURED = json.loads((ROOT / "tests/fixtures/codex_hooks/pre_tool_use_child_bash.captured.json").read_text(encoding="utf-8"))
 CODEX_HOOKS = ROOT / "scripts/codex/hooks.json"
+#: The Codex package as installed: its ``hooks/scripts`` hold the rule script and what it imports (``PLUGIN_ROOT`` points here).
+PACKAGE = ROOT / "codex/conexus"
+OLD_CLIENT = json.loads((ROOT / "tests/fixtures/codex_hooks/nx_hook_8_10_10_unknown_verb.json").read_text(encoding="utf-8"))
 RULE_SCRIPT = ROOT / "conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py"
 #: A text rule: denied in any directory, so a verdict on it says whether the guard treated the call as a child's.
 TEXT_DENY = "git branch -D topic"
@@ -91,6 +95,9 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("NX_ROUTING_LOG_PATH", str(tmp_path / "routing.jsonl"))
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
     monkeypatch.setenv("NX_HOOK_PYTHON", sys.executable)
+    # Codex starts a plugin hook with both names set to the installed package; here that is the rendered package in the checkout.
+    monkeypatch.setenv("PLUGIN_ROOT", str(PACKAGE))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(PACKAGE))
 
 
 def codex_answer(body: object) -> str | None:
@@ -168,7 +175,8 @@ def test_a_parent_call_starts_no_process_and_prints_no_notice_even_with_no_scrip
 
     setattr_in(monkeypatch, bounded_subprocess, "subprocess.Popen", spawned)
     monkeypatch.setattr(bounded_subprocess, "run_bounded", spawned)
-    monkeypatch.setattr(guard, "scripts_dir", lambda: layout.clean / "nowhere")
+    monkeypatch.setenv("PLUGIN_ROOT", str(layout.clean / "nowhere"))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")
     result = guard.run(payload(TEXT_DENY, layout.dirty, child=False))
     assert not result.crashed and result.stdout is None
 
@@ -249,10 +257,77 @@ def test_a_guard_that_fails_lets_the_command_run_and_says_so(monkeypatch: pytest
     assert set(body) == {"systemMessage"} and "did not run" in body["systemMessage"] and why in body["systemMessage"]
 
 
-def test_a_missing_script_lets_the_command_run_and_says_so(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(guard, "scripts_dir", lambda: tmp_path / "nowhere")
-    result = guard.run(payload("git commit -m x", tmp_path))
-    assert result.stdout is not None and "not in this install" in json.loads(result.stdout)["systemMessage"]
+def _notice(result: Any) -> str:
+    """The text of the notice a verb answered with, after the adapter and Codex's parser have accepted it."""
+    assert result.stdout is not None
+    answer = adapt_stdout("PreToolUse", result.stdout).stdout
+    assert parser_verdict("PreToolUse", answer) is None
+    body = json.loads(answer)  # type: ignore[arg-type]
+    assert set(body) == {"systemMessage"}
+    return body["systemMessage"]
+
+
+# -- version skew: a client with this verb and a plugin without the scripts, and the other way round ------------------------------------
+
+
+def test_a_plugin_root_that_is_not_set_lets_the_command_run_and_says_why(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("PLUGIN_ROOT")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")
+    text = _notice(guard.run(payload("git commit -m x", tmp_path)))
+    assert "did not run" in text and "PLUGIN_ROOT is not set" in text
+
+
+@pytest.mark.parametrize("kind", ["nowhere", "plugin without the scripts", "package with a hooks directory and no scripts"])
+def test_a_plugin_without_the_guards_scripts_lets_the_command_run_and_names_the_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str) -> None:
+    """An older plugin than this nx: Codex runs the command, and the notice says where the script was looked for and what to do."""
+    root = tmp_path / "plugin"
+    if kind != "nowhere":
+        (root / "hooks").mkdir(parents=True)
+        if kind == "plugin without the scripts":
+            (root / "hooks/hooks.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("PLUGIN_ROOT", str(root))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(root))
+    text = _notice(guard.run(payload("git push --force origin develop", tmp_path)))
+    assert "did not run" in text and str(root) in text and "older than this nx" in text and "update the conexus plugin" in text
+    assert guard.run(payload("git push --force origin develop", tmp_path, child=False)).stdout is None, "a parent's call gets no notice"
+
+
+def test_claude_plugin_root_is_enough_when_plugin_root_is_not_set(monkeypatch: pytest.MonkeyPatch, layout: Layout) -> None:
+    monkeypatch.delenv("PLUGIN_ROOT")
+    assert denies(codex_answer(payload(TEXT_DENY, layout.clean)))
+
+
+def test_the_scripts_the_verb_runs_are_the_installed_packages_copies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, layout: Layout) -> None:
+    """A package whose copy of the rule script answers differently changes the verb's answer: the script comes from ``PLUGIN_ROOT``."""
+    other = tmp_path / "pkg"
+    shutil.copytree(PACKAGE / "hooks", other / "hooks")
+    rule = other / "hooks/scripts" / "/".join(guard.RULE_SCRIPT)
+    rule.write_text("import json\nprint(json.dumps({'systemMessage': 'copy-ran'}))\n", encoding="utf-8")
+    monkeypatch.setenv("PLUGIN_ROOT", str(other))
+    assert "copy-ran" in (guard.run(payload(TEXT_DENY, layout.clean)).stdout or "")
+    monkeypatch.setenv("PLUGIN_ROOT", str(PACKAGE))
+    assert denies(codex_answer(payload(TEXT_DENY, layout.clean)))
+
+
+def test_a_client_without_the_verb_prints_a_notice_for_every_call_and_checks_nothing() -> None:
+    """What nx-hook of v8.10.10 printed for the verb it does not know (the fixture, captured from that tag's source): exit 0, the
+    notice on stdout, a line on stderr. Codex accepts the answer and runs the command, and the notice names the fix."""
+    assert OLD_CLIENT["exit"] == 0 and "unknown verb 'codex-git-guard'" in OLD_CLIENT["stderr"]
+    assert parser_verdict("PreToolUse", OLD_CLIENT["stdout"]) is None
+    body = json.loads(OLD_CLIENT["stdout"])
+    assert set(body) == {"systemMessage"}
+    assert "codex-git-guard" in body["systemMessage"] and "nx upgrade" in body["systemMessage"] and "not in this CLI" in body["systemMessage"]
+    assert "permissionDecision" not in OLD_CLIENT["stdout"], "it denies nothing"
+
+
+def test_this_clients_entry_point_still_prints_the_same_notice_for_a_verb_it_does_not_know(tmp_path: Path) -> None:
+    """The notice is the older client's own and a later one prints it for any unknown verb: the fixture's text with the name changed."""
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "USERPROFILE", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL") if k in os.environ}
+    env.update({"HOME": str(tmp_path), "NEXUS_CONFIG_DIR": str(tmp_path / "nx"), "NX_HOOK_PYTHON": sys.executable})
+    done = subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", "no-such-verb", "--codex"], input="{}", capture_output=True,
+                          text=True, encoding="utf-8", env=env, timeout=60, cwd=tmp_path)
+    assert done.returncode == 0
+    assert json.loads(done.stdout) == json.loads(OLD_CLIENT["stdout"].replace("codex-git-guard", "no-such-verb"))
 
 
 # -- the time a child's call can take: inside the hook's own timeout, reaping a hung script included --------------------------------
@@ -314,24 +389,11 @@ def test_hitting_the_limit_ends_the_processes_the_script_started(monkeypatch: py
 # -- the script the verb runs ---------------------------------------------------------------------------------------------------------
 
 
-def _files(tree: Path) -> dict[str, bytes]:
-    return {p.relative_to(tree).as_posix(): p.read_bytes() for p in sorted(tree.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
-
-
-def test_the_scripts_in_the_package_are_the_claude_plugins_own_files() -> None:
-    """A Windows checkout holds a copy of each file where a POSIX one holds a link to it; either way the contents are the plugin's,
-    byte for byte, and a difference fails here. The files are the ones the wheel ships (tests/test_install_source_wiring_pins.py)."""
-    import tomllib  # noqa: PLC0415
-
-    build = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["wheel"]
-    prefix = "conexus/hooks/scripts/"
-    shipped = {k.removeprefix(prefix) for k in build["force-include"] if k.startswith(prefix)}
-    assert shipped, "non-vacuity: the wheel ships no hook script"
-    assert _files(ROOT / "src/nexus/_resources/hook-scripts") == {f: (ROOT / prefix / f).read_bytes() for f in shipped}
-
-
-def test_the_script_the_verb_runs_is_the_claude_plugins_own_file() -> None:
-    assert _files(guard.scripts_dir().joinpath(*guard.RULE_SCRIPT).parent)[RULE_SCRIPT.name] == RULE_SCRIPT.read_bytes()
+def test_the_script_the_verb_runs_is_the_packages_copy_of_the_claude_plugins_file() -> None:
+    scripts = guard.scripts_dir()
+    assert scripts is not None and scripts == PACKAGE / "hooks" / "scripts"
+    assert scripts.joinpath(*guard.RULE_SCRIPT).read_bytes() == RULE_SCRIPT.read_bytes()
+    assert not (ROOT / "src/nexus/_resources/hook-scripts").exists(), "the wheel carries no copy: the package is the only one besides the plugin's"
 
 
 def test_the_verb_starts_the_script_with_a_console_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -355,7 +417,7 @@ def test_through_nx_hook_the_deny_is_what_codex_accepts_and_the_exit_is_zero(lay
     home = tmp_path / "home"
     home.mkdir()
     env.update({"HOME": str(home), "NX_ROUTING_LOG_PATH": str(tmp_path / "routing.jsonl"), "NEXUS_CONFIG_DIR": str(tmp_path / "nx"),
-                "NX_HOOK_PYTHON": sys.executable})
+                "NX_HOOK_PYTHON": sys.executable, "PLUGIN_ROOT": str(PACKAGE)})
 
     def hook(body: dict[str, Any]) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", "codex-git-guard", "--codex"], input=json.dumps(body),

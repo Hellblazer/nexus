@@ -23,13 +23,13 @@ Codex does not spill it to disk. Scoped by the thread id (``session_id``) and it
 """
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult, additional_context_utf8
 from nexus.codex_wake_context import read_policy, record
 from nexus.hooks import codex_binding, codex_checkpoint
+from nexus.hooks.codex_plugin_root import plugin_root
 
 #: The most this hook adds to a thread's context at one start (guidance, fixed lines and checkpoint together), in bytes of UTF-8.
 SESSION_CONTEXT_MAX_BYTES: int = 16_000
@@ -48,15 +48,6 @@ _FIXED_LINES: str = """
 - This hook adds a start-of-thread note only. It does not enforce anything: a missing hook, an untrusted hook or a hook that
   fails leaves the session running without it.
 """
-
-
-def plugin_root() -> Path | None:
-    """The installed plugin: Codex sets ``PLUGIN_ROOT`` (and ``CLAUDE_PLUGIN_ROOT``) in a plugin hook's environment."""
-    for name in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            return Path(value)
-    return None
 
 
 def guidance_text(root: Path | None) -> str:

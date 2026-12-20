@@ -8,6 +8,7 @@ a virtual environment, an installed plugin or an untracked local skill.
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import hashlib
 import json
@@ -28,6 +29,42 @@ DESCRIPTIONS: dict[str, str] = {
 }
 #: The packages that declare hooks (RDR-268 Steps 4 and 7); the hooks live in scripts/codex/hooks.json.
 HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
+#: nexus-e7rm4: the Codex Git guard (``nx-hook codex-git-guard``) runs the Claude plugin's subagent Git rule script from the installed
+#: Codex package, so the package carries that script and every hook script it imports under ``hooks/scripts/``, same layout. The
+#: client's wheel carries none of them, so a fix to one of them is a plugin-only release.
+GUARD_SCRIPT: str = "routing/subagent_git_write_requires_orchestrator.py"
+HOOK_SCRIPTS_SOURCE: str = "hooks/scripts"
+
+
+def guard_script_files(scripts: Path) -> list[str]:
+    """The rule script and every hook script under *scripts* it imports, directly or through another, relative to *scripts*.
+
+    The one list of what the Codex package carries: the walk follows ``import x``, ``from x import y`` and ``from . import y`` in the
+    whole file, function bodies included (a deferred import still runs), and matches a name against the files under *scripts* by
+    stem. A stem two scripts share is an error, because the match could not tell them apart."""
+    by_stem: dict[str, str] = {}
+    for path in sorted(scripts.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        stem = path.stem
+        if stem in by_stem:
+            raise ValueError(f"two hook scripts share the name {stem}: {by_stem[stem]} and {path.relative_to(scripts).as_posix()}")
+        by_stem[stem] = path.relative_to(scripts).as_posix()
+    found: set[str] = set()
+    todo = [GUARD_SCRIPT]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(ast.parse((scripts / name).read_text(encoding="utf-8"))):
+            parts: list[str] = []
+            if isinstance(node, ast.Import):
+                parts = [x for a in node.names for x in a.name.split(".")]
+            elif isinstance(node, ast.ImportFrom):
+                parts = [*(node.module or "").split("."), *(a.name for a in node.names)]
+            todo += [by_stem[x] for x in parts if x in by_stem]
+    return sorted(found)
 
 
 def _json(value: object) -> str:
@@ -896,6 +933,9 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             write(package / "hooks/hooks.json", _json(json.loads((ADAPTERS / "hooks.json").read_text(encoding="utf-8"))))
             write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
             write(package / "hooks/mail-wake.md", (ADAPTERS / "mail-wake.md").read_text(encoding="utf-8"))
+            scripts = root / source["path"] / HOOK_SCRIPTS_SOURCE
+            for rel in guard_script_files(scripts):
+                write(package / HOOK_SCRIPTS_SOURCE / rel, (scripts / rel).read_text(encoding="utf-8"), bool((scripts / rel).stat().st_mode & 0o111))
         write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({

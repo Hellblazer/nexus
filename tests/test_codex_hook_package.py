@@ -12,6 +12,7 @@ number of seconds, and ``additionalContextLimit`` is a token count. ``tests/test
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,9 @@ from nexus.hooks.codex_session_start import SESSION_CONTEXT_MAX_BYTES
 from nexus.mcp import mail_peek
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_codex_plugins as builder  # noqa: E402
+from plugin_channel import is_channel_path  # noqa: E402
 CODEX = ROOT / "codex"
 EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact", "Stop", "SessionEnd"}
 COMMAND_FIELDS = {"type", "command", "commandWindows", "timeout", "async", "statusMessage", "onFailure", "additionalContextLimit"}
@@ -112,11 +116,70 @@ def test_the_claude_plugin_registers_none_of_this() -> None:
     assert "codex" not in claude and "--codex" not in claude
 
 
-def test_the_render_is_the_committed_tree(tmp_path: Path) -> None:
-    subprocess.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--output", str(tmp_path), "--skip-ref-check"],
-                   cwd=tmp_path, check=True)
+def _tree(directory: Path) -> dict[str, bytes]:
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
+
+
+@pytest.fixture(scope="module")
+def rendered(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("render")
+    subprocess.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--output", str(out), "--skip-ref-check"], cwd=out, check=True)
+    return out / "codex"
+
+
+def differences(committed: Path, fresh: Path) -> list[str]:
+    """The files of the two ``hooks`` directories that are in one and not the other, or differ."""
+    have, want = _tree(committed), _tree(fresh)
+    return sorted(k for k in have.keys() | want.keys() if have.get(k) != want.get(k))
+
+
+def test_the_render_is_the_committed_tree(rendered: Path) -> None:
     for rel in ("conexus/plugin.json", "conexus/hooks/hooks.json", "conexus/hooks/guidance.md", "conexus/hooks/mail-wake.md"):
-        assert (tmp_path / "codex" / rel).read_bytes() == (CODEX / rel).read_bytes(), rel
+        assert (rendered / rel).read_bytes() == (CODEX / rel).read_bytes(), rel
+    assert differences(CODEX / "conexus/hooks", rendered / "conexus/hooks") == [], "run scripts/build_codex_plugins.py and commit codex/"
+
+
+def test_the_check_that_the_package_matches_its_source_fails_on_an_edited_copy_a_missing_one_and_an_extra_one(rendered: Path, tmp_path: Path) -> None:
+    """The comparison above covers the script copies: an edit to one, a deleted one and a stray one are each reported."""
+    copy = tmp_path / "hooks"
+    shutil.copytree(CODEX / "conexus/hooks", copy)
+    assert differences(copy, rendered / "conexus/hooks") == [], "non-vacuity: an unedited copy is clean"
+    rule = copy / "scripts" / builder.GUARD_SCRIPT
+    rule.write_text(rule.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    assert differences(copy, rendered / "conexus/hooks") == ["scripts/" + builder.GUARD_SCRIPT]
+    (copy / "scripts/_exec_path.py").unlink()
+    (copy / "scripts/stray.py").write_text("", encoding="utf-8")
+    assert differences(copy, rendered / "conexus/hooks") == sorted(["scripts/" + builder.GUARD_SCRIPT, "scripts/_exec_path.py", "scripts/stray.py"])
+
+
+def test_the_package_carries_the_rule_script_and_every_script_it_imports_byte_for_byte() -> None:
+    source = ROOT / "conexus/hooks/scripts"
+    needed = builder.guard_script_files(source)
+    assert builder.GUARD_SCRIPT in needed and len(needed) > 1, "the import walk followed nothing"
+    package = _tree(CODEX / "conexus/hooks/scripts")
+    assert sorted(package) == needed
+    assert package == {rel: (source / rel).read_bytes() for rel in needed}
+
+
+def test_the_import_walk_follows_a_deferred_import_and_a_package_relative_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(builder, "GUARD_SCRIPT", "routing/rule.py")
+    (tmp_path / "routing").mkdir()
+    (tmp_path / "routing/rule.py").write_text("def f():\n    import _late\n", encoding="utf-8")
+    (tmp_path / "_late.py").write_text("from . import _lib\nimport os\n", encoding="utf-8")
+    (tmp_path / "_lib.py").write_text("", encoding="utf-8")
+    (tmp_path / "_unrelated.py").write_text("", encoding="utf-8")
+    assert builder.guard_script_files(tmp_path) == ["_late.py", "_lib.py", "routing/rule.py"]
+    (tmp_path / "routing/_lib.py").write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="share the name _lib"):
+        builder.guard_script_files(tmp_path)
+
+
+def test_a_fix_to_any_of_the_guards_scripts_is_eligible_for_a_plugin_only_release() -> None:
+    """The reason the scripts moved: the wheel ships none of them, so neither the plugin tree nor the Codex copy is carved out of the
+    plugin-only lane."""
+    needed = builder.guard_script_files(ROOT / "conexus/hooks/scripts")
+    paths = [f"conexus/hooks/scripts/{rel}" for rel in needed] + [f"codex/conexus/hooks/scripts/{rel}" for rel in needed]
+    assert len(paths) > 2 and all(is_channel_path(p) for p in paths), [p for p in paths if not is_channel_path(p)]
 
 
 def test_no_rendered_text_says_codex_runs_no_hook_that_the_package_registers() -> None:

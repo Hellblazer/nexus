@@ -71,6 +71,11 @@ ROLES = {"developer": ("conexus", "do not call the Serena tools (`mcp__serena__*
          "line-editor": ("conexus-prose-edit", "use only the read, search and file-listing tools and change nothing")}
 
 
+#: Code the package carries and runs, never shows the model: the Claude plugin's hook scripts, copied byte for byte for the Git guard
+#: (nexus-e7rm4). Their comments name Claude Code because they are that plugin's own files; a model does not read them.
+CODE_COPIES = ("conexus/hooks/scripts/",)
+
+
 def _lines(tree: Path = TREE) -> list[tuple[str, int, str]]:
     found = []
     for path in sorted(tree.rglob("*")):
@@ -81,8 +86,16 @@ def _lines(tree: Path = TREE) -> list[tuple[str, int, str]]:
         except UnicodeDecodeError:
             continue
         rel = str(path.relative_to(tree))
+        if rel.startswith(CODE_COPIES):
+            continue
         found.extend((rel, number, line) for number, line in enumerate(text.splitlines(), 1))
     return found
+
+
+def test_the_scan_leaves_out_only_the_code_copies_and_they_exist() -> None:
+    skipped = [p for p in TREE.rglob("*.py") if str(p.relative_to(TREE)).startswith(CODE_COPIES)]
+    assert len(skipped) > 1 and all(p.suffix == ".py" for p in TREE.rglob("*") if str(p.relative_to(TREE)).startswith(CODE_COPIES) and p.is_file()
+                                    and "__pycache__" not in p.parts), "the excluded directory holds code only"
 
 
 @pytest.mark.parametrize("name", sorted(DENYLIST))

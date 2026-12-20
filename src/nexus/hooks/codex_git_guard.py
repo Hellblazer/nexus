@@ -14,14 +14,24 @@ refuses, and Codex runs a command whose hook output it refuses, 268-research-20)
 A parent's call is answered before anything is started: :func:`is_child` is the script's own test, copied here so that the
 common call (the parent thread's) costs no process, and a test sends every shape of ``agent_id`` to both and fails if they differ.
 
-The script travels in the wheel (``nexus/_resources/hook-scripts``, a build-time mapping of ``conexus/hooks/scripts``), so
-the rules always match the installed CLI and a Codex install needs nothing from the Claude plugin. The location is a constant
-and never read from the environment: a repository's own settings can set variables, and none may redirect a guard.
+The script travels in the Codex package, not in the wheel: ``codex/conexus/hooks/scripts/`` holds the script and every hook script it
+imports, same layout as ``conexus/hooks/scripts/`` (``scripts/build_codex_plugins.py`` copies them, and the one list is the script's own
+imports). A fix to one of them is therefore a plugin-only release. Codex starts a plugin hook with ``PLUGIN_ROOT`` set to the installed
+package, and this verb reads the script from there (:mod:`nexus.hooks.codex_plugin_root`, shared with the session-start verb). That is
+read from the environment on purpose, and a repository cannot move it: the probe recorded in T2 ``nexus/codex-hook-plugin-root-probe-
+2026-12-20`` planted ``PLUGIN_ROOT`` in a trusted repository's Codex config, ``.env`` files and shell policy, and the hook still got the
+installed directory (the agent's own shell got the planted one); ``tests/test_codex_git_guard_live.py`` repeats it on every run.
+
+VERSION SKEW. A client with this verb and a plugin without the scripts (``PLUGIN_ROOT`` unset, wrong, or an older package): a child's
+call prints the notice that the guard did not run and says which of the two it is. A plugin with the scripts and a client without this
+verb (8.10.10 and older): that client's ``nx-hook`` prints, for every ``Bash`` call, the parent's included, the notice "conexus plugin is
+ahead of the installed nx CLI: hook verb 'codex-git-guard' is not in this CLI and was skipped. Run ``nx upgrade``" and checks nothing
+(``tests/fixtures/codex_hooks/nx_hook_8_10_10_unknown_verb.json`` holds what v8.10.10 really printed).
 
 FAILURE. Codex runs the command when a PreToolUse hook exits non-zero, times out, is killed, or prints nothing or text that is
 not JSON (observed against 0.179.0-alpha.5.1, tests/test_codex_git_guard_live.py); only a parsed deny, or exit 2 with a message
 on stderr, blocks it. ``nx-hook`` exits 0 for every verb, so this guard fails open as every hook of this package does. What it
-adds, for a child's call, is a ``systemMessage`` saying that the guard did not run (script missing, exit non-zero, no answer within
+adds, for a child's call, is a ``systemMessage`` saying that the guard did not run (script missing or ``PLUGIN_ROOT`` unset, exit non-zero, no answer within
 :data:`GUARD_TIMEOUT_S`, output that is not an object). A guard that ran and found nothing to deny prints nothing. A hook Codex does
 not run at all (not trusted, ``nx-hook`` not on its ``PATH``) prints nothing, because nothing of ours runs. The script itself exits 0
 silently when its rules fail to load and notes the error in ``hook.log``.
@@ -42,8 +52,9 @@ import sys
 from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult
+from nexus.hooks.codex_plugin_root import plugin_root
 
-#: The rule script, relative to the wheel's hook-scripts directory.
+#: The rule script, relative to the package's ``hooks/scripts`` directory.
 RULE_SCRIPT: tuple[str, ...] = ("routing", "subagent_git_write_requires_orchestrator.py")
 #: Longer than the script's own 5 s limit on one git probe, so a slow probe fails open inside the script (the command passes, the error is
 #: noted) before this limit is reached. With the 5 s the helper allows for reaping a killed script it stays under the registration's 15 s,
@@ -53,11 +64,10 @@ GUARD_TIMEOUT_S: float = 8.0
 NOT_RUN: str = "The conexus Git guard did not run ({why}); this shell command was not checked against the subagent Git rules."
 
 
-def scripts_dir() -> Path:
-    """Where the wheel carries the plugin's hook scripts (a symlink to ``conexus/hooks/scripts`` in an editable install)."""
-    import nexus  # noqa: PLC0415 -- the package is already imported; this reads its location
-
-    return Path(nexus.__file__).resolve().parent / "_resources" / "hook-scripts"
+def scripts_dir() -> Path | None:
+    """The installed Codex package's hook scripts, from ``PLUGIN_ROOT``; ``None`` when Codex did not set it."""
+    root = plugin_root()
+    return None if root is None else root / "hooks" / "scripts"
 
 
 def _command(script: Path) -> list[str]:
@@ -83,9 +93,12 @@ def run(payload: dict | None) -> HookResult:
     from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: a parent's call never spawns, so it does not pay for it
     from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 -- deferred for the same reason
 
-    script = scripts_dir().joinpath(*RULE_SCRIPT)
+    scripts = scripts_dir()
+    if scripts is None:
+        return _not_run("PLUGIN_ROOT is not set, so the plugin's guard script cannot be found")
+    script = scripts.joinpath(*RULE_SCRIPT)
     if not script.is_file():
-        return _not_run("its script is not in this install")
+        return _not_run(f"the plugin at {scripts.parent.parent} has no guard script, so it is older than this nx; update the conexus plugin")
     try:
         done = run_bounded(argv_off_cwd(_command(script)), timeout=GUARD_TIMEOUT_S, input=json.dumps(payload))
     except subprocess.TimeoutExpired:

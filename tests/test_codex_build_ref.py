@@ -48,6 +48,9 @@ def _fixture(repo: Path, version: str = "1.0.0") -> None:
     put("sn/.mcp.json", (ROOT / "sn/.mcp.json").read_text(encoding="utf-8"))
     put("conexus/skills/hello/SKILL.md", "---\nname: hello\ndescription: Say hello.\n---\nHello.\n")
     put("conexus/launch/_stdio_loop.py", "")
+    scripts = ROOT / "conexus/hooks/scripts"  # the Codex package carries the Git guard's scripts, so the client tree has them
+    for rel in builder.guard_script_files(scripts):
+        put(f"conexus/hooks/scripts/{rel}", (scripts / rel).read_text(encoding="utf-8"))
     put("prose-edit/skills/edit/SKILL.md", "---\nname: edit\ndescription: Edit.\n---\nEdit.\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "client tree")

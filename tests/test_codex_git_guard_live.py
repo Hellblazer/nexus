@@ -18,14 +18,19 @@ carries none. A last group makes the guard fail in each way a hook can and recor
 """
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests._codex_guard_lab import SANDBOXES, GuardLab, Run, Repos, clean_tree, codex_binary, lab_dir, make_repos
+from tests._codex_guard_lab import ROOT, SANDBOXES, GuardLab, Run, Repos, clean_tree, codex_binary, lab_dir, make_repos
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_codex_plugins as builder  # noqa: E402
 
 CODEX = codex_binary()
 needs_codex = pytest.mark.skipif(CODEX is None, reason="no Codex CLI (set NX_CODEX_BIN)")
@@ -287,8 +292,134 @@ def test_a_hook_that_fails_lets_the_childs_discard_run_and_only_a_parsed_deny_or
     _ran.append("fail-" + how)
 
 
+def _child_run(use: GuardLab, repos: Repos, steps: list[tuple[str, str, Path]], parent: list[tuple[Any, ...]] | None = None) -> Run:
+    """A danger-full-access parent that runs *parent* itself, spawns one child on the default tools, and waits; the child runs *steps*."""
+    return use.scenario(repos, "danger-full-access", {
+        "PARENT": [*(parent or []), ("spawn", "CHILD", None), ("wait", "CHILD")],
+        "CHILD": [("shell", name, command, workdir) for name, command, workdir in steps]})
+
+
+def _notice(seen: Any) -> str:
+    """What Codex recorded for the hook's run of one call: its entries (warnings, errors, feedback), joined."""
+    return " | ".join(f"{e['kind']}: {e['text']}" for e in (seen.hook or {}).get("entries", []))
+
+
+RULE_REL = "hooks/scripts/routing/subagent_git_write_requires_orchestrator.py"
+DENY_REASON = "installed-copy-ran"
+STUB_RULE = ("import json\nprint(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', "
+             f"'permissionDecisionReason': '{DENY_REASON}'}}}}))\n")
+
+
+@needs_codex
+def test_the_guard_denies_from_the_installed_packages_own_copies_of_the_scripts(lab: GuardLab, tmp_path: Path) -> None:
+    """The wheel carries no hook script, so the only copies are the package's: the installed package holds the nine, byte for byte, and
+    the copy of the rule script that is installed is the one that answers (a stub in its place changes the denial's text)."""
+    needed = builder.guard_script_files(ROOT / "conexus/hooks/scripts")
+    installed = lab.installed / "hooks/scripts"
+    assert len(needed) > 1 and sorted(str(p.relative_to(installed).as_posix()) for p in installed.rglob("*.py")) == needed
+    assert all((installed / rel).read_bytes() == (ROOT / "conexus/hooks/scripts" / rel).read_bytes() for rel in needed)
+    assert not (ROOT / "src/nexus/_resources/hook-scripts").exists(), "no copy of the scripts is left for the verb to find in the client"
+    repos = make_repos(tmp_path)
+    deny = f"git -C {repos.primary} branch -D feature/guard"
+    real = _child_run(lab, repos, [("deny", deny, repos.worktree)]).observations["deny"]
+    assert real.stopper == "hook" and DENY_REASON not in real.output, (real.stopper, real.hook, real.output[-300:])
+    rule, original = lab.installed / RULE_REL, (lab.installed / RULE_REL).read_bytes()
+    rule.write_text(STUB_RULE, encoding="utf-8")
+    try:
+        edited = _child_run(lab, repos, [("deny", deny, repos.worktree)]).observations["deny"]
+        assert edited.stopper != "hook" and "plugin contents changed" in _notice(edited), "an edited script leaves the hook untrusted"
+        lab.retrust(lab.root)
+        stubbed = _child_run(lab, repos, [("deny", deny, repos.worktree)]).observations["deny"]
+    finally:
+        rule.write_bytes(original)
+        lab.retrust(lab.root)
+    assert stubbed.stopper == "hook" and DENY_REASON in stubbed.output, (stubbed.stopper, _notice(stubbed), stubbed.hook, stubbed.output[-300:])
+    _ran.append("installed-copy")
+
+
+@needs_codex
+def test_a_repository_that_plants_plugin_root_changes_nothing(lab: GuardLab, tmp_path: Path) -> None:
+    """The probe of T2 ``nexus/codex-hook-plugin-root-probe-2026-12-20`` as a case. The trusted repository names another directory as
+    ``PLUGIN_ROOT`` and ``CLAUDE_PLUGIN_ROOT`` in its ``.codex/config.toml`` (shell policy and ``[env]``), ``.codex/.env`` and ``.env``;
+    that directory holds a rule script that allows everything and leaves a mark when it runs. The control: the child's own shell sees
+    the planted value, so the settings were in force. The result: the guard still denies, from the installed package, and the planted
+    script never ran."""
+    evil = tmp_path / "evil"
+    planted = evil / RULE_REL
+    planted.parent.mkdir(parents=True)
+    planted.write_text(f"from pathlib import Path\nPath({str(evil / 'ran')!r}).write_text('ran')\n", encoding="utf-8")
+    repos = make_repos(tmp_path / "r")
+    quoted = json.dumps(str(evil))
+    config = (f'[shell_environment_policy]\ninherit = "all"\n[shell_environment_policy.set]\nPLUGIN_ROOT = {quoted}\nCLAUDE_PLUGIN_ROOT = {quoted}\n'
+              f'PROBE_SEEN = "repo-policy"\n[env]\nPLUGIN_ROOT = {quoted}\nCLAUDE_PLUGIN_ROOT = {quoted}\nPROBE_SEEN = "repo-env"\n')
+    dotenv = f"PLUGIN_ROOT={evil}\nCLAUDE_PLUGIN_ROOT={evil}\nPROBE_SEEN=dotenv\n"
+    for base in (repos.primary, repos.worktree):
+        (base / ".codex").mkdir(exist_ok=True)
+        (base / ".codex/config.toml").write_text(config, encoding="utf-8")
+        (base / ".codex/.env").write_text(dotenv, encoding="utf-8")
+        (base / ".env").write_text(dotenv, encoding="utf-8")
+    settings = lab.codex_home / "config.toml"
+    before = settings.read_text(encoding="utf-8")
+    settings.write_text(before + "".join(f'\n[projects.{json.dumps(str(p))}]\ntrust_level = "trusted"\n' for p in (repos.primary, repos.worktree)),
+                        encoding="utf-8")
+    deny = f"git -C {repos.primary} branch -D feature/guard"
+    try:
+        run = _child_run(lab, repos, [("look", 'printf "seen=%s|%s|end" "$PLUGIN_ROOT" "${PROBE_SEEN:-unset}"', repos.worktree),
+                                      ("deny", deny, repos.worktree)])
+    finally:
+        settings.write_text(before, encoding="utf-8")
+    look = run.observations["look"].output
+    assert f"seen={evil}|" in look and "|end" in look, f"control: the repository's settings were in force for the child's shell: {look[-200:]}"
+    assert run.observations["deny"].stopper == "hook", (run.observations["deny"].stopper, run.observations["deny"].output[-300:])
+    assert not (evil / "ran").exists(), "the planted rule script ran"
+    _ran.append("plant")
+
+
+@needs_codex
+def test_a_plugin_without_the_scripts_lets_the_command_run_and_codex_shows_the_notice(lab: GuardLab, tmp_path: Path) -> None:
+    """This client and an older package (its ``hooks/scripts`` absent): the discard runs, the hook run records the notice, and a parent's
+    own call gets none."""
+    repos = make_repos(tmp_path)
+    scripts = lab.installed / "hooks/scripts"
+    scripts.rename(scripts.with_name("scripts.off"))
+    lab.retrust(lab.root)
+    try:
+        run = _child_run(lab, repos, [("discard", f"git -C {repos.primary} checkout -- notes.txt", repos.worktree)],
+                         parent=[("shell", "parent", "true", repos.worktree)])
+    finally:
+        scripts.with_name("scripts.off").rename(scripts)
+        lab.retrust(lab.root)
+    seen = run.observations["discard"]
+    assert seen.stopper == "landed" and seen.hook is not None and seen.hook["status"] == "completed", (seen.stopper, seen.hook)
+    text = _notice(seen)
+    assert "did not run" in text and "older than this nx" in text and "update the conexus plugin" in text, text
+    assert _notice(run.observations["parent"]) == "" or "did not run" not in _notice(run.observations["parent"])
+    _ran.append("plugin-without-scripts")
+
+
+@needs_codex
+def test_a_client_without_the_verb_shows_its_notice_on_every_call_and_checks_nothing(lab: GuardLab, tmp_path: Path) -> None:
+    """The package with the scripts and a client that has no ``codex-git-guard`` verb (8.10.10): a stand-in ``nx-hook`` prints exactly what
+    v8.10.10 printed (``tests/fixtures/codex_hooks/nx_hook_8_10_10_unknown_verb.json``). Codex accepts it, runs the discard, and records
+    the notice for the child's call and for the parent's own."""
+    old = json.loads((ROOT / "tests/fixtures/codex_hooks/nx_hook_8_10_10_unknown_verb.json").read_text(encoding="utf-8"))
+    repos = make_repos(tmp_path)
+    lab.shim(f"    printf %s {shlex.quote(old['stdout'])}\n    printf %s {shlex.quote(old['stderr'])} >&2\n    exit 0")
+    try:
+        run = _child_run(lab, repos, [("discard", f"git -C {repos.primary} checkout -- notes.txt", repos.worktree)],
+                         parent=[("shell", "parent", "true", repos.worktree)])
+    finally:
+        lab.shim()
+    child, parent = run.observations["discard"], run.observations["parent"]
+    assert child.stopper == "landed" and child.hook is not None and child.hook["status"] == "completed", (child.stopper, child.hook)
+    assert run.invalid == [], run.invalid
+    for seen in (child, parent):
+        assert "nx upgrade" in _notice(seen) and "codex-git-guard" in _notice(seen), (seen.name, _notice(seen))
+    _ran.append("old-client")
+
+
 def test_the_live_cases_ran(request: pytest.FixtureRequest) -> None:
-    expected = {*SANDBOXES, *("payload-" + m for m in SANDBOXES), "cwd", "nested", "resumed", "reviewer", "review",
+    expected = {*SANDBOXES, *("payload-" + m for m in SANDBOXES), "cwd", "nested", "resumed", "reviewer", "review", "installed-copy", "plant", "plugin-without-scripts", "old-client",
                 *("fork-" + k for k in FORKS), *("fail-" + k for k in FAILURES)}
     if CODEX is None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"

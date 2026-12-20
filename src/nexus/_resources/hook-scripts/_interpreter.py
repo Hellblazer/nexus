@@ -1,1 +1,0 @@
-../../../../conexus/hooks/scripts/_interpreter.py
