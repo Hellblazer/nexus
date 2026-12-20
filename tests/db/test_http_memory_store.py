@@ -1062,6 +1062,17 @@ class TestNormalization:
             "access_count must increment on each GET"
         )
 
+    def test_only_a_chosen_read_raises_the_chosen_pair(self, store):
+        """RDR-271: a plain read leaves the pair at 0 and ""; ``chosen=True`` on get and resolve raises it."""
+        store.put("norm", "c1", "content", ttl=30)
+        plain = store.get(project="norm", title="c1")
+        assert (plain["chosen_count"], plain["chosen_at"]) == (0, "")
+        picked = store.get(project="norm", title="c1", chosen=True)
+        assert picked["chosen_count"] == 1 and picked["chosen_at"]
+        resolved, _ = store.resolve_title("norm", "c", chosen=True)
+        assert resolved["chosen_count"] == 2
+        assert store.get_all("norm")[0]["chosen_count"] == 2
+
 
 class TestAuthAndConfig:
     # test_missing_port_raises / test_missing_token_raises moved to the

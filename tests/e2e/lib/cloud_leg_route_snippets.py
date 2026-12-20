@@ -479,7 +479,6 @@ else:
     raise SystemExit("doc/register accepted a document under an unregistered collection: the engine does not refuse it")
 """
 
-#: RDR-229 P3.5a: the gc routes' registry-row wait answers 503 rename_busy (quarantine-restore keeps quarantine_restore_busy);
 # RDR-271 (nexus-1gdv0.4.6): `chosen=true` on /get and /resolve. Each probe reads a title no row has, so the route
 # answers with `chosen` set and no stored counter moves (an old engine ignores the parameter and answers the same).
 MEMORY_GET_CHOSEN = r"""
@@ -496,6 +495,7 @@ assert entry is None and candidates == [], "a title no row has resolved"
 print("memory resolve chosen absent:", entry, len(candidates))
 """
 
+#: RDR-229 P3.5a: the gc routes' registry-row wait answers 503 rename_busy (quarantine-restore keeps quarantine_restore_busy);
 #: route -> (step name, snippet, stdout the probe prints). Each is probed by a name nothing registers, so it cannot move anything.
 GC_PROBES = {
     "POST /v1/vectors/gc/quarantine-orphans": ("route-gc-quarantine-orphans", GC_QUARANTINE_ORPHANS, "quarantine-orphans refused"),
