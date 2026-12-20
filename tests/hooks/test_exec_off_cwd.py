@@ -287,19 +287,16 @@ def test_the_lockstep_hook_resolves_the_ref_with_path_git(
     _argv0_is(seen, windows_box["git.exe"])
 
 
-def test_the_git_write_gate_asks_path_git_about_the_worktree(
+def test_the_seatbelt_asks_path_git_about_the_checkout(
     windows_box, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    mod = _load(
-        _SCRIPTS / "routing" / "subagent_git_write_requires_orchestrator.py",
-        "subagent_git_write_offcwd",
-    )
+    """The subagent git guard is the seatbelt alone (nexus-h0krx.3), and its one git process, the dirty-checkout probe, comes from
+    PATH, never from the working directory. This replaces the test of the deleted worktree probe."""
+    mod = _load(_SCRIPTS / "routing" / "_user_git_seatbelt.py", "user_git_seatbelt_offcwd")
     seen = _record(mod, monkeypatch)
-    mod._in_linked_worktree(str(tmp_path))
-    # One git process answers both questions: the guard runs on every subagent Bash call, and a
-    # process start costs tens of milliseconds on native Windows.
+    mod._run_git(str(tmp_path), "status", "--porcelain", "-uno")
     assert len(seen) == 1
-    assert seen[0][1:] == ["rev-parse", "--git-dir", "--git-common-dir"]
+    assert seen[0][-3:] == ["status", "--porcelain", "-uno"]
     _argv0_is(seen, windows_box["git.exe"])
 
 
