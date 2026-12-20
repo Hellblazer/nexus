@@ -610,7 +610,7 @@ Part 1 (push and open the PR) runs after Step 8 and the start of 6e, and before 
 2. Start 6e in the parallel form (Step 6e), in the background. It runs from the local commit, so it needs no push.
 3. Confirm that every part has its lab grant and is running. A part that is running has printed the rehearsal's own first line, `── build the wheel under test ──`, in its `part-N.out`; a part whose last line is `lab-run: waiting for a ... grant` is queued. This lists the parts that have not started, and prints nothing when all have (a part that has already ended needs a look at its `part-N.rc`):
    ```bash
-   OUT=<the output/upgrade-rehearsal-parallel/<tree>-<time> directory the run printed>
+   : "${OUT:?set it to the output/upgrade-rehearsal-parallel directory the run printed}"
    grep -L 'build the wheel under test' "$OUT"/part-*.out
    ```
    Wait for a queued part with a background command that ends when the line appears, never by rereading the file. Do not cancel a queued part: a new request goes to the back.
