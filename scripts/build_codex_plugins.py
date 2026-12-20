@@ -330,9 +330,9 @@ RULES: list[tuple[str, str, object]] = [
     # -- Claude hooks that Codex does not run for these packages
     ("hook-relay", r"The SubagentStart hook lists its fields and ", "This package registers no hook at the start of a dispatched agent to list the fields; "),
     ("hook-context",
-     r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index "
-     r"\(read the rest on demand with",
-     "this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested): read it on demand with"),
+     r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart does not print T2 notes "
+     r"\(read them with",
+     "this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested); session start does not print T2 notes (read them with"),
     ("hook-not-injected", r"\(not injected by SubagentStart hook\)", "(not injected in Codex)"),
     ("hook-checklist-injection",
      r" \(the SubagentStart hook injects the first five of these questions into every implementer dispatch\)", ""),
