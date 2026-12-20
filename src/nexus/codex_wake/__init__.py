@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -32,10 +32,11 @@ from nexus import codex_wake_context
 from nexus._locking import lock_fd, unlock_fd
 from nexus._winsec import make_user_dir, open_private
 from nexus.bounded_subprocess import run_bounded
+from nexus.db.gateway_backoff import _GATEWAY_RETRY_CODES, _GATEWAY_RETRY_SLEEPS, boot_floor_is_permanent
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.db.t2.records import SubspaceCensus
 from nexus.db.t2.tuple_errors import CensusTimeoutError
-from nexus.identity.bind_client import IdentityClient, IdentityUnavailableError
+from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError
 from nexus.identity.holder import os_start_time, this_host
 from nexus.identity.thread_session import thread_session_id
 from nexus.util.nx_argv import which_off_cwd
@@ -183,12 +184,36 @@ class _ReadUnavailable(WakeError):
     """A transport failure during read-only preflight, never a refusal."""
 
 
+class _GatewayRead(WakeError):
+    """A failed readiness probe, with no response body or credentials."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__(f"The Nexus readiness probe returned HTTP {status}.")
+
+
+def _read_failure(exc: IdentityApiError | httpx.HTTPStatusError | _GatewayRead) -> tuple[str, int, bool]:
+    """Report only the read category and HTTP status, never the URL or response text."""
+    if isinstance(exc, _GatewayRead):
+        return "readiness", exc.status, True
+    if isinstance(exc, IdentityApiError):
+        source, status = "identity", exc.status
+        body = json.dumps(exc.body) if status == 503 else None
+    else:
+        source, status = "census", exc.response.status_code
+        body = exc.response.content if status == 503 else None
+    return source, status, status in _GATEWAY_RETRY_CODES and not boot_floor_is_permanent(body)
+
+
 def _check_ready(home: Path) -> str:
     from nexus.db.http_vector_client import VectorServiceError, _get  # noqa: PLC0415
 
     try:
         advertised = _get("/version", timeout=REQUEST_SECONDS).get("mailbox_peek_supported")
     except Exception as exc:  # noqa: BLE001 -- do not expose a credential or response body
+        if isinstance(exc, VectorServiceError) and exc.code in _GATEWAY_RETRY_CODES:
+            if not boot_floor_is_permanent(json.dumps(exc.engine_body)):
+                raise _GatewayRead(exc.code) from exc
         cause = exc.__cause__ if isinstance(exc, VectorServiceError) and exc.code is None else exc
         if isinstance(cause, (URLError, ConnectionError, TimeoutError, httpx.TransportError)) and not isinstance(cause, HTTPError):
             raise _ReadUnavailable("The Nexus engine did not answer. Check the connection and try again.") from exc
@@ -454,8 +479,13 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
     last_turn = boundary
     interrupted = False
     deferred = False
+    delays = (POLL_SECONDS, *_GATEWAY_RETRY_SLEEPS)
+    attempt = 0
     while (remaining := deadline - clock()) > 0:
-        sleep(min(POLL_SECONDS, remaining))
+        # Retry the entire read cycle with the original binding and watermark.
+        # A successful poll, even an empty or deferred one, restores normal pacing.
+        sleep(min(delays[attempt], remaining))
+        previous_attempt, attempt = attempt, 0
         if clock() >= deadline:
             break
         try:
@@ -507,6 +537,15 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
                             or not eligible(latest, newest) or (idle_turn and idle_turn() != turn) or clock() >= deadline):
                         continue
                     staged.replace(reservation)
+        except (IdentityApiError, httpx.HTTPStatusError, _GatewayRead) as exc:
+            source, status, retry = _read_failure(exc)
+            if not retry or previous_attempt == 0:
+                action = "Retrying with backoff" if retry else "Stopping"
+                emit(f"{datetime.now(UTC).isoformat()} Nexus {source} read returned HTTP {status}. {action}.")
+            if not retry:
+                raise
+            attempt = min(previous_attempt + 1, len(delays) - 1)
+            continue
         except (CensusTimeoutError, httpx.TransportError, IdentityUnavailableError, _ReadUnavailable):
             # Only reads may be retried. Never replay a possibly accepted queue command.
             if not interrupted:
