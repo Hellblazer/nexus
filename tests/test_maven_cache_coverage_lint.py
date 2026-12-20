@@ -210,16 +210,9 @@ def test_the_action_honours_save_and_keeps_one_key() -> None:
         assert cache["with"][field] == restore["with"][field], field
 
 
-@pytest.mark.parametrize(
-    ("workflow", "job", "steps"),
-    _hosted_maven_jobs(),
-    ids=lambda v: v if isinstance(v, str) else "",
-)
-def test_a_saving_cache_step_runs_only_when_maven_does(workflow: str, job: str, steps: list[dict]) -> None:
-    """A job that succeeds saves what its cache step restored, whether Maven ran or not, so a Maven step that can
-    be skipped (``if:``) leaves the restore-key entry saved under the new key with nothing built. A saving cache
-    step must carry the condition of every Maven step after it, or pass ``save: false``. A Maven step skipped only
-    on the cache step's own exact hit is exempt (maven-cache-seed.yml): an exact hit saves nothing."""
+def _unskippable_maven_problems(steps: list[dict]) -> list[str]:
+    """One message for each Maven step that can be skipped after a saving cache step that cannot (see the test below)."""
+    problems = []
     for i, s in enumerate(steps):
         if s.get("uses") != _USES or str((s.get("with") or {}).get("save", "true")).lower() == "false":
             continue
@@ -231,10 +224,48 @@ def test_a_saving_cache_step_runs_only_when_maven_does(workflow: str, job: str, 
                 continue
             # A step that runs whenever the job succeeds (always(), !cancelled()) cannot be skipped on a run that saves.
             if _MAVEN_RUN.search(str(later.get("run", ""))) and later_if not in ("", cache_if, *_RUNS_ON_SUCCESS):
-                assert False, (
-                    f"{workflow} job {job}: Maven step {later.get('name')!r} runs only if {later.get('if')!r}, "
+                problems.append(
+                    f"Maven step {later.get('name')!r} runs only if {later.get('if')!r}, "
                     f"but the saving {_USES} step runs if {cache_if or 'always'!r}"
                 )
+    return problems
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "steps"),
+    _hosted_maven_jobs(),
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_a_saving_cache_step_runs_only_when_maven_does(workflow: str, job: str, steps: list[dict]) -> None:
+    """A job that succeeds saves what its cache step restored, whether Maven ran or not, so a Maven step that can
+    be skipped (``if:``) leaves the restore-key entry saved under the new key with nothing built. A saving cache
+    step must carry the condition of every Maven step after it, or pass ``save: false``. A Maven step skipped only
+    on the cache step's own exact hit is exempt (maven-cache-seed.yml): an exact hit saves nothing."""
+    assert not _unskippable_maven_problems(steps), f"{workflow} job {job}: " + "; ".join(_unskippable_maven_problems(steps))
+
+
+@pytest.mark.parametrize(
+    ("later_if", "problems"),
+    [
+        ("github.event_name == 'push'", 1),
+        ("success() && github.ref == 'refs/heads/develop'", 1),
+        ("failure()", 1),
+        ("always()", 0),
+        ("${{ always() }}", 0),
+        ("!cancelled()", 0),
+        ("${{ !cancelled() }}", 0),
+        ("", 0),
+    ],
+)
+def test_a_skippable_maven_step_after_a_saving_cache_step_fails_and_a_step_that_runs_on_every_successful_job_passes(
+    later_if: str, problems: int
+) -> None:
+    """The ``always()`` and ``!cancelled()`` allowance is for conditions true on every job that succeeds, nothing wider: a
+    Maven step with any other ``if:`` after a saving cache step still fails the lint."""
+    maven = {"name": "report", "run": "./mvnw -B test", **({"if": later_if} if later_if else {})}
+    assert len(_unskippable_maven_problems([{"uses": _USES, "with": {"job-class": "test"}}, maven])) == problems
+    # the same step after a cache step that does not save is never a problem
+    assert _unskippable_maven_problems([{"uses": _USES, "with": {"job-class": "test", "save": "false"}}, maven]) == []
 
 
 def test_no_setup_step_brings_back_the_shared_maven_cache() -> None:
