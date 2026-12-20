@@ -39,7 +39,7 @@ def crs(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "save_draft", lambda *_a: ("", ""))
     monkeypatch.setattr(module, "pane_state", lambda _p: None)
     monkeypatch.setattr(module, "pane_has_draft", lambda _p: False)
-    monkeypatch.setattr(module, "_ps_args", lambda pid: f"/x/claude --channels {P} -n w --resume sid-1 #{pid}")
+    monkeypatch.setattr(module, "_launch_line", lambda pid: f"/x/claude --channels {P} -n w --resume sid-1 #{pid}")
     monkeypatch.setattr(module, "prompt_count", lambda _sid: 2)
     fake_clock(module, monkeypatch)
     # RDR-253 Step 4: restart() makes or keeps a seat through `nx identity`, which reaches the engine; the seat

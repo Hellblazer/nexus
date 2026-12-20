@@ -321,7 +321,7 @@ def test_a_relaunch_keeps_a_tool_rule_with_spaces_whole(crs) -> None:
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         child.stdout.readline()
-        read = shlex.split(crs._ps_args(child.pid))
+        read = shlex.split(crs._launch_line(child.pid))
     finally:
         child.communicate()
     assert read[-len(flags):] == flags
@@ -329,15 +329,22 @@ def test_a_relaunch_keeps_a_tool_rule_with_spaces_whole(crs) -> None:
     assert args[:len(flags)] == flags
 
 
-def test_the_command_line_falls_back_to_ps_when_the_system_does_not_give_the_list(crs, monkeypatch) -> None:
+def test_a_session_whose_arguments_cannot_be_read_is_skipped_and_left_running(crs, monkeypatch) -> None:
+    """Not relaunched from `ps` text, which has lost the quoting, nor from nothing, which would drop every flag."""
     monkeypatch.setattr(crs, "_process_argv", lambda _pid: None)
-    assert "pytest" in crs._ps_args(os.getpid()) or "python" in crs._ps_args(os.getpid())
+    said: list[str] = []
+    monkeypatch.setattr(crs, "log", said.append)
+    for touch in ("save_draft", "ensure_seat", "slash_restart", "relaunch_command", "tmux"):
+        monkeypatch.setattr(crs, touch, lambda *_a, _t=touch, **_k: pytest.fail(f"{_t} ran on a session it must leave alone"))
+    s = {"argv": crs._launch_line(os.getpid()), "name": "t", "sessionId": "sid-1", "cwd": "/w", "pane": "%1", "pid": 1}
+    assert crs.restart(s) is False
+    assert len(said) == 1 and said[0].startswith("SKIP") and "could not read the arguments" in said[0]
 
 
 def test_a_process_that_is_gone_has_no_argument_list(crs) -> None:
     child = subprocess.Popen([sys.executable, "-c", ""])
     child.wait()
-    assert crs._process_argv(child.pid) is None and crs._ps_args(child.pid) == ""
+    assert crs._process_argv(child.pid) is None and crs._launch_line(child.pid) == ""
 
 
 def test_other_values_of_the_dev_channel_flag_stay_under_it(crs, monkeypatch, tmp_path) -> None:

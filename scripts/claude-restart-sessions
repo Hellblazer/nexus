@@ -329,7 +329,7 @@ def sessions() -> list[dict]:
         pane = d["tmux"].rsplit(".", 1)[-1]  # "vibes:@5.%5" -> "%5"
         if not pane.startswith("%"):
             continue
-        found.append({**d, "pid": pid, "pane": pane, "argv": _ps_args(pid), "file": path})
+        found.append({**d, "pid": pid, "pane": pane, "argv": _launch_line(pid), "file": path})
     # One restart per session id: a live stale entry (a session resumed in another pane
     # leaves its old pid and file behind) would otherwise be resumed a second time.
     newest: dict[str, dict] = {}
@@ -1283,9 +1283,9 @@ def _transcript_has(session_id: str, text: str, since: dict[Path, int]) -> bool:
     return False
 
 
-# A session restarted this way seems to gain another full set of --allowed-tools each time, added by Claude Code's own
-# /restart (inferred 2026-12-20: sessions restarted in place carried 80 to 496 of them for 40 tools, one relaunched
-# from 40 still had 40). It works with the long line, so it is left alone; relaunch_command drops the repeats.
+# Observed 2026-12-20: sessions restarted in place carried 80 to 496 --allowed-tools flags for 40 distinct tools, and one
+# relaunched from 40 had 40. So Claude Code's own /restart probably adds the repeats; that is not proven. A session with
+# 496 came back this way, so the long line is left alone here; relaunch_command drops the repeats.
 def slash_restart(s: dict) -> tuple[bool, str]:
     """Resume a session in place with Claude Code's own /restart (2.1.288+); (True, "") when it came back,
     (False, why) when it did not take, and the caller exits and resumes it as before.
@@ -1377,6 +1377,10 @@ def slash_restart(s: dict) -> tuple[bool, str]:
 def restart(s: dict, handoff: str = "") -> bool:
     """Exit an idle session and resume it in its pane (or, with a handoff path, start it fresh on that handoff)."""
     name = label(s)
+    if not s.get("argv"):
+        log(f"SKIP {name}: could not read the arguments it was started with, so a relaunch could change its "
+            "permissions; left running, not restarted")
+        return False
     if handoff:
         try:
             ok_file = Path(handoff).stat().st_size > 0
@@ -2253,24 +2257,24 @@ def _process_argv(pid: int) -> list[str] | None:
             if len(args) != count:
                 return None
         else:
-            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:-1]
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().removesuffix(b"\0").split(b"\0")
     except (OSError, ValueError, AttributeError):
         return None
-    return [os.fsdecode(a) for a in args] or None
+    return [os.fsdecode(a) for a in args] if any(args) else None
 
 
-def _ps_args(pid: int) -> str:
-    """Process *pid*'s command line, quoted so that `shlex.split` gives back its arguments; `ps` text where only that is to be had."""
-    argv = _process_argv(pid)
-    if argv is not None:
-        return shlex.join(argv)
-    return subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+def _launch_line(pid: int) -> str:
+    """Process *pid*'s command line, quoted so that `shlex.split` gives back its arguments; "" when it cannot be read.
+
+    Never `ps` text in its place: that has lost the quoting, and a relaunch from it could change the permissions.
+    """
+    return shlex.join(_process_argv(pid) or [])
 
 
 def _resumed(d: dict, path: Path, pane: str) -> dict:
     """The resumed session as wake() reads it: its registry entry, file, pane and live launch line."""
     sid = str(d.get("sessionId", ""))
-    return {**d, "file": path, "pane": pane, "argv": _ps_args(int(d.get("pid", 0) or 0)),
+    return {**d, "file": path, "pane": pane, "argv": _launch_line(int(d.get("pid", 0) or 0)),
             "prompts_at_resume": prompt_count(sid) if sid else 0}
 
 
