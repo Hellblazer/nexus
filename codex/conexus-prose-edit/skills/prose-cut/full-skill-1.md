@@ -1,5 +1,5 @@
-Part 1 of 2 of prose-cut
-This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+Part 1 of 1 of prose-cut
+This part ends with the line `End of skill prose-cut`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
 ---
 name: prose-cut
@@ -62,8 +62,6 @@ A scratch session ID alone cannot receive mail. Check for a bound identity
 with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
-
-A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
 
 # Prose cut
 
@@ -138,6 +136,15 @@ A cut named in no set is held: the text stays and nothing is stored. A rejection
    | exit 1 with `--accept`, `--hold`, `--reject` or `--reasons-file` in stderr | The caller's decision names a number that is not an edit, or an edit that is not a cut. Show stderr and stop. WORK is still there. |
    | any other failure | Show stderr and stop. |
 
+## Rules
+
+| Rule |
+| --- |
+| Never change the document except through `REVIEW apply`. |
+| Never write to T2 except through REVIEW. |
+| Never ask the caller a question: a missing genre, a failure or a doubt is reported and the run stops. |
+| Never pass the caller's text in a shell string. |
+| On any failure, show stderr and stop. |
 
 
-Next: full-skill-2.md
+End of skill prose-cut

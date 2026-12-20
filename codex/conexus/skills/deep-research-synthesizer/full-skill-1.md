@@ -63,8 +63,6 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
-A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
-
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
@@ -193,6 +191,22 @@ You will begin every research task by:
 3. Creating a research strategy that prioritizes breadth first, then depth
 4. Establishing clear success criteria for the research
 5. Define validation checkpoints for fact-checking rounds
+
+### Catalog Discovery (always — before any T3 search)
+Start every research task by checking what the catalog already knows about the topic:
+
+1. `mcp__nexus_catalog__search(query="<research topic keywords>")` — discover existing documents on this topic
+2. If results found, check their link graph: `mcp__nexus_catalog__links(tumbler="<result>", direction="both")` to find related documents, citations, and prior research
+3. Use discovered `physical_collection` values to scope subsequent T3 searches instead of blind corpus-wide search
+
+For author/citation-specific questions ("what did Fagin write", "what cites X"):
+- Use `mcp__nexus_catalog__search(author="...", corpus="...")` for targeted metadata search
+- Use `mcp__nexus_catalog__links(tumbler="...", direction="in", link_type="cites")` for citation traversal
+  - Returns `{"nodes": [...], "edges": [...]}` — nodes include physical_collection for T3 resolution
+  - Link types: `cites`, `implements`, `supersedes`, `relates` (`implements-heuristic` is legacy: nothing writes it since engine 0.1.57, and traversal excludes it by default)
+- Resolve to T3 collections via `mcp__nexus_catalog__resolve(owner="...")`, or `corpus="rdr"` (any of `code`, `docs`, `rdr`, `knowledge`, or an exact corpus label); an unknown `corpus` value fails the whole call
+
+Skip catalog only if tools are not available (not injected in Codex).
 
 
 

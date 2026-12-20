@@ -1,22 +1,6 @@
 Part 2 of 2 of deep-research-synthesizer
 This part ends with the line `End of skill deep-research-synthesizer`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
-### Catalog Discovery (always — before any T3 search)
-Start every research task by checking what the catalog already knows about the topic:
-
-1. `mcp__nexus_catalog__search(query="<research topic keywords>")` — discover existing documents on this topic
-2. If results found, check their link graph: `mcp__nexus_catalog__links(tumbler="<result>", direction="both")` to find related documents, citations, and prior research
-3. Use discovered `physical_collection` values to scope subsequent T3 searches instead of blind corpus-wide search
-
-For author/citation-specific questions ("what did Fagin write", "what cites X"):
-- Use `mcp__nexus_catalog__search(author="...", corpus="...")` for targeted metadata search
-- Use `mcp__nexus_catalog__links(tumbler="...", direction="in", link_type="cites")` for citation traversal
-  - Returns `{"nodes": [...], "edges": [...]}` — nodes include physical_collection for T3 resolution
-  - Link types: `cites`, `implements`, `supersedes`, `relates` (`implements-heuristic` is legacy: nothing writes it since engine 0.1.57, and traversal excludes it by default)
-- Resolve to T3 collections via `mcp__nexus_catalog__resolve(owner="...")`, or `corpus="rdr"` (any of `code`, `docs`, `rdr`, `knowledge`, or an exact corpus label); an unknown `corpus` value fails the whole call
-
-Skip catalog only if tools are not available (not injected in Codex).
-
 ### Phase 2: Information Gathering
 You will systematically:
 1. Query T3 store for existing related knowledge using a two-query pattern for conceptual

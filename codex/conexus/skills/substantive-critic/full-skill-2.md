@@ -1,21 +1,6 @@
 Part 2 of 2 of substantive-critic
 This part ends with the line `End of skill substantive-critic`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
-# or the working tree, uncommitted and new files included:
-git -C <repo> ls-files -z -co --exclude-standard | tar -C <repo> --null -T - -cf - | tar -x -C "$D"
-ls "$D"
-```
-
-- Later commands do not keep `$D`: use the printed path. An empty listing means
-  the copy failed. A "cannot stat" from the second line is a file the change
-  deletes.
-- Install only inside the copy, never into a shared place (`mvn install`, a
-  global package directory), and leave shared databases and ports alone.
-- The copy has no `.git`, no ignored files and no build output. When the tests
-  need those, when a cold build costs more than the check is worth, or when the
-  brief rules out running anything, read instead and report it as not run.
-- Remove the copy when you finish.
-
 ## Critique Protocol
 
 1. **Establish Context**: Understand what you are critiquing and its purpose. Query nx store for related artifacts, prior decisions, and established patterns via search tool: corpus="knowledge".

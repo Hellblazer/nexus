@@ -469,31 +469,89 @@ def _claim(s: Scene, who: Actor, sha: str, code: str) -> str:
         return ci_push_claim.claim(s.topic, sha, code, deps)
 
 
+def _real_script_push(world: World) -> tuple[str, str, str, str]:
+    """Runs the real ``scripts/git-push-develop.sh`` as a Codex shell does (``CODEX_THREAD_ID`` set) against a throwaway bare origin,
+    with an ``nx`` stand-in that answers ``ci record-push`` as an unstamped record. Returns (tip, base, commitment, code): the tip
+    and base the script pushed, the sha256 it passed as ``--claim-sha256``, and the code it printed in its ``ci_push_claim`` line,
+    read from its stderr as the thread reads it. Nothing here is chosen by the test."""
+    import importlib.util  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    name = "_git_push_develop_record_helpers"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().parents[1] / "scripts" / "test_git_push_develop_sh_record.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    rec = sys.modules[name]
+    root = world.tmp / "script-push"
+    origin, work, nx_dir = root / "origin", root / "work", root / "installed-nx"
+    for d in (origin, work, nx_dir):
+        d.mkdir(parents=True)
+    rec._git("init", "-q", "--bare", "--initial-branch=develop", cwd=origin)  # noqa: SLF001
+    rec._git("init", "-q", "--initial-branch=develop", cwd=work)  # noqa: SLF001
+    rec._git("remote", "add", "origin", str(origin), cwd=work)  # noqa: SLF001
+    base = rec._commit(work, "base")  # noqa: SLF001
+    rec._git("push", "-q", "-u", "origin", "develop", cwd=work)  # noqa: SLF001
+    (nx_dir / "nx").write_text(rec.FAKE_NX)
+    (nx_dir / "nx").chmod(0o755)
+    tip = rec._commit(work, "claimed")  # noqa: SLF001
+    log = root / "nx-calls.log"
+    proc: subprocess.CompletedProcess[str] = rec._run(  # noqa: SLF001
+        work, tip, nx_dir=nx_dir, log=log,
+        env={"CODEX_THREAD_ID": "019b0000-0000-7000-8000-0000000000aa", "FAKE_NX_RECORD_STATUS": "PUSH_RECORD_UNSTAMPED no session"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (record,) = rec._records(log)  # noqa: SLF001
+    (commitment,) = rec._opt(record, "--claim-sha256")  # noqa: SLF001
+    (call,) = [line for line in proc.stderr.splitlines() if "ci_push_claim(base=" in line]
+    code = re.search(r'code="([0-9a-f]{32})"', call)
+    assert code is not None and f'sha="{tip}"' in call, call
+    return tip, base, commitment, code.group(1)
+
+
 def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_clears_on_green(world: World) -> None:
-    """nexus-o5x5r end to end: the script-shaped record (no stamp, a commitment), the claim the Python tool writes and the Java
-    engine parses, a red on the tip, the thread (an ephemeral identity on no roster) named the owner with the leader next up, the
-    engine's one notice in its mailbox, its real ``nx ci ack``, and the clear on green."""
+    """nexus-o5x5r end to end: the real script's push (no stamp, a commitment, a code on its stderr), the claim the Python tool
+    writes and the Java engine parses, a red on the tip, the thread (an ephemeral identity on no roster) named the owner with the
+    leader next up, the engine's one notice in its mailbox, and the two answers the notice names: the mail's own ``tuple_ack``, and
+    the board ``ack`` posted through ``tuple_out`` with the notice's own nonce, under the thread's in-memory token (the calls a Codex
+    thread makes, not ``nx ci ack``); then the clear on green."""
     import hashlib  # noqa: PLC0415
 
     with _scene(world, members=("beta",), ephemerals=("eph",), uuid_sessions=True) as s:
         eph = s.actors["eph"]
-        p0, base = _sha(0xC01), _sha(0x1)
-        _script_record(s, p0, base, hashlib.sha256(CODE.encode()).hexdigest())
-        said = _claim(s, eph, p0, CODE)
-        assert said.startswith("CLAIM WRITTEN") and "stamp landed" in said and CODE not in said, said
+        p0, base, commitment, code = _real_script_push(world)
+        assert hashlib.sha256(code.encode()).hexdigest() == commitment, "the printed code is the one the record committed to"
+        _script_record(s, p0, base, commitment)
+        said = _claim(s, eph, p0, code)
+        assert said.startswith("CLAIM RECORDED") and "stamped by " + eph.identity in said and code not in said, said
         s.verdict(p0, "failure")
         (first,) = s.wait_for_rows(1)
         kind, body, dims = first
         assert (kind, dims["sha"], body["reason"], body["owner"], body["next"]) == ("owner", p0, "earliest_suspect", eph.identity, _alpha(s)), first
         assert eph.identity not in _roster(s), "the owner is on no roster: a claimed ephemeral owns without joining"
         (notice,) = s.mail_for(eph.identity)
-        assert notice.dims["from"] == "engine" and p0 in (notice.body or "") and "ack" in (notice.body or "") and "disclaim" in (notice.body or "")
-        acked = _command(eph, world, "ack", p0, "--base", s.topic)
-        assert acked.exit_code == 0, acked.output
+        text = notice.body or ""
+        assert notice.dims["from"] == "engine" and p0 in text and "earliest suspect" in text
+        ack_nonce, disclaim_nonce = f"ack-{p0[:12]}", f"disclaim-{p0[:12]}"
+        assert f'nonce="{ack_nonce}"' in text and f'nonce="{disclaim_nonce}"' in text
+        assert eph.token_file is not None
+        with _as_actor(eph.token_file):
+            mail = s.store.in_(f"mailbox/{eph.identity}", {"to": eph.identity}, claimant="journey-thread", lease_s=60)
+            assert mail is not None, "the notice is claimable from the thread's own mailbox"
+            s.store.ack(mail[1], "journey-thread")   # the mail's own tuple_ack: it does not answer the board
+            assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+            s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
+        acks = [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+        assert len(acks) == 1 and acks[0].dims["sha"] == p0, acks
         s.verdict(p0, "success")
         rows = s.wait_for_rows(2)
         assert [k for k, _, _ in rows] == ["owner", "clear"], [(k, b.get("reason")) for k, b, _ in rows]
-        assert len(s.mail_for(eph.identity)) == 1, "one notice for the red, none for the clear"
+        left = [r for r in s.store.rd(f"mailbox/{eph.identity}", {"to": eph.identity}, n=20) if r.dims.get("from") == "engine"]
+        assert left == [], "the one notice was acked, and the clear sent none"
 
 
 def row_a_codex_push_with_a_commitment_nobody_claimed_goes_to_the_leader_as_unclaimed(world: World) -> None:

@@ -63,8 +63,6 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
-A push to develop from a Codex shell may end with three `PUSH_CLAIM` lines, a `ci_push_claim` call with a one-time code. Without the call, a CI failure your push causes goes to the board's leader. If you are the thread the user talks to and the tool is in your list, call it once, then stay in this turn on the `nx ci wait` command the lines name until CI ends. If the tool is not in your list, skip it. A delegated agent does not call it: it hands the lines back in its report. If the engine mails you that you own a red, read the board before you act, and use the calls the mail names to ack it or to say it is not yours.
-
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
@@ -232,6 +230,38 @@ finding was real. The loop was still the defect.
 ## Bead Content Requirements
 
 Each bead must contain sufficient context for autonomous execution:
+
+### Task: [Title]
+
+**Context**
+- Related T2 memory docs: mcp__nexus__memory_get(project="{project}", title=""
+- T3 store collections to search: mcp__nexus__search(query="[keywords]", corpus="knowledge", limit=5
+- Search keywords: [relevant terms for knowledge retrieval]
+
+**Prerequisites**
+- Dependencies: [bead IDs]
+- Required state: [what must be true before starting]
+
+**Execution Instructions**
+1. [Detailed steps]
+2. Write tests FIRST (TDD)
+3. Implement to pass tests
+4. Ensure compilation including all tests
+5. **Stacked review** (mandatory after implementation, dispatch code-review-expert AND substantive-critic; both run, the critic is not optional)
+
+**Parallelization Guidance**
+- SPAWN parallel agents/tasks when: [specific conditions]
+- Conserve top-level context by delegating to sub-agents
+- Sub-agents may spawn their own children for intensive, long-running work
+
+**Continuation State**
+- Update T2 memory after each significant milestone:
+  mcp__nexus__memory_put(content="state content", project="{project}", title="continuation-state.md", ttl=14
+- Track: current step, completed items, blocking issues, next actions
+
+**Validation**
+- Use code-review-expert AND substantive-critic agents for the stacked review (both run; the critic is not optional)
+- Ensure code compiles with tests before marking complete
 
 
 
