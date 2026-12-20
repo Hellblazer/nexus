@@ -430,11 +430,16 @@ def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
         text = sb.deny_text(sb.Hit(label, "state"))
         assert "keep a copy outside the repository" in text
         assert sb.RESTORE_COMMAND in text
-        assert "ask the user" in text
+        assert "If that fails, put the copy back." in text
+        assert "For anything else, ask the user to run it." in text
         assert len(text) < 600, len(text)
         assert not LEXICON.search(text), LEXICON.search(text)
     for label in ("checkout -f", "reset --hard", "branch -D/-M", "worktree remove --force"):
-        assert "cat-file" not in sb.deny_text(sb.Hit(label, "state"))
+        assert sb.deny_text(sb.Hit(label, "state")) == (
+            f"git {label} was stopped: it can destroy history or uncommitted work that cannot be recovered. "
+            "If you mean it, ask the user to run it. Commit, add, push, pull, fetch, rebase, merge, branch and tag "
+            "operations, reset --soft and --mixed and read-only commands are not blocked."
+        )
 
 
 def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters(dirty_repo):

@@ -161,10 +161,10 @@ and never take this lock.
   `/tmp/layout.sh.orig`). Measured on the same RG-E run: an agent that DID hold
   the lock still restored a SIBLING's backup from the shared unnamespaced path,
   leaving its own mutation in place after a "successful" restore. For a
-  tracked file, keep that copy and write the committed version back with
-  `cp <path> <copy> && git cat-file --filters HEAD:./<path> > <path>` (the git
-  guard denies checkout and restore to subagents on a dirty tree; `git show`
-  skips the repository's filters, so it can write an LFS pointer).
+  tracked file that had no uncommitted edits before the mutation, write the
+  committed version back with `git cat-file --filters HEAD:./<path> > <path>`
+  (the git guard denies checkout and restore to subagents on a dirty tree, and
+  `git show` skips the repository's filters, so it can write an LFS pointer).
 - **Verify the restore against the repo, not against your own copy.** Diffing
   against the backup you just restored from is a tautology. `git status --short`
   is the check; that is how the above was caught.
