@@ -357,19 +357,19 @@ jobs:
     # only in non-test files differed by 5.5 min in the suite step.
     #
     # How the three bounds interact (the job bound is not a sum of the others):
-    #   - suite step: surefire kills a wedged fork at 60 min
+    #   - suite step: surefire kills a wedged fork at 75 min
     #     (forkedProcessTimeoutInSeconds, service/pom.xml) and the step fails.
     #     The integration step is then skipped, so a killed suite never adds
     #     the integration time to the job. Setup before the suite is a few
-    #     minutes, so a wedged suite ends at about 63 min with surefire's own
-    #     timeout message, before the 75-minute job line below.
-    #   - integration step: it starts after a normal suite (about 40 to 45 min
-    #     since 2026-12) and has its own 60-minute fork bound. The 75-minute
-    #     job line fires first, about 25 to 30 min into that step, so an
-    #     integration-step hang is caught by THIS line, not by the fork bound.
-    #   - 75 sits above the longest job measured (51 min, de7da03690, plus the
-    #     suite growth that ran 934aa3cf2e past the old 2700 s fork bound)
-    #     and above 60 min + setup, so a wedged suite fork gets surefire's message.
+    #     minutes, so a wedged suite ends at about 78 min with surefire's own
+    #     timeout message, before the 95-minute job line below.
+    #   - integration step: it starts after a normal suite (52 to 59 min in
+    #     December 2026), takes 11 to 14 min, and has its own 75-minute fork
+    #     bound. The 95-minute job line fires first, about 30 min into that
+    #     step, so an integration-step hang is caught by THIS line.
+    #   - 95 sits above the longest green job measured (about 72 min: run
+    #     50655633181 attempt 2, suite 55m41s plus integration 14m16s) and
+    #     above 75 min + setup, so a wedged suite fork gets surefire's message.
     # It is a STOPGAP sized from one afternoon of data, not a derived
     # steady-state bound: the per-class timing step at the end of this job
     # exists to replace it with one once a few runs of per-class data are in.
@@ -380,9 +380,16 @@ jobs:
     # both. On develop 934aa3cf2e (run 47727904843) all 14873 tests ran and
     # the longest fork passed 2700 s by ~30 s; the job had taken 51 min on
     # de7da03690 and develop's suite step was at 92% of the fork bound on
-    # 2026-12-06. A chas run of the fixed tip took 2575 s. Stopgap until
-    # per-fork container reuse (nexus-yhmav) shrinks the suite.
-    timeout-minutes: 75
+    # 2026-12-06. A chas run of the fixed tip took 2575 s.
+    #
+    # Raised 75 -> 95 with the fork bound 3600 -> 4500 s (Sam 2026-12-20, ask
+    # java-suite-limits-75-95): green suite steps took 52 to 59 min of the 60;
+    # develop f39662c459 (run 50655633181) hit the fork bound at 61 min under
+    # host load with no failed test, as 660c06ea8e had on 2026-12-19. Its rerun
+    # was green with about 70 of the 75 job minutes in the two test steps. The
+    # suite's growth is the cause (T2 nexus/java-main-suite-duration-2026-12-20);
+    # shortening it is nexus-2tlol and a 6-fork trial.
+    timeout-minutes: 95
     env:
       # nexus-fkhd3: off for every step by default, so no step restores a tree from a cache
       # in .git on a runner that keeps its checkout. The two Maven suite steps override it on
