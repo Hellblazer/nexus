@@ -203,7 +203,7 @@ after = []
 twin = "partial"
 host = "laptop worktree"
 gap = "CI runs the whole lint bucket (about 2,100 tests in two hosted groups); this runs the one test file. Another lint-marked test a lane's diff reaches (a census, a frontmatter or hook lint) is not run here: checklist 0a's `scripts/meta_tests.py run --base <tip>` selects those by diff reach, and develop CI runs the rest."
-note = "The default addopts deselect `lint` everywhere else, so nothing in an ordinary hand run reaches this test. It scans every shell script with pipefail (it went red on service/native-smoke.sh), so run it on any lane that touches a .sh file. It is substrate-free, so no gate jar is needed."
+note = "The default addopts deselect `lint` everywhere else, so nothing in an ordinary hand run reaches this test. It scans every shell script with pipefail (it went red on service/native-smoke.sh), so run it on any lane that touches a .sh file. It is substrate-free, so no gate jar is needed. The lint is class A in report mode (RDR-258 batch 4): CI lists its failures in the advisory test-class-a-report job and does not fail develop, so this twin is a hand check a lane may read as a report."
 command = [
   "lab-remote -c lab-m --fetch pipefail-lint-status.json -- env NX_TEST_T2_SUBSTRATE=none python3 scripts/watched_pytest.py --stall 180 --status pipefail-lint-status.json -- uv run pytest -m lint tests/test_pipefail_early_exit_consumer_lint.py",
 ]

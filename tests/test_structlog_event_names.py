@@ -77,7 +77,7 @@ import pytest
 
 from tests import _count_report as count
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 NAME = "structlog_event_names"
 KEY = "prose_events"

@@ -54,7 +54,7 @@ import pytest
 
 from tests import _count_report as count
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 _REPO = Path(__file__).resolve().parents[1]
 _TEST_TREE = _REPO / "service" / "src" / "test" / "java"

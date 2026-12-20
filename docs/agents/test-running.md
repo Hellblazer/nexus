@@ -302,7 +302,7 @@ call checks the switch). `test_ddl_counter.py` pins the Python half (an AST chec
 the substrate sits under `ddl_count_enabled()`). A ratchet run has nothing to read from an off run, by design.
 A Java test that asserts on a counter-only surface (the collector file, the probe, marks, WAL reads, the
 parser on a live log) starts with `assumeTrue(DdlCounts.enabled(), ...)` so an off run is green with those
-skipped; `tests/test_java_counter_tests_assume_lint.py` (lint) fails when such a `@Test` lacks it. The scan is
+skipped; `tests/test_java_counter_tests_assume_lint.py` (lint, class A: CI lists a `@Test` that lacks it and does not fail develop) scans for it. The scan is
 textual and keyed on a list of surface names in that file, so a test that reaches the counter through a name
 not on the list is not caught: extend the list when a new counter-only surface appears.
 

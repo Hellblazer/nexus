@@ -157,7 +157,7 @@ import pytest
 
 from tests import _count_report as count
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 NAME = "skip_bound_lint"
 KEY = "allowlisted_skips"

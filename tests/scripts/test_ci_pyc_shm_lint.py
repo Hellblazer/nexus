@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 _LAB_RUNNER = re.compile(r"['\"]lab-[a-z0-9]+")

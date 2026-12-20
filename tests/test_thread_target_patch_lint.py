@@ -41,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 _TESTS = Path(__file__).resolve().parent
 
