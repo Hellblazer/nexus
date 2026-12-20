@@ -253,7 +253,7 @@ def test_each_state_of_an_owner_row_shows_its_own_text(args: dict, text: str) ->
 
 
 @pytest.mark.parametrize(
-    "reason", ["owner_unleased", "owner_not_live", "owner_not_member", "no_record", "chain_gap", "stamper_error"]
+    "reason", ["owner_unleased", "owner_not_live", "owner_not_member", "no_record", "codex_push_unclaimed", "chain_gap", "stamper_error"]
 )
 def test_every_reason_the_leader_takes_is_named_in_the_owner_text(reason: str) -> None:
     text = _run(**_row(ME, reason=reason))["text"]

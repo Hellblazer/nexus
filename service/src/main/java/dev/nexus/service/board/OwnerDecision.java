@@ -30,7 +30,7 @@ import java.util.Set;
  * red row posted later for a tip between (a rerun that fails) withdraws that verdict and can open the red again. The
  * suspects are every tip after the last green up to the red tip; the owner is the pusher of the earliest suspect, or
  * the leader with the first reason that holds (owner_unleased, owner_not_live, owner_not_member, no_record,
- * chain_gap). Rows: at most one per call. A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
+ * codex_push_unclaimed, chain_gap). Rows: at most one per call. A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
  *
  * <p>Reading of the escalation counter: {@code handoffs} counts hands-on, the escalation to Sam included. The
  * first missed deadline hands the red to next up (handoffs 1, {@code next} null, since Sam is the one after); the
@@ -88,6 +88,8 @@ public final class OwnerDecision {
     public static final String REASON_DISCLAIMED = "disclaimed";
     public static final String REASON_ESCALATED = "escalated";
     public static final String REASON_STAMPER_ERROR = "stamper_error";
+    /** The Codex push script committed to a claim code and no thread has claimed the push: the leader takes it (nexus-o5x5r). */
+    public static final String REASON_CODEX_UNCLAIMED = "codex_push_unclaimed";
     static final int MAX_SUSPECTS = 10;
     static final int MAX_BODY_BYTES = 1024;
 
@@ -377,12 +379,17 @@ public final class OwnerDecision {
                 reason = "owner_unleased";
             } else if (!in.ids().live(pusher)) {
                 reason = "owner_not_live";
-            } else if (!g.isMember(pusher)) {
+            } else if (!g.isMember(pusher) && !(in.ids().liveEphemeral(pusher)
+                && PushChain.namedByClaim(earliest, in.ids()::identityOf))) {
+                // A seat outside the group goes to the leader. A live, leased ephemeral that a valid claim named as the
+                // pusher (nexus-o5x5r) owns the red without joining.
                 reason = "owner_not_member";
             }
         }
         if (reason == null && (pusher == null || !tip.recorded())) {
-            reason = "no_record";
+            // A push the Codex script made and committed to (claim_sha256) that nobody claimed is told apart from a
+            // push with no record; a claimed one has a pusher and is never labelled unclaimed.
+            reason = pusher == null && PushChain.commitment(earliest) != null ? REASON_CODEX_UNCLAIMED : "no_record";
         }
         if (reason == null && gap) {
             reason = "chain_gap";
@@ -682,9 +689,12 @@ public final class OwnerDecision {
 
     // ── owner and next up ────────────────────────────────────────────────────
 
-    /** The identity a suspect's push record names through its stamp, or null: unrecorded, unstamped or unmapped. */
+    /**
+     * The identity that pushed a suspect, or null: its record's own stamp when that maps to an identity, else the first
+     * valid claim of a Codex thread ({@link PushChain#pusherOf}), else nobody (unrecorded, unstamped, unmapped).
+     */
     private static String pusherOf(PushChain.Node node, Identities ids) {
-        return node.push() == null ? null : ids.identityOf(node.push().senderSession());
+        return PushChain.pusherOf(node, ids::identityOf);
     }
 
     /**

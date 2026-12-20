@@ -44,6 +44,8 @@ public final class OwnerStamper implements OwnerOutHook {
     private volatile AckDeadlineTimer timer;
     private final AliasReader aliases;
     private final LivenessReader liveness;
+    /** Sends the owner notice ({@link #notifyOwner}); replaced in a test to make the send fail. */
+    private volatile NoticeSender notices = this::sendNotice;
     /** The decision; replaced in a test to make an evaluation fail. */
     private final BiFunction<OwnerDecision.Input, OwnerDecision.Trigger, OwnerDecision.Decision> decider;
 
@@ -87,6 +89,22 @@ public final class OwnerStamper implements OwnerOutHook {
         this.identities = identities;
         this.clock = clock;
         this.decider = decider;
+    }
+
+    /** The owner notice's send: one {@code request} into {@code mailbox/<owner>}. */
+    @FunctionalInterface
+    interface NoticeSender {
+        void send(String tenant, String owner, String nonce, String body);
+    }
+
+    /** Test seam: the notice goes through {@code sender} instead of the mailbox. */
+    OwnerStamper withNoticeSender(NoticeSender sender) {
+        this.notices = sender;
+        return this;
+    }
+
+    /** What one evaluation did: its decision and the group it read ({@code group} is null when none serves the topic). */
+    private record Evaluated(OwnerDecision.Decision decision, GroupView group) {
     }
 
     /** Binds the deadline timer, whose hand-off is {@link #onDeadline}; called once before the first write. */
@@ -232,7 +250,7 @@ public final class OwnerStamper implements OwnerOutHook {
      */
     public void rearm(String tenant, String base) {
         try {
-            evaluate(tenant, base, OwnerDecision.Trigger.DONE);
+            evaluate(tenant, base, OwnerDecision.Trigger.DONE, null, false);
         } catch (Throwable t) {
             log.warn("event=board_owner_rearm_evaluation_failed tenant={} base={} error={}; arming from the owner row",
                 tenant, base, t.getMessage(), t);
@@ -305,7 +323,16 @@ public final class OwnerStamper implements OwnerOutHook {
 
     /** {@code done}: the verdict of the {@code --done} write that triggered this evaluation, or null. */
     private void evaluate(String tenant, String base, OwnerDecision.Trigger trigger, DoneVerdict.Verdict done) {
-        scope.withTenant(tenant, ctx -> {
+        evaluate(tenant, base, trigger, done, true);
+    }
+
+    /**
+     * {@code notify} false for a rebuild at engine start ({@link #rearm}): a crash between the commit of an owner row
+     * and its notice loses the notice, and the rebuild does not send it again; the nudge and the hand-off still run.
+     */
+    private void evaluate(String tenant, String base, OwnerDecision.Trigger trigger, DoneVerdict.Verdict done,
+                          boolean notify) {
+        Evaluated ev = scope.withTenant(tenant, ctx -> {
             BoardTopicLock.lock(ctx, tenant, base);
             List<BoardRow> pushes = BoardReads.rows(ctx, tenant, base, "push");
             List<BoardRow> dones = BoardReads.rows(ctx, tenant, base, "done");
@@ -334,8 +361,58 @@ public final class OwnerStamper implements OwnerOutHook {
             if (timer != null) {
                 timer.arm(tenant, base, decision.wakeAt());
             }
-            return decision;
+            return new Evaluated(decision, group);
         });
+        if (notify) {
+            notifyOwner(tenant, base, ev);
+        }
+    }
+
+    /**
+     * Tells an owner who is not in the group that the red is theirs (nexus-o5x5r). Only a first row for an episode whose
+     * reason is {@code earliest_suspect} and whose owner is neither the leader nor a member can name such an owner (a
+     * live ephemeral that a valid push claim made the pusher), so a leader-owned red, a refresh and a member's red send
+     * nothing. The body is a pure function of the owner row, and the nonce a name-based UUID of its identity, so a
+     * second send of the same row is the same tuple and adds none. Runs after the evaluation's transaction has
+     * committed, and the {@code Throwable} catch is around the send alone: a failed send is a WARN line, and never a
+     * {@code stamper_error} row or the fail-safe of the deadline.
+     */
+    private void notifyOwner(String tenant, String base, Evaluated ev) {
+        String owner = null;
+        try {
+            owner = noticeTarget(ev.decision().post(), ev.group());
+            if (owner == null) {
+                return;
+            }
+            OwnerDecision.Post post = ev.decision().post();
+            Instant episode = Instant.parse((String) post.body().get("episode_at"));
+            String nonce = UUID.nameUUIDFromBytes(String.join("|", tenant, base, post.sha(), episode.toString(), owner)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+            String body = OwnerNotice.body(base, post.sha(),
+                episode.plus(java.time.Duration.ofMinutes(ev.group().deadlineMinutes(base))));
+            notices.send(tenant, owner, nonce, body);
+        } catch (Throwable t) {
+            log.warn("event=board_owner_notice_failed tenant={} base={} owner={} error={}", tenant, base, owner, t.getMessage(), t);
+        }
+    }
+
+    /**
+     * The identity that gets the notice for {@code post}, or null: a first {@code owner} row (not a refresh) for an
+     * episode, with reason {@code earliest_suspect}, whose owner is neither the group's leader nor one of its members.
+     */
+    static String noticeTarget(OwnerDecision.Post post, GroupView group) {
+        if (post == null || group == null || !"owner".equals(post.kind())
+            || !OwnerDecision.REASON_EARLIEST.equals(post.body().get("reason"))
+            || Boolean.TRUE.equals(post.body().get("refresh"))
+            || !(post.body().get("owner") instanceof String owner) || owner.equals(group.leader()) || group.isMember(owner)) {
+            return null;
+        }
+        return owner;
+    }
+
+    void sendNotice(String tenant, String owner, String nonce, String body) {
+        tuples.out(tenant, "mailbox/" + owner, Map.of("to", owner),
+            Map.of("from", "engine", "kind", "request", "address_kind", "identity"), body, nonce, null, null);
     }
 
     private void postStamperError(String tenant, String base, String sha) {

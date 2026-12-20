@@ -125,7 +125,7 @@ doc:
     owner_alias: owner row; the owner's live alias at stamp time; absent when it has none
     next: owner row; next-up identity id, or null (none qualifies; handoff, escalated, stamper_error)
     next_alias: owner row; next up's live alias at stamp time; absent when it has none
-    reason: owner row; earliest_suspect, owner_unleased, owner_not_live, owner_not_member, no_record, chain_gap, handoff, disclaimed, escalated or stamper_error
+    reason: owner row; earliest_suspect, owner_unleased, owner_not_live, owner_not_member, no_record, codex_push_unclaimed, chain_gap, handoff, disclaimed, escalated or stamper_error
     stalled: owner row; true on a stall escalation
     stalled_owner: stalled row; identity of the last acker or pusher
     stalled_since: stalled row; UTC instant of that ack or push
