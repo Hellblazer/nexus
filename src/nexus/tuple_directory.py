@@ -7,7 +7,7 @@ Mail goes to an identity, not to a session (RDR-253 Phase 2, bead nexus-hczdo.2.
 
   - an identity id (``i`` and digits) goes straight to ``mailbox/<id>``, ``address_kind="identity"``, after one bounded
     read of its record: an id the engine has no record of is refused (a known identity nobody holds is delivered to, and a
-    read that cannot answer lets the send through; :func:`identity_is_unknown`);
+    read that cannot answer passes the send on to the engine; :func:`identity_is_unknown`);
   - an agent id ("a" + 16 lowercase hex chars -- the ONLY shape the Agent tool's own opaque ``agent_id`` can take)
     goes to ``mailbox/<id>``, ``address_kind="agent"``;
   - a session id (a UUID) is REFUSED, naming the identity the session is bound to when the engine's session index
@@ -22,7 +22,8 @@ mailbox it pointed at; :func:`resolve_send` never reads either.
 
 A ``tuple_ack`` reply is checked the same way before the ack (:func:`check_reply_target`): ``mailbox/<identity id>`` for
 an identity the engine has no record of, and ``mailbox/<session id>``, which no reader reads, are refused; a name, an agent
-id and any other subspace are not. Raw ``tuple_out`` and the ``nx tuple`` commands are not checked.
+id and any other subspace are not. Raw ``tuple_out`` and the ``nx tuple`` commands have no client check; a newer
+engine refuses an unknown identity for every writer (404 ``unknown_identity``), an older one accepts it.
 
 ``from`` resolution: the default is the tuple-watch session marker for this MCP server's claude ancestor
 (``nexus.session_marker._read_session_marker``, written synchronously by SessionStart on every source), falling back

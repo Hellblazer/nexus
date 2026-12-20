@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: client
-# guards: nexus-6n1kh; src/nexus/tuple_directory.py; src/nexus/mcp/core.py
+# guards: nexus-6n1kh; nexus-7zu1h; src/nexus/tuple_directory.py; src/nexus/mcp/core.py; service/src/main/java/dev/nexus/service/http/IdentityFence.java; service/src/main/java/dev/nexus/service/http/TupleHandler.java
 """A reply or a send to an identity the engine has no record of is refused, against a real engine (nexus-6n1kh).
 
 ``tuple_ack`` with ``reply`` to ``mailbox/i999`` used to consume the request and write a row nobody could read; the

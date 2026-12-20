@@ -9741,8 +9741,8 @@ def mailbox_send(
 
     Use this instead of a raw `tuple_out` to `mailbox/<address>` whenever
     `to` might be a name rather than an address already known to be an
-    identity or agent id -- `tuple_out` writes wherever it is told, with
-    no resolution, while this tool resolves a name through `alias/<name>`
+    identity or agent id -- `tuple_out` does no resolution and writes to the
+    address it is given, while this tool resolves a name through `alias/<name>`
     first. Returns
     `{"tuple_id": "...", "to": "...", "address_kind": "...", "from": "...", "notice": "..."}`; `notice` is
     present only when `to` was a renamed seat's old name, still delivering in its 7-day grace.
@@ -9761,7 +9761,9 @@ def mailbox_send(
     defaults to this server's own identity when it is bound (so a reply to
     the message reaches it), else its own current session, and is refused
     when neither can be resolved. A missing or blank `body` is refused too.
-    Each refusal writes nothing.
+    Each refusal writes nothing. An engine that has the identity check also
+    refuses a raw `tuple_out` to an identity id it has no record of; an older
+    engine accepts it.
     """
     if body is None or not body.strip():
         # nexus-eva4x: the MCP server drops an unknown argument, so text sent as `message`

@@ -51,7 +51,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the Project Infrastructure line names `memory_get`, `memory_search` and `bd ready` where it named `nx brief <topic>` (nexus-hczdo)
 - `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the generated copy of the same (nexus-hczdo)
 - `conexus/README.md`: the session-hook, SessionStart and `brief` tool rows name only the `me` topic (nexus-hczdo)
-- `conexus/skills/mailbox/SKILL.md`: a `tuple_ack` reply to an identity the engine has no record of, or to a session id, is refused before the ack; the raw `tuple_out` recipe sends from the identity id (nexus-6n1kh)
+- `conexus/skills/mailbox/SKILL.md`: a `tuple_ack` reply to an identity the engine has no record of, or to a session id, is refused before the ack; the raw `tuple_out` recipe sends from the identity id (nexus-6n1kh); it also says a newer engine refuses mail to an unknown identity for every writer, and that a new session does not bind an ended ephemeral identity (nexus-7zu1h)
 - `codex/conexus-prose-edit/skill-files.json`: the skill hashes follow the guidance text that every rendered Codex skill embeds (nexus-e7rm4)
 - `codex/conexus-prose-edit/skills/line-editor/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus-prose-edit/skills/prose-cut/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
