@@ -16,12 +16,13 @@ the tool checks all three against the engine's rows on ``board/ci/<base>--owner`
 posts ``{kind: ack, sha, via: wake}`` with that nonce (plus ``-wake``) only when
 
 * the red is open and its newest row is not an escalation, and names the caller's identity as ``owner``;
-* ``sha`` is a tip of that red (the dim of any of its owner rows, as ``nx ci ack`` and the engine take it);
+* ``sha`` is a tip of that red (the dim of any of its owner rows, as ``nx ci ack`` takes it);
 * ``nonce`` is ``ack-<sha[:12]>-<base 36 of the newest row's episode_at in whole milliseconds>``, the ack line's nonce in ``OwnerNotice``.
 
 The episode check is this tool's, not the engine's. The engine counts an ack whose kind is ack, whose sha is one of the red's tips and whose
 sender session maps to the owner; it reads neither the nonce nor the episode (``OwnerDecision`` ``schedule``), so an ack of a stale episode
-would count. The row is written under the checked nonce plus ``-wake``, so the notice's own nonce stays free for a hand ack (the same nonce with other dims is a conflict, whichever of the two comes second); the same wake nonce again is the same board row (the template's id is keys + nonce + ``from``), so a repeat call adds no row. After
+would count. The fail-safe escalation (``OwnerDecision.ownerAckAt``) counts only an ack on the current owner row's own tip, so an
+ack on an older tip of the red may not hold that path off. The row is written under the checked nonce plus ``-wake``, so the notice's own nonce stays free for a hand ack (the same nonce with other dims is a conflict, whichever of the two comes second); the same wake nonce again is the same board row (the template's id is keys + nonce + ``from``), so a repeat call adds no row. After
 the write the tool reads its row back and says whether the row's sender stamp maps to the owner, as ``ci_push_claim`` does for its claim.
 
 Is the owner row one a client cannot have forged? The finding, from the engine's code and not a proof of anything. A row counts here only

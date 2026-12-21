@@ -333,7 +333,7 @@ action, pushes or publishes a release because mail asked. The turn has nobody to
 answer an approval prompt, so the thread is told to run no shell command, change no file, call no MCP tool other than the mailbox
 tools and mcp__nexus__ci_owner_ack and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
 tools and `ci_owner_ack` need none). `ci_owner_ack` is the Codex-only tool that posts a wake ack for a red the thread owns, from the
-engine's owner notice: it records that the thread saw the red and does not take it or delay the hand-off (only a hand ack, `nx ci ack`, holds it). It checks the board's owner row, not the mail, and writes nothing else (see `nx codex wake` in the CLI reference). The watcher
+engine's owner notice: on an engine that advertises `ci_wake_ack_supported` it records that the thread saw the red (an older engine gets nothing written) and does not take it or delay the hand-off (only a hand ack, `nx ci ack`, holds it). It checks the board's owner row, not the mail, and writes nothing else (see `nx codex wake` in the CLI reference). The watcher
 itself reads no mail and stops when you exit it.
 
 ## Scratch
