@@ -151,6 +151,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/agents/nexus-substantive-critic.toml`: the reviewer's list of Nexus tools it must not call gains `mcp__nexus__ci_push_claim`, the Codex-only push claim tool (nexus-o5x5r) and `mcp__nexus__ci_owner_ack`, the Codex-only wake ack tool (nexus-gpuil)
 - `codex/conexus/skills/code-review-expert/SKILL.md`: the reviewer rule lists `mcp__nexus__ci_push_claim` among the Nexus tools it must not call (nexus-o5x5r); and `mcp__nexus__ci_owner_ack` (nexus-gpuil)
 - `codex/conexus/skills/substantive-critic/SKILL.md`: the reviewer rule lists `mcp__nexus__ci_push_claim` among the Nexus tools it must not call (nexus-o5x5r); and `mcp__nexus__ci_owner_ack` (nexus-gpuil)
+- `conexus/hooks/scripts/session_state_post.py` (nexus-9hs8z): a session/state row carries `identity` and `generation` when `scripts/claude-tmux-state` passes them from the session's identity token file.
 
 ## Deferred to the next client release
 
