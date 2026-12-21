@@ -145,6 +145,58 @@ class CappedUnionRerankBudgetTest {
         }
     }
 
+    @Test
+    void smallLexicalPoolRetainsABatchWhenBothLegsFit() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> 100);
+        var result = stage.applyUnion("q", rows("p", 180), rows("x", 7), null, 180, 1000);
+        assertThat(scored(results(result), "x")).isEqualTo(7);
+        assertThat(scored(results(result), "p")).isEqualTo(64);
+        var lastBatch = stage(220, RequestDeadlineProbe.NONE, 150, batch -> 100)
+                .applyUnion("q", rows("p", 180), rows("x", 10), null, 180, 1000);
+        assertThat(scored(results(lastBatch), "p")).isEqualTo(32);
+        assertThat(scored(results(lastBatch), "x")).isEqualTo(10);
+    }
+
+    @Test
+    void shortPrimaryCanStillBoundALongLexicalLeg() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> 100);
+        var result = stage.applyUnion("q", rows("p", 20), rows("x", 150), null, 180, 1000);
+        assertThat(result.get("rerank_degraded")).isEqualTo(false);
+        assertThat(scored(results(result), "x")).isBetween(1, 64);
+        assertThat(scored(results(result), "p")).isEqualTo(20);
+    }
+
+    @Test
+    void referenceOnlyLegKeepsTheOtherLegsScoresAndWarning() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> 100);
+        var refs = List.of(Map.<String, Object>of("id", "ref"));
+        var texts = rows("x", 7);
+        var result = stage.applyUnion("q", refs, texts, null, 180, 1000);
+        assertThat(result.get("rerank_degraded")).isEqualTo(true);
+        assertThat(scored(results(result), "x")).isEqualTo(7);
+        assertThat(results(result)).hasSize(8).endsWith(refs.getFirst());
+        var other = stage.applyUnion("q", texts, refs, null, 180, 1000);
+        assertThat(other.get("rerank_degraded")).isEqualTo(true);
+        assertThat(scored(results(other), "x")).isEqualTo(7);
+    }
+
+    @Test
+    void lexicalOnlyPoolUsesItsOwnFirstBatch() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> 100);
+        var result = stage.applyUnion("q", List.of(), rows("x", 150), null, 180, 1000);
+        assertThat(scored(results(result), "x")).isEqualTo(96);
+        assertThat(results(result)).hasSize(150);
+        assertThat(result.get("rerank_lexical_extras_unscored")).isEqualTo(54);
+    }
+
+    @Test
+    void tinyPrimaryDoesNotPredictFullLexicalBatchCost() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> batch.size() < 32 ? 5 : 100);
+        var result = stage.applyUnion("q", rows("p", 1), rows("x", 150), null, 180, 1000);
+        assertThat(scored(results(result), "x")).isBetween(32, 96);
+        assertThat(results(result)).hasSize(151);
+    }
+
     private RerankStage stage(long budgetMs, long requestDeadline, int maxExtras, ToLongFunction<List<String>> duration) {
         var local = new CrossEncoderReranker("model", "tokenizer", CrossEncoderReranker.SUB_BATCH_SIZE,
                 false, budgetMs, clock::get, () -> requestDeadline);

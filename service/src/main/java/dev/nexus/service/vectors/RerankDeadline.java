@@ -70,14 +70,19 @@ public final class RerankDeadline {
         return subBatchSize;
     }
 
+    /** Elapsed scoring time on the shared clock, including any admission wait. */
+    public long scoringElapsedNanos() {
+        return begun ? clock.getAsLong() - startNanos : 0L;
+    }
+
     /**
-     * Estimate how many batches remain affordable immediately after scoring the first full batch.
+     * Estimate how many batches remain affordable using the batch begun at the supplied elapsed time.
      * Leave 10% of the remaining time for variation when the full workload is projected to miss.
      */
-    public int affordableBatches(int requested) {
+    public int affordableBatches(int requested, long before) {
         if (!bounded) return requested;
         long now = clock.getAsLong();
-        long elapsed = now - startNanos;
+        long elapsed = now - startNanos - before;
         if (elapsed <= 0L) return requested;
         long remaining = Math.max(0L, deadlineNanos - now);
         double affordable = (double) remaining / elapsed;

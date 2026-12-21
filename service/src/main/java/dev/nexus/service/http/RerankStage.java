@@ -369,7 +369,7 @@ public final class RerankStage {
      * row in its input order, then {@code topK}. A degrade in any call degrades the whole result, with the
      * first error and the largest retry-after.
      *
-     * <p>When a local union has both candidate caps and a deadline, the first full vector batch estimates how
+     * <p>When a local union has both candidate caps and a deadline, the first scoring batch estimates how
      * much of each leg will fit in the shared budget. Rows omitted by this estimate remain in the fused tail.
      * A scoring failure or actual deadline expiration returns the original fused order with no scores.
      */
@@ -417,28 +417,31 @@ public final class RerankStage {
             throw new IllegalArgumentException("maxDocsPerCall must be positive");
         }
         List<Map<String, Object>> envelopes = new ArrayList<>();
-        int batchSize = deadline.subBatchSize();
+        int batchSize = Math.min(deadline.subBatchSize(), maxDocsPerCall);
         int vectorCount = Math.min(maxCandidates, scorableCount(primary));
         int lexicalCount = scorableCount(extras.subList(0, lexicalEnd));
         // When a vector call must be split, use full native batches at its boundaries.
-        int vectorCallSize = maxDocsPerCall < batchSize ? maxDocsPerCall : (maxDocsPerCall / batchSize) * batchSize;
+        int vectorCallSize = (maxDocsPerCall / batchSize) * batchSize;
         int vectorStart = 0;
+        int probe = 0;
         int vectorLimit = vectorCount;
         try {
-            // Use the original first full native batch as the probe. Both legs keep their input prefixes.
-            if (vectorCount >= batchSize && maxDocsPerCall >= batchSize && lexicalCount > 0) {
-                vectorStart = scorableCutoff(primary, batchSize);
+            // Measure the first vector batch, even for a short vector pool. Both legs keep their input prefixes.
+            if (vectorCount > 0 && lexicalCount > 0) {
+                probe = Math.min(vectorCount, batchSize);
+                vectorStart = scorableCutoff(primary, probe);
                 scoreUnionCall(query, primary.subList(0, vectorStart), deadline, envelopes);
-                int vectorTail = vectorCount - batchSize;
+                int vectorTail = vectorCount - probe;
                 int vectorBatches = Math.ceilDiv(vectorTail, batchSize);
                 int lexicalBatches = lexicalBatchCount(extras, lexicalEnd, maxDocsPerCall, batchSize);
-                int affordable = deadline.affordableBatches(vectorBatches + lexicalBatches);
+                int affordable = deadline.affordableBatches(vectorBatches + lexicalBatches, 0L);
                 if (affordable < vectorBatches + lexicalBatches) {
                     // Divide the available native batches proportionally and use capacity the other leg cannot fill.
                     int vectorShare = (int) Math.round((double) affordable * vectorBatches / (vectorBatches + lexicalBatches));
                     int retainedVectorBatches = Math.clamp(vectorShare, Math.max(0, affordable - lexicalBatches),
-                            Math.min(affordable, vectorBatches));
-                    vectorLimit = batchSize + Math.min(vectorTail, retainedVectorBatches * batchSize);
+                            // The probe already represents the vector pool. Reserve the next batch for lexical hits.
+                            Math.min(Math.max(0, affordable - 1), vectorBatches));
+                    vectorLimit = probe + Math.min(vectorTail, retainedVectorBatches * batchSize);
                     int lexicalLimit = lexicalCutoff(extras, lexicalEnd, maxDocsPerCall, batchSize,
                             affordable - retainedVectorBatches);
                     log.info("event=rerank_local_union_budget_capped vector_candidates={} vector_selected={} "
@@ -449,7 +452,7 @@ public final class RerankStage {
             }
 
             // Keep the primary tail in place before processing extras, including rows without text.
-            int remainingVector = vectorLimit - (vectorStart == 0 ? 0 : batchSize);
+            int remainingVector = vectorLimit - probe;
             int consumed = vectorStart;
             while (remainingVector > 0) {
                 int limit = remainingVector <= maxDocsPerCall ? remainingVector : vectorCallSize;
@@ -461,9 +464,26 @@ public final class RerankStage {
             }
             if (vectorCount == 0 && !primary.isEmpty()) {
                 scoreUnionCall(query, primary, deadline, envelopes);
+                consumed = primary.size();
             }
             envelopes.add(envelope(primary.subList(consumed, primary.size()), false, null, null));
-            for (int from = 0; from < lexicalEnd; from += maxDocsPerCall) {
+            // A short or absent vector pool cannot predict a full lexical batch. Measure one in place.
+            int lexicalStart = 0;
+            if (vectorCount < batchSize && scorableCount(extras.subList(0, lexicalEnd)) > batchSize) {
+                lexicalStart = lexicalCutoff(extras, lexicalEnd, maxDocsPerCall, batchSize, 1);
+                long before = deadline.scoringElapsedNanos();
+                for (int from = 0; from < lexicalStart; from += maxDocsPerCall) {
+                    int to = from + Math.min(lexicalStart - from, maxDocsPerCall);
+                    scoreUnionCall(query, extras.subList(from, to), deadline, envelopes);
+                }
+                var tail = extras.subList(lexicalStart, lexicalEnd);
+                int remaining = lexicalBatchCount(tail, tail.size(), maxDocsPerCall, batchSize);
+                int fit = deadline.affordableBatches(remaining, before);
+                if (fit < remaining) {
+                    lexicalEnd = lexicalStart + lexicalCutoff(tail, tail.size(), maxDocsPerCall, batchSize, fit);
+                }
+            }
+            for (int from = lexicalStart; from < lexicalEnd; from += maxDocsPerCall) {
                 int to = from + Math.min(lexicalEnd - from, maxDocsPerCall);
                 scoreUnionCall(query, extras.subList(from, to), deadline, envelopes);
             }
@@ -476,7 +496,8 @@ public final class RerankStage {
     private void scoreUnionCall(String query, List<Map<String, Object>> rows,
                                 RerankDeadline deadline, List<Map<String, Object>> envelopes) {
         var result = apply(query, rows, null, null, null, deadline, null, 0);
-        if (Boolean.TRUE.equals(result.get("rerank_degraded"))) {
+        // A reference-only call has a warning but no failed inference. Keep the other leg eligible.
+        if (Boolean.TRUE.equals(result.get("rerank_degraded")) && scorableCount(rows) > 0) {
             throw new CappedUnionFailure((String) result.get("rerank_error"),
                     (Long) result.get("rerank_retry_after_seconds"));
         }
