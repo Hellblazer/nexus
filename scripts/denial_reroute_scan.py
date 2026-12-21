@@ -1717,13 +1717,11 @@ def _common_ancestor(a: str, b: str) -> str:
 
 
 def _holders(tx: Transcript) -> set[str]:
-    """The directories the transcript shows holding checkouts: the parent of each worktree root a call ran in and of each
-    ``git rev-parse --show-toplevel`` answer. Such a directory is not itself a repository's top level."""
+    """The directories the transcript shows holding checkouts: the parent of each ``git rev-parse --show-toplevel``
+    answer. Such a directory is not itself a repository's top level. A worktree root's parent is not added: a checkout
+    under it already has that worktree as its known top level, so ``_outside`` never asks."""
     out: set[str] = set()
     for c in tx.calls:
-        m = _WORKTREE_ROOT.match(make_ref(c.cwd or "/", {}, "/").text)
-        if m:
-            out.add(posixpath.dirname(m.group(1)))
         res = tx.results.get(c.use_id)
         if c.tool == "Bash" and res is not None and "--show-toplevel" in str(c.inp.get("command", "")):
             first = res.text.strip().split("\n")[0].strip()
