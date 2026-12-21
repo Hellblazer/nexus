@@ -74,6 +74,83 @@ def test_a_bad_argument_list_exits_0_with_no_request(rig: Rig, capfd) -> None:
     assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
 
 
+# --- identity and seat (the row's join key, nexus-9hs8z follow-up) ---------------------------------------------------
+
+
+def _row(rig: Rig) -> dict:
+    row = json.loads(_only(rig).payload["body"])
+    row.pop("seq")
+    return row
+
+
+def test_a_row_with_no_identity_has_exactly_the_old_keys(rig: Rig) -> None:
+    assert rig.run("waiting", SINCE, "0", "%1", "2", NAME) == 0
+    assert sorted(_row(rig)) == ["seen", "session", "since", "state"]
+
+
+def test_the_identity_rides_in_the_body_and_not_in_the_key(rig: Rig) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "identity=i42") == 0
+    req = _only(rig)
+    assert req.payload["keys"] == {"session": NAME}, "the row's key stays the session name"
+    assert _row(rig)["identity"] == "i42" and "seat" not in _row(rig)
+
+
+def test_a_seat_rides_beside_the_identity(rig: Rig) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "identity=i3", "seat=elsinore") == 0
+    row = _row(rig)
+    assert row["identity"] == "i3" and row["seat"] == "elsinore"
+    assert row["session"] == NAME and row["state"] == "working"
+
+
+def test_the_clear_post_keeps_its_ttl_and_carries_the_identity(rig: Rig) -> None:
+    assert rig.run("clear", SINCE, "0", "%1", "2", NAME, "600", "identity=i3", "seat=elsinore") == 0
+    req = _only(rig)
+    assert req.payload["ttl_seconds"] == 600
+    assert _row(rig)["identity"] == "i3" and _row(rig)["state"] == "clear"
+
+
+def test_the_identity_does_not_make_a_non_clear_post_carry_a_ttl(rig: Rig) -> None:
+    assert rig.run("waiting", SINCE, "0", "%1", "2", NAME, "identity=i3") == 0
+    assert "ttl_seconds" not in _only(rig).payload
+
+
+@pytest.mark.parametrize(
+    "bad", ["identity=", "identity=3", "identity=i", "identity=iabc", "identity=i3 ", "identity=i3\nx", "identity=I3",
+            "identity=i" + "9" * 40, "identity=../i3"],
+)
+def test_a_malformed_identity_is_left_out_and_the_row_still_posts(rig: Rig, bad: str) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, bad) == 0
+    assert "identity" not in _row(rig) and _row(rig)["state"] == "working"
+
+
+def test_an_unknown_extra_argument_is_ignored(rig: Rig) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "future=thing", "identity=i3") == 0
+    row = _row(rig)
+    assert row["identity"] == "i3" and "future" not in row
+
+
+def test_a_seat_is_one_line_and_at_most_64_characters(rig: Rig) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "identity=i3", "seat=a\nb\tc\x7fd" + "x" * 200) == 0
+    seat = _row(rig)["seat"]
+    assert len(seat) == 64 and seat.startswith("a b c d") and not any(c < " " or c == "\x7f" for c in seat)
+
+
+def test_a_seat_that_is_blank_after_cleaning_is_left_out(rig: Rig) -> None:
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "identity=i3", "seat=  \n ") == 0
+    assert "seat" not in _row(rig)
+
+
+def test_a_seat_without_an_identity_is_left_out(rig: Rig) -> None:
+    """The consumer joins on the identity; a seat label with no identity beside it names nothing it can check."""
+    assert rig.run("working", SINCE, "0", "%1", "2", NAME, "seat=elsinore") == 0
+    assert "seat" not in _row(rig)
+
+
+def test_the_body_stays_under_the_templates_limit_with_both_fields(rig: Rig) -> None:
+    assert rig.run("waiting", SINCE, "1", "%1", "2", NAME, "identity=i123456", "seat=" + "s" * 500) == 0
+    assert len(_only(rig).payload["body"].encode()) <= 1024
+
+
 # --- retries -----------------------------------------------------------------------------------
 
 CAP = {"error": "MaxLiveRowsExceeded"}

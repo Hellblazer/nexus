@@ -91,6 +91,16 @@ def test_focusing_a_waiting_unseen_pane_sets_seen_and_spawns_once_with_seen_true
     assert rig.get("@cc_pid") == pane_tree["child"]
 
 
+def test_the_focus_hook_passes_the_identity_of_the_process_it_found(rig: Rig, pane_tree) -> None:
+    rig.write_token({"identity": "i7", "seat": "elsinore"}, pid=int(pane_tree["child"]))
+    rig.write_token({"identity": "i99"})  # the test process's own file: not the pane's session
+    _name(rig, pane_tree["child"])
+    _waiting_unseen(rig)
+    _focus(rig)
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[0] == "waiting" and argv[2] == "1" and argv[6:] == ["identity=i7", "seat=elsinore"]
+
+
 def test_the_name_is_found_on_the_pane_pid_itself_too(rig: Rig, pane_tree) -> None:
     """A pane whose command is ``claude`` has no shell above it: ``pane_pid`` is the session."""
     _name(rig, pane_tree["pane_pid"])

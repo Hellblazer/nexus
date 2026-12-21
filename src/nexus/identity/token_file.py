@@ -19,7 +19,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,18 @@ class TokenFile:
     #: one; a cross-seat switch starts the list again). A Bash child whose ``CLAUDE_CODE_SESSION_ID`` is in the list
     #: needs no engine lookup to be known to belong to the identity.
     session_ids: tuple[str, ...] = ()
+    #: The seat's name when the identity is a seat (the bind's answer names it); None for an ephemeral or a file from before
+    #: the field. A label for readers that already hold the file (the tmux state hook posts it beside the identity id): the
+    #: identity above is the key, and the engine's own seat name is the truth.
+    seat: str | None = None
+
+
+def seat_name(view: Any) -> str | None:
+    """The seat's name from an engine identity view (a bind's answer), or None when the view is not a seat's or names none."""
+    if not isinstance(view, Mapping) or view.get("kind") != "seat":
+        return None
+    name = view.get("name")
+    return name if isinstance(name, str) and name else None
 
 
 def identity_dir(config_dir: Path) -> Path:
@@ -158,6 +170,7 @@ def read_token_file(path: Path) -> TokenFile | None:
         written_at=_opt_num(data.get("written_at")) or 0.0, registry_dir=_opt_str(data.get("registry_dir")),
         session_ids=tuple(x for x in (data.get("session_ids") or ()) if isinstance(x, str) and x)
         if isinstance(data.get("session_ids"), list) else (),
+        seat=_opt_str(data.get("seat")),
     )
 
 

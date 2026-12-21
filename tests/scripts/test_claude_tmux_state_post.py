@@ -9,7 +9,8 @@ real tmux pane on a private server (``tmux -L``); the hook's registry lookup rea
 file written for the test process, an ancestor of the hook. No engine and no request.
 
 Argument contract the hook gives the helper (Step 5 reads it):
-``state since seen pane post session [600]`` with ``seen`` 1 or 0 and ``600`` on clear only.
+``state since seen pane post session [600] [identity=<id>] [seat=<name>]`` with ``seen`` 1 or 0 and ``600`` on clear only;
+the identity words come from the process's identity token file, when there is one (the identity section below).
 """
 from __future__ import annotations
 
@@ -212,6 +213,14 @@ class Rig:
         """A spawn that should not have happened would record within this window."""
         time.sleep(0.6)
 
+    def write_token(self, body: dict | str, *, pid: int | None = None, started_at: int = 1797781616988) -> Path:
+        """An identity token file as the SessionStart hook leaves it: <identity dir>/<claude pid>.<startedAt>.token."""
+        d = self.root / "acct" / ".config" / "nexus" / "identity"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / f"{pid or os.getpid()}.{started_at}.token"
+        f.write_text(body if isinstance(body, str) else json.dumps({"generation": 3, "token": "SECRET-TOKEN", **body}))
+        return f
+
     def write_registry(self, body: dict | None) -> None:
         f = self.root / "claude" / "sessions" / f"{os.getpid()}.json"
         if body is None:
@@ -235,9 +244,11 @@ def rig(tmp_path: Path):
     assert text.count("/proc/$pst_pid/stat") == 2, "the script's /proc reads moved: update this substitution"
     # The board read looks for nx in the account's directories and none other; the rig's fake nx goes first on that path. Its
     # opt-in file and log are under <root>/acct, not the real account's home.
-    for seam in ("BOARD_EXTRA_PATH", "BOARD_HOME"):
+    for seam in ("BOARD_EXTRA_PATH", "BOARD_HOME", "ID_DIR_OVERRIDE"):
         assert text.count(f"\n{seam}=\n") == 1, f"the script's {seam} line moved: update this substitution"
     text = text.replace("\nBOARD_EXTRA_PATH=\n", f"\nBOARD_EXTRA_PATH={root}/tbin\n").replace("\nBOARD_HOME=\n", f"\nBOARD_HOME={root}/acct\n")
+    # The identity token files are read from the account's <home>/.config/nexus/identity; the rig's are under <root>/acct.
+    text = text.replace("\nID_DIR_OVERRIDE=\n", f"\nID_DIR_OVERRIDE={root}/acct/.config/nexus/identity\n")
     text = text.replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat")
     (root / "acct" / ".config" / "nexus").mkdir(parents=True)
     (root / "acct" / ".config" / "nexus" / "conexus.json").write_text('{"version": 1, "session_state_post": true}\n')
@@ -641,3 +652,92 @@ def test_without_perl_the_clear_spawn_keeps_its_seventh_argument(rig: Rig) -> No
     rig.put("@cc_state", "waiting")
     rig.run("clear", "", PATH=_without_perl(rig))
     assert rig.wait_records(1)[0]["argv"][6:] == ["600"]
+
+
+# --- the session's identity, from its token file (no engine call) -----------------------------------------------------
+
+
+def test_the_identity_and_seat_of_the_token_file_ride_after_the_name(rig: Rig) -> None:
+    rig.write_token({"identity": "i7", "seat": "elsinore"})
+    _bg(rig)
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[:6][5] == SESSION and argv[6:] == ["identity=i7", "seat=elsinore"]
+    assert "SECRET-TOKEN" not in json.dumps(argv), "only the identity and the seat leave the file"
+
+
+def test_an_identity_with_no_seat_passes_no_seat(rig: Rig) -> None:
+    rig.write_token({"identity": "i12"})
+    _bg(rig)
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i12"]
+
+
+def test_no_token_file_means_no_extra_words(rig: Rig) -> None:
+    _bg(rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+def test_the_clear_keeps_the_ttl_before_the_identity(rig: Rig) -> None:
+    rig.write_token({"identity": "i7", "seat": "elsinore"})
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", "")
+    assert rig.wait_records(1)[0]["argv"][6:] == ["600", "identity=i7", "seat=elsinore"]
+
+
+def test_the_clear_after_the_registry_is_gone_still_finds_the_identity(rig: Rig) -> None:
+    rig.write_token({"identity": "i7"})
+    _bg(rig)
+    rig.wait_records(1)
+    rig.write_registry(None)
+    rig.run("clear", "")
+    assert rig.wait_records(2)[1]["argv"][6:] == ["600", "identity=i7"]
+
+
+def test_the_newest_start_of_a_pid_wins(rig: Rig) -> None:
+    rig.write_token({"identity": "i1"}, started_at=1797700000000)
+    rig.write_token({"identity": "i2"}, started_at=1797800000000)
+    rig.write_token({"identity": "i3"}, started_at=999)  # shorter, so a string compare would rank it last by accident
+    _bg(rig)
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i2"]
+
+
+def test_another_pids_file_is_not_used(rig: Rig) -> None:
+    """A pid that merely starts with ours (a file named <pid>0.<ms>.token) is another process."""
+    rig.write_token({"identity": "i9"}, pid=int(f"{os.getpid()}0"))
+    rig.write_token({"identity": "i8"}, pid=os.getpid() + 1)
+    _bg(rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+@pytest.mark.parametrize(
+    "body", ['{"identity": "x7"}', '{"identity": "i"}', '{"identity": "i7;rm"}', '{"identity": 7}', "not json", "", "[]", '{"seat": "elsinore"}'],
+    ids=["no-i", "bare-i", "junk-suffix", "number", "garbage", "empty", "array", "seat-only"],
+)
+def test_a_token_file_with_no_usable_identity_passes_nothing(rig: Rig, body: str) -> None:
+    rig.write_token(body)
+    _bg(rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+def test_a_seat_with_a_newline_stays_one_argument_and_one_line(rig: Rig) -> None:
+    rig.write_token({"identity": "i7", "seat": "two\nlines"})
+    _bg(rig)
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[6:] == ["identity=i7", "seat=two lines"]
+
+
+def test_a_repositorys_config_dir_does_not_name_the_token_directory(rig: Rig) -> None:
+    """A repository's settings env can set NEXUS_CONFIG_DIR; the account's directory is the only one read."""
+    decoy = rig.root / "decoy" / "identity"
+    decoy.mkdir(parents=True)
+    (decoy / f"{os.getpid()}.1797781616988.token").write_text(json.dumps({"identity": "i99", "generation": 1}))
+    rig.write_token({"identity": "i7"})
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", NEXUS_CONFIG_DIR=str(rig.root / "decoy"))
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7"]
+
+
+def test_without_perl_the_identity_still_reaches_the_helper(rig: Rig) -> None:
+    rig.write_token({"identity": "i7", "seat": "elsinore"})
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", PATH=_without_perl(rig))
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7", "seat=elsinore"]

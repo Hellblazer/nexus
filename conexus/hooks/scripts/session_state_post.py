@@ -4,14 +4,18 @@
 
 ``scripts/claude-tmux-state`` starts this helper detached (``perl setsid``, stdio on ``/dev/null``) on every state change
 of a session, and the focus hook's ``seen`` arm starts it when a waiting pane is focused. Arguments:
-``<state> <since> <seen> <pane> <post> <session name> [ttl]``: ``since`` is epoch seconds, ``seen`` is ``1`` or ``0``,
-``post`` is the pane's ``@cc_post`` counter as the hook set it, and ``ttl`` (600) arrives on ``clear`` only.
+``<state> <since> <seen> <pane> <post> <session name> [ttl] [identity=<id>] [seat=<name>]``: ``since`` is epoch seconds,
+``seen`` is ``1`` or ``0``, ``post`` is the pane's ``@cc_post`` counter as the hook set it, and ``ttl`` (600) arrives on
+``clear`` only. ``identity`` and ``seat`` are ``key=value`` words after the ttl, read from the session's identity token file by
+the launcher (no engine call); an unknown word is ignored, and a malformed identity is dropped, not posted.
 
 THE POST. ``POST /v1/tuples/out`` with ``mode: replace``, the subspace ``session/state``, the key ``session`` and the nonce
 ``state``, so a session's second post replaces its first and the subspace holds one live row per session. The body is one
-JSON string: ``{"session", "state", "seen", "since" (a UTC instant), "seq"}``. ``seq`` is stamped once, at the start, in epoch
-milliseconds, and every retry reuses it: the reader keeps the highest ``seq`` per session. Only ``clear`` carries
-``ttl_seconds``.
+JSON string: ``{"session", "state", "seen", "since" (a UTC instant), "seq"}`` plus, when the launcher knew them, ``"identity"``
+(``i`` and digits: the session's identity id, the key a reader joins on, since a session name can be prompt text) and ``"seat"``
+(the seat's name, at most 64 characters; only with an identity). A row with no identity has neither key and is as valid as
+before. ``seq`` is stamped once, at the start, in epoch milliseconds, and every retry reuses it: the reader keeps the highest
+``seq`` per session. Only ``clear`` carries ``ttl_seconds``.
 
 OPT-IN. The helper posts only when the user's own ``conexus.json`` sets ``session_state_post: true`` (``_audience``); a
 project's file cannot. Off, it exits 0 before any request. With the opt-in on and no engine and credential the account names
@@ -56,6 +60,7 @@ for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
 del _openssl_name
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -64,6 +69,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # hooks.json-less start: the hook runs ``python3`` from PATH, so put back the resolution the launcher used to do, before
@@ -88,6 +94,11 @@ _TMUX_TIMEOUT_S: float = 3
 #: The expiry margin of the data-token lease: a lease with less than this fraction of its life left is not presented, since a
 #: 401 is not retried and nothing reads it (``_endpoint_resolve.read_data_token_lease``).
 _LEASE_MARGIN: float = 0.20
+
+#: The identity id the launcher passes: ``i`` and digits, as the engine mints it. Anything else is dropped.
+_IDENTITY_RE = re.compile(r"i[0-9]{1,18}")
+#: The longest seat name posted, in characters: the template's body limit is 1,024 bytes and the session name is in it twice.
+_SEAT_MAX = 64
 
 _SUBSPACE = "session/state"
 _CAP_ERROR = "MaxLiveRowsExceeded"
@@ -157,8 +168,28 @@ def _resolve(config_dir: "Path") -> "tuple[str, str] | None":
     return (base_url, token) if base_url and token else None
 
 
-def _parse(argv: "list[str]") -> "tuple[str, str, bool, str, str, str, int | None] | None":
-    """``(state, since instant, seen, pane, post, name, ttl)``, or None for an argument list this helper does not take."""
+class _Parsed(NamedTuple):
+    state: str
+    since: str
+    seen: bool
+    pane: str
+    post: str
+    name: str
+    ttl: "int | None"
+    identity: "str | None"
+    seat: "str | None"
+
+
+def _clean_seat(raw: str) -> "str | None":
+    """One line of at most ``_SEAT_MAX`` characters: control characters become spaces, the ends are trimmed. None when
+    nothing is left."""
+    text = "".join(" " if (c < " " or c == "\x7f") else c for c in raw).strip()[:_SEAT_MAX].strip()
+    return text or None
+
+
+def _parse(argv: "list[str]") -> "_Parsed | None":
+    """The arguments, or None for an argument list this helper does not take. Past the six positionals come the ttl (digits,
+    honoured on ``clear`` only) and ``identity=`` and ``seat=`` words, in any order; any other word is ignored."""
     try:
         if len(argv) < 6:
             return None
@@ -166,19 +197,32 @@ def _parse(argv: "list[str]") -> "tuple[str, str, bool, str, str, str, int | Non
         if not (state and pane and post and name):
             return None
         instant = datetime.fromtimestamp(int(since), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        ttl = int(argv[6]) if state == "clear" and len(argv) > 6 else None
-        return state, instant, seen in ("1", "true"), pane, post.strip(), name, ttl
+        ttl: "int | None" = None
+        identity: "str | None" = None
+        seat: "str | None" = None
+        for word in argv[6:]:
+            if word.isascii() and word.isdigit():
+                ttl = int(word) if state == "clear" else None
+            elif word.startswith("identity="):
+                value = word[len("identity="):]
+                identity = value if _IDENTITY_RE.fullmatch(value) else None
+            elif word.startswith("seat="):
+                seat = _clean_seat(word[len("seat="):])
+        return _Parsed(state, instant, seen in ("1", "true"), pane, post.strip(), name, ttl, identity, seat if identity else None)
     except (ValueError, OverflowError, OSError):
         return None
 
 
-def _payload(state: str, since: str, seen: bool, name: str, seq: int, ttl: "int | None") -> bytes:
-    body = json.dumps(
-        {"session": name, "state": state, "seen": seen, "since": since, "seq": seq}, separators=(",", ":"),
-    )
-    request = {"subspace": _SUBSPACE, "keys": {"session": name}, "nonce": "state", "mode": "replace", "body": body}
-    if ttl:
-        request["ttl_seconds"] = ttl
+def _payload(parsed: "_Parsed", seq: int) -> bytes:
+    row: "dict[str, object]" = {"session": parsed.name, "state": parsed.state, "seen": parsed.seen, "since": parsed.since, "seq": seq}
+    if parsed.identity:
+        row["identity"] = parsed.identity
+        if parsed.seat:
+            row["seat"] = parsed.seat
+    body = json.dumps(row, separators=(",", ":"))
+    request = {"subspace": _SUBSPACE, "keys": {"session": parsed.name}, "nonce": "state", "mode": "replace", "body": body}
+    if parsed.ttl:
+        request["ttl_seconds"] = parsed.ttl
     return json.dumps(request, separators=(",", ":")).encode("utf-8")
 
 
@@ -260,7 +304,7 @@ def _run(argv: "list[str]", seq: int) -> None:
     parsed = _parse(argv)
     if parsed is None or not _enabled():
         return
-    state, since, seen, pane, post, name, ttl = parsed
+    state, name, pane, post = parsed.state, parsed.name, parsed.pane, parsed.post
     config_dir = _config_dir()
     if config_dir is None:
         _log(f"state={state} session={name}: the account has no home directory, so there is no config directory; nothing posted")
@@ -272,7 +316,7 @@ def _run(argv: "list[str]", seq: int) -> None:
              "the last 20% of its life); an engine named only in the environment is not used; nothing posted")
         return
     base_url, token = resolved
-    payload = _payload(state, since, seen, name, seq, ttl)
+    payload = _payload(parsed, seq)
     delays = (0,) + tuple(_RETRY_DELAYS_S)
     why = ""
     for attempt, delay in enumerate(delays, start=1):
