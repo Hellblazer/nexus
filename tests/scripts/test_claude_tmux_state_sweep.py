@@ -723,3 +723,20 @@ def test_the_unset_keeps_an_entry_replaced_after_the_sweep_judged_it(rig: Rig, t
     _wait_sweep(rig)
     assert _entry(rig, gone) == fresh
     assert [a[5] for a in _clears(rig, 1)] == [GHOST]
+
+
+def test_a_sweep_clear_carries_no_identity_even_when_its_pid_now_belongs_to_a_live_session(rig: Rig) -> None:
+    """A swept entry's pid can now be a live process's (pid reuse): that process's registry and token file are not the dead
+    session's, so the sweep's clear posts no identity words, while the live session's own post still carries them."""
+    rig.write_token({"identity": "i7", "generation": 4})
+    gone = _window(rig)
+    _reg(rig, gone, os.getpid(), start="Mon_Jan__1_00:00:00_2000")
+    rig.tmux("kill-pane", "-t", gone)
+    SITES["bg"](rig)
+    got = rig.wait_records(2)
+    rig.settle()
+    got = rig.records()
+    swept = [r["argv"] for r in got if r["argv"][5] == GHOST]
+    own = [r["argv"] for r in got if r["argv"][5] == SESSION]
+    assert len(swept) == 1 and _ghost_clear(swept[0], gone), swept
+    assert len(own) == 1 and own[0][6:] == ["identity=i7", "generation=4"], own

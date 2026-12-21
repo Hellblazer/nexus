@@ -527,7 +527,9 @@ post_state() {
         tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
         tmux set -p -t "$p" @cc_pid "$ps_pid" 2>/dev/null
     fi
-    session_identity "$ps_pid" "${ID_DIR_OVERRIDE:-$ps_home/.config/nexus/identity}"
+    # A sweep posts a dead session's clear under its old pid, which may now be a live process's: never read that one's file.
+    si_id='' si_gen=''
+    [ -n "${post_sweep:-}" ] || session_identity "$ps_pid" "${ID_DIR_OVERRIDE:-$ps_home/.config/nexus/identity}"
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
