@@ -141,7 +141,7 @@ jobs:
       # service/ tree is byte-identical to the engine tag the release pins
       # (REQUIRED_ENGINE_VERSION), and a green "Java tests + jOOQ codegen drift guard" check-run
       # exists on a commit with that same service/ tree, the suite is not run again: 20 release
-      # PRs re-ran it with 0 failures, holding a lab-16c16g slot the release's pytest shards
+      # PRs re-ran it with 0 failures, holding a lab-16c24g slot the release's pytest shards
       # need. The evidence is looked up, not assumed (review r1): engine-service-release.yml
       # builds with -DskipTests, and a develop run can be cancelled. Any service/ difference, a
       # change to this workflow, a pinned tag missing from the checkout, or no green run on the
@@ -333,8 +333,10 @@ jobs:
     name: Java tests + jOOQ codegen drift guard
     needs: changes
     if: needs.changes.outputs.service == 'true'
-    # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-16c16g` is the owned lab pool
-    # (16 cores, 16 GB hard cap, see docs/agents/self-hosted-runners.md). The job peaked at 10.3 GB with 4 surefire forks (measured
+    # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-16c24g` is the owned lab pool
+    # (16 cores, 24 GB hard cap, chas only, see docs/agents/self-hosted-runners.md). 6 forks and 24 GB
+    # since 2026-12-21 (Sam, ask java-ci-six-forks): a 6-fork main suite on chas took 35.4 min and peaked
+    # at 19.1 GB in the grant (T2 nexus/java-main-suite-6-forks-chas-2026-12-20), where `lab-16c16g`'s 16 GB held 4. The job peaked at 10.3 GB with 4 surefire forks (measured
     # 2026-10-11 on `lab-l`), and at 14.1 GB p50 / 16.0 GB max in 2026-12-06..12 before
     # service/pom.xml bounded each fork's heap at 2 GB; the smaller grant leaves chas room for five
     # pytest shards beside it. The Testcontainers Postgres containers run
@@ -346,7 +348,7 @@ jobs:
     # (~/.m2, the model caches) outlives the job, so the steps below skip the
     # Actions cache for $HOME paths there. The earlier self-hosted routes
     # (hellmini-ci, qwen-linux) were deleted on 2026-10-03 (cleanup step 7).
-    runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || 'lab-16c16g' }}
+    runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || 'lab-16c24g' }}
     permissions:
       contents: read
     # nexus-rjk2a, measured 2026-09-29/30 (14 runs in 30 hours): the job took
@@ -408,7 +410,7 @@ jobs:
     steps:
       # labrun-owz: fail at once, naming the binary, when the pool host lacks one this job
       # needs, instead of a red deep in the run (a missing uuidgen reached the tests first).
-      # Linux pool (lab-16c16g). Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
+      # Linux pool (lab-16c24g). Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
       # matrix leg) provisions its own tools. The list is kept here, next to the step;
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
       #   bash git curl tar: checkout and the Maven wrapper; python3: scripts/quarantine_report.py before each
@@ -586,8 +588,8 @@ jobs:
       # lever. forks=1 is pinned for CI because RAM, not core count, is the
       # limit: each fork boots its own Testcontainers Postgres, and neither CI
       # target was sized for N of them. GH-hosted ubuntu-latest is 4-core/16GB,
-      # so the serial shape is right there. The `lab-16c16g` pool runner (16 cores,
-      # 16 GB) runs the local default of 4 forks (nexus-480wm).
+      # so the serial shape is right there. The `lab-16c24g` pool runner (16 cores,
+      # 24 GB) runs 6 forks (Sam 2026-12-21; the local default stays 4).
       - name: Run Java test suite
         working-directory: service
         env:
@@ -597,7 +599,7 @@ jobs:
           # the integration-group step below (both mvnw test steps); only the quarantine nightly runs them. Empty
           # registry: no -Dtest, the run is unchanged.
           excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
-          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
+          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '6' }}
 
       # nexus-ekp7w: the bytes-written and DDL ratchet for this suite. ADVISORY until the Java
       # ceilings in tests/ddl_ceiling.toml are numbers: they are still "measure", pending the

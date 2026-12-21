@@ -20,7 +20,7 @@ name: Flake quarantine (nightly)
 # there, with the shapes the repo already uses: the pytest job is engine-bundle-canary.yml's (a hosted job builds
 # the service jar, a pool job runs pytest on lab-6c18g) with the shard job's pool handling from ci.yml (host
 # binary probe, no Actions cache for $HOME paths, persistent-home primes); the java job is service-ci.yml's
-# (lab-16c16g, Docker probe). Repo variable NX_CI_POOL=off sends both to ubuntu-latest. No pull_request trigger,
+# (lab-16c24g, Docker probe). Repo variable NX_CI_POOL=off sends both to ubuntu-latest. No pull_request trigger,
 # so no fork clause. The first and last jobs are light and hosted.
 #
 # LOAD: each pytest pass runs `-n 4` on the pool, the shards' worker count, so the selection meets the contention
@@ -311,7 +311,7 @@ jobs:
     name: quarantined java tests
     needs: prepare
     if: ${{ needs.prepare.outputs.java == 'true' }}
-    runs-on: ${{ vars.NX_CI_POOL == 'off' && 'ubuntu-latest' || 'lab-16c16g' }}
+    runs-on: ${{ vars.NX_CI_POOL == 'off' && 'ubuntu-latest' || 'lab-16c24g' }}
     timeout-minutes: 60
     env:
       NX_JOOQ_CACHE: "off"

@@ -22,7 +22,7 @@ pytestmark = pytest.mark.census
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "quarantine-nightly.yml"
 
 _POOL_PYTEST = "${{ vars.NX_CI_POOL == 'off' && 'ubuntu-latest' || 'lab-6c18g' }}"
-_POOL_JAVA = "${{ vars.NX_CI_POOL == 'off' && 'ubuntu-latest' || 'lab-16c16g' }}"
+_POOL_JAVA = "${{ vars.NX_CI_POOL == 'off' && 'ubuntu-latest' || 'lab-16c24g' }}"
 
 
 @pytest.fixture(scope="module")
