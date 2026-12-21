@@ -283,7 +283,8 @@ def test_every_tool_the_wake_marker_names_runs_without_an_approval_prompt(codex)
 
     named = set(re.findall(r"mcp__nexus__(\w+)", _marker_text()))
     served = _by_name(codex["nexus"])
-    assert {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release", "ci_owner_ack"} <= named, named
+    # The tool set of an unattended wake turn, exactly: a tool added to mail-wake.md has to be added here by a person who read why.
+    assert named == {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release", "ci_owner_ack"}, named
     assert not named - served.keys(), f"the marker names tools the server does not serve: {sorted(named - served.keys())}"
     checked = named | set(DOCUMENTED_NO_PROMPT)
     assert not checked - served.keys(), sorted(checked - served.keys())

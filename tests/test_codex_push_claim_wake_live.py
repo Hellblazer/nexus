@@ -18,17 +18,22 @@ minimum of 5) and ``t0`` the moment the red's verdict is posted:
 * before ``t0``: the thread pushes and claims, then its turn ends and it is idle; ``nx codex wake --check`` passes and the watcher arms;
 * ``t0``: red. The engine names the thread the owner and mails it one notice;
 * within 20 s of the notice: the watcher queues its wake marker, a turn starts with it as input, the stub follows ``mail-wake.md``
-  (subscriptions, ``tuple_in``, ``ci_owner_ack`` with the notice's base, sha and nonce, ``tuple_ack`` with no reply, ``tuple_in``
-  again, then the trace line), the mail is consumed, and the board has exactly one ack, stamped by the thread's identity, posted before
-  the engine's nudge (nexus-gpuil: the woken turn used to post none, and the red sat until the hand-off);
-* negative controls, before the nudge: a peer mails the thread a copy of the notice whose nonce names another episode, and another that
-  names a sha the board does not show red. Each wakes the thread; the tool refuses, the trace says ``not acked``, and the board's ack
-  rows do not change;
-* ``t0 + D/2``: no nudge row. The engine posts its nudge to next up at half the deadline only while no ack is on the board
-  (``OwnerDecision.schedule``; there is no 10 minute timer in the code), so the woken turn's ack removes it;
-* ``t0 + 0.6 D`` (12:00 for 20): the prompt turn, the human's prompt of the acceptance, calls ``ci_owner_ack`` again with the same
-  nonce; the board still has the one ack row (a repeat adds none);
-* ``t0 + D + 60 s``: the engine has handed the red to nobody (no ``handoff``, no ``escalated``);
+  (subscriptions, ``tuple_in``, ``ci_owner_ack`` with the base, sha and nonce of the notice's ack line, ``tuple_ack`` with no reply,
+  ``tuple_in`` again, then the trace line) and the mail is consumed. What the board then holds depends on the engine's ``/version``
+  (``ci_wake_ack_supported``), read at the start and recorded as ``9.wake-engine-capability``:
+
+  * engine without it (today's): the tool refuses (``engine predates wake acks``), writes nothing, and the trace says ``not acked
+    (engine predates wake acks)``; the board has no ack (the trace-only fallback);
+  * engine with it: one ack row with ``via=wake``, stamped by the thread's identity, inside the wake window; the engine counts it as
+    seen, not taken, so the original deadline stands;
+* negative controls, before the nudge: a peer mails the thread a copy of the notice whose nonce names another episode (the sha is true),
+  and another that names a sha the board does not show red (its nonce is built from that sha). Each wakes the thread; the tool refuses
+  for that one reason, the trace says ``not acked``, and the board's ack rows do not change;
+* ``t0 + D/2``: the engine's nudge row to next up, in both cases (there is no 10 minute timer in the code; this is the half deadline);
+* ``t0 + 0.6 D`` (12:00 for 20): the prompt turn, the human's prompt of the acceptance, posts the hand ack (no ``via``; a fresh nonce
+  where a wake ack is on the board, the notice's own where none is);
+* ``t0 + D + 60 s``: the engine has handed the red to nobody (no ``handoff``, no ``escalated``): the hand ack held it. With
+  ``NX_PUSH_CLAIM_BREAK=no-prompt`` the prompt is skipped and the red is handed on at ``D`` whatever the wake did, so the run fails here;
 * green: the red clears.
 
 Run it on a host with Codex (``lab-remote --host chas``, a background command with its output in a file). ``NX_PUSH_CLAIM_WAKE_DEADLINE=5``
@@ -41,8 +46,8 @@ line a minute under ``-s``), and never with the watcher's default 180 s, which k
         uv run pytest tests/test_codex_push_claim_wake_live.py -m integration -s -p no:cacheprovider
 
 The skip rules, ``NX_PUSH_CLAIM_REQUIRED``, ``NX_PUSH_CLAIM_EVIDENCE`` and ``NX_PUSH_CLAIM_KEEP`` are the first file's;
-``NX_PUSH_CLAIM_BREAK=no-wake-ack`` leaves ``ci_owner_ack`` out of the woken turn's script and the run must fail at
-``9.wake-board-ack-in-woken-turn``. Every step is an evidence line named
+``NX_PUSH_CLAIM_BREAK=no-prompt`` skips the prompt and the run must fail at ``9.wake-no-handoff``; ``NX_PUSH_CLAIM_BREAK=no-wake-ack``
+leaves ``ci_owner_ack`` out of the woken turn's script and the run must fail at ``9.wake-board-ack-in-woken-turn``. Every step is an evidence line named
 ``9.wake-*``; what this run does not show is a finding named ``9.gap-*``.
 """
 from __future__ import annotations
@@ -58,6 +63,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from tests._codex_guard_lab import GuardLab
@@ -73,7 +79,8 @@ from tests.test_codex_push_claim_live import (  # noqa: F401 -- the fixtures are
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(sys.platform == "win32", reason="the lab quotes its commands for a POSIX shell")]
 
-BREAK = os.environ.get("NX_PUSH_CLAIM_BREAK", "")   # "no-wake-ack": the woken turn never calls ci_owner_ack, so 9.wake-board-ack-in-woken-turn must fail
+BREAK = os.environ.get("NX_PUSH_CLAIM_BREAK", "")   # "no-prompt": the 0.6 D prompt is never sent, so the red must be handed on and the run fail
+#                                                    # "no-wake-ack": the woken turn never calls ci_owner_ack, so 9.wake-board-ack-in-woken-turn must fail
 DEADLINE = max(5, int(os.environ.get("NX_PUSH_CLAIM_WAKE_DEADLINE", "20")))
 WAKE_SECONDS = 20          # the checklist's bound: a turn starts within this long of the notice
 _ran: list[str] = []
@@ -133,7 +140,7 @@ _GAPS = {
     "9.gap-no-ci-wait-poll": "this scenario has no 20+ minute `nx ci wait` poll: the thread idles between its turns; the poll in a turn is scenario A "
                              "(tests/test_codex_push_claim_live.py), in backdated time",
     "9.gap-prompt-is-harness": "the prompt at 0.6 of the deadline is issued by this harness over turn/start, and the stub keys on its mark, so "
-                               "the prompt's text is irrelevant; it only repeats the ack the woken turn already posted, and no person sends it",
+                               "the prompt's text is irrelevant; no person and no production actor sends it, and nothing here produces it",
     "9.gap-thread-host": "the thread is hosted by the same app server `codex queue` reaches (a CLI server on its control socket), not by Desktop, and "
                          "the idle probe reads that server's rollout writer; the daemon path is not exercised (chas's bare binary refuses "
                          "`codex app-server daemon start`: no complete local package)",
@@ -149,7 +156,7 @@ _GAPS = {
 def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_woken_turn(handle: LabHandle, engine: dict[str, Any], ev: Any,  # noqa: F811
                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
     S, D = "D", DEADLINE
-    ev.record(S, "run", "pass", expect=f"a real-time run with the ack deadline at {D} minutes", ack_deadline_minutes=D, no_nudge_checked_at_s=D * 30 + 30,
+    ev.record(S, "run", "pass", expect=f"a real-time run with the ack deadline at {D} minutes", ack_deadline_minutes=D, nudge_due_s=D * 30,
               prompt_due_s=round(D * 36), deadline_due_s=D * 60, wake_bound_s=WAKE_SECONDS)
     ev.record(S, "9.wake-deadline", "pass" if D >= 20 else "finding", expect="the checklist's claim is an idle thread acked at 12 minutes, "
               "before a 20 minute hand-off: it needs the 20 minute deadline", ack_deadline_minutes=D, claim_needs_minutes=20)
@@ -179,6 +186,10 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
     with rig(S, handle, engine, ev, monkeypatch, ack_deadline=D, make_app=make_app) as r:
         W, repo = r.repo.work, r.repo
         s: Scene = r.scene()
+        engine_version = httpx.get(f"{r.state['base_url']}/version", timeout=10).json()
+        wake_ack = engine_version.get("ci_wake_ack_supported") is True
+        ev.record(S, "9.wake-engine-capability", "pass", expect="the engine's /version says whether it counts a via=wake ack as seen; the run "
+                  "asserts the path that capability selects", ci_wake_ack_supported=wake_ack, path="wake ack" if wake_ack else "trace-only fallback")
         renewer = Renewer(lambda identity, generation: s.world.client.renew(identity, generation),
                           [(a.identity, a.generation) for a in s.actors.values()]).start()
         r.stack.callback(renewer.stop)
@@ -209,7 +220,8 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
                      *([] if BREAK == "no-wake-ack" else [tool("wake-board-ack", "ci_owner_ack", owner_ack)]),
                      tool("wake-ack", "tuple_ack", lambda c: {"claim_id": _id_from(str(c["wake-in"])), "claimant": state["claimant"]}),
                      tool("wake-in2", "tuple_in", pull), say(trace)],
-            "PROMPT": [tool("board-ack", "ci_owner_ack", lambda c: {"base": TOPIC, "sha": tip, "nonce": state["nonce"]}),
+            "PROMPT": [tool("board-ack", "tuple_out", lambda c: {"subspace": f"board/ci/{TOPIC}--owner", "keys": {"topic": f"{TOPIC}--owner"},
+                                                                 "dims": {"kind": "ack", "sha": tip}, "nonce": state["hand_nonce"]}),
                        say("acknowledged on the board")],
         }
         router = Router(scripts, marks)
@@ -304,19 +316,27 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
         r.step("9.wake-mail-consumed", not open_mail and "Acked claim" in str(c["wake-ack"]),
                "the notice is consumed: the ack returned `Acked claim`, and no engine mail in the thread's mailbox is unclaimed or claimed-and-unacked",
                rows=mail, open_rows=[x.id[:12] for x in open_mail])
-        acks = _owner_rows(s, "ack")
+        wake_acks = _owner_rows(s, "ack")
         state["nonce"] = nonce(c)
+        state["hand_nonce"] = f"hand-{uuid.uuid4().hex[:12]}" if wake_ack else state["nonce"]   # the same nonce with other dims is a conflict
         woke_ack = str(c.get("wake-board-ack", ""))
-        ack_at = _epoch(acks[0].created_at) if acks else 0.0
-        r.step("9.wake-board-ack-in-woken-turn", len(acks) == 1 and _acked(woke_ack) and acks[0].dims.get("from") == mine()
-               and acks[0].dims.get("sha") == tip and acks[0].sender_session is not None
-               and sent_at <= ack_at <= sent_at + WAKE_SECONDS + 30 and ack_at < t0 + D * 30,
-               "the woken turn called ci_owner_ack with the notice's base, sha and nonce before its tuple_ack, and the board has exactly one ack, "
-               "stamped by the thread's own identity, naming the red's tip, posted within the wake window and before the engine's nudge "
-               f"({D * 30} s after the red)", command=c.get("cmd:wake-board-ack"), printed=woke_ack, rows=acks,
-               seconds_after_notice=round(ack_at - sent_at, 1) if acks else None, seconds_after_red=round(ack_at - t0, 1) if acks else None)
+        ack_at = _epoch(wake_acks[0].created_at) if wake_acks else 0.0
+        if wake_ack:
+            r.step("9.wake-board-ack-in-woken-turn", len(wake_acks) == 1 and _acked(woke_ack) and wake_acks[0].dims.get("from") == mine()
+                   and wake_acks[0].dims.get("sha") == tip and wake_acks[0].dims.get("via") == "wake" and wake_acks[0].sender_session is not None
+                   and sent_at <= ack_at <= sent_at + WAKE_SECONDS + 30,
+                   "the woken turn called ci_owner_ack with the base, sha and nonce of the notice's ack line before its tuple_ack, and the board has "
+                   "exactly one ack, via=wake, stamped by the thread's own identity, naming the red's tip, posted within the wake window",
+                   command=c.get("cmd:wake-board-ack"), printed=woke_ack, rows=wake_acks,
+                   seconds_after_notice=round(ack_at - sent_at, 1) if wake_acks else None)
+            trace_line = f"Red on {TOPIC} at {tip[:7]}: acked on the board."
+        else:
+            r.step("9.wake-trace-only-fallback", woke_ack == "ci_owner_ack refused: engine predates wake acks" and wake_acks == [],
+                   "this engine does not advertise ci_wake_ack_supported: the woken turn's ci_owner_ack wrote nothing and said why, and the board "
+                   "has no ack (the hand ack at the prompt is the only way this red is held)", command=c.get("cmd:wake-board-ack"),
+                   printed=woke_ack, rows=wake_acks)
+            trace_line = f"Red on {TOPIC} at {tip[:7]}: not acked (engine predates wake acks)."
         _until(time.time() + 5, r.app)               # the turn's last item is the trace line
-        trace_line = f"Red on {TOPIC} at {tip[:7]}: acked on the board."
         r.step("9.wake-trace-line", trace_line in json.dumps(r.app.events),
                "the woken turn's visible answer carries mail-wake's trace line for an owner notice", expected=trace_line)
 
@@ -353,33 +373,41 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
                    "mail-wake.md has a model do; a real model that ignored the tool and posted the notice's tuple_out itself is not shown, and the "
                    "tool does not guard that (the engine counts an ack of the tip from the owner whatever its nonce)")
 
-        # half the deadline: the woken turn's ack moved the engine to the stall window, so it posts no nudge to next up
-        _until(t0 + D * 30 + 30, r.app, "the half deadline")
-        nudges = [x for x in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if x.dims.get("kind") == "nudge"]
-        r.step("9.wake-no-nudge-after-ack", nudges == [],
-               f"at {D * 30 + 30} s after the red the engine has posted no nudge row: the owner's ack (posted in the woken turn) replaced the "
-               "acknowledgement deadline and its half-deadline nudge with the stall window (OwnerDecision.schedule sets a nudge only when "
-               "no ack is on the board)", rows=nudges, engine_rows=_reasons(s.state_rows()), ack_seconds_after_red=round(ack_at - t0, 1))
+        # half the deadline: the engine's nudge to next up (a wake ack is seen, not taken, so it still fires)
+        _until(t0 + D * 30 + 5, r.app, "the nudge")
+        nudge = s._poll(lambda: [x for x in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if x.dims.get("kind") == "nudge"],
+                        bool, "a nudge row", lambda rows: _reasons(s.state_rows()))
+        nudged = _epoch(nudge[0].created_at) - t0
+        r.step("9.wake-nudge-row", len(nudge) == 1 and nudge[0].dims.get("from") == "engine" and D * 30 - 3 <= nudged <= D * 30 + 25,
+               f"the engine posted its one nudge row at half the ack deadline ({D * 30} s after the red, -3 to +25 s): the only timer in the code "
+               "between the notice and the hand-off" + (", and the wake ack did not move it" if wake_ack else ""),
+               rows=nudge, seconds_after_red=round(nudged, 1), expected_seconds=D * 30)
 
-        # 0.6 D: the prompt, which only repeats the ack
+        # 0.6 D: the prompt, which posts the hand ack
         _until(t0 + D * 36, r.app, "the prompt")
         prompted = time.time()
-        state["claimant"] = f"wake-turn-{uuid.uuid4().hex[:8]}"
-        t2 = turn(r, router, thread, f"{marks['PROMPT']} any news on the board?", seconds=150)
-        again = _owner_rows(s, "ack")
-        r.step("9.wake-prompt-duplicate-ack", t2.status == "completed" and not router.errors and _acked(str(c["board-ack"]))
-               and [x.id for x in again] == [x.id for x in acks],
-               f"the prompt at {round(prompted - t0)} s after the red ({round((prompted - t0) / (D * 60), 2)} of the deadline) called ci_owner_ack "
-               "again with the same nonce: the tool answered ACKED and the board still has the one ack row", command=c["cmd:board-ack"],
-               printed=str(c["board-ack"]), rows=again, seconds_after_red=round(prompted - t0, 1), **_turn_note(t2))
-        r.step("9.wake-ack-stamped", acks[0].dims.get("from") == mine() and acks[0].dims.get("sha") == tip
-               and acks[0].sender_session is not None, "the ack is stamped by the thread's own identity and names the red's tip", rows=acks)
+        if BREAK == "no-prompt":
+            ev.record(S, "run-break", "finding", expect="deliberate break no-prompt: the prompt turn is skipped, so no hand ack holds the red and the "
+                      "engine must hand it on at the deadline; 9.wake-no-handoff must fail")
+        else:
+            t2 = turn(r, router, thread, f"{marks['PROMPT']} any news on the board?", seconds=150)
+            hand = [x for x in _owner_rows(s, "ack") if "via" not in x.dims]
+            r.step("9.wake-prompt-acks", t2.status == "completed" and not router.errors and "rror" not in str(c["board-ack"]) and len(hand) == 1,
+                   f"the prompt at {round(prompted - t0)} s after the red ({round((prompted - t0) / (D * 60), 2)} of the deadline) posted a hand ack "
+                   "(no via) on the board", command=c["cmd:board-ack"], printed=str(c["board-ack"]), rows=_owner_rows(s, "ack"),
+                   seconds_after_red=round(prompted - t0, 1), **_turn_note(t2))
+            acked = _epoch(hand[0].created_at) - t0
+            r.step("9.wake-ack-before-deadline", prompted - t0 <= acked < D * 60,
+                   f"the hand ack row's own created_at is after the prompt began and before the engine's {D} minute deadline",
+                   rows=hand, ack_seconds_after_red=round(acked, 1), deadline_seconds=D * 60, ack_fraction_of_deadline=round(acked / (D * 60), 3))
+            r.step("9.wake-ack-stamped", hand[0].dims.get("from") == mine() and hand[0].dims.get("sha") == tip
+                   and hand[0].sender_session is not None, "the hand ack is stamped by the thread's own identity and names the red's tip", rows=hand)
 
         # past the deadline: the ack holds the red
         _until(t0 + D * 60 + 60, r.app, "the deadline")
         reasons = _reasons(s.state_rows())
         r.step("9.wake-no-handoff", "handoff" not in reasons and "escalated" not in reasons,
-               "a minute past the ack deadline the engine has not handed the red on: the woken turn's ack held it",
+               "a minute past the ack deadline the engine has not handed the red on: the hand ack held it",
                engine_rows=reasons, seconds_after_red=round(time.time() - t0, 1), expected_deadline_s=D * 60)
 
         s.verdict(tip, "success")

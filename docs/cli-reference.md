@@ -3358,19 +3358,27 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 (`tuple_subscriptions`, `tuple_in`, `tuple_rd`, `tuple_ack`, `tuple_release`,
 `mailbox_send`) and the Codex-only `ci_owner_ack` are annotated that way, and a test checks it.
 
-The one board write a woken turn may make is the ack of a red it owns. The engine mails the owner of a claimed push one
-notice when the push goes red, and acking that mail does not acknowledge the red. Before its `tuple_ack` the turn calls
-`ci_owner_ack(base, sha, nonce)` once with the values of the notice's `tuple_out` line, and says `Red on <base> at <sha7>: acked on the
-board.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the newest owner row the engine wrote on
-`board/ci/<base>--owner` and never the mail: it posts `{kind: ack, sha}` with that nonce only when the red is open, its owner is the
-caller, `sha` is its tip and the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>`, and otherwise refuses and writes nothing.
-It posts no push, no disclaim and no other row. The engine counts an ack by sha and sender session and checks neither nonce nor episode,
-so the episode check is the tool's; the same nonce again is the same board row. A client cannot write `from=engine` on a `board/ci`
-subspace (`BoardCiGuard.reservedDimRefusal`), so a tenant token alone cannot forge the owner row the tool trusts; an engine older than
-that guard does not refuse it, and nothing in the row signs it. Changing the wake text invalidates each thread's wake receipt (its
-`content` field) until the thread's next session start. Another Codex
-release may apply a different rule. The cause of one reported hang of a woken
-thread was not confirmed; this removes one known way for it to happen.
+The one board write a woken turn may make is a wake ack of a red it owns. The engine mails the owner of a claimed push one notice
+when the push goes red, and acking that mail does not touch the board. Before its `tuple_ack` the turn calls `ci_owner_ack(base, sha,
+nonce)` once with the values of the notice's ack line (the notice has an ack line and a disclaim line), and says `Red on <base> at
+<sha7>: acked on the board.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
+`board/ci/<base>--owner` and never the mail. It posts `{kind: ack, sha, via: wake}` with that nonce only when the red is open and not
+escalated, its owner is the caller, `sha` is a tip of the red, the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>` and the
+engine advertises `ci_wake_ack_supported` in `GET /version`. Otherwise it refuses with a reason and writes nothing (an engine without the
+capability gets `engine predates wake acks`). It posts no push, no disclaim and no other row, and takes no argument for `via`.
+
+What a wake ack means: the owner thread saw the red. An engine that supports it counts the ack as seen, not taken: the original
+acknowledgement deadline stands and the nudge to next up still fires. Only a hand ack (`nx ci ack`, no `via`) holds the red for the stall
+window. The engine counts an ack by sha and sender session and checks neither nonce nor episode, so the episode check is the tool's. The
+same nonce again is the same board row. A client cannot write `from=engine` on a `board/ci` subspace (`BoardCiGuard.reservedDimRefusal`), so
+a tenant token alone cannot forge the owner row the tool trusts; an engine older than that guard does not refuse it, and nothing in the row
+signs it. Gaps that remain: the tool authenticates the red, not the notice, so a call with the true values gets its ack whatever prompted
+it (a peer's mail can lead a turn to make a true call); any Codex turn of the thread can call it, not only a wake turn; the nonce is derived
+from rows anyone who can read the board can read, so anyone who can write the board can use it first (when the tool's row does not map to the
+owner it says so and a retry changes nothing: `nx ci ack` is the route); and the Codex tool specs together leave almost no room under the
+60,000 byte plan, so the next Codex-only tool needs a larger description trimmed first. Changing `mail-wake.md` resets every thread's wake
+receipt: after a plugin update `nx codex wake` reports "copy" (on a same-path install, "content"), and the thread is not woken until Desktop
+is restarted or the thread resumed and run for one turn.
 
 Continuous watching requires `--idle-only`, including when using `--timeout`.
 Add it to existing startup commands when you upgrade. The watcher waits for the

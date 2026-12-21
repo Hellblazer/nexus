@@ -562,19 +562,31 @@ def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_c
             from nexus import ci_push_gate  # noqa: PLC0415
             from nexus.mcp import ci_owner_ack  # noqa: PLC0415
 
+            import httpx  # noqa: PLC0415
+
+            supported = httpx.get(f"{s.world.base_url}/version", timeout=10).json().get("ci_wake_ack_supported") is True
             deps = ci_owner_ack.Deps(thread=lambda: "journey-thread", identity=lambda: eph.identity, is_child=lambda: False,
-                                     held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver)
+                                     held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver,
+                                     wake_ack_supported=lambda: supported)
+            assert ci_owner_ack.episode_nonce(p0, body["episode_at"]) == ack_nonce, "the tool computes the nonce the engine's notice names"
             stale = ack_nonce.rsplit("-", 1)[0] + "-" + _b36(int(ack_nonce.rsplit("-", 1)[1], 36) - 1000)
+            # each control is isolated: the stale nonce is the only wrong thing in the first, the sha (its nonce built from itself) in the second
             refusals = [ci_owner_ack.ack(s.topic, p0, stale, deps), ci_owner_ack.ack(s.topic, _sha(0xDEAD), "ack-" + _sha(0xDEAD)[:12] + "-"
                                                                                        + ack_nonce.rsplit("-", 1)[1], deps)]
-            assert all(x.startswith("ci_owner_ack refused") for x in refusals), refusals
+            assert "episode" in refusals[0] and "not a tip" in refusals[1] and all(x.startswith("ci_owner_ack refused") for x in refusals), refusals
             assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"], \
                 "a refusal writes nothing"
             said_ack = ci_owner_ack.ack(s.topic, p0, ack_nonce, deps)
-            assert said_ack.startswith("ACKED ") and eph.identity in said_ack, said_ack
-            assert ci_owner_ack.ack(s.topic, p0, ack_nonce, deps).startswith("ACKED "), "the same nonce again"
+            if supported:
+                assert said_ack.startswith("ACKED ") and eph.identity in said_ack, said_ack
+                assert ci_owner_ack.ack(s.topic, p0, ack_nonce, deps).startswith("ACKED "), "the same nonce again"
+            else:   # this engine predates wake acks: the tool writes nothing, and the owner acks by hand with the notice's own nonce
+                assert said_ack == "ci_owner_ack refused: engine predates wake acks", said_ack
+                assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+                s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
         acks = [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
         assert len(acks) == 1 and acks[0].dims["sha"] == p0 and acks[0].dims["from"] == eph.identity, acks
+        assert acks[0].dims.get("via") == ("wake" if supported else None), acks
         # nexus-gpuil: no client can write the engine's own mark on the owner subspace, the row the tool trusts: a peer under its own token,
         # and a tenant token with no identity at all.
         for n, token in enumerate((s.actors["beta"].token_file, s.world.tmp / "no-such-token")):   # a peer; a tenant token with no identity

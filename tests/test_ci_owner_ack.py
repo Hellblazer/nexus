@@ -83,9 +83,11 @@ class Store:
         return [r for r in self.owners if r.dims.get("kind") == "ack"]
 
 
-def _deps(store: Store, *, thread: str | None = "thread-1", identity: str = ME, held: str = "", child: bool = False) -> tool.Deps:
+def _deps(store: Store, *, thread: str | None = "thread-1", identity: str = ME, held: str = "", child: bool = False,
+          supported: bool = True) -> tool.Deps:
     return tool.Deps(thread=lambda: thread, identity=lambda: identity, held_by=lambda: held, store=lambda: store, is_child=lambda: child,
-                     resolver=lambda: ci_reds.AckResolver(lambda sid: {"identity": SESSIONS[sid], "kind": "seat"} if sid in SESSIONS else {}))
+                     resolver=lambda: ci_reds.AckResolver(lambda sid: {"identity": SESSIONS[sid], "kind": "seat"} if sid in SESSIONS else {}),
+                     wake_ack_supported=lambda: supported)
 
 
 def _ack(store: Store, *, sha: str = TIP, nonce: str = NONCE, base: str = BASE, **deps: Any) -> str:
@@ -97,13 +99,14 @@ def _refused(answer: str, text: str, store: Store) -> None:
     assert store.written == [], "a refusal writes nothing"
 
 
-def test_the_owner_of_the_open_red_acks_the_tip_with_the_episode_nonce_and_nothing_else() -> None:
+def test_the_owner_of_the_open_red_acks_the_tip_as_a_wake_ack_with_the_episode_nonce_and_nothing_else() -> None:
     store = Store([_owner_row(1)])
     answer = _ack(store)
     assert answer.startswith("ACKED cccccccccccc on nexus-develop") and "stamped by i7" in answer, answer
+    assert "as seen" in answer and "nx ci ack" in answer, "the answer says what a wake ack is"
     (written,) = store.written
     assert written["nonce"] == NONCE and written["body"] is None
-    assert written["dims"] == {"kind": "ack", "sha": TIP, "from": ME}
+    assert written["dims"] == {"kind": "ack", "sha": TIP, "from": ME, "via": "wake"}, "the marker is always on the row and no argument sets it"
     assert len(store.acks) == 1
 
 
@@ -142,15 +145,18 @@ def test_the_owner_row_of_another_identity_is_refused() -> None:
 def test_a_sha_that_is_not_the_red_tip_is_refused() -> None:
     store = Store([_owner_row(1, sha=TIP)])
     other = "d" * 40
-    _refused(_ack(store, sha=other, nonce="ack-" + "d" * 12 + "-" + EPISODE_36), "current tip", store)
-    _refused(_ack(store, sha=OLD_TIP, nonce="ack-" + "b" * 12 + "-" + EPISODE_36), "current tip", store)
+    _refused(_ack(store, sha=other, nonce="ack-" + "d" * 12 + "-" + EPISODE_36), "not a tip", store)
+    _refused(_ack(store, sha=OLD_TIP, nonce="ack-" + "b" * 12 + "-" + EPISODE_36), "not a tip", store)
 
 
-def test_a_tip_an_earlier_row_of_the_red_named_is_not_the_current_tip() -> None:
-    """The red moved to a newer tip in the same episode: the notice named the first tip, and the tool acks only the newest row's."""
+def test_any_tip_of_the_open_red_is_acked_with_a_nonce_built_from_that_sha_and_the_episode() -> None:
+    """The red moved to a newer tip in the same episode: the notice named the first tip, and the engine and ``nx ci ack`` take any tip of the red."""
     store = Store([_owner_row(1, sha=OLD_TIP), _owner_row(2, sha=TIP, refresh=True)])
-    _refused(_ack(store, sha=OLD_TIP, nonce="ack-" + "b" * 12 + "-" + EPISODE_36), "current tip", store)
-    assert _ack(store).startswith("ACKED")
+    assert _ack(store, sha=OLD_TIP, nonce="ack-" + "b" * 12 + "-" + EPISODE_36).startswith("ACKED bbbbbbbbbbbb")
+    assert _ack(store).startswith("ACKED cccccccccccc")
+    assert {w["dims"]["sha"] for w in store.written} == {OLD_TIP, TIP}
+    wrong = Store([_owner_row(1, sha=OLD_TIP), _owner_row(2, sha=TIP, refresh=True)])
+    _refused(_ack(wrong, sha=OLD_TIP, nonce=NONCE), "nonce", wrong)   # a tip's nonce is built from that tip's sha, not another's
 
 
 def test_an_escalated_a_cleared_or_ownerless_red_is_refused() -> None:
@@ -187,7 +193,7 @@ def test_a_copied_mailbox_notice_is_not_a_source_the_tool_has() -> None:
     a nonce for a sha the board does not name, or an episode it does not hold, is refused by the board row it cannot change."""
     store = Store([_owner_row(1)])
     peer_notice_sha = "e" * 40
-    _refused(_ack(store, sha=peer_notice_sha, nonce="ack-" + "e" * 12 + "-" + EPISODE_36), "current tip", store)
+    _refused(_ack(store, sha=peer_notice_sha, nonce="ack-" + "e" * 12 + "-" + EPISODE_36), "not a tip", store)
     _refused(_ack(store, nonce="ack-" + "c" * 12 + "-" + _base36(1797762600000 - 1)), "episode", store)
 
 
@@ -224,6 +230,7 @@ def test_an_ack_whose_stamp_does_not_map_to_the_owner_is_not_reported_as_acked(s
     store = Store([_owner_row(1)], stamp=stamp)
     answer = _ack(store)
     assert answer.startswith("ACK NOT CONFIRMED") and text in answer and "will not count" in answer, answer
+    assert "retry does not change it" in answer and "nx ci ack" in answer, "the nonce is fixed, so a retry is no remedy; the hand ack is"
 
 
 def test_a_stamp_that_cannot_be_looked_up_says_so() -> None:
@@ -276,3 +283,78 @@ def test_the_tool_is_registered_for_a_codex_host_only_and_annotated_to_raise_no_
     ((kw, fn),) = codex.calls
     assert kw["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
     assert fn.__name__ == "ci_owner_ack"
+
+
+def test_an_engine_without_wake_acks_gets_nothing_written_and_the_trace_reason() -> None:
+    store = Store([_owner_row(1)])
+    answer = _ack(store, supported=False)
+    assert answer == "ci_owner_ack refused: engine predates wake acks", answer
+    assert store.written == [] and store.acks == []
+
+
+def test_a_supported_engine_is_asked_only_after_the_board_checks_pass() -> None:
+    """A red that is not the caller's is refused for that reason on any engine; the capability is read once the write is the next step."""
+    asked: list[int] = []
+    deps = _deps(Store([_owner_row(1, OTHER)]))
+    deps.wake_ack_supported = lambda: asked.append(1) or True
+    assert tool.ack(BASE, TIP, NONCE, deps).startswith("ci_owner_ack refused: the red on nexus-develop is owned by i9") and asked == []
+    deps = _deps(Store([_owner_row(1)]))
+    deps.wake_ack_supported = lambda: asked.append(1) or True
+    assert tool.ack(BASE, TIP, NONCE, deps).startswith("ACKED") and asked == [1]
+
+
+@pytest.mark.parametrize("advertised, expected", [({"ci_wake_ack_supported": True}, True), ({"ci_wake_ack_supported": False}, False), ({}, False),
+                                                  ({"ci_wake_ack_supported": "true"}, False), ({"ci_wake_ack_supported": 1}, False)])
+def test_the_capability_is_a_literal_true_in_the_engines_version(monkeypatch: pytest.MonkeyPatch, advertised: dict[str, Any], expected: bool) -> None:
+    from nexus.db import http_vector_client  # noqa: PLC0415
+
+    monkeypatch.setattr(http_vector_client, "_get", lambda path, **kw: advertised if path == "/version" else pytest.fail(path))
+    assert tool.engine_supports_wake_ack() is expected
+
+
+def test_a_version_that_is_not_an_object_is_an_error_not_a_no(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nexus.db import http_vector_client  # noqa: PLC0415
+
+    monkeypatch.setattr(http_vector_client, "_get", lambda path, **kw: "nope")
+    with pytest.raises(ValueError, match="did not answer an object"):
+        tool.engine_supports_wake_ack()
+    store = Store([_owner_row(1)])
+    deps = _deps(store)
+    deps.wake_ack_supported = tool.engine_supports_wake_ack
+    assert tool.ack(BASE, TIP, NONCE, deps).startswith("ci_owner_ack failed: ValueError") and store.written == []
+
+
+def test_a_read_back_that_fails_after_the_write_is_not_confirmed_not_failed() -> None:
+    class RdDownAfterWrite(Store):
+        def rd(self, *a: Any, **kw: Any) -> list[Any]:
+            if self.written:
+                raise ConnectionError("engine went away")
+            return super().rd(*a, **kw)
+
+    store = RdDownAfterWrite([_owner_row(1)])
+    answer = _ack(store)
+    assert answer.startswith("ACK NOT CONFIRMED") and "written, but reading it back failed (ConnectionError)" in answer, answer
+    assert "nx ci ack" in answer and len(store.acks) == 1, "the row is there, and the answer must not call the call failed"
+
+    class ResolverDown(Store):
+        pass
+
+    deps = _deps(ResolverDown([_owner_row(1)]))
+
+    def boom(_sid: str) -> dict[str, Any]:
+        raise RuntimeError("index down")
+
+    deps.resolver = lambda: ci_reds.AckResolver(boom)
+    assert tool.ack(BASE, TIP, NONCE, deps).startswith("ACK NOT CONFIRMED")
+
+
+def test_no_refusal_claims_to_know_whether_the_notice_was_the_engines() -> None:
+    store = Store([_owner_row(1, episode="2026-12-20T11:00:00Z")])
+    answer = _ack(store)
+    assert "not the engine's" not in answer and "episode" in answer, answer
+
+
+def test_the_tool_takes_no_argument_for_the_marker_and_the_server_lists_three() -> None:
+    import inspect  # noqa: PLC0415
+
+    assert list(inspect.signature(tool.ci_owner_ack).parameters) == ["base", "sha", "nonce"]

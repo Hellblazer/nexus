@@ -56,6 +56,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus-prose-edit/skills/line-editor/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus-prose-edit/skills/prose-cut/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus-prose-edit/skills/prose-edit/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
+- `codex/conexus/hooks/mail-wake.md`: the wake procedure allows the Codex-only `ci_owner_ack` tool for an owner notice and says what to report; any change to this file resets every thread's wake receipt, so a watched thread is not woken until Desktop is restarted or the thread resumed and run for one turn (nexus-gpuil)
 - `codex/conexus/hooks/guidance.md`: the Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus/hooks/hooks.json`: the Codex package registers a sixth hook, a PreToolUse Git guard for a delegated agent's shell commands (nexus-e7rm4)
 - `codex/conexus/hooks/scripts/_append_atomic.py`: the Codex package carries the Git guard's script, copied from the plugin's own file; the client's wheel no longer does (nexus-e7rm4)

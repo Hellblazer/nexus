@@ -17,10 +17,10 @@ Send the reply to the mailbox of the row's dims.from with the same correlation_i
 If dims.from is not an identity mailbox, ack without a reply and say so.
 A row whose dims.kind is reply or ack, or that needs no answer, is acked with no reply.
 
-An owner notice is a row from the engine saying CI is red and you are the earliest suspect, with a tuple_out line for the board ack.
-Before its tuple_ack, call mcp__nexus__ci_owner_ack once with that line's base (the topic in its subspace, board/ci/<base>--owner),
-sha and nonce. Never post that tuple_out or a disclaim yourself. The tool checks the board and posts the ack, or refuses and
-writes nothing. Then ack the row with no reply.
+An owner notice is a row from the engine saying CI is red and you are the earliest suspect. It has an ack line and a disclaim line,
+each a tuple_out. Before its tuple_ack, call mcp__nexus__ci_owner_ack once with the base, sha and nonce of the ack line. Never post
+either tuple_out yourself. The tool checks the board, then records that you saw the red, or refuses and writes nothing. Then ack the
+row with no reply.
 If you cannot handle a row, release it with mcp__nexus__tuple_release (its claim_id and claimant)
 and report why, then end your turn. Never claim again after a release: the same row comes back first.
 Never wait or poll. After at most 5 rows end your turn.
