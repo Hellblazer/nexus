@@ -180,9 +180,15 @@ def test_a_process_started_with_an_empty_argv0_gives_no_argument_list(crs) -> No
 @pytest.mark.skipif(PERL is None, reason="needs perl")
 @pytest.mark.parametrize("title", ["claude", "claude --resume abc --model opus"])
 def test_a_process_that_rewrote_its_title_gives_no_argument_list(crs, title: str) -> None:
-    """`$0 = ...` overwrites the argument area: macOS then reports the title, spaces and an environment string,
-    Linux the title and empty arguments."""
-    assert _argv_of_a_perl_that(crs, f'$0 = "{title}"; $| = 1; print "up\\n"; <STDIN>') is None
+    """`$0 = ...` overwrites the argument area. macOS then reports the title, spaces and an environment string,
+    which the read refuses. Linux rewrites the whole command line: a title with a space is refused (whitespace in
+    argv[0]), and a one-word title reads as that word alone, which no rule can tell from a session started with no
+    arguments. A relaunch from it carries no flags, so fewer permissions, never more."""
+    got = _argv_of_a_perl_that(crs, f'$0 = "{title}"; $| = 1; print "up\\n"; <STDIN>')
+    if sys.platform.startswith("linux") and " " not in title:
+        assert got == [title]
+    else:
+        assert got is None
 
 
 @pytest.mark.skipif(PERL is None, reason="needs perl")
