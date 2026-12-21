@@ -576,9 +576,9 @@ def test_the_live_cases_ran(request: pytest.FixtureRequest, ev: Evidence) -> Non
         pytest.skip("a Codex CLI or a fresh engine jar is missing: the live cases were skipped")
     here = [i for i in request.session.items if i.path == Path(__file__) and i.name != "test_the_live_cases_ran"]
     assert len(here) == 3, [i.nodeid for i in here]
-    ev.finding("-", "9.long-waits-not-run", "the 10 to 12 minute prompt of an idle thread and a 20+ minute `nx ci wait` poll were not run in real time: "
-               "no wake gateway runs in this lab and the run never waits; time was moved by backdating the open owner row (step 9, scenario B). "
-               "The wake and the prompt in real time are tests/test_codex_push_claim_wake_live.py")
+    ev.finding("-", "9.long-waits-not-run", "scenarios A to C did not run the 10 to 12 minute prompt of an idle thread or a 20+ minute `nx ci wait` poll "
+               "in real time: no wake watcher runs in them and time was moved by backdating the open owner row (step 9, scenario B). Scenario D, in "
+               "tests/test_codex_push_claim_wake_live.py, runs the wake and the prompt in real time; no scenario runs a 20+ minute `nx ci wait` poll")
     ev.finding("-", "12.not-run", "the data-credential checks (start, resume and takeover of a delegated identity each 403) are the engine's own tests")
     by_step: dict[str, list[str]] = {}
     for scenario, step_name, verdict in ev.steps:

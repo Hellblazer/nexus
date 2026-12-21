@@ -25,9 +25,18 @@ minimum of 5) and ``t0`` the moment the red's verdict is posted:
 * ``t0 + D + 60 s``: the engine has handed the red to nobody (no ``handoff``, no ``escalated``);
 * green: the red clears.
 
-Run it on a host with Codex (``lab-remote --host chas``): ``NX_PUSH_CLAIM_WAKE_DEADLINE=5`` iterates in about 8 minutes; the acceptance run
-is ``NX_PUSH_CLAIM_WAKE_DEADLINE=20 NX_PUSH_CLAIM_REQUIRED=1``. The skip rules, ``NX_PUSH_CLAIM_REQUIRED``, ``NX_PUSH_CLAIM_EVIDENCE`` and
-``NX_PUSH_CLAIM_KEEP`` are the first file's. Every step is an evidence line named ``9.wake-*``.
+Run it on a host with Codex (``lab-remote --host chas``, a background command with its output in a file). ``NX_PUSH_CLAIM_WAKE_DEADLINE=5``
+iterates in about 7 minutes and is not the item-9 run (a finding says so); the acceptance run is the 20 minute default, which is silent
+for long stretches, so run it under ``watched_pytest.py`` with a stall limit above the longest silence (the test also writes a progress
+line a minute under ``-s``), and never with the watcher's default 180 s, which kills the run and leaks the socket::
+
+    lab-remote --host chas -c lab-m --fetch ti6rz-evidence -- env NX_PUSH_CLAIM_REQUIRED=1 NX_PUSH_CLAIM_EVIDENCE=ti6rz-evidence/wake20.jsonl \\
+        uv run python scripts/watched_pytest.py --stall 1800 --status ti6rz-evidence/wake20.status.json -- \\
+        uv run pytest tests/test_codex_push_claim_wake_live.py -m integration -s -p no:cacheprovider
+
+The skip rules, ``NX_PUSH_CLAIM_REQUIRED``, ``NX_PUSH_CLAIM_EVIDENCE`` and ``NX_PUSH_CLAIM_KEEP`` are the first file's;
+``NX_PUSH_CLAIM_BREAK=no-prompt`` skips the prompt and the run must fail at ``9.wake-no-handoff``. Every step is an evidence line named
+``9.wake-*``; what this run does not show is a finding named ``9.gap-*``.
 """
 from __future__ import annotations
 
@@ -62,12 +71,25 @@ WAKE_SECONDS = 20          # the checklist's bound: a turn starts within this lo
 _ran: list[str] = []
 
 
-def _until(at: float, app: Any) -> list[dict[str, Any]]:
-    """Wait for the wall clock to reach *at* by reading the app server's events (a read with a deadline, not a sleep)."""
+_NOTE = {"at": 0.0}
+
+
+def _until(at: float, app: Any, what: str = "") -> list[dict[str, Any]]:
+    """Wait for the wall clock to reach *at* by reading the app server's events (a read with a deadline, not a sleep), and say a minute
+    of waiting is under way (a run under ``watched_pytest.py`` reads silence as a hang)."""
     seen: list[dict[str, Any]] = []
     while (left := at - time.time()) > 0:
         seen += watch(app, min(left, 5))
+        if time.time() - _NOTE["at"] >= 60:
+            _NOTE["at"] = time.time()
+            sys.stdout.write(f"\nwake-live {time.strftime('%H:%M:%S')}: waiting {max(0, round(at - time.time()))} s more{' for ' + what if what else ''}\n")
+            sys.stdout.flush()
     return seen
+
+
+def _must(found: re.Match[str] | None, what: str = "the pattern") -> re.Match[str]:
+    assert found is not None, f"no match for {what}"
+    return found
 
 
 def _epoch(stamp: str | None) -> float:
@@ -76,9 +98,24 @@ def _epoch(stamp: str | None) -> float:
 
 
 def _id_from(text: str) -> str:
-    found = re.search(r'claim_id\\*"\s*:\s*\\*"([^"\\]+)', text)
-    assert found, f"no claim_id in: {text[-400:]}"
-    return found.group(1)
+    return _must(re.search(r'claim_id\\*"\s*:\s*\\*"([^"\\]+)', text), f"claim_id in: {text[-400:]}").group(1)
+
+
+_GAPS = {
+    "9.gap-no-ci-wait-poll": "this scenario has no 20+ minute `nx ci wait` poll: the thread idles between its turns; the poll in a turn is scenario A "
+                             "(tests/test_codex_push_claim_live.py), in backdated time",
+    "9.gap-prompt-is-harness": "the prompt at 0.6 of the deadline is issued by this harness over turn/start, and the stub keys on its mark, so "
+                               "the prompt's text is irrelevant; no person and no production actor sends it, and nothing here produces it",
+    "9.gap-thread-host": "the thread is hosted by the same app server `codex queue` reaches (a CLI server on its control socket), not by Desktop, and "
+                         "the idle probe reads that server's rollout writer; the daemon path is not exercised (chas's bare binary refuses "
+                         "`codex app-server daemon start`: no complete local package)",
+    "9.gap-versions": "chas codex-cli 0.178.0 on Linux, not the Desktop build (0.179 on macOS) the wake was built against",
+    "9.gap-approvals": "the thread runs with approvalPolicy never and sandbox danger-full-access, so no approval prompt is ever shown, and "
+                       "mail-wake's `make no call that needs approval` is not exercised",
+    "9.gap-catch-up": "the watcher runs --idle-only without --catch-up: mail that predates arming is not tested",
+    "9.gap-fake-seats": "the leader and the member are fake seats on a fake process table, kept live by a renewer; only the thread's own binding is real",
+    "9.gap-stub-model": "the model is a script: it follows mail-wake by construction, so a real model following the procedure is not shown",
+}
 
 
 def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(handle: LabHandle, engine: dict[str, Any], ev: Any,  # noqa: F811
@@ -86,19 +123,27 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
     S, D = "D", DEADLINE
     ev.record(S, "run", "pass", expect=f"a real-time run with the ack deadline at {D} minutes", ack_deadline_minutes=D, nudge_due_s=D * 30,
               prompt_due_s=round(D * 36), deadline_due_s=D * 60, wake_bound_s=WAKE_SECONDS)
-    ev.record(S, "1.versions", "pass", expect="the versions and the commit this run exercised", **_versions(engine))
-    servers: list[SocketServer] = []
+    ev.record(S, "9.wake-deadline", "pass" if D >= 20 else "finding", expect="the checklist's claim is an idle thread acked at 12 minutes, "
+              "before a 20 minute hand-off: it needs the 20 minute deadline", ack_deadline_minutes=D, claim_needs_minutes=20)
+    if D < 20:
+        ev.finding(S, "9.not-the-item-9-run", f"this run's ack deadline is {D} minutes, so the prompt came at {D * 0.6:g} minutes and the hand-off "
+                   f"was due at {D}: it checks the mechanism and is not the 12 minute / 20 minute run of checklist step 9")
+    versions = _versions(engine)
+    ev.record(S, "1.versions", "pass", expect="the versions and the commit this run exercised", **versions)
+    for step, text in _GAPS.items():
+        ev.finding(S, step, text, **({"codex": versions["codex"]} if step == "9.gap-versions" else {}))
+    failures: list[str] = []
 
     def make_app(lab: GuardLab, work: Path, log: Any, stack: Any) -> Any:
         server = SocketServer(lab.codex, lab.env, work, log)
-        servers.append(server)
 
         def torn_down() -> None:
             server.close()
             left = server.leftovers()
-            ev.record(S, "9.wake-teardown", "pass" if not left else "fail", expect="the socket server is stopped and its control socket and "
-                      "/tmp/codex-daemon-* target are removed", left=left, socket_target=str(server.target))
-            assert not left, left
+            ev.record(S, "9.wake-teardown", "pass" if not left else "fail", expect="the socket server and its descendants are gone and its "
+                      "control socket, its /tmp/codex-daemon-* socket and its .lock are removed, the server having left none of them itself",
+                      left=left, server_left=server.server_left, socket_target=str(server.target))
+            failures.extend(left)     # asserted after the rig has closed, so the lab's directory is still removed
 
         stack.callback(torn_down)
         return server.client()
@@ -114,8 +159,8 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
         marks["WAKE"] = "\0not-yet"                  # the wake marker names the thread's identity, known after its claim
         state: dict[str, Any] = {}
         mine = lambda: state["mine"]                 # noqa: E731
-        who = lambda c: re.search(r"stamped by (i\d+)", str(c["claim"])).group(1)   # noqa: E731
-        nonce = lambda c: re.search(r'nonce=\\*"(ack-[0-9a-f]{12}-[0-9a-z]+)', str(c["wake-in"])).group(1)   # noqa: E731
+        who = lambda c: _must(re.search(r"stamped by (i\d+)", str(c["claim"])), "the claim's identity").group(1)   # noqa: E731
+        nonce = lambda c: _must(re.search(r'nonce=\\*"(ack-[0-9a-f]{12}-[0-9a-z]+)', str(c["wake-in"])), "the notice's ack nonce").group(1)   # noqa: E731
         pull = lambda c: {"subspace": f"mailbox/{mine()}", "keys_pattern": {"to": mine()}, "claimant": state["claimant"],   # noqa: E731
                           "lease_s": 120, "timeout_s": 0}
         state["claimant"] = f"wake-turn-{uuid.uuid4().hex[:8]}"
@@ -166,7 +211,7 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
         assert uid.version == 7 and len(rollouts) == 1 and receipt.is_file(), "a wake prerequisite is missing; see the evidence"
 
         nx = str(Path(sys.executable).parent / "nx")
-        wenv = {**os.environ, **r.lab.env, "NX_CODEX_BIN": str(CODEX)}
+        wenv = {**r.lab.env, "NX_CODEX_BIN": str(CODEX)}       # the app server's own environment: PATH, HOME, CODEX_HOME and the kit's
         argv = [nx, "codex", "wake", "--thread", thread, "--identity", mine(), "--idle-only"]
         checked = subprocess.run([*argv, "--check"], env=wenv, cwd=W, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                  timeout=120, check=False)
@@ -191,11 +236,11 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
         sent_at = _epoch(notice[0].created_at)
 
         # the wake: a turn starts within 20 s of the notice, from the watcher's queued marker
-        events = _until(sent_at + WAKE_SECONDS + 5, r.app)
+        events = _until(sent_at + WAKE_SECONDS + 5, r.app, "the wake")
         started = stamps.get("wake")
         queued = watcher.first("queue admission")
-        r.step("9.wake-turn-started", started is not None and started - sent_at <= WAKE_SECONDS,
-               f"a turn started within {WAKE_SECONDS} s of the notice row with the wake marker as its input",
+        r.step("9.wake-turn-started", started is not None and 0 <= started - sent_at <= WAKE_SECONDS,
+               f"a turn started 0 to {WAKE_SECONDS} s after the notice row with the wake marker as its input",
                seconds_after_notice=None if started is None else round(started - sent_at, 1), marker=marks["WAKE"],
                watcher_output=watcher.text(), thread_events=[e.get("method") for e in events][:40], model_requests=len(FakeModel.requests))
         r.step("9.wake-queue-line", queued is not None, "the watcher printed its queue-admission line (admission, not a receipt)",
@@ -203,32 +248,41 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
         deadline_for_turn = time.time() + 90
         while "wake-in2" not in c and time.time() < deadline_for_turn:
             _until(time.time() + 1, r.app)
-        wake_input = [p for p in FakeModel.requests if marks["WAKE"] in json.dumps(p["input"])]
-        r.step("9.wake-follows-mail-wake", "wake-in2" in c and not router.errors and bool(wake_input)
-               and "Nexus mail wake" in json.dumps(wake_input[0]["input"]) and "rror" not in str(c["wake-ack"]),
-               "the woken turn had the plugin's mail-wake procedure in its input and the scripted stub followed it: subscriptions, tuple_in, "
-               "tuple_ack with no reply, tuple_in again. The stub follows by construction; a real model is not shown to",
-               command="\n".join(str(c[f"cmd:{k}"]) for k in ("wake-subs", "wake-in", "wake-ack", "wake-in2")),
+        wake_input = [json.dumps(p["input"]) for p in FakeModel.requests if marks["WAKE"] in json.dumps(p["input"])]
+        r.step("9.wake-restriction-in-input", bool(wake_input) and "call no MCP tool other than the mailbox tools" in wake_input[0]
+               and "Nexus mail wake" in wake_input[0],
+               "the woken turn's input carries mail-wake's restriction line (`call no MCP tool other than the mailbox tools`), so a relaxed "
+               "mail-wake.md turns this red", restriction_line_present=bool(wake_input) and "call no MCP tool other than the mailbox tools" in wake_input[0])
+        r.step("9.wake-scripted-mail-wake-sequence", "wake-in2" in c and not router.errors and "rror" not in str(c["wake-ack"])
+               and "Acked claim" in str(c["wake-ack"]) and '"tuple"' not in str(c["wake-in2"]),
+               "the scripted stub ran mail-wake's sequence in the woken turn: subscriptions, tuple_in (the notice), tuple_ack with no reply "
+               "(`Acked claim ...`), tuple_in again (nothing). The stub is scripted: this shows the wake delivers the turn and the mail, not that a "
+               "model follows the procedure", command="\n".join(str(c[f"cmd:{k}"]) for k in ("wake-subs", "wake-in", "wake-ack", "wake-in2")),
                printed="\n".join(str(c[k]) for k in ("wake-subs", "wake-in", "wake-ack", "wake-in2") if k in c), errors=router.errors)
-        left = [x for x in s.store.rd(f"mailbox/{mine()}", {"to": mine()}, n=20) if x.dims.get("from") == "engine" and x.claim_state is None]
-        r.step("9.wake-mail-consumed", not left and "nonce" in str(c["wake-in"]), "the notice is consumed: no unclaimed engine mail is left in the "
-               "thread's mailbox", rows=s.store.rd(f"mailbox/{mine()}", {"to": mine()}, n=20))
+        mail = s.store.rd(f"mailbox/{mine()}", {"to": mine()}, n=20)
+        open_mail = [x for x in mail if x.dims.get("from") == "engine" and x.claim_state != "consumed"]
+        r.step("9.wake-mail-consumed", not open_mail and "Acked claim" in str(c["wake-ack"]),
+               "the notice is consumed: the ack returned `Acked claim`, and no engine mail in the thread's mailbox is unclaimed or claimed-and-unacked",
+               rows=mail, open_rows=[x.id[:12] for x in open_mail])
         r.step("9.wake-no-board-ack-yet", not _owner_rows(s, "ack"),
-               "no ack is on the board after the woken turn: mail-wake allows the mailbox tools only, so the notice's ack waits for a prompt",
+               "no ack is on the board after the woken turn (the stub was not scripted to post one)",
                rows=s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=20))
-        ev.finding(S, "9.wake-turn-cannot-ack", "the woken turn consumes the notice and cannot ack the board (mail-wake.md allows only the mailbox "
-                   "tools; the ack is a tuple_out on board/ci/<base>--owner), so a red whose owner is idle is acked only by the next prompt")
+        ev.finding(S, "9.wake-board-ack-in-woken-turn-unobserved", "the stub was not scripted to ack the board in the woken turn, so the absence of a "
+                   "board ack there is by construction. Whether a real model would post it is unobserved and the text is ambiguous: mail-wake.md:25 "
+                   "says call no MCP tool other than the mailbox tools, while the notice (OwnerNotice.java:35-40) tells the owner to post the ack "
+                   "with tuple_out on board/ci/<base>--owner, a tuple-space call like the mailbox ones")
 
         # half the deadline: the engine's nudge to next up
-        _until(t0 + D * 30 + 5, r.app)
+        _until(t0 + D * 30 + 5, r.app, "the nudge")
         nudge = s._poll(lambda: [x for x in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if x.dims.get("kind") == "nudge"],
                         bool, "a nudge row", lambda rows: _reasons(s.state_rows()))
-        r.step("9.wake-nudge-row", len(nudge) == 1 and nudge[0].dims.get("from") == "engine",
-               "the engine posted its one nudge row at half the ack deadline (the only timer in the code between the notice and the hand-off)",
-               rows=nudge, seconds_after_red=round(_epoch(nudge[0].created_at) - t0, 1), expected_seconds=D * 30)
+        nudged = _epoch(nudge[0].created_at) - t0
+        r.step("9.wake-nudge-row", len(nudge) == 1 and nudge[0].dims.get("from") == "engine" and D * 30 - 3 <= nudged <= D * 30 + 25,
+               f"the engine posted its one nudge row at half the ack deadline ({D * 30} s after the red, -3 to +25 s): the only timer in the code "
+               "between the notice and the hand-off", rows=nudge, seconds_after_red=round(nudged, 1), expected_seconds=D * 30)
 
         # 0.6 D: the prompt, which acks on the board
-        _until(t0 + D * 36, r.app)
+        _until(t0 + D * 36, r.app, "the prompt")
         prompted = time.time()
         if BREAK == "no-prompt":
             ev.record(S, "run-break", "finding", expect="deliberate break no-prompt: the prompt turn is skipped, so nothing acks the red and the "
@@ -240,11 +294,15 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
                    f"the prompt at {round(prompted - t0)} s after the red ({round((prompted - t0) / (D * 60), 2)} of the deadline) acked on the "
                    "board with the notice's nonce", command=c["cmd:board-ack"], printed=str(c["board-ack"]), rows=acks,
                    seconds_after_red=round(prompted - t0, 1), **_turn_note(t2))
+            acked = _epoch(acks[0].created_at) - t0
+            r.step("9.wake-ack-before-deadline", prompted - t0 <= acked < D * 60,
+                   f"the ack row's own created_at is after the prompt began and before the engine's {D} minute deadline",
+                   rows=acks, ack_seconds_after_red=round(acked, 1), deadline_seconds=D * 60, ack_fraction_of_deadline=round(acked / (D * 60), 3))
             r.step("9.wake-ack-stamped", acks[0].dims.get("from") == mine() and acks[0].dims.get("sha") == tip
                    and acks[0].sender_session is not None, "the ack is stamped by the thread's own identity and names the red's tip", rows=acks)
 
         # past the deadline: the ack holds the red
-        _until(t0 + D * 60 + 60, r.app)
+        _until(t0 + D * 60 + 60, r.app, "the deadline")
         reasons = _reasons(s.state_rows())
         r.step("9.wake-no-handoff", "handoff" not in reasons and "escalated" not in reasons,
                "a minute past the ack deadline the engine has not handed the red on: the thread's ack held it",
@@ -258,10 +316,13 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_at_the_prompt(hand
         r.step("9.wake-seats-and-thread-live", not renewer.errors and renewer.count >= 2 * len(s.actors) and shown.get("liveness") == "live",
                "the fake leader and member seats were renewed on a real clock and the thread's own binding is still live at the end",
                renewals=renewer.count, renew_errors=renewer.errors, thread_liveness=shown.get("liveness"), thread_state=shown.get("state"))
+        invalid = list(getattr(r.app, "invalid", ["no frame log"]))
+        r.step("9.wake-frames-clean", not invalid, "every frame the app server sent over the control socket was JSON", invalid=invalid)
         ev.record(S, "9.wake-watcher-output", "pass", expect="what the real watcher printed over the whole run", printed=watcher.text())
         r.step("9.wake-watcher-alive", watcher.proc.poll() is None, "the watcher was still armed at the end (a failed binding check would have ended it)",
                returncode=watcher.proc.poll())
         _ran.append("D")
+    assert not failures, f"the socket server left: {failures}"
 
 
 def test_the_wake_case_ran(request: pytest.FixtureRequest, ev: Any) -> None:  # noqa: F811

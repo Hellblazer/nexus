@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import queue
@@ -36,12 +37,23 @@ CONTROL = Path("app-server-control") / "app-server-control.sock"
 class SocketClient(AppServer):
     """The :class:`AppServer` interface (``rpc``, ``until``, ``until_quiet``, ``events``, ``inbox``) over the control socket's WebSocket."""
 
-    def __init__(self, link: Path) -> None:  # noqa: PLR0915 -- the handshake is one sequence
+    def __init__(self, link: Path) -> None:
         self.inbox: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
         self.next_id = 0
+        self.invalid: list[str] = []          # text frames that were not JSON; each is also an event ``client/invalid-frame``
         self._lock = threading.Lock()
         self._sock = socket.socket(socket.AF_UNIX)
+        try:
+            self._handshake(link)
+        except BaseException:
+            self._sock.close()
+            raise
+        threading.Thread(target=self._read, daemon=True).start()
+        self.rpc("initialize", {"clientInfo": {"name": "nx-wake-test", "version": "1"}, "capabilities": {"experimentalApi": True}})
+        self._send({"method": "initialized"})
+
+    def _handshake(self, link: Path) -> None:
         self._sock.settimeout(10)
         self._sock.connect(str(link))
         key = base64.b64encode(os.urandom(16)).decode()
@@ -55,10 +67,10 @@ class SocketClient(AppServer):
             head += chunk
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise RuntimeError(f"the control socket refused the WebSocket upgrade: {head!r}")
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode().lower()
+        if f"sec-websocket-accept: {accept}" not in head.decode("latin-1").lower():
+            raise RuntimeError(f"the control socket's Sec-WebSocket-Accept is not the key's: {head!r}")
         self._sock.settimeout(None)
-        threading.Thread(target=self._read, daemon=True).start()
-        self.rpc("initialize", {"clientInfo": {"name": "nx-wake-test", "version": "1"}, "capabilities": {"experimentalApi": True}})
-        self._send({"method": "initialized"})
 
     def _exact(self, n: int) -> bytes:
         data = b""
@@ -89,8 +101,12 @@ class SocketClient(AppServer):
                 if opcode in (0, 1):
                     message += payload
                     if first & 0x80:
-                        with contextlib.suppress(ValueError):
+                        try:
                             self.inbox.put(json.loads(message))
+                        except ValueError:
+                            text = message.decode("utf-8", "replace")[:300]
+                            self.invalid.append(text)
+                            self.inbox.put({"method": "client/invalid-frame", "params": {"text": text}})
                         message = b""
         except (EOFError, OSError):
             pass
@@ -123,6 +139,7 @@ class SocketServer:
         self.link = self.home / CONTROL
         self.target: Path | None = None
         self.clients: list[SocketClient] = []
+        self.server_left: list[str] = []
         self.proc = subprocess.Popen([str(codex), "app-server", "--listen", "unix://"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=log)
         end = time.monotonic() + up_seconds
@@ -151,11 +168,47 @@ class SocketServer:
         self.clients.append(app)
         return app
 
+    def _descendants(self) -> list[int]:
+        """Pids below the server now, from one ``ps`` listing (parent before child)."""
+        done = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, check=False)
+        kids: dict[int, list[int]] = {}
+        for line in done.stdout.splitlines():
+            pid, _, ppid = line.partition(" ")
+            with contextlib.suppress(ValueError):
+                kids.setdefault(int(ppid), []).append(int(pid))
+        out, todo = [], [self.proc.pid]
+        while todo:
+            for pid in kids.get(todo.pop(), []):
+                out.append(pid)
+                todo.append(pid)
+        return out
+
+    @staticmethod
+    def _alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return not Path(f"/proc/{pid}/stat").exists() or Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+
+    def _files(self) -> list[Path]:
+        """The server's socket, its ``<hash>.lock`` and anything else in ``/tmp/codex-daemon-<uid>/`` named for this lab's hash, and the
+        symlink; the directory is shared with other labs and is never touched beyond these names."""
+        found = [self.link] if self.link.is_symlink() else []
+        if self.target is not None:
+            found += sorted(self.target.parent.glob(f"{self.target.name}*"))
+        return found
+
     def close(self) -> None:
+        """Stop the server and everything it started, by pid, and remove its socket files. What the server itself left (files still there
+        and descendants still alive a few seconds after it exited) is kept in :attr:`server_left` before this removes anything."""
         for app in self.clients:
             with contextlib.suppress(Exception):
                 app.close()
         self.clients.clear()
+        below = self._descendants() if self.proc.poll() is None else []
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -163,16 +216,24 @@ class SocketServer:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=15)
-        # the server's socket file is ours alone (its name is a hash of this CODEX_HOME); the directory is shared by the user's labs
-        for path in (self.target, self.link):
-            if path is not None:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+        grace = time.monotonic() + 5
+        while time.monotonic() < grace and any(self._alive(p) for p in below):
+            time.sleep(0.2)
+        orphans = [p for p in below if self._alive(p)]
+        self.server_left = [f"file {p}" for p in self._files()] + [f"descendant pid {p}" for p in orphans]
+        for pid in orphans:
+            with contextlib.suppress(OSError):
+                os.kill(pid, 15)                  # a child of this lab's server, found by its parent chain before the server ended
+        for path in self._files():
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     def leftovers(self) -> list[str]:
-        """What this server left behind: its pid if alive, its socket target, its symlink. Empty after a clean close."""
-        out = [f"pid {self.proc.pid}"] if self.proc.poll() is None else []
-        out += [str(p) for p in (self.target, self.link) if p is not None and (p.exists() or p.is_symlink())]
+        """What this server left: what it left itself (:attr:`server_left`, read before :meth:`close` removed anything) and whatever of its
+        pid, files and descendants is still there now. Empty after a clean run and a clean close."""
+        out = list(self.server_left)
+        out += [f"pid {self.proc.pid}"] if self.proc.poll() is None else []
+        out += [f"file {p}" for p in self._files()]
         return out
 
 
