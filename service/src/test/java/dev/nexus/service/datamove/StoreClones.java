@@ -5,6 +5,8 @@ package dev.nexus.service.datamove;
 import dev.nexus.service.DmlUtilsTestFixtures;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.db.CollectionRegistry;
+import liquibase.exception.LiquibaseException;
+import liquibase.exception.MigrationFailedException;
 import org.jooq.SQLDialect;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
@@ -13,6 +15,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,6 +37,8 @@ final class StoreClones implements AutoCloseable {
 
     private static final String CONTROL_DB = "store_clones_ctl";
     private static final String SESSIONS_IN_USE = "55006";
+    // PostgreSQL already waits about five seconds per attempt for template sessions to exit.
+    private static final int CLONE_ATTEMPTS = 3;
     private static final int DROP_ATTEMPTS = 20;
 
     private final PostgreSQLContainer<?> pg;
@@ -67,17 +72,7 @@ final class StoreClones implements AutoCloseable {
     Connection copy() throws Exception {
         String db = "store_clone_" + (++made);
         try (Connection ctl = DriverManager.getConnection(urlFor(CONTROL_DB), pg.getUsername(), pg.getPassword())) {
-            for (int attempt = 1; ; attempt++) {
-                try {
-                    PgContainerHelper.cloneDatabase(ctl, template, db);
-                    break;
-                } catch (DataAccessException e) {
-                    if (!SESSIONS_IN_USE.equals(e.sqlState()) || attempt >= DROP_ATTEMPTS) {
-                        throw e;
-                    }
-                    Thread.sleep(100);   // a session on the template that is still ending
-                }
-            }
+            retryClone(() -> PgContainerHelper.cloneDatabase(ctl, template, db), () -> Thread.sleep(100));
         }
         copies.add(db);
         CollectionRegistry.evictAll();   // its caches carry no database identity
@@ -85,6 +80,39 @@ final class StoreClones implements AutoCloseable {
         DmlUtilsTestFixtures.createAdmin(su);         // the database ACL is not copied: the admin's CREATE on it
         DmlUtilsTestFixtures.bootstrapDmlUtils(su);   // and the library owner's
         return su;
+    }
+
+    @FunctionalInterface
+    interface CloneStep {
+        void run() throws Exception;
+    }
+
+    static void retryClone(CloneStep clone, CloneStep pause) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                clone.run();
+                return;
+            } catch (LiquibaseException e) {
+                if (attempt >= CLONE_ATTEMPTS || !templateIsBusy(e)) {
+                    throw e;
+                }
+                pause.run();
+            }
+        }
+    }
+
+    private static boolean templateIsBusy(LiquibaseException failure) {
+        // The clone changelog has one statement, CREATE DATABASE. Retry only a JDBC failure from that changeset.
+        boolean changesetFailed = false;
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof MigrationFailedException) {
+                changesetFailed = true;
+            }
+            if (cause instanceof SQLException sql) {
+                return changesetFailed && SESSIONS_IN_USE.equals(sql.getSQLState());
+            }
+        }
+        return false;
     }
 
     /** Another superuser session on the same database as {@code su}, which {@link #dropCopies} ends. */
