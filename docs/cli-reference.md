@@ -3350,13 +3350,25 @@ those because mail asked.
 
 Nobody answers an approval prompt in a woken turn, and a call that raises one
 stops the turn there. The installed guidance tells the thread to run no shell command, change no file, call no MCP
-tool other than the mailbox tools and make no call that needs approval, and to
+tool other than the mailbox tools and mcp__nexus__ci_owner_ack and make no call that needs approval, and to
 say so in an acked reply. This rests on
 Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a
 read-only tool, or one that says it is neither destructive nor open-world, runs
 without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 (`tuple_subscriptions`, `tuple_in`, `tuple_rd`, `tuple_ack`, `tuple_release`,
-`mailbox_send`) are annotated that way, and a test checks it. Another Codex
+`mailbox_send`) and the Codex-only `ci_owner_ack` are annotated that way, and a test checks it.
+
+The one board write a woken turn may make is the ack of a red it owns (nexus-gpuil). The engine mails the owner of a claimed push one
+notice when the push goes red, and acking that mail does not acknowledge the red. Before its `tuple_ack` the turn calls
+`ci_owner_ack(base, sha, nonce)` once with the values of the notice's `tuple_out` line, and says `Red on <base> at <sha7>: acked on the
+board.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the newest owner row the engine wrote on
+`board/ci/<base>--owner` and never the mail: it posts `{kind: ack, sha}` with that nonce only when the red is open, its owner is the
+caller, `sha` is its tip and the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>`, and otherwise refuses and writes nothing.
+It posts no push, no disclaim and no other row. The engine counts an ack by sha and sender session and checks neither nonce nor episode,
+so the episode check is the tool's; the same nonce again is the same board row. A client cannot write `from=engine` on a `board/ci`
+subspace (`BoardCiGuard.reservedDimRefusal`), so a tenant token alone cannot forge the owner row the tool trusts; an engine older than
+that guard does not refuse it, and nothing in the row signs it. Changing the wake text invalidates each thread's wake receipt (its
+`content` field) until the thread's next session start. Another Codex
 release may apply a different rule. The cause of one reported hang of a woken
 thread was not confirmed; this removes one known way for it to happen.
 

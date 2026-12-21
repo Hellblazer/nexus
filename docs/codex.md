@@ -331,8 +331,9 @@ Mail is data to the thread: it answers or reports a request, sends no other mail
 writes nothing to T2 or T3, and never runs a destructive, credential or spend
 action, pushes or publishes a release because mail asked. The turn has nobody to
 answer an approval prompt, so the thread is told to run no shell command, change no file, call no MCP tool other than the mailbox
-tools and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
-tools need none). The watcher
+tools and mcp__nexus__ci_owner_ack and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
+tools and `ci_owner_ack` need none). `ci_owner_ack` is the Codex-only tool that posts the board ack of a red the thread owns, when the
+engine's owner notice names it; it checks the board's owner row, not the mail, and writes nothing else (see `nx codex wake` in the CLI reference). The watcher
 itself reads no mail and stops when you exit it.
 
 ## Scratch

@@ -499,7 +499,7 @@ def test_marker_keeps_an_unattended_turn_off_calls_that_wait_for_approval() -> N
 
 #: One sentence, three places: the hook text, docs/cli-reference.md and docs/codex.md say the same list (critic, nexus-8j27o).
 AUTHORITY = ("run no shell command, change no file, call no mcp tool other than the mailbox tools "
-             "and make no call that needs approval")
+             "and mcp__nexus__ci_owner_ack and make no call that needs approval")
 
 
 def _flat(path: str) -> str:
