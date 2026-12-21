@@ -9,7 +9,7 @@ package's own), the Nexus MCP server Codex starts (``nexus.codex_mcp``, with ``c
 local engine (the service jar on a throwaway PG, a fresh tenant per scenario) with its stamper, notice and deadline timer. Staged parts: the
 model is a local stub that answers each request from the thread's own earlier tool outputs (no login, no spend); the CI verdict row
 (``--done``) is posted by hand, since the CI adapter writes to the cloud board; time passes by backdating the open owner row (the group's
-5-minute minimum deadline), as ``tests/identity/test_owner_path_journeys.py`` does, never by waiting; ``gh`` is a stub that fails and logs.
+5-minute minimum deadline), as ``tests/identity/test_owner_path_journeys.py`` does; ``gh`` is a stub that fails and logs.
 The Codex shell holds no identity, as in a real install; the MCP server binds one per thread from ``_meta.threadId``.
 
 Each step writes one JSON line to the evidence file (``NX_PUSH_CLAIM_EVIDENCE``, else a file in the temp directory; its path is printed at
@@ -29,7 +29,9 @@ Scenarios (the step numbers are this file's, listed in ``STEPS``):
 Run: ``uv run pytest -m integration tests/test_codex_push_claim_live.py`` where a Codex binary and a fresh engine jar exist; the first
 missing prerequisite skips with its reason, and ``NX_PUSH_CLAIM_REQUIRED=1`` makes it a failure. ``NX_PUSH_CLAIM_BREAK=wrong-code`` is a
 deliberate break: the thread claims with a wrong code and the run must fail (the claim is refused, so the leader owns the red).
-``NX_PUSH_CLAIM_KEEP=1`` keeps the lab directories.
+``NX_PUSH_CLAIM_KEEP=1`` keeps the lab directories. Set ``NX_PUSH_CLAIM_LONG_WAIT=1`` to poll the same running shell for
+at least 20 real minutes before posting scenario A's red. Long mode requires its prerequisites and the aggregate
+checks its evidence, so run all cases together in one pytest worker. Scenario B still moves its deadline by backdating.
 """
 from __future__ import annotations
 
@@ -41,8 +43,10 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +56,7 @@ from nexus.db.t2.http_tuple_store import HttpTupleStore
 from tests._codex_guard_lab import GuardLab, clean_tree, codex_binary, lab_dir
 from tests._codex_hook_harness import AppServer, FakeModel
 from tests._codex_push_claim_lab import (
-    TOPIC, Evidence, Redactor, Repo, Router, TurnReport, rows_view, do, make_kit, make_repo, poll, profile_text, push_command, run_turn, say,
+    TOPIC, Evidence, Redactor, Repo, Router, Step, TurnReport, rows_view, do, make_kit, make_repo, poll, profile_text, push_command, run_turn, say,
     scan_for, sha256, sh, spawn, start_thread, tool, wait_for, watch,
 )
 from tests._engine_substrate import ensure_engine, minted_test_tenant
@@ -62,15 +66,20 @@ from tests.identity.test_group_journeys import _actor, _cli
 from tests.identity.test_owner_path_journeys import Scene, _backdate_open_owner_row
 
 CODEX = codex_binary()
-REQUIRED = os.environ.get("NX_PUSH_CLAIM_REQUIRED") == "1" or os.environ.get("NX_CODEX_GATE_REQUIRED") == "1"
+LONG_WAIT: bool = os.environ.get("NX_PUSH_CLAIM_LONG_WAIT") == "1"
+REQUIRED: bool = LONG_WAIT or os.environ.get("NX_PUSH_CLAIM_REQUIRED") == "1" or os.environ.get("NX_CODEX_GATE_REQUIRED") == "1"
+LONG_WAIT_SECONDS: int = 20 * 60
+LONG_WAIT_TURN_SECONDS: int = 25 * 60
+_RUNNING_SESSION = re.compile(r"^Process running with session ID (\d+)$", re.MULTILINE)
 BREAK = os.environ.get("NX_PUSH_CLAIM_BREAK", "")
-pytestmark = [pytest.mark.integration, pytest.mark.skipif(sys.platform == "win32", reason="the lab quotes its commands for a POSIX shell")]
+_POSIX_REQUIRED = "the lab quotes its commands for a POSIX shell"
+pytestmark = [pytest.mark.integration, pytest.mark.skipif(sys.platform == "win32" and not LONG_WAIT, reason=_POSIX_REQUIRED)]
 
 #: The acceptance checklist (T2 ``nexus/o5x5r-codex-acceptance-checklist-2026-12-20``) and what this run does with each step. Evidence
 #: lines are named ``<step>.<what>``. Step 12 (the data credential of a delegated identity: start, resume and takeover each 403) is the
 #: engine's own test and is not run here. In step 9 the idle thread and the moment it sees its notice are observed live; the 10 to 12
-#: minute prompt and the 20+ minute ``nx ci wait`` poll are not (no wake gateway runs here, and time is moved by backdating the open owner row);
-#: the real watcher, the wake and the prompt at 0.6 of the deadline are scenario D of ``tests/test_codex_push_claim_wake_live.py``, in real time.
+#: minute prompt is simulated here by backdating the open owner row; the real watcher, the wake and the prompt at 0.6 of the deadline are
+#: scenario D of ``tests/test_codex_push_claim_wake_live.py``, in real time. The 20+ minute ``nx ci wait`` poll in A is opt-in (LONG_WAIT).
 STEPS = {
     1: "versions and environment: codex, nx, engine jar, commit",
     2: "the push from the thread's shell: CODEX_THREAD_ID is set, the lines the script prints, the claim lines last",
@@ -80,7 +89,7 @@ STEPS = {
     6: "a second session that holds only the hash is refused; wrong code, unknown tip and the 64 digit hash are refused too",
     7: "the red and its notice: the owner row names the thread, the notice is in its mailbox, the thread sees it at its next prompt",
     8: "the ack with tuple_out and the notice's own nonce; the engine counts it",
-    9: "an idle thread: not woken (observed); handed to the leader at a moved deadline with no ack (simulated by backdating)",
+    9: "optional real 20+ minute wait in A; an idle thread: not woken (observed); handed to the leader at a moved deadline with no ack (simulated by backdating)",
     10: "a --red-fix push to green clears the red and the mail",
     11: "negative cases: a push nobody claims goes to the leader as codex_push_unclaimed; refusals of step 6",
     12: "not run here (engine test)",
@@ -93,7 +102,7 @@ _ran: list[str] = []
 
 def _unavailable(reason: str) -> None:
     if REQUIRED:
-        pytest.fail(f"NX_PUSH_CLAIM_REQUIRED=1 and a prerequisite is missing: {reason}")
+        pytest.fail(f"a required push-claim harness prerequisite is missing: {reason}")
     pytest.skip(reason)
 
 
@@ -105,6 +114,8 @@ class LabHandle:
 
 @pytest.fixture(scope="module")
 def handle() -> Iterator[LabHandle]:
+    if sys.platform == "win32":
+        _unavailable(_POSIX_REQUIRED)
     if CODEX is None:
         _unavailable("no Codex CLI (set NX_CODEX_BIN)")
     assert CODEX is not None
@@ -295,6 +306,104 @@ def _where_code_appeared(r: Rig, code: str, outputs: dict[str, str]) -> list[str
 # -- scenario A ----------------------------------------------------------------------------------------------------------------------------
 
 
+def _check_wait_seats(scene: Scene, counts: Counter[str], *, renew: bool) -> None:
+    """Check both fake holders and the engine's audit of lease expiry."""
+    client = scene.world.client
+    for alias in ("alpha", "beta"):
+        actor = scene.actors[alias]
+        before = client.show(actor.identity)
+        counts["seat_liveness_reads"] += 1
+        assert (before["id"], before["generation"], before["lease"], before["state"], before["lapsed_at"]) == (
+            actor.identity, actor.generation, "leased", "live", None,
+        ), f"fake seat {alias} is {before['state']} (expected the original live leased holder)"
+        if renew:
+            after = client.renew(actor.identity, actor.generation)
+            counts["seat_renewals"] += 1
+            assert (after["id"], after["generation"], after["lease"], after["state"], after["lapsed_at"]) == (
+                actor.identity, actor.generation, "leased", "live", None,
+            ), f"renewed fake seat {alias} is {after['state']} (expected the original live leased holder)"
+            assert datetime.fromisoformat(after["last_renewal"]) > datetime.fromisoformat(before["last_renewal"]), (
+                f"fake seat {alias}'s renewal did not advance"
+            )
+        # A lease can become due between show and renew. The engine then returns a live view
+        # but appends both lapse and revive. Normal renewals do not add a binding event.
+        bindings = client.log(actor.identity)
+        counts["seat_binding_log_reads"] += 1
+        counts["seat_binding_events_examined"] += len(bindings)
+        lifecycle = [row["event"] for row in bindings if row["event"] in {"lapse", "revive"}]
+        counts["seat_lifecycle_events"] += len(lifecycle)
+        assert bindings and not lifecycle, f"fake seat {alias} has missing history or crossed a lease expiry: {lifecycle}"
+
+
+def _post_red_failure(ctx: dict[str, Any], tip: str) -> str | None:
+    """Return the matching failure line from output that arrived after the staged verdict."""
+    offset = ctx.get("wait-red-offset")
+    output = ctx.get("wait", "")
+    if offset is None or output[offset:offset + 1] != "\n":
+        return None
+    if not re.search(r"^Process exited with code 1$", ctx.get("wait-poll", ""), re.MULTILINE):
+        return None
+    failure = re.search(rf"^{re.escape(tip[:12])} failure:.*$", output[offset:], re.MULTILINE)
+    return failure.group(0) if failure else None
+
+
+def _wait_steps(tip: str, work: Path, red: Callable[[dict[str, Any]], None], long_wait: bool,
+                *, clock: Callable[[], float] = time.monotonic, renew_seats: Callable[[], None] | None = None) -> list[Step]:
+    """Time a single shell session and renew the fake group seats every two minutes."""
+    steps = [sh("wait", f"nx ci wait {tip} --branch develop", work, ms=4000)]
+    if long_wait:
+        def fail(ctx: dict[str, Any], message: str) -> None:
+            ctx["wait-failed"] = True
+            # Tell the router to skip the remaining polls when the shell can no longer be verified.
+            ctx["wait#first"] = ""
+            raise AssertionError(message)
+
+        def start(ctx: dict[str, Any]) -> None:
+            sessions = _RUNNING_SESSION.findall(ctx["wait#first"])
+            if len(sessions) != 1:
+                fail(ctx, "nx ci wait did not yield a single live shell session")
+            ctx["wait-session"] = sessions[0]
+            ctx["wait-start"] = clock()
+
+        def progress(ctx: dict[str, Any], polls: int) -> None:
+            if ctx.get("wait-failed"):
+                return
+            sessions = _RUNNING_SESSION.findall(ctx["wait"])
+            if sessions != [ctx["wait-session"]] * (polls + 1):
+                fail(ctx, f"nx ci wait did not stay in the same running shell through poll {polls}")
+            if polls % 4 == 0:
+                try:
+                    if renew_seats is not None:
+                        renew_seats()
+                except Exception:
+                    ctx["wait-failed"] = True
+                    ctx["wait#first"] = ""
+                    raise
+                sys.stderr.write(f"Scenario A: nx ci wait still running after {clock() - ctx['wait-start']:.0f}s\n")
+                sys.stderr.flush()
+
+        def post(ctx: dict[str, Any]) -> None:
+            if ctx.get("wait-failed"):
+                return
+            elapsed = ctx["wait-seconds"] = clock() - ctx["wait-start"]
+            if elapsed < LONG_WAIT_SECONDS:
+                fail(ctx, f"nx ci wait ran for only {elapsed:g}s before the red")
+            ctx["wait-red-offset"] = len(ctx["wait"])
+            red(ctx)
+
+        steps.append(do("start-clock", start))
+        # Forty 30s polls cover the requested time; one extra poll allows for rounding.
+        for polls in range(4, 42, 4):
+            steps.extend([poll(f"hold-{polls}", "wait", ms=30000, limit=4),
+                          do(f"progress-{polls}", lambda ctx, n=polls: progress(ctx, n))])
+        steps.extend([poll("hold-41", "wait", ms=30000, limit=1),
+                      do("check-41", lambda ctx: progress(ctx, 41)), do("red", post)])
+    else:
+        steps.append(do("red", red))
+    return [*steps, poll("wait-poll", "wait", ms=15000, limit=6)]
+
+
+
 def test_a_claimed_codex_push_is_owned_by_its_thread_acked_fixed_and_cleared(handle: LabHandle, engine: dict[str, Any], ev: Evidence,
                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
     S = "A"
@@ -305,9 +414,13 @@ def test_a_claimed_codex_push_is_owned_by_its_thread_acked_fixed_and_cleared(han
         tip = repo.commit("claimed")
         marks = _marks("P1A", "Q", "P1B", "P2", "P3")
         state: dict[str, Any] = {}
+        seat_checks: Counter[str] = Counter()
 
         def red(_ctx: dict[str, Any]) -> None:
-            r.scene().verdict(tip, "failure")
+            s = r.scene()
+            if LONG_WAIT:
+                _check_wait_seats(s, seat_checks, renew=False)
+            s.verdict(tip, "failure")
             state["red_at"] = time.time()
 
         who = lambda c: re.search(r"stamped by (i\d+)", str(c["claim"])).group(1)   # noqa: E731
@@ -321,7 +434,8 @@ def test_a_claimed_codex_push_is_owned_by_its_thread_acked_fixed_and_cleared(han
                   tool("q-wrong", "ci_push_claim", lambda c: {"base": TOPIC, "sha": tip, "code": sha256("not the code")[:32]}),
                   tool("q-notip", "ci_push_claim", lambda c: {"base": TOPIC, "sha": "e" * 40, "code": sha256("not the code")[:32]}), say("q done")],
             "P1B": [tool("claim", "ci_push_claim", _claim_args("push", tip)),
-                    sh("wait", f"nx ci wait {tip} --branch develop", W, ms=4000), do("red", red), poll("wait-poll", "wait", ms=15000, limit=6),
+                    *_wait_steps(tip, W, red, LONG_WAIT,
+                                  renew_seats=lambda: _check_wait_seats(r.scene(), seat_checks, renew=True)),
                     say("the red is on the board")],
             "P2": [tool("mail-in", "tuple_in", lambda c: {"subspace": f"mailbox/{who(c)}", "keys_pattern": {"to": who(c)},
                                                           "claimant": "acceptance-thread", "lease_s": 120, "timeout_s": 0}),
@@ -369,7 +483,7 @@ def test_a_claimed_codex_push_is_owned_by_its_thread_acked_fixed_and_cleared(han
 
         # 2, 3: the claim, then the wait in the turn while CI goes red
         r.scene()
-        t2 = turn(r, router, p, f"{marks['P1B']} claim, then wait for CI")
+        t2 = turn(r, router, p, f"{marks['P1B']} claim, then wait for CI", seconds=LONG_WAIT_TURN_SECONDS if LONG_WAIT else 150)
         claimed = str(c["claim"])
         mine = who(c) if "CLAIM RECORDED" in claimed else ""
         claim_rows = [x for x in r.push_rows(tip) if "claim" in json.loads(x.body or "{}")]
@@ -377,6 +491,13 @@ def test_a_claimed_codex_push_is_owned_by_its_thread_acked_fixed_and_cleared(han
                and claim_rows[0].dims.get("from") == mine,
                "the tool recorded a claim row stamped by the thread's own identity, and its answer does not carry the code",
                command=c["cmd:claim"], printed=claimed, rows=r.push_rows(tip), identity=mine, **_turn_note(t2))
+        if LONG_WAIT:
+            failure = _post_red_failure(c, tip)
+            r.step("9.real-wait", c.get("wait-seconds", 0) >= LONG_WAIT_SECONDS and not router.errors
+                   and t2.status == "completed" and failure is not None,
+                   "the same turn waited at least 20 minutes with both fake seats live, then received the staged red and exited 1",
+                   printed=failure or c.get("wait-poll"), elapsed_seconds=c.get("wait-seconds"), errors=router.errors,
+                   pre_verdict_output_chars=c.get("wait-red-offset"), wait_exit_code=1 if failure else None, **seat_checks)
         waited = str(c["wait"])
         r.step("7.wait-returns-the-red-in-the-turn", t2.status == "completed" and not router.errors and "Process running" in str(c["wait#first"])
                and "Process exited with code 1" in waited,
@@ -571,14 +692,19 @@ def test_a_codex_push_nobody_claimed_goes_to_the_leader_as_unclaimed(handle: Lab
 
 def test_the_live_cases_ran(request: pytest.FixtureRequest, ev: Evidence) -> None:
     expected = {"A", "B", "C", "6", "8"}
+    if sys.platform == "win32":
+        _unavailable(_POSIX_REQUIRED)
     if CODEX is None or jar_freshness_skip_reason() is not None:
-        assert not REQUIRED, "NX_PUSH_CLAIM_REQUIRED=1 and a prerequisite (a Codex CLI, a fresh engine jar) is missing"
-        pytest.skip("a Codex CLI or a fresh engine jar is missing: the live cases were skipped")
+        _unavailable("a Codex CLI or a fresh engine jar is missing")
     here = [i for i in request.session.items if i.path == Path(__file__) and i.name != "test_the_live_cases_ran"]
     assert len(here) == 3, [i.nodeid for i in here]
-    ev.finding("-", "9.long-waits-not-run", "scenarios A to C did not run the 10 to 12 minute prompt of an idle thread or a 20+ minute `nx ci wait` poll "
-               "in real time: no wake watcher runs in them and time was moved by backdating the open owner row (step 9, scenario B). Scenario D, in "
-               "tests/test_codex_push_claim_wake_live.py, runs the wake and the prompt in real time; no scenario runs a 20+ minute `nx ci wait` poll")
+    missing_long_wait = LONG_WAIT and ("A", "9.real-wait", "pass") not in ev.steps
+    if missing_long_wait:
+        ev.record("-", "9.real-wait-missing", "fail", expect="A/9.real-wait must pass in long mode")
+    if not LONG_WAIT:
+        ev.finding("-", "9.long-waits-not-run", "the 20+ minute nx ci wait was not requested (set NX_PUSH_CLAIM_LONG_WAIT=1)")
+    ev.finding("-", "9.idle-time-simulated", "scenario B backdated the open owner row instead of waiting 12 minutes; scenario D of "
+               "tests/test_codex_push_claim_wake_live.py runs the real wake watcher and the prompt at 0.6 of the deadline in real time")
     ev.finding("-", "12.not-run", "the data-credential checks (start, resume and takeover of a delegated identity each 403) are the engine's own tests")
     by_step: dict[str, list[str]] = {}
     for scenario, step_name, verdict in ev.steps:
@@ -586,6 +712,7 @@ def test_the_live_cases_ran(request: pytest.FixtureRequest, ev: Evidence) -> Non
     ev.record("-", "summary", "pass" if not ev.failed else "fail", expect="every step has a verdict", by_checklist_step=by_step)
     sys.stdout.write(f"\nEVIDENCE {ev.path} ({len(ev.steps)} steps: {sum(1 for *_, v in ev.steps if v == 'pass')} pass, "
                      f"{sum(1 for *_, v in ev.steps if v == 'finding')} findings, {sum(1 for *_, v in ev.steps if v == 'fail')} fail)\n")
+    assert not missing_long_wait, "A/9.real-wait must pass in long mode"
     if os.environ.get("PYTEST_XDIST_WORKER"):
         assert set(_ran) <= expected
         return
