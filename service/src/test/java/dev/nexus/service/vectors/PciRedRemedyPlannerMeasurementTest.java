@@ -17,6 +17,7 @@ import java.sql.Connection;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 
@@ -27,10 +28,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * canary ({@link PciCanary}, the same EXPLAIN check production runs) reads it at ef 600, and the index is dropped. Output is
  * {@code ENEW7-PLANNER} lines: rows, dimensions, (m, ef_construction), build seconds, the canary's reading.
  *
- * <p>With {@code enew7.planner.leaf.rows} above the largest size the index is partial over a share of the leaf, and at 1024
- * dimensions, where the two shares were measured (24% and 7.8%, nexus/pci-partial-index-planner-measurement-2026-12-15), the run
- * asserts planner use as the shipped remedy relies on it (pci-held-red): 32/200 reads {@code index_not_used}, and 16/64 and 16/200 are
- * used. Recall is printed, not asserted: two runs of synthetic data are no basis for an assertion. A whole-leaf run, or one at 768 dimensions, asserts nothing.
+ * <p>Planner assertions apply to the 1024-dimensional fixtures in
+ * {@code nexus/pci-partial-index-planner-measurement-2026-12-15}: three 115,000-row filler collections and a target measured
+ * at 29,000 then 110,000 rows, or directly at 110,000 rows. Given all three pairs, 32/200 must read {@code index_not_used},
+ * and 16/64 and 16/200 must be used. All distributions report planner choice and recall.
  */
 @Tag("measurement")
 class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
@@ -51,7 +52,7 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     static final int LEAF_ROWS = Integer.getInteger("enew7.planner.leaf.rows", 0);
     /** Rows in one filler collection. */
     static final int FILLER_ROWS = Integer.getInteger("enew7.planner.filler.rows", 115_000);
-    /** With a partial index the pairs are the ones the shipped remedy chose between (16,200 over 32,200), asserted below. */
+    /** A partial-index run includes all three comparison pairs by default. */
     static final String PARAMS = System.getProperty("enew7.planner.params", LEAF_ROWS > 0 ? "16:64,16:200,32:200" : "16:64,32:200");
     static final PciSettings ON = new PciSettings(true, B, EF, 16);
 
@@ -114,7 +115,8 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
         PgSession.overrideSearchExactMaxRowsForTests(100);
         PgSession.overrideEfSearchFloorForTests(EF);
-        int largest = Arrays.stream(SIZES.split(",")).mapToInt(x -> Integer.parseInt(x.trim())).max().orElse(0);
+        List<Integer> sizes = Arrays.stream(SIZES.split(",")).map(String::trim).map(Integer::parseInt).toList();
+        int largest = sizes.stream().mapToInt(Integer::intValue).max().orElse(0);
         int filler = Math.max(0, LEAF_ROWS - largest);
         if (filler > 0) {
             long t0 = System.nanoTime();
@@ -130,8 +132,8 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
             out("filler rows=%d collections=%d dim=%d insert=%.1fs", filler, k - 2, dim, secs(t0));
         }
         int have = 0;
-        for (String s : SIZES.split(",")) {
-            int size = Integer.parseInt(s.trim());
+        for (int step = 0; step < sizes.size(); step++) {
+            int size = sizes.get(step);
             long t0 = System.nanoTime();
             insert(data, dim, tenant, collection, model, have, size);
             have = size;
@@ -162,16 +164,25 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
                 PciRedRemedyIntegrationTest.dropIndexNamed(this, index);
                 sweep.refresh();
             }
-            if (filler > 0 && dim == 1024 && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
-                assertPartialIndexChoice(readings, size, dim);
-            }
+            checkPartialIndexChoice(dim, sizes.subList(0, step + 1), filler, FILLER_ROWS, readings);
         }
         PgSession.resetEfSearchFloorForTests();
         PgSession.resetSearchExactMaxRowsForTests();
     }
 
-    /** Planner use at the shipped remedy's pair (pci-held-red): the planner skips (32,200) and uses (16,64) and (16,200). */
-    private static void assertPartialIndexChoice(java.util.Map<String, PciCanary.Result> readings, int size, int dim) {
+    static void checkPartialIndexChoice(int dim, List<Integer> growth, int totalFillerRows, int rowsPerFillerCollection,
+                                        Map<String, PciCanary.Result> readings) {
+        // Each insertion stage restarts batching, so a different growth history can change the vectors at the same final size.
+        boolean calibratedGrowth = growth.equals(List.of(29_000)) || growth.equals(List.of(29_000, 110_000))
+            || growth.equals(List.of(110_000));
+        if (dim == 1024 && totalFillerRows == 345_000 && rowsPerFillerCollection == 115_000 && calibratedGrowth
+            && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
+            assertPartialIndexChoice(readings, growth.getLast(), dim);
+        }
+    }
+
+    /** The recorded planner choices for the calibrated fixtures. */
+    private static void assertPartialIndexChoice(Map<String, PciCanary.Result> readings, int size, int dim) {
         var skipped = readings.get("32:200");
         String at = "rows=" + size + " dim=" + dim;
         org.assertj.core.api.Assertions.assertThat(skipped.state() == PciCanary.State.UNMEASURED
