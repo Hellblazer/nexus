@@ -291,7 +291,8 @@ class OwnerStamperCodexNoticeTest {
         Instant at = Instant.parse("2026-12-20T12:20:00Z");
 
         assertThat(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at)).isEqualTo(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at))
-            .contains("2026-12-20T12:20:00Z").contains("\"sha\": \"X\"");
+            .contains("2026-12-20T12:20:00Z").contains("\"sha\": \"X\"")
+            .as("the notice says a wake ack does not stop the hand-off").contains("via=wake");
         assertThat(OwnerNotice.body(BASE, "X", at.minusSeconds(1200), at).getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
             .as("inside the mailbox body cap").isLessThan(4096);
     }

@@ -350,7 +350,9 @@ def reds_from(rows: list[Any], resolver: AckResolver | None = None) -> list[dict
 
     An ack counts as the engine counts it: inside the red, for the identity the latest owner
     row named as owner at the ack's time (an ack from one the red was handed away from does not, and none counts once
-    the red is escalated with no owner), and for the sha of any red tip of the red. *Who* posted it is what the engine
+    the red is escalated with no owner), and for the sha of any red tip of the red. An ack with ``via=wake`` (a Codex wake
+    turn's, "seen, not taken") does not count, nor does one written before that owner row's ``episode_at``
+    (:func:`nexus.ci_reds.taken_ack`; the owner row is the one current at the ack's time, as read here). *Who* posted it is what the engine
     reads, the sender-session stamp mapped through the session index; ``dims.from`` is only a label and is never read, so
     an ack with no stamp counts for nobody (:meth:`nexus.ci_reds.AckResolver.poster`). The cheap
     checks, an owner and a tip, come before any lookup. ``minutes`` runs from the first row's ``episode_at`` to the
@@ -378,6 +380,9 @@ def reds_from(rows: list[Any], resolver: AckResolver | None = None) -> list[dict
             current = [b for t, _, b in episode if t <= at][-1:]
             owner = current[0].get("owner") if current else None
             if not owner or (ack.dims or {}).get("sha") not in tips:
+                continue
+            # Taken, as the engine reads it: not a via=wake ack, and written at or after the current owner row's episode_at.
+            if not ci_reds.taken_ack(ack, at, ci_reds.instant(current[0].get("episode_at"))):
                 continue
             poster = resolver.poster(ack)
             if poster == owner:

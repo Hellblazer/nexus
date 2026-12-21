@@ -207,4 +207,79 @@ class OwnerDecisionWakeAckTest {
         assertThat(OwnerDecision.failSafeDue(h.group(), h.ids(), OwnerFixture.BASE, h.owners()))
             .as("a hand ack moves it to the stall window").isEqualTo(after(2).plus(Duration.ofMinutes(60)));
     }
+
+    // ── boundaries, the identity-read-down path and a re-red of the same tip ────────────────────────────────
+
+    @Test
+    void anAckWrittenExactlyAtEpisodeAtCounts() {
+        OwnerFixture f = openRed();
+        f.at(after(0)).ack("A", "Y");                          // the owner row's episode_at is EPISODE
+        f.now(after(21));
+
+        OwnerDecision.Decision d = f.onDeadline();
+
+        assertThat(d.post()).isNull();
+        assertThat(d.deadline()).as("the ack at the boundary takes the stall window").isEqualTo(after(0).plus(Duration.ofMinutes(60)));
+    }
+
+    @Test
+    void anAckOneMillisecondBeforeEpisodeAtDoesNotCount() {
+        OwnerFixture f = openRed();
+        f.at(EPISODE.minusMillis(1)).ack("A", "Y");
+        f.now(after(21));
+
+        assertThat(OwnerFixture.bodyOf(f.onDeadline().post())).containsEntry("reason", "handoff");
+    }
+
+    @Test
+    void withNoIdentityReadTheFailSafeAndAckOnTipCountOnlyATakenAckFromTheCurrentEpisode() {
+        OwnerFixture hand = openRed();
+        hand.at(after(2)).ack("A", "Y");
+        assertThat(OwnerDecision.failSafeDue(hand.input().group(), null, OwnerFixture.BASE, hand.input().owners()))
+            .as("a hand ack counts on the from path").isEqualTo(after(2).plus(Duration.ofMinutes(60)));
+        assertThat(OwnerDecision.ackOnTip(hand.input().owners())).isTrue();
+
+        OwnerFixture wake = openRed();
+        wake.at(after(2)).ackVia("A", "Y", "sA", "wake");
+        assertThat(OwnerDecision.failSafeDue(wake.input().group(), null, OwnerFixture.BASE, wake.input().owners()))
+            .as("a wake ack is not taken on the from path either").isEqualTo(after(20));
+        assertThat(OwnerDecision.ackOnTip(wake.input().owners())).isFalse();
+
+        OwnerFixture stale = new OwnerFixture().seat("A").seat("C");
+        stale.push("X", "G0", "A").push("Y", "X", "C");
+        stale.at(after(-30)).ack("A", "Y");
+        stale.done("Y", "failure");
+        stale.now(after(0));
+        stale.recordNow(stale.decide());
+        assertThat(OwnerDecision.failSafeDue(stale.input().group(), null, OwnerFixture.BASE, stale.input().owners()))
+            .as("a stale ack is not counted on the from path").isEqualTo(after(20));
+        assertThat(OwnerDecision.ackOnTip(stale.input().owners())).isFalse();
+
+        OwnerFixture both = openRed();
+        both.at(after(2)).ackVia("A", "Y", "sA", "wake");
+        both.at(after(4)).ack("A", "Y");
+        assertThat(OwnerDecision.ackOnTip(both.input().owners())).as("a hand ack after a wake ack is on the tip").isTrue();
+    }
+
+    @Test
+    void anAckOfAnEarlierRedOnTheSameTipAndOwnerDoesNotHoldTheRedThatFollowsItsClear() {
+        OwnerFixture f = openRed();
+        f.at(after(2)).ack("A", "Y");                          // the first red's ack, same owner, same tip
+        f.at(after(30)).done("Y", "success");                  // a rerun of Y goes green: the red clears
+        f.now(after(31));
+        OwnerDecision.Decision clear = f.decide();
+        assertThat(clear.post().kind()).isEqualTo("clear");
+        f.recordNow(clear);
+        f.at(after(60)).done("Y", "failure");                  // and goes red again: a new episode on the same tip
+        f.now(after(61));
+        OwnerDecision.Decision again = f.decide();
+        assertThat(OwnerFixture.bodyOf(again.post())).containsEntry("owner", "A");
+        f.recordNow(again);
+        f.now(after(82));
+
+        OwnerDecision.Decision d = f.onDeadline();
+
+        assertThat(OwnerFixture.bodyOf(d.post())).as("the old ack holds nothing of the new episode")
+            .containsEntry("reason", "handoff").containsEntry("owner", "C");
+    }
 }

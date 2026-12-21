@@ -246,7 +246,8 @@ public final class OwnerDecision {
      * row naming the leader if live, else the first live member, else no one, with {@code handoffs} one higher, the
      * suspects carried over and no deadline. Nothing for an escalated or clear row, no row, or no live group.
      *
-     * <p>An ack from the row's owner on the row's own tip, read from the ack rows alone, moves the escalation from the
+     * <p>A TAKEN ack ({@link #takenAck}: not {@code via=wake}, written at or after the row's {@code episode_at}) from the row's
+     * owner on the row's own tip, read from the ack rows alone, moves the escalation from the
      * acknowledgement deadline to the stall deadline ({@link #failSafeDue}): the later of {@code episode_at} and the ack,
      * plus {@code stall_factor} deadlines. So a fault in the evaluation no longer leaves an acknowledged red to stand for
      * ever, and the row it then posts is a stall escalation ({@code stalled: true}, {@code stalled_owner} the acker,
@@ -337,12 +338,21 @@ public final class OwnerDecision {
 
     /**
      * Whether an ack row counts as the owner having TAKEN the red (the full stall-window hold), before the owner and the
-     * tip are checked: its kind is {@code ack}, it was written at or after the start of the current episode (the owner
-     * row's {@code episode_at}; the row's own server-side creation time, never a client field), and it is not a wake
-     * ack. A stale ack, from before the episode, no longer counts; a {@code via=wake} ack is "seen" and moves no timer,
-     * so the original deadline stands and the half-deadline nudge still fires. A hand ack (no {@code via}) after a wake
-     * ack counts as it always did. Any other {@code via} value counts as a hand ack: it can only come from the owner's own
-     * session, so a spoof of the dim at most demotes the owner's own ack.
+     * tip are checked: its kind is {@code ack}, it was written at or after the current episode's start, and it is not a
+     * wake ack. The ack's time is its tuple's server-side {@code created_at} (the database clock, never a client field);
+     * the episode's start is the open owner row's {@code episode_at} FIELD, which the stamper wrote from the JVM clock and a
+     * refresh carries unchanged (it is not the row's own creation time). Residual: the two clocks are compared, so a JVM
+     * clock running ahead of the database's can make an ack written just after the row read as before the episode, and the
+     * ack is then ignored; the deadline's timer still runs, so the effect is an early hand-off, a false wake and never a
+     * suppression. A stale ack, from before the episode, no longer counts; a {@code via=wake} ack is "seen" and moves no
+     * timer, so the original deadline stands and the half-deadline nudge still fires. A hand ack (no {@code via}) after a
+     * wake ack counts as it always did.
+     *
+     * <p>{@code via} is a dim the owner's own session writes, and nothing verifies it: only the owner's session counts
+     * at all, so a peer's ack counts for nothing whatever its {@code via} says. Any value but {@code wake} counts as a hand
+     * ack, and an owner turn that posts a raw {@code tuple_out} ack with no {@code via} is a hand ack and takes the full
+     * hold. The barrier against an injected woken turn doing that is the wake procedure's tool allowlist, not the engine.
+     * That is no new exposure: any owner turn could already hand-ack.
      */
     static boolean takenAck(BoardRow a, Instant episode) {
         return "ack".equals(a.kind()) && !a.createdAt().isBefore(episode) && !VIA_WAKE.equals(a.dim("via"));
@@ -354,7 +364,8 @@ public final class OwnerDecision {
     }
 
     /**
-     * Whether the owner's stamped ack exists on the current owner row's own tip, posted at or after the row: an ack
+     * Whether a TAKEN ack ({@link #takenAck}: not {@code via=wake}, written at or after the row's {@code episode_at})
+     * of the owner's exists on the current owner row's own tip, posted at or after the row: an ack
      * row with a non-null {@code sender_session} whose {@code from} equals the row's owner. The engine stamps an ack's
      * {@code from} with the identity of its sender session at write time (and leaves it as typed when the session maps
      * to nothing), so this reads the identity the deadline counts from the row itself and needs no identity read; the
@@ -365,8 +376,10 @@ public final class OwnerDecision {
      * escalation off while the read is down (a recovered read then matches nothing and escalates). Known transition: a
      * pre-0.1.200 ack row has a typed {@code from} (perhaps an alias) and does not match, so during a liveness fault an
      * open red acknowledged before the deploy escalates with owner null, a bounded false wake. This check is also
-     * narrower than the normal count ({@link #lastAck}): an owner's ack before its owner row, or on an older tip, makes
-     * the fail-safe escalate where the normal path would count it, the safe direction.
+     * narrower than the normal count ({@code schedule}) in two ways: the ack must be on the row's own tip (the normal path
+     * takes any red tip of the episode), and on the {@code from} path it must be posted at or after the row itself (the
+     * normal path needs only the episode's start). A taken ack that fails either makes the fail-safe escalate where the
+     * normal path would hold, the safe direction. A wake ack is ignored by both.
      */
     static boolean ackOnTip(List<BoardRow> owners) {
         return ownerAckAt(owners, null) != null;

@@ -601,3 +601,59 @@ def test_a_disclaim_outside_any_red_is_dropped() -> None:
     rows = [_disclaim("2026-11-19T09:00:00Z", SHA1, "i4"), _row("owner", "2026-11-19T10:00:05Z", SHA1, **_RED)]
     [red] = _times(rows, _index())
     assert red["disclaims"] == []
+
+
+# ── nexus-gpuil: a taken ack, as the engine reads it ─────────────────────────────────────────────────────────────
+
+def _ack_via(at: str, sha: str, who: str, via: str) -> Any:
+    """An ack carrying the ``via`` dim, as the Codex wake turn's ``ci_owner_ack`` writes it (``via=wake``)."""
+    row = _ack(at, sha, who)
+    row.dims = {**row.dims, "via": via}
+    row.id += via
+    return row
+
+
+_OPEN = dict(owner="i4", next="i5", reason="earliest_suspect", episode_at="2026-11-19T10:00:00Z", refresh=False)
+
+
+def _acked(rows: list[Any]) -> tuple[Any, Any, Any]:
+    wire = Wire().on("GET", "/v1/group/push-train", 200, RECORD)
+    [red] = json.loads(_run(_stamped(_env(wire, tuples=_Tuples(rows))), "ack-times", "push-train", "--json").stdout)["reds"]
+    return red["acked_at"], red["acked_by"], red["minutes"]
+
+
+def test_a_wake_ack_is_seen_not_taken_so_the_red_reads_as_unacknowledged() -> None:
+    rows = [_row("owner", "2026-11-19T10:00:05Z", SHA1, **_OPEN), _ack_via("2026-11-19T10:03:00Z", SHA1, "i4", "wake")]
+    assert _acked(rows) == (None, None, None)
+
+
+def test_a_hand_ack_after_a_wake_ack_is_the_one_that_counts() -> None:
+    rows = [_row("owner", "2026-11-19T10:00:05Z", SHA1, **_OPEN), _ack_via("2026-11-19T10:03:00Z", SHA1, "i4", "wake"),
+            _ack("2026-11-19T10:09:00Z", SHA1, "i4")]
+    assert _acked(rows) == ("2026-11-19T10:09:00Z", "i4", 9.0)
+
+
+def test_a_via_other_than_wake_counts_as_a_hand_ack_as_the_engine_reads_it() -> None:
+    rows = [_row("owner", "2026-11-19T10:00:05Z", SHA1, **_OPEN), _ack_via("2026-11-19T10:04:00Z", SHA1, "i4", "hand")]
+    assert _acked(rows) == ("2026-11-19T10:04:00Z", "i4", 4.0)
+
+
+def test_an_ack_before_the_current_owner_rows_episode_at_does_not_count() -> None:
+    """The stamper's clock (episode_at) can run ahead of the row's creation time; the engine counts only an ack at or after
+    episode_at, so the reader does too."""
+    ahead = dict(_OPEN, episode_at="2026-11-19T10:00:10Z")
+    rows = [_row("owner", "2026-11-19T10:00:05Z", SHA1, **ahead), _ack("2026-11-19T10:00:07Z", SHA1, "i4")]
+    assert _acked(rows) == (None, None, None)
+    rows.append(_ack("2026-11-19T10:00:10Z", SHA1, "i4"))
+    assert _acked(rows)[0] == "2026-11-19T10:00:10Z", "an ack exactly at episode_at counts"
+
+
+def test_an_ack_of_an_earlier_red_on_the_same_tip_and_owner_does_not_carry_into_the_next() -> None:
+    rows = [
+        _row("owner", "2026-11-19T10:00:05Z", SHA1, **_OPEN), _ack("2026-11-19T10:05:00Z", SHA1, "i4"),
+        _row("clear", "2026-11-19T10:30:00Z", SHA1),
+        _row("owner", "2026-11-19T12:00:05Z", SHA1, **dict(_OPEN, episode_at="2026-11-19T12:00:00Z")),
+    ]
+    wire = Wire().on("GET", "/v1/group/push-train", 200, RECORD)
+    reds = json.loads(_run(_stamped(_env(wire, tuples=_Tuples(rows))), "ack-times", "push-train", "--json").stdout)["reds"]
+    assert [(r["acked_at"], r["acked_by"]) for r in reds] == [("2026-11-19T10:05:00Z", "i4"), (None, None)]

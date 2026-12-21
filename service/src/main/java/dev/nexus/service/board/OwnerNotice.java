@@ -29,8 +29,8 @@ final class OwnerNotice {
         String keys = "{\"topic\": \"" + base + "--owner\"}";
         String suffix = sha.substring(0, Math.min(12, sha.length())) + "-" + Long.toString(episode.toEpochMilli(), 36);
         return "CI is red on " + base + " at " + sha + ". Your push is the earliest suspect: you claimed it, so the red is "
-            + "yours until it is handed on. If nobody acknowledges it on the board by " + handOffAt
-            + " it goes to the next responder.\n"
+            + "yours until it is handed on. If nobody takes it with the board call below by " + handOffAt
+            + " it goes to the next responder; an ack with via=wake only says you saw it and does not stop that.\n"
             + "Check the board first: the red may have moved on.\n"
             + "Finishing this mail (tuple_ack on its claim, as the mailbox skill says) does not acknowledge the red. "
             + "To say you have the red, post to the board:\n"

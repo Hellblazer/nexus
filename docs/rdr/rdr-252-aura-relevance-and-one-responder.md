@@ -778,14 +778,19 @@ since the last green, so an ack carries across a refreshed row. An ack from
 an identity the red was handed away from does not count, and neither does one
 whose stamp is null (a tenant credential holds no session) or maps to no
 identity, whatever its `from` says; `nx group ack-times` maps an ack's stamp to its poster the same way (a client read of the identity service, not the engine's count). An ack also has to belong to the
-current episode: it counts only when the engine wrote it at or after the open owner row's `episode_at`
-(the row's own creation time, never a client field), so an ack left from an earlier episode of the
-same owner and tip holds nothing. An ack carrying `via=wake` (written by a Codex wake turn, the
-`ci_owner_ack` tool) is "seen", not "taken": it moves no timer, so the row's deadline and the
-half-deadline nudge stand and the red goes to next up at the deadline, unless a hand ack (no `via`) arrives,
-which takes the stall window as above. Any other `via` value counts as a hand ack; a peer's ack counts for
-nothing whatever its `via` says. The engine advertises both rules as `ci_wake_ack_supported` in
-`GET /version` (nexus-gpuil). The deadline is a timer in the
+current episode: it counts only when its tuple's `created_at` (the database's clock, never a client field) is at or
+after the open owner row's `episode_at` field, so an ack left from an earlier episode of the same owner and tip holds
+nothing. That field is the stamper's own clock (the JVM's) and a refresh carries it unchanged; it is not the row's
+creation time. Residual: the two clocks are compared, so a JVM clock ahead of the database's can make an ack written
+just after the row read as stale and the red is handed on early, a false wake and never a suppression. An ack carrying
+`via=wake` (written by a Codex wake turn, the `ci_owner_ack` tool) is "seen", not "taken": it moves no timer, so the
+row's deadline and the half-deadline nudge stand and the red goes to next up at the deadline, unless a hand ack (no
+`via`) arrives, which takes the stall window as above. Any other `via` value counts as a hand ack; a peer's ack counts
+for nothing whatever its `via` says. Residual: `via` is a label the owner's own session writes and nothing verifies
+it. A turn that posts the ack with a raw `tuple_out` and no `via` is a hand ack and takes the full hold, and the barrier
+against an injected woken turn doing that is the wake procedure's tool allowlist, not the engine. That is no new
+exposure, since any owner turn could already hand-ack. `nx group ack-times` reads the same two rules. The engine
+advertises both as `ci_wake_ack_supported` in `GET /version` (nexus-gpuil). The deadline is a timer in the
 stamper, in the engine: if no such ack arrives by the deadline counted from
 the row's `episode_at`, the stamper posts a new owner row naming the next-up identity.
 After an engine restart the timer is rebuilt from the latest owner row of
@@ -820,10 +825,11 @@ second `escalated` row after an
 `escalated`. If the evaluation at a deadline throws, the stamper posts the
 `escalated` row from the current owner row alone: the leader if live, else the
 first live member, else no one, with `handoffs` one higher, the row's suspects
-and no deadline; an ack from the row's owner on the row's own tip ends it.
+and no deadline; a taken ack (not `via=wake`, from the row's current episode) from the row's owner on the row's own tip
+ends it.
 Matching that ack and finding who is live both read the identity service. If
-that read fails and the owner's stamped ack, on the row's own tip and posted at
-or after the row, exists (an ack row with a sender session whose `from` is the
+that read fails and the owner's stamped taken ack (not `via=wake`, written at or after the row's
+`episode_at`), on the row's own tip and posted at or after the row, exists (an ack row with a sender session whose `from` is the
 row's owner; the engine stamps `from` with the identity of the sender session
 when it writes the ack), the red may be acknowledged and cannot be matched
 without the read, so the stamper posts nothing and the deadline timer retries after 30
@@ -837,10 +843,12 @@ session with no identity that hand-types the owner's id. Known transition: a
 pre-0.1.200 ack row has a typed `from` (perhaps an alias) and does not match,
 so under the compound fault (the evaluation and the liveness read both down) an
 open red acknowledged before the deploy escalates with `owner` null, a bounded
-false wake. This check is narrower than the normal deadline count: an owner's
-ack posted before its owner row (the bound at or after the row is kept), or on
-an older tip, makes the fail-safe escalate where the normal path would count
-it, the safe direction, a false wake and never a suppression.
+false wake. This check is narrower than the normal deadline count in two ways: the
+ack must be on the row's own tip (the normal path takes any red tip of the
+episode) and posted at or after the row itself (the normal path needs only the
+episode's start); a taken ack that fails either makes the fail-safe escalate where
+the normal path would hold, the safe direction, a false wake and never a suppression.
+A wake ack and an ack from before the episode are ignored by both.
 Unvalidated: the research found no protocol to copy.
 
 **Claims.** Only for work no owner post names, such as rerunning a flaky shard;
