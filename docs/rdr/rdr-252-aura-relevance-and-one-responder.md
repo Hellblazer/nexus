@@ -777,7 +777,15 @@ sender-session stamp to the current owner identity and its `sha` is a red tip
 since the last green, so an ack carries across a refreshed row. An ack from
 an identity the red was handed away from does not count, and neither does one
 whose stamp is null (a tenant credential holds no session) or maps to no
-identity, whatever its `from` says; `nx group ack-times` maps an ack's stamp to its poster the same way (a client read of the identity service, not the engine's count). The deadline is a timer in the
+identity, whatever its `from` says; `nx group ack-times` maps an ack's stamp to its poster the same way (a client read of the identity service, not the engine's count). An ack also has to belong to the
+current episode: it counts only when the engine wrote it at or after the open owner row's `episode_at`
+(the row's own creation time, never a client field), so an ack left from an earlier episode of the
+same owner and tip holds nothing. An ack carrying `via=wake` (written by a Codex wake turn, the
+`ci_owner_ack` tool) is "seen", not "taken": it moves no timer, so the row's deadline and the
+half-deadline nudge stand and the red goes to next up at the deadline, unless a hand ack (no `via`) arrives,
+which takes the stall window as above. Any other `via` value counts as a hand ack; a peer's ack counts for
+nothing whatever its `via` says. The engine advertises both rules as `ci_wake_ack_supported` in
+`GET /version` (nexus-gpuil). The deadline is a timer in the
 stamper, in the engine: if no such ack arrives by the deadline counted from
 the row's `episode_at`, the stamper posts a new owner row naming the next-up identity.
 After an engine restart the timer is rebuilt from the latest owner row of

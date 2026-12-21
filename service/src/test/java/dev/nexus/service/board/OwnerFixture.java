@@ -269,6 +269,17 @@ final class OwnerFixture {
         return this;
     }
 
+    /** An ack row with the given sender session and an extra {@code via} dim (nexus-gpuil: {@code wake} is seen, not taken). */
+    OwnerFixture ackVia(String from, String sha, String senderSession, String via) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", from);
+        dims.put("kind", "ack");
+        dims.put("sha", sha);
+        dims.put("via", via);
+        owners.add(new BoardRow("a" + (++seq), tick(), dims, "{}", senderSession));
+        return this;
+    }
+
     /** The next row lands at {@code t}. */
     OwnerFixture at(Instant t) {
         clock = t.minusSeconds(10);

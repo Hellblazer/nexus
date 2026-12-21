@@ -862,6 +862,17 @@ public final class VersionHandler implements HttpHandler {
     }
 
     /**
+     * nexus-gpuil capability advertisement: does this engine count a {@code board/ci/<base>--owner} ack carrying
+     * {@code via=wake} as seen and not taken (the owner row's deadline and nudge stand), and count an ack only when it was
+     * written at or after the current episode? The Codex {@code ci_owner_ack} tool writes nothing unless this is true.
+     * Always present, always {@code true} on an engine carrying the rule. Cloud clients see it only once the public conexus
+     * edge allowlists it (engine-release step 3e): paired work with the cut.
+     */
+    static void appendCiWakeAckCapabilityField(StringBuilder body) {
+        body.append(",\"ci_wake_ack_supported\":true");
+    }
+
+    /**
      * How long this engine process has been up, and when it started
      * (nexus-904y8).
      *
@@ -1118,6 +1129,8 @@ public final class VersionHandler implements HttpHandler {
         appendIdentitySelfSeatCapabilityField(body);
         // RDR-268 Step 3 (nexus-c6t9v.1.8): POST /v1/tuples/mailbox_peek.
         appendMailboxPeekCapabilityField(body);
+        // nexus-gpuil: a kind=ack row with via=wake counts as seen, not taken; an ack counts only from its own episode.
+        appendCiWakeAckCapabilityField(body);
         // nexus-p2m1x.9 (RDR-229 P2.4): match=exact on POST /v1/taxonomy/assignments/prune_projection.
         appendTaxonomyPruneExactCapabilityField(body);
         // nexus-904y8: uptime (predicate) + start instant (correlation).

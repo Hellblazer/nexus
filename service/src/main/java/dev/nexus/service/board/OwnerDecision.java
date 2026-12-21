@@ -315,8 +315,9 @@ public final class OwnerDecision {
             return null;
         }
         Instant best = null;
+        Instant episode = episodeOf(cur);
         for (BoardRow a : owners) {
-            if (!"ack".equals(a.kind()) || !cur.sha().equals(a.sha())) {
+            if (!takenAck(a, episode) || !cur.sha().equals(a.sha())) {
                 continue;
             }
             // With the identity read in hand its mapping decides (a typed from proves nothing); without it (not made,
@@ -329,6 +330,27 @@ public final class OwnerDecision {
             }
         }
         return best;
+    }
+
+    /** The dim value of an ack written by the Codex wake turn: the owner was told, which is "seen", not "taken" (nexus-gpuil). */
+    static final String VIA_WAKE = "wake";
+
+    /**
+     * Whether an ack row counts as the owner having TAKEN the red (the full stall-window hold), before the owner and the
+     * tip are checked: its kind is {@code ack}, it was written at or after the start of the current episode (the owner
+     * row's {@code episode_at}; the row's own server-side creation time, never a client field), and it is not a wake
+     * ack. A stale ack, from before the episode, no longer counts; a {@code via=wake} ack is "seen" and moves no timer,
+     * so the original deadline stands and the half-deadline nudge still fires. A hand ack (no {@code via}) after a wake
+     * ack counts as it always did. Any other {@code via} value counts as a hand ack: it can only come from the owner's own
+     * session, so a spoof of the dim at most demotes the owner's own ack.
+     */
+    static boolean takenAck(BoardRow a, Instant episode) {
+        return "ack".equals(a.kind()) && !a.createdAt().isBefore(episode) && !VIA_WAKE.equals(a.dim("via"));
+    }
+
+    /** The start of the episode an owner row belongs to: its {@code episode_at}, or the row's own creation time when the body has none. */
+    private static Instant episodeOf(BoardRow cur) {
+        return parse(cur.body()).get("episode_at") instanceof String e ? Instant.parse(e) : cur.createdAt();
     }
 
     /**
@@ -606,7 +628,7 @@ public final class OwnerDecision {
         List<Sign> pushes = pushSigns(c);
         Sign ack = null;
         for (BoardRow a : in.owners()) {
-            if ("ack".equals(a.kind()) && c.redTips().contains(a.sha()) && owner.equals(in.ids().identityOf(a.senderSession()))) {
+            if (takenAck(a, episode) && c.redTips().contains(a.sha()) && owner.equals(in.ids().identityOf(a.senderSession()))) {
                 ack = Sign.later(ack, new Sign(a.createdAt(), owner, "ack", null));
             }
         }

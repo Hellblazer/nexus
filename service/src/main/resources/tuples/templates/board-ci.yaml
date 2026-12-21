@@ -58,6 +58,10 @@ dimensions:
   # settle; a carried non-success (carried_not_green) is not read again.
   branch_outcome:
     type: string
+  # nexus-gpuil: kind ack only. "wake" marks an ack the Codex mail-woken turn wrote (ci_owner_ack): the engine counts it
+  # as seen, not taken, so the owner row's deadline and nudge stand. Absent on a hand ack (nx ci ack).
+  via:
+    type: string
 
 id_from: keys+nonce
 id_dims:
@@ -106,6 +110,7 @@ doc:
       ack: the owner acknowledges, on --owner; from is the counted id
       disclaim: the owner says not mine, on --owner; hands the red on at once
       nudge: next up is told at half the deadline, once, on --owner
+    via: ack only, optional; wake is a Codex wake turn's ack, seen not taken
     sha: the 40-hex head sha; present when kind is sha, push, owner, clear, ack, disclaim or nudge
     outcome:
       success: kind sha; every run concluded success, neutral or skipped
@@ -139,7 +144,7 @@ doc:
     episode_at: owner row; UTC start of the row's deadline
     refresh: owner row; true when the owner is kept
     handoffs: owner row; hand-offs so far
-    runs: kind sha only; one [run id, attempt, workflow, conclusion] per run, sorted; workflow cut to 64 characters, conclusion GitHub's or null
+    runs: kind sha only; one [run id, attempt, workflow, conclusion] per run, sorted
     carried: kind sha; one [workflow, run id, conclusion, sha] per carried workflow, passing only on success; null if the carry read failed
     carried_n: kind sha; the count before trimming
     attempt: run attempt, an integer
