@@ -6,6 +6,10 @@ import dev.nexus.service.PgContainerHelper;
 import liquibase.exception.CommandExecutionException;
 import liquibase.exception.DatabaseException;
 import liquibase.exception.MigrationFailedException;
+import org.jooq.Field;
+import org.jooq.SQLDialect;
+import org.jooq.Table;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -13,11 +17,64 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class StoreClonesTest {
+    private static final Table<?> PROBE = DSL.table(DSL.name("store_clones_probe"));
+    private static final Field<String> VALUE = DSL.field(DSL.name("probe_value"), String.class);
+
+    @Test
+    void copiesBusyTemplateAndDropsBothIndependentClones() throws Exception {
+        var blocker = new AtomicReference<Connection>();
+        var pauses = new AtomicInteger();
+        try (var stores = StoreClones.boot(su -> {
+            PgContainerHelper.createDataMoveExtensions(su);
+            var template = DSL.using(su, SQLDialect.POSTGRES);
+            template.createTable(PROBE).column(VALUE).execute();
+            template.insertInto(PROBE, VALUE).values("seed").execute();
+        }, () -> {
+            pauses.incrementAndGet();
+            blocker.get().close();
+        })) {
+            Connection first;
+            try (var templateSession = stores.openTemplate()) {
+                blocker.set(templateSession);
+                first = stores.copy();
+            }
+            Connection second = stores.copy();
+            assertThat(pauses.get()).isEqualTo(1);
+            String firstName = first.getCatalog();
+            String secondName = second.getCatalog();
+            assertThat(firstName).isNotEqualTo(secondName);
+
+            try (var su = stores.openTemplate()) {
+                var firstCopy = DSL.using(first, SQLDialect.POSTGRES);
+                var secondCopy = DSL.using(second, SQLDialect.POSTGRES);
+                var template = DSL.using(su, SQLDialect.POSTGRES);
+                assertThat(firstCopy.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("seed");
+                assertThat(secondCopy.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("seed");
+
+                firstCopy.update(PROBE).set(VALUE, "first copy").execute();
+                secondCopy.update(PROBE).set(VALUE, "second copy").execute();
+                assertThat(template.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("seed");
+                template.update(PROBE).set(VALUE, "template").execute();
+                assertThat(firstCopy.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("first copy");
+                assertThat(secondCopy.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("second copy");
+
+                stores.dropCopies();
+                assertThat(first.isClosed()).isTrue();
+                assertThat(second.isClosed()).isTrue();
+                var name = DSL.field(DSL.name("datname"), String.class);
+                assertThat(template.select(name).from(DSL.table(DSL.name("pg_catalog", "pg_database")))
+                    .where(name.in(firstName, secondName)).fetch(name)).isEmpty();
+                assertThat(template.select(VALUE).from(PROBE).fetchSingle().value1()).isEqualTo("template");
+            }
+        }
+    }
+
     @Test
     void retriesLiquibaseCloneWhenPostgresReportsTheTemplateIsBusy() throws Exception {
         String template = "store_clones_retry_template";

@@ -43,22 +43,29 @@ final class StoreClones implements AutoCloseable {
 
     private final PostgreSQLContainer<?> pg;
     private final String template;
+    private final CloneStep clonePause;
     private final List<Connection> sessions = new ArrayList<>();
     private final List<String> copies = new ArrayList<>();
     private int made;
 
-    private StoreClones(PostgreSQLContainer<?> pg) {
+    private StoreClones(PostgreSQLContainer<?> pg, CloneStep clonePause) {
         this.pg = pg;
         this.template = pg.getDatabaseName();
+        this.clonePause = clonePause;
     }
 
     static StoreClones boot(Prepare prepare) throws Exception {
-        var stores = new StoreClones(BootedSchema.startContainer());
+        return boot(prepare, () -> Thread.sleep(100));
+    }
+
+    /** Controls the pause after a retryable clone failure so a test can release a template session. */
+    static StoreClones boot(Prepare prepare, CloneStep clonePause) throws Exception {
+        var stores = new StoreClones(BootedSchema.startContainer(), clonePause);
         try {
-            try (Connection su = stores.pg.createConnection("")) {
+            try (Connection su = stores.openTemplate()) {
                 prepare.on(su);
             }
-            try (Connection su = stores.pg.createConnection("")) {
+            try (Connection su = stores.openTemplate()) {
                 PgContainerHelper.createDatabase(su, CONTROL_DB);
             }
         } catch (Exception | Error e) {
@@ -72,7 +79,7 @@ final class StoreClones implements AutoCloseable {
     Connection copy() throws Exception {
         String db = "store_clone_" + (++made);
         try (Connection ctl = DriverManager.getConnection(urlFor(CONTROL_DB), pg.getUsername(), pg.getPassword())) {
-            retryClone(() -> PgContainerHelper.cloneDatabase(ctl, template, db), () -> Thread.sleep(100));
+            retryClone(() -> PgContainerHelper.cloneDatabase(ctl, template, db), clonePause);
         }
         copies.add(db);
         CollectionRegistry.evictAll();   // its caches carry no database identity
@@ -80,6 +87,11 @@ final class StoreClones implements AutoCloseable {
         DmlUtilsTestFixtures.createAdmin(su);         // the database ACL is not copied: the admin's CREATE on it
         DmlUtilsTestFixtures.bootstrapDmlUtils(su);   // and the library owner's
         return su;
+    }
+
+    /** A template connection owned by the caller, outside the copy session list. */
+    Connection openTemplate() throws SQLException {
+        return pg.createConnection("");
     }
 
     @FunctionalInterface
