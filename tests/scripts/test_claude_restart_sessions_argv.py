@@ -15,6 +15,7 @@ import types
 from pathlib import Path
 
 import pytest
+from tests._module_seam import setattr_in
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
 PERL = shutil.which("perl")
@@ -136,13 +137,13 @@ def _fake_libc(monkeypatch, crs, data: bytes, *, first_size: int | None = None) 
         length.value = len(cut)
         return 0
 
-    monkeypatch.setattr(crs.ctypes, "CDLL", lambda *_a, **_k: types.SimpleNamespace(sysctl=sysctl))
+    setattr_in(monkeypatch, crs, "ctypes.CDLL", lambda *_a, **_k: types.SimpleNamespace(sysctl=sysctl))
     return given
 
 
 def test_the_sysctl_read_sets_the_ctypes_signature(crs, monkeypatch) -> None:
     libc = types.SimpleNamespace(sysctl=lambda *_a: 1)
-    monkeypatch.setattr(crs.ctypes, "CDLL", lambda *_a, **_k: libc)
+    setattr_in(monkeypatch, crs, "ctypes.CDLL", lambda *_a, **_k: libc)
     assert crs._sysctl_procargs2(4242) is None  # the size query failed
     assert libc.sysctl.restype is ctypes.c_int and len(libc.sysctl.argtypes) == 6
 
@@ -162,7 +163,7 @@ def test_a_process_that_grew_between_the_two_reads_is_read_whole_or_not_at_all(c
 
 
 def test_process_argv_on_darwin_goes_through_the_sysctl_and_the_darwin_parse(crs, monkeypatch) -> None:
-    monkeypatch.setattr(crs.sys, "platform", "darwin")
+    setattr_in(monkeypatch, crs, "sys.platform", "darwin")
     monkeypatch.setattr(crs, "_sysctl_procargs2", lambda pid: CAPTURED if pid == 4242 else None)
     assert crs._process_argv(4242) == ["perl", "-e", "sleep 30"] and crs._process_argv(1) is None
 
