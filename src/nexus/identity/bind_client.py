@@ -150,7 +150,7 @@ SEAT_LIMIT_ADVICE = ("reuse one of them, or make a new one from a local-mode or 
 _SEAT_REFUSALS = {
     "identity_not_held": "no process holds this identity now, so its token cannot act for it",
     "not_ephemeral": "that identity is not an ephemeral one: only an ephemeral identity is promoted to a seat",
-    "forbidden": "this credential may not make, promote or delegate seats",
+    "forbidden": "this credential may not make, promote, rename or delegate seats",
 }
 
 
@@ -397,10 +397,10 @@ class IdentityClient:
         """Retire seat *old*'s alias (a name or an id) and give it *new*, retitling its board entry.
 
         The tenant credential renames any seat. A data credential renames only the seat its own live identity token names
-        (engine after 0.1.216, RDR-253 amendment, Sam 2026-12-21: own seat only, fenced as :meth:`promote`): with no *token*
-        the engine answers ``403 identity_token_required``, with another identity's ``403 not_owner``, with a superseded one
-        ``409 generation_superseded``; a name another seat took over meanwhile is ``409 stale_name``. An older engine answers a data
-        credential ``403 forbidden`` whatever it sends. The tenant credential never sends an identity token: it is dropped
+        (RDR-253 amendment, Sam 2026-12-21: own seat only, fenced as :meth:`promote`): with no *token* the engine answers
+        ``403 identity_token_required``, with another identity's ``403 not_owner``, with a superseded one
+        ``409 generation_superseded``, with the token of a seat that no longer holds it ``409 identity_not_held``. An engine
+        that predates the amendment answers a data credential ``403 forbidden`` whatever it sends. The tenant credential never sends an identity token: it is dropped
         here, as in :meth:`gone`."""
         if self._scope != SCOPE_DATA:
             token = None

@@ -948,25 +948,33 @@ seat's alias differ.
 
 A data credential may rename a seat (Sam 2026-12-21, own seat only; before
 this, rename was refused to every data credential, and no cloud install's
-laptop holds a tenant credential, so no session could rename its seat). The
-call must carry a live identity token that names the seat being renamed at
-its current generation, with the seat held, which is the fence of promote:
-the engine resolves `old` (a name or an id) to its identity, then checks the
-token against that identity. No token is 403 `identity_token_required`, the
-token of another identity 403 `not_owner`, a superseded generation or a seat
-let go the fence's 409s, and a seat on the caller's own host that is not the
-token's is `not_owner` too (this is own seat only; `gone`'s same-host
-reach is not extended to rename). The id the fence checked is passed to the
-rename, which compares it with what `old` resolves to inside its own
-transaction; a name that another seat took over between the two is 409
-`stale_name` and nothing changes. The tenant credential is not fenced and
-renames any seat as before. Everything else of rename is unchanged and
-applies to a data-credential call as well: the retired name, the `rename`
-binding row, the board retitle and its `board_title_taken` rollback, and the
-`name_taken`, `same_name`, `not_a_seat` and `reserved_name` refusals. An
-older engine answers a data credential `403 forbidden` ("a 'data'
-credential may not call RENAME"); `nx identity rename` says that renaming a
-seat from a session needs a newer engine. Purge stays tenant-only.
+laptop holds a tenant credential, so no session could rename its seat). It
+works only with a live identity token for the seat being renamed, sent by the
+session that holds the seat or, from a terminal, through `--token-file`
+naming that session's token file. The engine resolves `old` (a name or an id)
+to its identity, then checks the token against that identity, which is the
+fence of promote: the token must name the seat at its current generation and
+the seat must be held. No token is 403 `identity_token_required`, a token of
+another identity 403 `not_owner` (a seat on the caller's own host that is not
+the token's included: this is own seat only, and `gone`'s same-host reach is
+not extended to rename), a superseded generation or a seat let go the
+fence's 409s, a name no live alias holds 404 `unknown_name` (a retired name
+in its 7-day grace is one), and a delegated identity's own token 409
+`not_a_seat`. Renaming any other seat, or an unheld seat, still needs the
+tenant credential, which is not fenced and renames any seat as before. The
+fence guards against a confused session, not a hostile data-credential
+holder, as it says of the bind above, and it adds no power that holder lacks:
+it can already take the seat with `start` or `resume` and a `holder_gone`
+verdict. A rename cannot be undone: the retired name is never reissued, so
+renaming back is 409 `name_taken`. There is no per-seat cap on renames, the
+same exposure that creating ephemeral identities and promoting them already
+has. Everything else of rename is unchanged and applies to a data-credential
+call as well: the retired name, the `rename` binding row, the board retitle and
+its `board_title_taken` rollback, and the `name_taken`, `same_name`,
+`not_a_seat` and `reserved_name` refusals. An engine that predates this
+answers a data credential `403 forbidden` ("a 'data' credential may not call
+RENAME"); `nx identity rename` says that renaming a seat from a session needs
+a newer engine. Purge stays tenant-only.
 
 `nx identity promote` retitles too (above), but the two differ on a taken
 title: rename refuses with `board_title_taken` and rolls the alias change
@@ -1756,4 +1764,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-08: the data credential may record `gone` (Sam 2026-12-08, ask i256-gone-scope option 1; bead nexus-hczdo.2.1): with a live identity token naming an identity held on the holder's host, for a lapsed holder past its 10-minute reservation; rename and purge stay tenant-only, and the verdict checks are unchanged. The same day, for an `unleased` holder (which never lapses): the lapsed and reservation conditions do not apply, the caller's host judges the process absent, and the calling session's own identity is refused 409 `self_target` (Sam 2026-12-08, ask unleased-dead-gone option 1). The 2026-11-19 line "Rename, `gone` and purge stay tenant-only" and the sweep's quiet end on a 403 are amended to match. Design change, approved by Sam.
 - 2026-12-10: Phase 2 closed (nexus-hczdo.2.1: client `ee50994597` in 8.6.0; engine `7e9e5ce449..2084e387f7` in engine-service-v0.1.208 and v0.1.209; `dd39fdec11` in v8.7.1), and the wording matched to what shipped before the close (grant 3): Phase 2 and the text that described the retired resolver, `current_session`, directory lease, session mailbox, dual subscription and `session:` line are in the past tense, the identity mailbox that survives `/clear` is recorded as delivered; the MVV is described as it ran (local passes, simulated checks 8 and 10, check 5 on the cloud through `start_delegation`, check 6 on one real restart, checks 7 and 11 on journey rows by Sam's ruling, sandbox restart checks skipped by his option-3 ruling); Gap 4's consumers are stated as built (`nx identity may-stop` exists, the worktree check is a skill and doc step, no tmux cleanup needs it, the restart readiness check is code); Critical Assumption 1 is marked partly verified (`/clear` only, no in-process `/resume` observation found) and the Finalization Gate text follows; Gap 5 and Scope Verification say it is closed against a confused session only, with five residuals permanently accepted by Sam on 2026-12-10 with no owner bead (T2 `nexus/sam-ruling-rdr253-close-residuals-2026-12-10`: data-credential `start`, `resume` and `end` takeover, the seat cap bypass, no engine scratch cap, no engine fence on `identity/<id>`, and the worktree liveness check being a skill and doc step); Day 2 Operations says the per-upgrade `claudecode/agentId` check and the resume-pointer watch have no owner bead and no enforced venue, and are best effort under Sam's close ruling; the `gone` data-scope implementing commits are cited. No design change.
 - 2026-12-20: wording matched to the reviewed engine mail-target check (grant 3; bead nexus-7zu1h): `out` (plain and `mode=replace`) and an `ack` reply to `mailbox/i<digits>` are 404 `unknown_identity` when the tenant has no record of the identity, judged by absence only, never by state, so an ended or unbound identity still accepts mail; a refused reply is judged before the ack and leaves the claim ackable; the mailbox row of the fence table says so. No design change.
-- 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): the same fence as promote (token names the seat at its current generation, seat held), the name resolved to the fenced identity and compared again inside the rename's transaction (409 `stale_name`); no token 403 `identity_token_required`, another identity's 403 `not_owner`; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only, and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.
+- 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): it works only with a live identity token for that seat, from the session holding it or `--token-file`; the same fence as promote (token names the seat at its current generation, seat held; no token 403 `identity_token_required`, another identity's 403 `not_owner`, a delegated identity's own token 409 `not_a_seat`); renaming any other or an unheld seat still needs the tenant credential; the fence guards against a confused session, not a hostile data-credential holder, and adds no power that holder lacks; a rename cannot be undone (the retired name is never reissued) and has no per-seat cap; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.

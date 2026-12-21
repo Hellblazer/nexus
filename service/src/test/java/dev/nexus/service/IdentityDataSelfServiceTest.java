@@ -647,6 +647,56 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     }
 
     @Test
+    void aDataRenameWithTheTokenOfASeatThatEndedOrWasReleasedIsRefused() {
+        // All seats of this harness share host h1; the refusal is the fence's, not a host check.
+        Seat ended = bindSeat("rename-ended", 303);
+        assertThat(seatEvent(ended, "end").status()).isEqualTo(200);
+        Resp r = data(ended.token(), "/v1/identity/rename", Map.of("old", ended.name(), "new", unique("after-end")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("identity_not_held");
+        Seat released = bindSeat("rename-released", 304);
+        assertThat(seatEvent(released, "release").status()).isEqualTo(200);
+        Resp rr = data(released.token(), "/v1/identity/rename", Map.of("old", released.name(), "new", unique("after-release")));
+        assertThat(rr.status()).as(rr.raw()).isEqualTo(409);
+        assertThat(rr.error()).isEqualTo("identity_not_held");
+        assertThat(get(null, "/v1/identity/" + ended.id()).text("name")).isEqualTo(ended.name());
+    }
+
+    @Test
+    void aDataRenameNamingARetiredAliasInGraceIsUnknownName() {
+        Seat s = bindSeat("rename-retired", 305);
+        String second = unique("second-name");
+        assertThat(post(null, "/v1/identity/rename", Map.of("old", s.name(), "new", second)).status()).isEqualTo(200);
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", unique("third-name")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(404);
+        assertThat(r.error()).isEqualTo("unknown_name");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(second);
+    }
+
+    @Test
+    void aDataRenameOfADelegatedIdentityWithItsOwnTokenIsNotASeat() {
+        Seat parent = bindSeat("rename-parent", 306);
+        Child c = child(parent, 307);
+        Resp r = data(c.token(), "/v1/identity/rename", Map.of("old", c.id(), "new", unique("child-new")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("not_a_seat");
+    }
+
+    @Test
+    void aDataRenameWhoseBoardTitleIsTakenRollsTheAliasBack() {
+        Seat s = bindSeat("rename-board", 308);
+        String to = unique("board-taken");
+        putThreadsEntry(s.name(), s.id());
+        putThreadsEntry(to, "i999999");
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("board_title_taken");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+        assertThat(get(null, "/v1/identity/alias/" + s.name()).text("state")).isEqualTo("live");
+        assertThat(get(null, "/v1/identity/alias/" + to).status()).isEqualTo(404);
+    }
+
+    @Test
     void theTenantCredentialStillRenamesAnySeatWithNoToken() {
         Seat s = bindSeat("rename-tenant", 300);
         String to = unique("tenant-renamed");

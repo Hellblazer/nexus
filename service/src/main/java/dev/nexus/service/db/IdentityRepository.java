@@ -798,37 +798,6 @@ public final class IdentityRepository {
      * the seat's id.
      */
     public Map<String, Object> rename(String tenant, String from, String to) {
-        return rename(tenant, from, to, null);
-    }
-
-    /**
-     * The id {@code from} names, a plain read for the fence of a data-credential rename: {@code from} itself when it is
-     * an id, else the seat holding it as a live alias. 404 {@code unknown_name} when no live alias is that name.
-     */
-    public String renameTargetId(String tenant, String from) {
-        if (from == null || from.isBlank()) {
-            throw new IdentityException(400, "bad_name", "the old name is required");
-        }
-        String id = scope.withTenant(tenant, ctx -> resolveLiveName(ctx, tenant, from));
-        if (id == null) {
-            throw new IdentityException(404, "unknown_name", "no live alias " + from);
-        }
-        return id;
-    }
-
-    private static String resolveLiveName(DSLContext ctx, String tenant, String from) {
-        return ID.matcher(from).matches() ? from
-            : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
-                .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
-                .and(IDENTITY_ALIASES.STATE.eq("live")).fetchOne(IDENTITY_ALIASES.IDENTITY_ID);
-    }
-
-    /**
-     * {@link #rename(String, String, String)} that also requires {@code from} to resolve, inside the transaction, to
-     * {@code expectedId} when that is not null (the id a data-credential caller was fenced for): a name that now
-     * belongs to another seat is 409 {@code stale_name} and nothing changes.
-     */
-    public Map<String, Object> rename(String tenant, String from, String to, String expectedId) {
         requireAliasName(to);
         if (from == null || from.isBlank()) {
             throw new IdentityException(400, "bad_name", "the old name is required");
@@ -838,10 +807,6 @@ public final class IdentityRepository {
             String id = resolveLiveName(ctx, tenant, from);
             if (id == null) {
                 throw new IdentityException(404, "unknown_name", "no live alias " + from);
-            }
-            if (expectedId != null && !expectedId.equals(id)) {
-                throw new IdentityException(409, "stale_name", "'" + from + "' no longer names the seat the caller was checked for",
-                    Map.of("identity", expectedId));
             }
             IdentityRecordsRecord rec = IdentityRows.lock(ctx, tenant, id);
             if (!"seat".equals(rec.getKind())) {
@@ -877,6 +842,28 @@ public final class IdentityRepository {
         });
         notices.signal(tenant, wake.get());
         return renamed;
+    }
+
+    /**
+     * The id {@code from} names, a plain read for the fence of a data-credential rename: {@code from} itself when it is
+     * an id, else the seat holding it as a live alias. 404 {@code unknown_name} when no live alias is that name.
+     */
+    public String renameTargetId(String tenant, String from) {
+        if (from == null || from.isBlank()) {
+            throw new IdentityException(400, "bad_name", "the old name is required");
+        }
+        String id = scope.withTenant(tenant, ctx -> resolveLiveName(ctx, tenant, from));
+        if (id == null) {
+            throw new IdentityException(404, "unknown_name", "no live alias " + from);
+        }
+        return id;
+    }
+
+    private static String resolveLiveName(DSLContext ctx, String tenant, String from) {
+        return ID.matcher(from).matches() ? from
+            : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
+                .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
+                .and(IDENTITY_ALIASES.STATE.eq("live")).fetchOne(IDENTITY_ALIASES.IDENTITY_ID);
     }
 
     private static java.time.LocalDate utcDate(OffsetDateTime t) {

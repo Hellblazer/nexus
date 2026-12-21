@@ -141,17 +141,23 @@ def release_cmd(ctx: click.Context, seat: str) -> None:
 
 
 @identity_group.command("rename")
+@click.option("--token-file", "token_file", type=click.Path(path_type=Path, dir_okay=False), default=None,
+              help="Cloud mode: the identity token file of the session that holds OLD, for a caller that is not "
+                   "that session (the restart script). Ignored under a tenant credential.")
 @click.argument("old")
 @click.argument("new")
 @click.pass_context
-def rename_cmd(ctx: click.Context, old: str, new: str) -> None:
+def rename_cmd(ctx: click.Context, token_file: Path | None, old: str, new: str) -> None:
     """Rename seat OLD (a name or an id) to NEW. The old name keeps resolving for 7 days, then is refused.
 
     The seat's threads entry is retitled in the same call. Claude Code's /rename changes only the display name.
+    In cloud mode (the data credential) a session renames only its own seat, with its own live identity token, or
+    with --token-file naming the token file of the session that holds it; any other seat, or one nobody holds, needs
+    the tenant credential. A rename cannot be undone: the old name is never reissued.
     """
     from nexus.identity import ops  # noqa: PLC0415
 
-    _run(ctx, lambda env: ops.rename(env, old, new))
+    _run(ctx, lambda env: ops.rename(env, old, new, token_file))
 
 
 @identity_group.command("promote")

@@ -194,23 +194,4 @@ class IdentityRenameTest {
         assertThat(env.post(t, "/" + id + "/purge", Map.of("operator", true)).map("removed")).containsEntry("board_entries", 1);
         assertThat(env.threadsTitles(t)).isEmpty();
     }
-
-    @Test
-    void aRenameBoundToAnExpectedSeatRefusesANameThatNowBelongsToAnotherSeat() {
-        // RDR-253 amendment (Sam 2026-12-21): a data-credential rename is fenced for the seat the name resolved to, and the
-        // repository compares what the name resolves to inside its own transaction. This is the repository half.
-        String t = IdentityTestEnv.freshTenant();
-        String mine = env.createSeat(t, "mine");
-        String other = env.createSeat(t, "other");
-        assertThat(env.repo.renameTargetId(t, "other")).isEqualTo(other);
-        assertThat(env.repo.renameTargetId(t, mine)).isEqualTo(mine);
-        var stale = org.junit.jupiter.api.Assertions.assertThrows(dev.nexus.service.db.IdentityException.class,
-            () -> env.repo.rename(t, "other", "taken-over", mine));
-        assertThat(stale.status()).isEqualTo(409);
-        assertThat(stale.code()).isEqualTo("stale_name");
-        assertThat(env.show(t, other)).containsEntry("name", "other");
-        assertThat(env.repo.rename(t, "other", "renamed-other", other)).containsEntry("name", "renamed-other");
-        assertThat(org.junit.jupiter.api.Assertions.assertThrows(dev.nexus.service.db.IdentityException.class,
-            () -> env.repo.renameTargetId(t, "nobody")).status()).isEqualTo(404);
-    }
 }

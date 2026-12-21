@@ -6460,10 +6460,10 @@ Free `SEAT` whose holder is gone. It carries none of the take-over guards, binds
 ### nx identity rename
 
 ```
-nx identity rename OLD NEW
+nx identity rename [--token-file FILE] OLD NEW
 ```
 
-Rename the seat `OLD` (a name or an id) to `NEW`. The old name keeps resolving for 7 days with a notice naming the new one, then is refused; a retired name is never reissued. The seat's threads entry is retitled in the same call. Claude Code's `/rename` changes only the display name.
+Rename the seat `OLD` (a name or an id) to `NEW`. The old name keeps resolving for 7 days with a notice naming the new one, then is refused; a retired name is never reissued, so a rename cannot be undone (renaming back is `name_taken`). The seat's threads entry is retitled in the same call. Claude Code's `/rename` changes only the display name. In cloud mode (the data credential, no static service token) a session renames only its own seat, with its own live identity token: run inside that session it sends the session's own token, and `--token-file FILE` names the token file of the session that holds the seat, for a terminal that is not that session. Any other seat, or one nobody holds, needs the tenant credential, which ignores `--token-file`. An engine that predates this answers `renaming a seat from a session needs a newer engine in cloud mode`.
 
 ### nx identity promote
 

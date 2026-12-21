@@ -275,14 +275,16 @@ def promote(env: IdentityEnv, identity: str, name: str, token_file: Path | None 
 
 #: What an engine's ``identity_token_required`` means for a rename: a data credential renames only the seat its own token names.
 RENAME_NO_TOKEN = ("no identity token was sent, and in cloud mode a session renames only its own seat, with its own live identity "
-                   "token: run it inside the session that holds the seat")
+                   "token: run it inside the session that holds the seat, or name that session's token file with --token-file")
 
 
-def rename(env: IdentityEnv, old: str, new: str) -> list[str]:
+def rename(env: IdentityEnv, old: str, new: str, token_file: Path | None = None) -> list[str]:
     _reserved(new)
-    token = _seat_token(env)
+    token = _seat_token(env, token_file)
     try:
-        view = _seat_call(env, lambda: env.client.rename(old, new, token=token), old, no_token=RENAME_NO_TOKEN)
+        view = _seat_call(env, lambda: env.client.rename(old, new, token=token), old, no_token=RENAME_NO_TOKEN,
+                          token_source=_token_source(token_file),
+                          unauthorized=OWN_TOKEN_401_ADVICE if token_file is None else FILE_TOKEN_401_ADVICE)
     except IdentityCommandError as exc:
         cause = exc.__cause__
         if (getattr(env.client, "scope", None) == SCOPE_DATA and isinstance(cause, IdentityApiError)

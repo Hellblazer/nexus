@@ -342,12 +342,12 @@ public final class IdentityHandler implements HttpHandler {
             return repo.rename(tenant, from, string(body, "new"));
         }
         // RDR-253 amendment (Sam 2026-12-21, own seat only): the data credential renames the seat its own identity
-        // token names and no other. The name is resolved to its identity first and fenced as promote is; the id is then
-        // passed to the repository, which compares it with the one it resolves inside the rename's own transaction, so
-        // a name that moved to another seat between the fence and the rename is refused (409 stale_name), not renamed.
+        // token names and no other. The name is resolved to its identity and fenced as promote is. An alias is unique
+        // per tenant and never re-pointed (a name that ever belonged to a seat stays its, retired), so a live name
+        // resolved here cannot belong to another seat when the rename resolves it again.
         String id = repo.renameTargetId(tenant, from);
         selfService(ex, tenant, scope, id);
-        return repo.rename(tenant, from, string(body, "new"), id);
+        return repo.rename(tenant, from, string(body, "new"));
     }
 
     private Map<String, Object> byId(HttpExchange ex, String tenant, String method, String scope, String[] seg)

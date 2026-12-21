@@ -173,7 +173,8 @@ def test_rename_in_cloud_mode_with_no_live_token_still_asks_the_engine_which_say
     (403, {"error": "not_owner", "message": "m", "token_identity": "i3"}, "token names i3"),
     (409, {"error": "generation_superseded", "message": "m"}, "another process holds"),
     (401, {"error": "unauthorized"}, "was not accepted"),
-    (409, {"error": "stale_name", "message": "'tamsin' no longer names the seat"}, "stale_name: 'tamsin' no longer"),
+    (409, {"error": "identity_not_held", "message": "m"}, "no process holds"),
+    (409, {"error": "not_a_seat", "message": "i7 is not a seat"}, "not_a_seat: i7 is not a seat"),
     (409, {"error": "name_taken", "message": "tam is taken"}, "name_taken: tam is taken"),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_each_rename_refusal_is_one_clear_line(engine: Engine, tmp_path: Path, status: int, body: dict, want: str) -> None:
@@ -198,6 +199,34 @@ def test_a_tenant_credentials_forbidden_rename_is_not_taken_for_an_older_engine(
     assert str(raised.value).startswith("forbidden:")
 
 
+def test_rename_through_the_cli_takes_a_token_file_for_a_session_that_is_not_the_caller(engine: Engine, tmp_path: Path) -> None:
+    """A terminal that holds the seat's token file (not the session) renames the seat, as promote's --token-file does."""
+    engine.answers[("POST", "/v1/identity/rename")] = (200, {"id": "i7", "renamed_from": "tamsin"})
+    path = tmp_path / "target.token"
+    write_token_file(path, _record(token="target-tok"))
+    result = CliRunner().invoke(identity_group, ["rename", "--token-file", str(path), "--", "tamsin", "tam"],
+                                obj={"identity_env": _env(tmp_path, engine.client())})
+    assert result.exit_code == 0, result.output
+    assert engine.headers == ["target-tok"]
+
+
+def test_rename_with_a_token_file_that_holds_no_live_token_is_refused_before_any_call(engine: Engine, tmp_path: Path) -> None:
+    path = tmp_path / "old.token"
+    write_token_file(path, _record(token="x", expires_at=1.0))
+    result = CliRunner().invoke(identity_group, ["rename", "--token-file", str(path), "--", "tamsin", "tam"],
+                                obj={"identity_env": _env(tmp_path, engine.client())})
+    assert result.exit_code == 1 and "no live identity token" in result.output and engine.requests == []
+
+
+def test_rename_with_a_token_file_ignores_it_under_a_tenant_credential(engine: Engine, tmp_path: Path) -> None:
+    path = tmp_path / "target.token"
+    write_token_file(path, _record(token="target-tok"))
+    result = CliRunner().invoke(identity_group, ["rename", "--token-file", str(path), "--", "tamsin", "tam"],
+                                obj={"identity_env": _env(tmp_path, engine.client(SCOPE_TENANT))})
+    assert result.exit_code == 0, result.output
+    assert engine.headers == [None]
+
+
 def test_rename_through_the_cli_sends_the_token_in_cloud_mode(engine: Engine, tmp_path: Path) -> None:
     engine.answers[("POST", "/v1/identity/rename")] = (200, {"id": "i7", "renamed_from": "tamsin"})
     result = CliRunner().invoke(identity_group, ["rename", "tamsin", "tam"],
@@ -217,7 +246,7 @@ def test_rename_through_the_cli_sends_the_token_in_cloud_mode(engine: Engine, tm
     (409, {"error": "identity_not_held", "message": "m"}, "no process holds"),
     (409, {"error": "not_ephemeral", "message": "m"}, "not an ephemeral"),
     (404, {"error": "unknown_identity", "message": "m"}, "no identity i7"),
-    (403, {"error": "forbidden", "message": "m"}, "may not make, promote or delegate seats"),
+    (403, {"error": "forbidden", "message": "m"}, "may not make, promote, rename or delegate seats"),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_each_refusal_code_is_one_clear_line(engine: Engine, tmp_path: Path, status: int, body: dict, want: str) -> None:
     engine.answers[("POST", "/v1/identity/i7/promote")] = (status, body)
