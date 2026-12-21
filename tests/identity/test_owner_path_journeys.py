@@ -60,6 +60,15 @@ OWNER_WAIT_SECONDS = 20.0
 _SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
+def _b36(n: int) -> str:
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while n:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+    return out or "0"
+
+
 def _sha(n: int) -> str:
     return f"{n:x}".rjust(40, "0")
 
@@ -548,9 +557,37 @@ def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_c
             assert mail is not None, "the notice is claimable from the thread's own mailbox"
             s.store.ack(mail[1], "journey-thread")   # the mail's own tuple_ack: it does not answer the board
             assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
-            s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
+            # nexus-gpuil: the real ci_owner_ack tool, as the mail-woken turn calls it, with the notice's own base, sha and nonce. The nonce the
+            # engine's notice names is the one the tool computes from the owner row's episode, or it would refuse here.
+            from nexus import ci_push_gate  # noqa: PLC0415
+            from nexus.mcp import ci_owner_ack  # noqa: PLC0415
+
+            deps = ci_owner_ack.Deps(thread=lambda: "journey-thread", identity=lambda: eph.identity, is_child=lambda: False,
+                                     held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver)
+            stale = ack_nonce.rsplit("-", 1)[0] + "-" + _b36(int(ack_nonce.rsplit("-", 1)[1], 36) - 1000)
+            refusals = [ci_owner_ack.ack(s.topic, p0, stale, deps), ci_owner_ack.ack(s.topic, _sha(0xDEAD), "ack-" + _sha(0xDEAD)[:12] + "-"
+                                                                                       + ack_nonce.rsplit("-", 1)[1], deps)]
+            assert all(x.startswith("ci_owner_ack refused") for x in refusals), refusals
+            assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"], \
+                "a refusal writes nothing"
+            said_ack = ci_owner_ack.ack(s.topic, p0, ack_nonce, deps)
+            assert said_ack.startswith("ACKED ") and eph.identity in said_ack, said_ack
+            assert ci_owner_ack.ack(s.topic, p0, ack_nonce, deps).startswith("ACKED "), "the same nonce again"
         acks = [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
-        assert len(acks) == 1 and acks[0].dims["sha"] == p0, acks
+        assert len(acks) == 1 and acks[0].dims["sha"] == p0 and acks[0].dims["from"] == eph.identity, acks
+        # nexus-gpuil: no client can write the engine's own mark on the owner subspace, the row the tool trusts: a peer under its own token,
+        # and a tenant token with no identity at all.
+        for n, token in enumerate((s.actors["beta"].token_file, s.world.tmp / "no-such-token")):   # a peer; a tenant token with no identity
+            assert token is not None
+            refused_by = ""
+            with _as_actor(token):
+                try:
+                    s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "owner", "from": "engine", "sha": p0},
+                                json.dumps({"owner": s.actors["beta"].identity, "episode_at": "2026-12-21T00:00:00Z", "reason": "earliest_suspect"}),
+                                nonce=f"forged-{n}")
+                except Exception as exc:  # noqa: BLE001 -- the engine's refusal is what is asserted
+                    refused_by = str(exc)
+            assert "reserved_dim" in refused_by or "engine alone" in refused_by, f"a client wrote from=engine on the owner subspace: {refused_by!r}"
         s.verdict(p0, "success")
         rows = s.wait_for_rows(2)
         assert [k for k, _, _ in rows] == ["owner", "clear"], [(k, b.get("reason")) for k, b, _ in rows]

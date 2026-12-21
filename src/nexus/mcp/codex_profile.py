@@ -31,8 +31,9 @@ CLAUDE_ONLY_TOOLS: frozenset[str] = frozenset({
 DEPRECATED_ALIASES: frozenset[str] = frozenset({"plan_save", "plan_search", "plan_delete"})
 DROPPED_TOOLS: frozenset[str] = CLAUDE_ONLY_TOOLS | DEPRECATED_ALIASES
 #: Tools only a Codex host serves (registered ahead of the profile, in ``nexus.mcp.core``): ``ci_push_claim`` has no Claude counterpart,
-#: because a Claude session's own push is stamped by its identity without one (nexus-o5x5r).
-CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim"})
+#: because a Claude session's own push is stamped by its identity without one (nexus-o5x5r); ``ci_owner_ack`` is the one board write a
+#: mail-woken Codex turn may make, because a Claude session acks with ``nx ci ack`` in its shell (nexus-gpuil).
+CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim", "ci_owner_ack"})
 
 #: What Codex allows a tool spec and all agent-plugin specs together, in bytes of the compact ``tools/list`` entry.
 MAX_TOOL_SPEC_BYTES: int = 8_000

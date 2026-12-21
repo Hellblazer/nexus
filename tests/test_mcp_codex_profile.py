@@ -263,6 +263,7 @@ MARKER_ARGUMENTS = {
     "tuple_in": ("subspace", "keys_pattern", "claimant", "lease_s", "timeout_s"),
     "tuple_ack": ("claim_id", "claimant", "reply"),
     "tuple_release": ("claim_id", "claimant"),
+    "ci_owner_ack": ("base", "sha", "nonce"),
 }
 #: The mailbox tools docs/cli-reference.md (nx codex wake) says Codex does not ask approval for.
 DOCUMENTED_NO_PROMPT = ("tuple_subscriptions", "tuple_in", "tuple_rd", "tuple_ack", "tuple_release", "mailbox_send")
@@ -282,7 +283,7 @@ def test_every_tool_the_wake_marker_names_runs_without_an_approval_prompt(codex)
 
     named = set(re.findall(r"mcp__nexus__(\w+)", _marker_text()))
     served = _by_name(codex["nexus"])
-    assert {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release"} <= named, named
+    assert {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release", "ci_owner_ack"} <= named, named
     assert not named - served.keys(), f"the marker names tools the server does not serve: {sorted(named - served.keys())}"
     checked = named | set(DOCUMENTED_NO_PROMPT)
     assert not checked - served.keys(), sorted(checked - served.keys())
@@ -305,10 +306,19 @@ def test_every_argument_the_wake_marker_spells_out_is_a_served_parameter(codex) 
 def test_the_push_claim_tool_is_served_to_codex_only_and_never_asks_for_approval(codex, claude) -> None:
     """nexus-o5x5r: a Claude host lists no ci_push_claim; a Codex host lists exactly the codex-only set, and the tool runs without
     an approval prompt (it writes one row and reaches nothing outside the engine), as an unattended turn cannot answer one."""
-    assert codex_profile.CODEX_ONLY_TOOLS == {"ci_push_claim"}
+    assert codex_profile.CODEX_ONLY_TOOLS == {"ci_push_claim", "ci_owner_ack"}
     served, kept = _by_name(codex["nexus"]), _by_name(claude["nexus"])
-    assert "ci_push_claim" not in kept
+    assert "ci_push_claim" not in kept and "ci_owner_ack" not in kept
     assert set(served) - set(kept) == codex_profile.CODEX_ONLY_TOOLS
     tool = served["ci_push_claim"]
     assert not _needs_approval(tool) and tool["annotations"]["readOnlyHint"] is False, "a write, said so, and still no prompt"
     assert set(tool["inputSchema"]["properties"]) == {"base", "sha", "code"} and set(tool["inputSchema"]["required"]) == {"base", "sha", "code"}
+
+
+def test_the_owner_ack_tool_is_served_to_codex_only_and_never_asks_for_approval(codex, claude) -> None:
+    """nexus-gpuil: the one board write a mail-woken turn may make runs without an approval prompt, as an unattended turn cannot answer one."""
+    served, kept = _by_name(codex["nexus"]), _by_name(claude["nexus"])
+    assert "ci_owner_ack" in served and "ci_owner_ack" not in kept
+    tool = served["ci_owner_ack"]
+    assert not _needs_approval(tool) and tool["annotations"]["readOnlyHint"] is False
+    assert set(tool["inputSchema"]["properties"]) == {"base", "sha", "nonce"} and set(tool["inputSchema"]["required"]) == {"base", "sha", "nonce"}

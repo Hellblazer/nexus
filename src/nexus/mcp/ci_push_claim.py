@@ -99,16 +99,19 @@ class _T2Store:
     """The T2 tuple store of this MCP server, reads and the write each through the call's own path (so the write is stamped by
     the thread's identity, as ``tuple_out`` is)."""
 
+    #: The label the write is logged under.
+    op = TOOL_NAME
+
     def rd(self, subspace: str, keys: dict[str, str], *, n: int, order: str) -> list[Any]:
         from nexus.mcp_infra import t2_ctx  # noqa: PLC0415 -- deferred: server import cost
 
         with t2_ctx() as db:
             return list(db.tuples.rd(subspace, keys, n=n, order=order))
 
-    def out(self, subspace: str, keys: dict[str, str], dims: dict[str, str], body: str, *, nonce: str) -> str:
+    def out(self, subspace: str, keys: dict[str, str], dims: dict[str, str], body: str | None, *, nonce: str) -> str:
         from nexus.mcp_infra import t2_index_write  # noqa: PLC0415 -- deferred: server import cost
 
-        return str(t2_index_write(lambda db: db.tuples.out(subspace, keys, dims, body, nonce=nonce), op=TOOL_NAME))
+        return str(t2_index_write(lambda db: db.tuples.out(subspace, keys, dims, body, nonce=nonce), op=self.op))
 
 
 def _created(row: Any) -> tuple[str, str]:
@@ -252,13 +255,13 @@ def claim(base: str, sha: str, code: str, deps: Deps | None = None) -> str:
 
 
 def ci_push_claim(
-    base: Annotated[str, Field(description="The CI board topic of the branch, as the push's PUSH_CLAIM line printed it.")],
-    sha: Annotated[str, Field(description="The pushed tip, 40 hex digits.")],
-    code: Annotated[str, Field(description="The one-time code the push script printed, 32 hex digits.")],
+    base: Annotated[str, Field(description="Board topic, from the PUSH_CLAIM line.")],
+    sha: Annotated[str, Field(description="Pushed tip, 40 hex digits.")],
+    code: Annotated[str, Field(description="One-time code the push printed, 32 hex digits.")],
 ) -> str:
-    """Record your claim of the develop push you made. Use the call the push printed, once, before you wait for CI.
+    """Claim the develop push you made, once, with the call the push printed.
 
-    Writes one row and decides nothing: the engine names the owner if CI goes red. A delegated agent does not call it.
+    Writes one row; the engine names the owner if CI goes red. A delegated agent does not call it.
     """
     return claim(base, sha, code)
 

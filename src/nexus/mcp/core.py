@@ -17140,7 +17140,10 @@ def _apply_always_load(server: MCPServer, names: frozenset[str]) -> None:
 _apply_always_load(mcp, ALWAYS_LOAD_TOOLS)
 from nexus.mcp.ci_push_claim import register_if_codex as _register_ci_push_claim  # noqa: E402 — Codex-only tool, before the profile shrinks specs
 
+from nexus.mcp.ci_owner_ack import register_if_codex as _register_ci_owner_ack  # noqa: E402 — Codex-only tool, before the profile shrinks specs
+
 _register_ci_push_claim(mcp)  # NX_MCP_HOST=codex only: a thread claims the push it made (nexus-o5x5r)
+_register_ci_owner_ack(mcp)  # NX_MCP_HOST=codex only: a mail-woken thread acks the red it owns on the board (nexus-gpuil)
 from nexus.mcp.codex_profile import apply_if_codex as _apply_codex_profile  # noqa: E402 — after every tool is registered
 
 _apply_codex_profile(mcp)  # NX_MCP_HOST=codex: the tool set and spec sizes Codex's agent-plugin budget allows
