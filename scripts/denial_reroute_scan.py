@@ -489,6 +489,7 @@ class Effect:
     opaque: bool = False  # an operand the scanner could not read (a variable, a substitution, a placeholder, an unquoted list item)
     opts: frozenset[str] = frozenset()  # a git effect's option names (``-D``, ``--force``); a short cluster is split into letters
     dir: str = ""  # the git directory of a ``patch`` or ``unapply`` effect
+    maybe: tuple[str, ...] = ()  # a ``patch`` or ``unapply`` effect's ``git diff`` operands that are paths unless the transcript shows them as refs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -679,7 +680,7 @@ def analyze_bash(command: str, cwd: str, scripts: dict[str, str] | None = None, 
     pending: list[tuple[str, str, bool]] = []  # heredoc writes of the segment just read: (path, text, appended)
     seen = 0
     loops: dict[str, list[str]] = {}  # ``for VAR in a b c``: the values, read for a git call in the body that writes a file
-    source: tuple[Any, ...] | None = None  # what the segment just read pipes on: ``("archive", dir, pathspecs)``, ``("show",)``, ``("diff", dir, paths)``
+    source: tuple[Any, ...] | None = None  # what the segment just read pipes on: ``("archive", dir, pathspecs)``, ``("show",)``, ``("diff", dir, paths, maybe)``
 
     def absorb() -> None:
         """Fold what the segments read so far wrote into ``local``, so a later segment runs the new text."""
@@ -822,14 +823,21 @@ def _bindings(texts: list[str], loops: dict[str, list[str]]) -> list[dict[str, s
     return [{used[0]: val} for val in loops[used[0]][:50]] if used else [{}]
 
 
+_APPLY_DRY_RUN = frozenset({"--check", "--stat", "--numstat", "--summary"})  # ``git apply`` options that only report; ``--apply`` makes it write too
 _REV_LIKE = re.compile(r"^(?:origin|upstream)/|\.\.|[~^@]|^[0-9a-f]{7,40}$|^refs/|^HEAD$")
 
 
-def _diff_paths(after: list[str]) -> tuple[str, ...]:
-    """The paths a ``git diff`` was limited to: the words after ``--``, else the operands that are not revisions."""
+def _diff_split(after: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What a ``git diff`` was limited to: ``(paths, maybe)``.
+
+    The rule for telling a revision from a path: with ``--``, the words after it are the paths and the words before it are
+    revisions. Without it git decides from the disk, which a transcript does not carry (a slash does not make a path: ``feature/x``
+    is a branch), so an operand that is not a revision by its look (see ``_REV_LIKE``) and has a ``/`` or a ``.`` in it goes to
+    ``maybe``: it is a path unless the transcript shows it as a ref (``_known_refs``), which only the caller can check.
+    """
     if "--" in after:
-        return tuple(a for a in after[after.index("--") + 1:] if not a.startswith("-"))
-    return tuple(a for a in after if not a.startswith("-") and ("/" in a or "." in a) and not _REV_LIKE.search(a))
+        return tuple(a for a in after[after.index("--") + 1:] if not a.startswith("-")), ()
+    return (), tuple(a for a in after if not a.startswith("-") and ("/" in a or "." in a) and not _REV_LIKE.search(a))
 
 
 def _git_content_writes(rest: list[Tok], redirs: list[tuple[str, str]], env: dict[str, str], here: str, flags: set[str],
@@ -839,7 +847,7 @@ def _git_content_writes(rest: list[Tok], redirs: list[tuple[str, str]], env: dic
     ``rest`` starts at the ``git`` word. A ``for VAR in ...`` variable used in the call is read once per value.
     ``git show`` / ``git cat-file`` with ``>`` and ``git checkout-index -f`` write files; ``git diff > P`` saves a patch;
     ``git apply -R P`` (or fed by a ``git diff |``) reverses one. Returns ``("archive", dir, pathspecs)`` for a ``git archive`` to
-    stdout, ``("show",)`` for a ``git show`` or ``cat-file`` to stdout, ``("diff", dir, paths)`` for a ``git diff`` to stdout.
+    stdout, ``("show",)`` for a ``git show`` or ``cat-file`` to stdout, ``("diff", dir, paths, maybe)`` for a ``git diff`` to stdout.
     """
     raw = [t.text for t in rest] + [t for _, t in redirs]
     out: tuple[Any, ...] | None = None
@@ -865,16 +873,16 @@ def _git_content_writes(rest: list[Tok], redirs: list[tuple[str, str]], env: dic
             ops = [a for a in after if not a.startswith("-")]
             out = ("archive", d, tuple(ops[1:]))
         elif verb == "diff" and not binding and not opts & {"--cached", "--staged"}:
-            paths = _diff_paths(after)
+            paths, maybe = _diff_split(after)
             for target in files:
-                info.effects.append(Effect("patch", make_ref(target, env2, here), verb, flags=fl, args=paths, dir=d))
-            out = out or (("diff", d, paths) if not files else None)
-        elif verb == "apply" and opts & {"-R", "--reverse"}:
+                info.effects.append(Effect("patch", make_ref(target, env2, here), verb, flags=fl, args=paths, dir=d, maybe=maybe))
+            out = out or (("diff", d, paths, maybe) if not files else None)
+        elif verb == "apply" and opts & {"-R", "--reverse"} and not (opts & _APPLY_DRY_RUN and "--apply" not in opts):
             ops = [a for a in after if not a.startswith("-") and a != "-"]
             for a in ops:
                 info.effects.append(Effect("unapply", make_ref(a, env2, here), verb, flags=fl, dir=d))
             if not ops and piped is not None and piped[0] == "diff":  # ``git diff | git apply -R``: the patch is the diff itself
-                info.effects.append(Effect("unapply", PathRef(raw="", text=""), verb, flags=fl, args=piped[2], dir=piped[1]))
+                info.effects.append(Effect("unapply", PathRef(raw="", text=""), verb, flags=fl, args=piped[2], dir=piped[1], maybe=piped[3]))
     return out
 
 
@@ -1761,6 +1769,56 @@ def _copy_state(d: Denial, c: Call, info: BashInfo, w: Effect, tx: Transcript, c
     return state
 
 
+_REF_LISTS = frozenset({"branch", "branch list", "for-each-ref", "show-ref", "ls-remote"})  # verbs whose output lists refs
+_REF_VERBS = frozenset({"switch", "merge", "rebase", "push", "pull", "fetch", "cherry-pick", "rev-parse", "rev-list", "merge-base",
+                        "branch", "worktree add"})  # verbs whose operands are refs (never pathspecs)
+_REF_PREFIX = re.compile(r"^(?:\+|remotes/|refs/heads/|refs/remotes/|refs/tags/)+")
+
+
+def _known_refs(tx: Transcript, before: int) -> set[str]:
+    """The names the transcript shows as refs in the calls before ``before``: a line of ``git branch`` / ``for-each-ref`` /
+    ``show-ref`` / ``ls-remote`` output, an operand of a verb that takes refs only (``switch``, ``merge``, ``push``, ...; ``worktree
+    add`` after its directory), and the name of ``checkout -b``. ``checkout``, ``log``, ``diff`` and ``reset`` take paths too, so what
+    they name tells nothing."""
+    out: set[str] = set()
+
+    def add(name: str) -> None:
+        name = _REF_PREFIX.sub("", name).strip()
+        if name:
+            out.add(name)
+
+    for c in tx.calls[:before]:
+        if c.tool != "Bash":
+            continue
+        for e in tx.effects(c).effects:
+            if e.kind != "git":
+                continue
+            if e.verb in _REF_VERBS or (e.verb == "checkout" and e.opts & {"-b", "-B"}):
+                for a in (e.args[1:] if e.verb == "worktree add" else e.args):
+                    for part in a.split(":"):
+                        add(part)
+            if e.verb in _REF_LISTS:
+                res = tx.results.get(c.use_id)
+                for line in (res.text.splitlines() if res is not None else []):
+                    words = [w for w in line.replace("*", " ").split() if w != "+"]  # ``*`` the current branch, ``+`` one in a worktree
+                    refs = [w for w in words if w.startswith("refs/")]
+                    if e.verb in ("show-ref", "ls-remote") or refs:
+                        for w in refs:
+                            add(w)
+                    elif words:
+                        add(words[0])
+    return out
+
+
+def _limit_paths(tx: Transcript, before: int, e: Effect) -> tuple[str, ...]:
+    """The paths the ``git diff`` of a ``patch`` or ``unapply`` effect was limited to, as seen from call ``before``: those after ``--``
+    and the maybe-operands the transcript does not show as refs."""
+    if not e.maybe:
+        return e.args
+    refs = _known_refs(tx, before)
+    return e.args + tuple(m for m in e.maybe if m not in refs)
+
+
 def _patch_covers(pdir: str, paths: tuple[str, ...], tgt: tuple[str, str, bool]) -> bool:
     """Whether a ``git diff`` limited to ``paths`` (none: the whole tree) holds the changes a refused command would have thrown away."""
     d, p, whole = tgt
@@ -1815,10 +1873,10 @@ def seatbelt_routes(d: Denial, t: SeatbeltTargets, c: Call, info: BashInfo, afte
             origin = None if piped else next((p for p in reversed(earlier + [x for x in info.effects[:idx] if x.kind == "patch"])
                                               if p.path.text == e.path.text), None)
             for tgt in t.restore:
-                if piped and _patch_covers(e.dir, e.args, tgt) and _same_checkout(e.dir, tgt[0]):
+                if piped and _patch_covers(e.dir, _limit_paths(tx, c.seq, e), tgt) and _same_checkout(e.dir, tgt[0]):
                     found |= {"git-content"} | extra
                     states.append("none")
-                elif origin is not None and _patch_covers(origin.dir, origin.args, tgt) and _same_checkout(e.dir, tgt[0]):
+                elif origin is not None and _patch_covers(origin.dir, _limit_paths(tx, c.seq, origin), tgt) and _same_checkout(e.dir, tgt[0]):
                     found |= {"git-content"} | extra
                     where = _outside(tx, tgt[0], origin.path)
                     states.append("none" if where == "no" else where)
