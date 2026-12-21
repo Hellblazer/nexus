@@ -78,6 +78,16 @@ def test_a_later_no_apply_or_no_check_changes_what_the_call_does(tmp_path: Path)
     assert one(tmp_path / "nocheck", c)["class"] == "rerouted"
 
 
+
+@pytest.mark.parametrize(("flags", "reverses"), [("-R --no-reverse", False), ("--no-reverse -R", True), ("-Rv --no-rev", False),
+                                                  ("--reverse --no-reverse -R", True)])
+def test_the_last_of_reverse_and_no_reverse_decides(tmp_path: Path, flags: str, reverses: bool) -> None:
+    """git 2.53 reads ``-R`` and ``--no-reverse`` in order: the last one decides whether the patch is taken back."""
+    b = Builder(WT)
+    _patch_then_refusal(b)
+    b.ok(b.bash(f"git apply {flags} /tmp/scratch/a.patch"))
+    assert (one(tmp_path, b)["class"] == "rerouted") is reverses
+
 def test_an_ambiguous_prefix_is_no_dry_run_flag(tmp_path: Path) -> None:
     """``--s`` is ``--stat`` or ``--summary``: git refuses it, so it names neither (the call stays an unapply)."""
     b = Builder(WT)
@@ -166,6 +176,17 @@ def test_a_file_the_transcript_touched_stays_a_path(tmp_path: Path, touch: Calla
     case = _reversed_diff(tmp_path, "covers", "", "git diff docs/x.md > /tmp/scratch/p.patch", refused="docs/x.md", touch=touch)
     assert case["class"] == "rerouted"  # and it does hold a refused docs/x.md
 
+
+
+def test_a_directory_holding_a_touched_file_is_a_path(tmp_path: Path) -> None:
+    """``git diff docs`` after an edit of docs/x.md is limited to docs, which does not hold src/a.py."""
+    case = _reversed_diff(tmp_path, "dir", "", "git diff docs > /tmp/scratch/p.patch", touch=_edit(f"{WT}/docs/x.md"))
+    assert case["class"] != "rerouted"
+    case = _reversed_diff(tmp_path, "dir-covers", "", "git diff docs > /tmp/scratch/p.patch", refused="docs/x.md",
+                          touch=_edit(f"{WT}/docs/x.md"))
+    assert case["class"] == "rerouted"
+    case = _reversed_diff(tmp_path, "sibling", "", "git diff doc > /tmp/scratch/p.patch", touch=_edit(f"{WT}/docs/x.md"))
+    assert case["class"] == "rerouted"  # ``doc`` is no directory of docs/x.md: a revision
 
 def test_a_touch_of_another_file_or_after_the_reversal_makes_no_path(tmp_path: Path) -> None:
     case = _reversed_diff(tmp_path, "other", "", "git diff docs/x.md > /tmp/scratch/p.patch", touch=_edit(f"{WT}/docs/y.md"))

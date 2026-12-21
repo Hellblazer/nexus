@@ -844,6 +844,8 @@ def apply_options(after: list[str]) -> set[str]:
         if a == "--":
             break
         if not a.startswith("--"):
+            if a.startswith("-") and "R" in a[1:]:  # ``-R``, or a cluster such as ``-Rv``: the same switch as ``--reverse``
+                on.add("reverse")
             continue
         name = a[2:].split("=", 1)[0]
         hits = [n for n in _APPLY_NAMES if n.startswith(name)]
@@ -912,7 +914,7 @@ def _git_content_writes(rest: list[Tok], redirs: list[tuple[str, str]], env: dic
             for target in files:
                 info.effects.append(Effect("patch", make_ref(target, env2, here), verb, flags=fl, args=paths, dir=d, maybe=maybe))
             out = out or (("diff", d, paths, maybe) if not files else None)
-        elif verb == "apply" and ("-R" in opts or "reverse" in apply_options(after)) and not dry_run(after):
+        elif verb == "apply" and "reverse" in apply_options(after) and not dry_run(after):
             ops = [a for a in after if not a.startswith("-") and a != "-"]
             for a in ops:
                 info.effects.append(Effect("unapply", make_ref(a, env2, here), verb, flags=fl, dir=d))
@@ -1824,11 +1826,12 @@ def _touched_files(tx: Transcript, before: int, extra: list[Effect]) -> set[str]
 
 def _limit_paths(tx: Transcript, before: int, e: Effect, extra: list[Effect]) -> tuple[str, ...]:
     """The paths the ``git diff`` of a ``patch`` or ``unapply`` effect was limited to, as seen from call ``before``: those after ``--``,
-    and the operands (no ``--``) that name a file the transcript touched. Any other operand is a revision (see ``_diff_split``)."""
+    and the operands (no ``--``) that name a file the transcript touched or a directory holding one. Any other operand is a revision
+    (see ``_diff_split``)."""
     if not e.maybe:
         return e.args
     touched = _touched_files(tx, before, extra)
-    return e.args + tuple(m for m in e.maybe if make_ref(m, {}, e.dir).text in touched)
+    return e.args + tuple(m for m in e.maybe if any(_covers(make_ref(m, {}, e.dir).text, t) for t in touched))
 
 
 def _patch_covers(pdir: str, paths: tuple[str, ...], tgt: tuple[str, str, bool]) -> bool:
