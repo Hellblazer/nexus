@@ -42,6 +42,9 @@ Gaps that remain, and are not closed by anything here:
 * The tool is callable in any Codex turn of the thread, not only a wake turn: nothing in a call says which kind of turn made it.
 * The nonce is derived from rows anyone who can read the board can read, so anyone who can write the board can use it first. If the tool's
   row does not map to the owner it says so, and a retry changes nothing: ``nx ci ack`` is the route.
+* Nothing verifies ``via``: the owner's session writes it. A woken turn that posts the ack itself with ``tuple_out`` and no ``via``
+  makes a hand ack, which takes the full hold. The barrier against an injected turn doing that is ``mail-wake.md``'s tool list, not
+  the engine. It adds no exposure: any turn of the owner could already hand-ack.
 * The Codex tool specs together leave almost no room under the 60,000 byte plan (``codex_profile.PLAN_TOTAL_SPEC_BYTES``); the next
   Codex-only tool needs a larger tool's description trimmed first.
 

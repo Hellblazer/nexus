@@ -3375,7 +3375,9 @@ a tenant token alone cannot forge the owner row the tool trusts; an engine older
 signs it. Gaps that remain: the tool authenticates the red, not the notice, so a call with the true values gets its ack whatever prompted
 it (a peer's mail can lead a turn to make a true call); any Codex turn of the thread can call it, not only a wake turn; the nonce is derived
 from rows anyone who can read the board can read, so anyone who can write the board can use it first (when the tool's row does not map to the
-owner it says so and a retry changes nothing: `nx ci ack` is the route); and the Codex tool specs together leave almost no room under the
+owner it says so and a retry changes nothing: `nx ci ack` is the route); nothing verifies `via`, so a woken turn that posts the ack
+itself with `tuple_out` and no `via` makes a hand ack with the full hold, and the barrier against that is the hook's tool list, not the
+engine (any turn of the owner could already hand-ack); and the Codex tool specs together leave almost no room under the
 60,000 byte plan, so the next Codex-only tool needs a larger description trimmed first. Changing `mail-wake.md` resets every thread's wake
 receipt: after a plugin update `nx codex wake` reports "copy" (on a same-path install, "content"), and the thread is not woken until Desktop
 is restarted or the thread resumed and run for one turn.
