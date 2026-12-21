@@ -426,9 +426,9 @@ public final class RerankStage {
         int probe = 0;
         int vectorLimit = vectorCount;
         try {
-            // Measure the first vector batch, even for a short vector pool. Both legs keep their input prefixes.
-            if (vectorCount > 0 && lexicalCount > 0) {
-                probe = Math.min(vectorCount, batchSize);
+            // Only a full vector batch can size both legs. Short pools use the lexical probe below. Both legs keep their input prefixes.
+            if (vectorCount >= batchSize && lexicalCount > 0) {
+                probe = batchSize;
                 vectorStart = scorableCutoff(primary, probe);
                 scoreUnionCall(query, primary.subList(0, vectorStart), deadline, envelopes);
                 int vectorTail = vectorCount - probe;

@@ -197,6 +197,19 @@ class CappedUnionRerankBudgetTest {
         assertThat(results(result)).hasSize(151);
     }
 
+    @Test
+    void fasterLexicalBatchesCanRecoverTheEntireCappedPoolAfterAShortVectorCall() {
+        var stage = stage(350, RequestDeadlineProbe.NONE, 150, batch -> batch.getFirst().startsWith("p") ? 100 : 25);
+        var result = stage.applyUnion("q", rows("p", 20), rows("x", 160), null, 180, 1000);
+        assertThat(scored(results(result), "x")).isEqualTo(150);
+        assertThat(result.get("rerank_lexical_extras_unscored")).isEqualTo(10);
+        assertThat(elapsedMs()).isEqualTo(225);
+        var slower = stage(350, RequestDeadlineProbe.NONE, 150, batch -> batch.getFirst().startsWith("p") ? 190 : 25);
+        var recovered = slower.applyUnion("q", rows("p", 20), rows("x", 160), null, 180, 1000);
+        assertThat(scored(results(recovered), "x")).isEqualTo(150);
+        assertThat(scored(results(recovered), "p")).isEqualTo(20);
+    }
+
     private RerankStage stage(long budgetMs, long requestDeadline, int maxExtras, ToLongFunction<List<String>> duration) {
         var local = new CrossEncoderReranker("model", "tokenizer", CrossEncoderReranker.SUB_BATCH_SIZE,
                 false, budgetMs, clock::get, () -> requestDeadline);
