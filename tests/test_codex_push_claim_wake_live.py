@@ -335,7 +335,7 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
                    seconds_after_notice=round(ack_at - sent_at, 1) if wake_acks else None)
             trace_line = f"Red on {TOPIC} at {tip[:7]}: seen on the board; nx ci ack takes it."
         else:
-            r.step("9.wake-trace-only-fallback", woke_ack == "ci_owner_ack refused: engine predates wake acks" and wake_acks == [],
+            r.step("9.wake-trace-only-fallback", "ci_owner_ack refused: " in woke_ack and _why_not(woke_ack) == "engine predates wake acks" and wake_acks == [],
                    "this engine does not advertise ci_wake_ack_supported: the woken turn's ci_owner_ack wrote nothing and said why, and the board "
                    "has no ack (the hand ack at the prompt is the only way this red is held)", command=c.get("cmd:wake-board-ack"),
                    printed=woke_ack, rows=wake_acks)
