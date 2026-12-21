@@ -24,7 +24,7 @@ import nexus.operators.delegated_identity as delegated
 from nexus.commands.identity_cmd import identity_group
 from nexus.identity import ops, token_contract, token_header
 from nexus.identity.bind_client import (
-    OLD_ENGINE_SEAT_REFUSAL, SEATS_NEED_ENGINE, SCOPE_DATA, SCOPE_TENANT, IdentityApiError, IdentityClient,
+    OLD_ENGINE_SEAT_REFUSAL, RENAME_NEEDS_ENGINE, SEATS_NEED_ENGINE, SCOPE_DATA, SCOPE_TENANT, IdentityApiError, IdentityClient,
     is_old_engine_seat_refusal,
 )
 from nexus.identity.ops import CallerFacts, IdentityCommandError, IdentityEnv
@@ -78,8 +78,9 @@ def _env(tmp_path: Path, client: Any, own: TokenFile | None = None) -> IdentityE
 @pytest.mark.parametrize("call", [
     lambda c, **kw: c.create_seat("tamsin", **kw),
     lambda c, **kw: c.promote("i7", "tamsin", **kw),
+    lambda c, **kw: c.rename("tamsin", "tam", **kw),
     lambda c, **kw: c.create_delegated("i7", display_name=None, evidence={"pid": 1}, **kw),
-], ids=["create_seat", "promote", "create_delegated"])
+], ids=["create_seat", "promote", "rename", "create_delegated"])
 def test_a_seat_call_sends_the_token_it_is_given_and_none_otherwise(engine: Engine, call) -> None:
     call(engine.client(), token="tok-a")
     call(engine.client(), token=_record(token="tok-from-file"))
@@ -137,7 +138,8 @@ def test_tenant_credential_calls_are_unchanged(engine: Engine, tmp_path: Path) -
     path = tmp_path / "t.token"
     write_token_file(path, _record(token="target-tok"))
     ops.promote(env, "i7", "tamsin", token_file=path)
-    assert engine.headers == [None, None, None]
+    ops.rename(env, "tamsin", "tam")
+    assert engine.headers == [None, None, None, None]
 
 
 def test_create_in_cloud_mode_sends_the_sessions_token_and_refuses_without_one(engine: Engine, tmp_path: Path) -> None:
@@ -147,6 +149,61 @@ def test_create_in_cloud_mode_sends_the_sessions_token_and_refuses_without_one(e
     with pytest.raises(IdentityCommandError, match="no live identity"):
         ops.create(_env(tmp_path, engine.client(), own=None), "tamsin")
     assert len(engine.requests) == 1, "a session with no live identity makes no call"
+
+
+# ── nx identity rename (RDR-253 amendment, Sam 2026-12-21: a session renames its own seat) ───────────────
+
+
+def test_rename_in_cloud_mode_sends_the_sessions_own_token(engine: Engine, tmp_path: Path) -> None:
+    engine.answers[("POST", "/v1/identity/rename")] = (200, {"id": "i7", "renamed_from": "tamsin", "board_entries_retitled": 1})
+    lines = ops.rename(_env(tmp_path, engine.client(), own=_record()), "tamsin", "tam")
+    assert lines[0].startswith("renamed tamsin to tam (i7)") and "1 board entry retitled" in lines[0]
+    assert engine.headers == ["tok-i7"] and engine.requests[0].url.path == "/v1/identity/rename"
+    assert json.loads(engine.requests[0].content) == {"old": "tamsin", "new": "tam"}, "the body is unchanged"
+
+
+def test_rename_in_cloud_mode_with_no_live_token_still_asks_the_engine_which_says_so(engine: Engine, tmp_path: Path) -> None:
+    engine.answers[("POST", "/v1/identity/rename")] = (403, {"error": "identity_token_required", "message": "m"})
+    with pytest.raises(IdentityCommandError, match="renames only its own seat") as raised:
+        ops.rename(_env(tmp_path, engine.client(), own=None), "tamsin", "tam")
+    assert "\n" not in str(raised.value) and engine.headers == [None]
+
+
+@pytest.mark.parametrize(("status", "body", "want"), [
+    (403, {"error": "not_owner", "message": "m", "token_identity": "i3"}, "token names i3"),
+    (409, {"error": "generation_superseded", "message": "m"}, "another process holds"),
+    (401, {"error": "unauthorized"}, "was not accepted"),
+    (409, {"error": "stale_name", "message": "'tamsin' no longer names the seat"}, "stale_name: 'tamsin' no longer"),
+    (409, {"error": "name_taken", "message": "tam is taken"}, "name_taken: tam is taken"),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_each_rename_refusal_is_one_clear_line(engine: Engine, tmp_path: Path, status: int, body: dict, want: str) -> None:
+    engine.answers[("POST", "/v1/identity/rename")] = (status, body)
+    with pytest.raises(IdentityCommandError, match=want) as raised:
+        ops.rename(_env(tmp_path, engine.client(), own=_record()), "tamsin", "tam")
+    assert "\n" not in str(raised.value)
+
+
+def test_an_older_engine_refusing_a_data_rename_is_named_not_given_the_seat_engine_line(engine: Engine, tmp_path: Path) -> None:
+    refusal = {"error": "forbidden", "message": "a 'data' credential may not call RENAME on /v1/identity"}
+    engine.answers[("POST", "/v1/identity/rename")] = (403, refusal)
+    with pytest.raises(IdentityCommandError) as raised:
+        ops.rename(_env(tmp_path, engine.client(), own=_record()), "tamsin", "tam")
+    assert str(raised.value) == RENAME_NEEDS_ENGINE != SEATS_NEED_ENGINE
+
+
+def test_a_tenant_credentials_forbidden_rename_is_not_taken_for_an_older_engine(engine: Engine, tmp_path: Path) -> None:
+    engine.answers[("POST", "/v1/identity/rename")] = (403, {"error": "forbidden", "message": "a 'data' credential may not call RENAME on x"})
+    with pytest.raises(IdentityCommandError) as raised:
+        ops.rename(_env(tmp_path, engine.client(SCOPE_TENANT), own=_record()), "tamsin", "tam")
+    assert str(raised.value).startswith("forbidden:")
+
+
+def test_rename_through_the_cli_sends_the_token_in_cloud_mode(engine: Engine, tmp_path: Path) -> None:
+    engine.answers[("POST", "/v1/identity/rename")] = (200, {"id": "i7", "renamed_from": "tamsin"})
+    result = CliRunner().invoke(identity_group, ["rename", "tamsin", "tam"],
+                                obj={"identity_env": _env(tmp_path, engine.client(), own=_record())})
+    assert result.exit_code == 0, result.output
+    assert engine.headers == ["tok-i7"]
 
 
 # ── the engine's refusals, one clear line each ──────────────────────────────

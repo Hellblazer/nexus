@@ -17,6 +17,7 @@ import java.util.concurrent.Future;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
+import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -552,12 +553,106 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     // ── what stays as it was ─────────────────────────────────────────────────
 
     @Test
-    void renameAndPurgeStayTenantOnlyEvenWithAToken() {
+    void purgeStaysTenantOnlyEvenWithAToken() {
         Seat s = bindSeat("tenant-only", 231);
-        assertThat(data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", unique("renamed"))).error())
-            .isEqualTo("forbidden");
-        assertThat(data(s.token(), "/v1/identity/" + s.id() + "/purge", Map.of("operator", true)).error())
-            .isEqualTo("forbidden");
+        Resp r = data(s.token(), "/v1/identity/" + s.id() + "/purge", Map.of("operator", true));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("forbidden");
+    }
+
+    // ── rename (Sam 2026-12-21, own seat only) ───────────────────────────────────────────────────────────────
+
+    private void putThreadsEntry(String title, String identityId) {
+        scope.withTenant(TENANT, ctx -> ctx.insertInto(MEMORY)
+            .set(MEMORY.TENANT_ID, TENANT).set(MEMORY.PROJECT, "threads").set(MEMORY.TITLE, title)
+            .set(MEMORY.CONTENT, "identity: " + identityId + "\n## the work\nstate: running\n")
+            .set(MEMORY.TIMESTAMP, OffsetDateTime.now(ZoneOffset.UTC)).execute());
+    }
+
+    private List<String> threadsTitles() {
+        return scope.withTenant(TENANT, ctx -> ctx.select(MEMORY.TITLE).from(MEMORY)
+            .where(MEMORY.TENANT_ID.eq(TENANT)).and(MEMORY.PROJECT.eq("threads")).fetch(MEMORY.TITLE));
+    }
+
+    @Test
+    void theDataCredentialRenamesTheSeatItsOwnTokenNamesAndTheBoardEntryFollows() {
+        Seat s = bindSeat("rename-own", 291);
+        putThreadsEntry(s.name(), s.id());
+        String to = unique("renamed-own");
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(r.text("name")).isEqualTo(to);
+        assertThat(r.text("renamed_from")).isEqualTo(s.name());
+        assertThat(r.json().path("board_entries_retitled").asInt()).isEqualTo(1);
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(to);
+        assertThat(get(null, "/v1/identity/alias/" + s.name()).text("state")).isEqualTo("retired");
+        assertThat(threadsTitles()).contains(to).doesNotContain(s.name());
+        // The seat's own token still holds: a rename is no new binding.
+        Seat renamed = new Seat(s.id(), to, s.generation(), s.token(), s.sessionId(), s.pid(), s.evidence());
+        String again = unique("renamed-twice");
+        assertThat(data(renamed.token(), "/v1/identity/rename", Map.of("old", s.id(), "new", again)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aDataRenameWithAnotherIdentitysTokenIsRefusedAndNothingChanges() {
+        Seat mine = bindSeat("rename-mine", 292);
+        Seat theirs = bindSeat("rename-theirs", 293);
+        Resp r = data(mine.token(), "/v1/identity/rename", Map.of("old", theirs.name(), "new", unique("stolen-name")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("not_owner");
+        Resp byId = data(mine.token(), "/v1/identity/rename", Map.of("old", theirs.id(), "new", unique("stolen-id")));
+        assertThat(byId.status()).as(byId.raw()).isEqualTo(403);
+        assertThat(byId.error()).isEqualTo("not_owner");
+        assertThat(get(null, "/v1/identity/" + theirs.id()).text("name")).isEqualTo(theirs.name());
+    }
+
+    @Test
+    void aDataRenameWithNoTokenIsRefused() {
+        Seat s = bindSeat("rename-tokenless", 294);
+        Resp r = data(null, "/v1/identity/rename", Map.of("old", s.name(), "new", unique("tokenless-new")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("identity_token_required");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+    }
+
+    @Test
+    void aDataRenameWithASupersededTokenIsRefused() {
+        Seat first = bindSeat("rename-superseded", 295);
+        resumeInNewProcess(first, 296, true);
+        Resp r = data(first.token(), "/v1/identity/rename", Map.of("old", first.name(), "new", unique("late")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("generation_superseded");
+        assertThat(get(null, "/v1/identity/" + first.id()).text("name")).isEqualTo(first.name());
+    }
+
+    @Test
+    void aDataRenameToATakenNameIsTheExistingCollisionAndKeepsTheName() {
+        Seat s = bindSeat("rename-collide", 297);
+        Seat other = bindSeat("rename-collide-other", 298);
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", other.name()));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("name_taken");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+    }
+
+    @Test
+    void aDataRenameOfAnUnknownNameIs404AndOfAnEphemeralIsNotASeat() {
+        Seat e = bindEphemeral(299);
+        Resp unknown = data(e.token(), "/v1/identity/rename", Map.of("old", unique("nobody"), "new", unique("x")));
+        assertThat(unknown.status()).as(unknown.raw()).isEqualTo(404);
+        assertThat(unknown.error()).isEqualTo("unknown_name");
+        Resp eph = data(e.token(), "/v1/identity/rename", Map.of("old", e.id(), "new", unique("eph-new")));
+        assertThat(eph.status()).as(eph.raw()).isEqualTo(409);
+        assertThat(eph.error()).isEqualTo("not_a_seat");
+    }
+
+    @Test
+    void theTenantCredentialStillRenamesAnySeatWithNoToken() {
+        Seat s = bindSeat("rename-tenant", 300);
+        String to = unique("tenant-renamed");
+        Resp r = post(null, "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(to);
     }
 
     // ── gone (Sam 2026-12-08, ask i256-gone-scope option 1) ─────────────────────────────────────────────────────

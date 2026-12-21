@@ -57,8 +57,9 @@ import java.util.Set;
  *
  * <p>Two credentials reach this surface (RDR-253): the hook, {@code nx identity} and the {@code nx} dispatcher use
  * the tenant credential (the root token counts as one); the MCP server uses the data credential for the calls it
- * makes in a running session. Each route admits exactly the scopes that need it, in {@link #admit}; purge and rename
- * are tenant-only; the {@code gone} verdict is the tenant credential's, or the data credential's with a live identity token of
+ * makes in a running session. Each route admits exactly the scopes that need it, in {@link #admit}; purge is
+ * tenant-only, and rename is the tenant credential's or the data credential's for the seat its own identity token
+ * names (RDR-253 amendment, Sam 2026-12-21: own seat only, fenced as promote, {@link #selfService}); the {@code gone} verdict is the tenant credential's, or the data credential's with a live identity token of
  * a session on the holder's host, for a lapsed leased holder past its reservation (Sam 2026-12-08, ask i256-gone-scope) or an {@code unleased} holder that session found absent (ask unleased-dead-gone); seat creation, promotion and delegated creation take the tenant
  * credential, or the data credential for the identity its own identity token names only ({@link #selfService}; RDR-253
  * amendment, Sam 2026-11-19), and a data credential binds only the events {@link #DATA_EVENTS}, a {@code refresh} or
@@ -140,7 +141,11 @@ public final class IdentityHandler implements HttpHandler {
     /** Whether {@code scope} may call {@code route} (the bind event is checked by the caller). */
     static boolean admit(Route route, String scope) {
         return switch (route) {
-            case RENAME, PURGE -> tenantScope(scope);
+            case PURGE -> tenantScope(scope);
+            // RDR-253 amendment (Sam 2026-12-21, own seat only): a data credential renames the seat its own live
+            // identity token names (selfService fences it once the name is resolved, as promote); a seat on the same
+            // host or any other is the tenant credential's. Purge stays tenant-only.
+            case RENAME -> tenantScope(scope) || dataScope(scope);
             // RDR-253 amendment (Sam 2026-12-08, ask i256-gone-scope option 1): a data credential records a holder gone
             // only with a live identity token of a session on the holder's own host, for a lapsed leased holder whose
             // reservation has passed or (ask unleased-dead-gone option 1) an unleased holder the caller judged absent;
@@ -332,7 +337,17 @@ public final class IdentityHandler implements HttpHandler {
         if (!"POST".equals(method)) throw methodNotAllowed();
         require(Route.RENAME, scope);
         Map<String, Object> body = readBody(ex);
-        return repo.rename(tenant, string(body, "old"), string(body, "new"));
+        String from = string(body, "old");
+        if (tenantScope(scope)) {
+            return repo.rename(tenant, from, string(body, "new"));
+        }
+        // RDR-253 amendment (Sam 2026-12-21, own seat only): the data credential renames the seat its own identity
+        // token names and no other. The name is resolved to its identity first and fenced as promote is; the id is then
+        // passed to the repository, which compares it with the one it resolves inside the rename's own transaction, so
+        // a name that moved to another seat between the fence and the rename is refused (409 stale_name), not renamed.
+        String id = repo.renameTargetId(tenant, from);
+        selfService(ex, tenant, scope, id);
+        return repo.rename(tenant, from, string(body, "new"), id);
     }
 
     private Map<String, Object> byId(HttpExchange ex, String tenant, String method, String scope, String[] seg)
