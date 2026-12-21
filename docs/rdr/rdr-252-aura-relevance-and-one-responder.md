@@ -782,7 +782,9 @@ current episode: it counts only when its tuple's `created_at` (the database's cl
 after the open owner row's `episode_at` field, so an ack left from an earlier episode of the same owner and tip holds
 nothing. That field is the stamper's own clock (the JVM's) and a refresh carries it unchanged; it is not the row's
 creation time. Residual: the two clocks are compared, so a JVM clock ahead of the database's can make an ack written
-just after the row read as stale and the red is handed on early, a false wake and never a suppression. An ack carrying
+just after the row read as stale and the red is handed on early, a false wake; a JVM clock behind it can let a
+hand ack written within the skew before a same-tip re-red count for the new red, a missed hand-off bounded by the
+skew. An ack carrying
 `via=wake` (written by a Codex wake turn, the `ci_owner_ack` tool) is "seen", not "taken": it moves no timer, so the
 row's deadline and the half-deadline nudge stand and the red goes to next up at the deadline, unless a hand ack (no
 `via`) arrives, which takes the stall window as above. Any other `via` value counts as a hand ack; a peer's ack counts
@@ -845,7 +847,7 @@ so under the compound fault (the evaluation and the liveness read both down) an
 open red acknowledged before the deploy escalates with `owner` null, a bounded
 false wake. This check is narrower than the normal deadline count in two ways: the
 ack must be on the row's own tip (the normal path takes any red tip of the
-episode) and posted at or after the row itself (the normal path needs only the
+episode) and, on the `from` path, posted at or after the row itself (the normal path needs only the
 episode's start); a taken ack that fails either makes the fail-safe escalate where
 the normal path would hold, the safe direction, a false wake and never a suppression.
 A wake ack and an ack from before the episode are ignored by both.

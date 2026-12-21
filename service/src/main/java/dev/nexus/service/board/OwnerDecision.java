@@ -305,8 +305,9 @@ public final class OwnerDecision {
     }
 
     /**
-     * The time of the latest ack of the current owner row's owner on the row's own tip, or null: a stamped ack (a
-     * non-null sender session) whose {@code from} is the owner and that was posted at or after the row, read when
+     * The time of the latest taken ack ({@link #takenAck}: not {@code via=wake}, from the current episode) of the current
+     * owner row's owner on the row's own tip, or null: a stamped ack (a non-null sender session) whose {@code from} is the
+     * owner and that was posted at or after the row, read when
      * {@code ids} is null or carries no mapping at all (the identity read was not made or failed); with the read in hand,
      * one whose session the session index maps to the owner instead.
      */

@@ -428,7 +428,8 @@ def ack_times_cmd(ctx: click.Context, name: str, as_json: bool) -> None:
     after the first 20 reds or 30 days). It reads the ``--owner`` post of each served topic (``board/ci/<topic>--owner``)
     and counts an ack the way the engine does: the ack whose sender-session stamp maps, through the identity service's
     session index, to the identity that owned the red at that time, for a red tip (``from`` is never read, so an ack with
-    no stamp, or one whose stamp maps to no identity, counts for nobody). A lookup that fails for a reason other than "not known" is noted on standard error.
+    no stamp, or one whose stamp maps to no identity, counts for nobody). As in the engine, an ack with ``via=wake`` (seen, not
+    taken) and one written before the owner row's ``episode_at`` do not count. A lookup that fails for a reason other than "not known" is noted on standard error.
     """
     env = _env(ctx)
     record = GroupRecord.from_wire(env.client.read(name))
