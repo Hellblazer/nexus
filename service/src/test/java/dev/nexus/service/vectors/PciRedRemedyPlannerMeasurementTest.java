@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-enew7 fix round: does the planner use a partial HNSW index built at (32,200) for the canary's query shape, at the sizes
@@ -30,8 +31,8 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  *
  * <p>Planner assertions apply to the 1024-dimensional fixtures in
  * {@code nexus/pci-partial-index-planner-measurement-2026-12-15}: three 115,000-row filler collections and a target measured
- * at 29,000 then 110,000 rows, or directly at 110,000 rows. Given all three pairs, 32/200 must read {@code index_not_used},
- * and 16/64 and 16/200 must be used. All distributions report planner choice and recall.
+ * at 29,000 then 110,000 rows, or directly at 110,000 rows. Given all three pairs, an EXPLAIN must show that the planner
+ * skipped 32/200, and 16/64 and 16/200 must be used. All distributions report planner choice and recall.
  */
 @Tag("measurement")
 class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
@@ -82,9 +83,11 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
 
     @Test
     void measure() throws Exception {
-        for (String d : DIMS.split(",")) {
-            measureDim(Integer.parseInt(d.trim()));
-        }
+        withSearchOverrides(100, EF, () -> {
+            for (String d : DIMS.split(",")) {
+                measureDim(Integer.parseInt(d.trim()));
+            }
+        });
     }
 
     private void measureDim(int dim) throws Exception {
@@ -113,8 +116,6 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
         var embedder = new PciRedRemedyIntegrationTest.QueryEmbedder();
         var repo = new PgVectorRepository(new TenantScope(svcDs), embedder, embedder, sweep,
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
-        PgSession.overrideSearchExactMaxRowsForTests(100);
-        PgSession.overrideEfSearchFloorForTests(EF);
         List<Integer> sizes = Arrays.stream(SIZES.split(",")).map(String::trim).map(Integer::parseInt).toList();
         int largest = sizes.stream().mapToInt(Integer::intValue).max().orElse(0);
         int filler = Math.max(0, LEAF_ROWS - largest);
@@ -166,8 +167,22 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
             }
             checkPartialIndexChoice(dim, sizes.subList(0, step + 1), filler, FILLER_ROWS, readings);
         }
-        PgSession.resetEfSearchFloorForTests();
-        PgSession.resetSearchExactMaxRowsForTests();
+    }
+
+    @FunctionalInterface
+    interface Measurement {
+        void run() throws Exception;
+    }
+
+    static void withSearchOverrides(int exactMaxRows, int ef, Measurement measurement) throws Exception {
+        PgSession.overrideSearchExactMaxRowsForTests(exactMaxRows);
+        PgSession.overrideEfSearchFloorForTests(ef);
+        try {
+            measurement.run();
+        } finally {
+            PgSession.resetEfSearchFloorForTests();
+            PgSession.resetSearchExactMaxRowsForTests();
+        }
     }
 
     static void checkPartialIndexChoice(int dim, List<Integer> growth, int totalFillerRows, int rowsPerFillerCollection,
@@ -185,11 +200,16 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     private static void assertPartialIndexChoice(Map<String, PciCanary.Result> readings, int size, int dim) {
         var skipped = readings.get("32:200");
         String at = "rows=" + size + " dim=" + dim;
-        org.assertj.core.api.Assertions.assertThat(skipped.state() == PciCanary.State.UNMEASURED
-            && PciCanary.INDEX_NOT_USED.equals(skipped.reason())).as("32/200 reads index_not_used, " + at + ": " + PciCanary.line(skipped)).isTrue();
+        assertThat(skipped.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(skipped.reason()))
+            .as("32/200 reads index_not_used, " + at + ": " + PciCanary.line(skipped)).isTrue();
+        assertThat(skipped.detail()).as("32/200 reads index_not_used with EXPLAIN evidence, " + at)
+            .startsWith("top=\"")
+            .contains("\" scans=\"")
+            .endsWith("\"")
+            .isNotEqualTo(PciPlanCheck.describePlan(""));
         for (String used : List.of("16:64", "16:200")) {
             var r = readings.get(used);
-            org.assertj.core.api.Assertions.assertThat(r.meanRecall()).as(used + " is used, " + at + ": " + PciCanary.line(r)).isNotNull();
+            assertThat(r.meanRecall()).as(used + " is used, " + at + ": " + PciCanary.line(r)).isNotNull();
         }
     }
 
