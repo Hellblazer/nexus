@@ -201,7 +201,7 @@ class FakeEngine:
         self.aliases[name] = {"identity": identity, "state": "live"}
         return {**self._view(rec), **(self.promote_board or {})}
 
-    def rename(self, old: str, new: str) -> dict[str, Any]:
+    def rename(self, old: str, new: str, *, token: Any = None) -> dict[str, Any]:   # token: as in gone
         self.calls.append(("rename", (old, new)))
         identity = old if _ID.match(old) else (self.aliases.get(old) or {}).get("identity")
         if identity is None:
