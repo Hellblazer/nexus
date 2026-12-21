@@ -146,8 +146,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/routing/destructive_action_advice.py` (nexus-h0krx): the stash advice gives the same restore command.
 - `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` (nexus-h0krx): the generated copy of the line below.
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md` (nexus-h0krx): the mutation-test restore gives the same command.
-- `codex/conexus-prose-edit/skills/prose-cut/SKILL.md`: the embedded Codex guidance gains the paragraph on the `PUSH_CLAIM` lines of a Codex push, so the skill's parts are re-cut (nexus-o5x5r)
-- `codex/conexus-prose-edit/skills/prose-cut/full-skill-2.md`: the embedded Codex guidance gains the paragraph on the `PUSH_CLAIM` lines of a Codex push, so the skill's parts are re-cut (nexus-o5x5r)
 - `codex/conexus/agents/nexus-code-review-expert.toml`: the reviewer's list of Nexus tools it must not call gains `mcp__nexus__ci_push_claim`, the Codex-only push claim tool (nexus-o5x5r)
 - `codex/conexus/agents/nexus-substantive-critic.toml`: the reviewer's list of Nexus tools it must not call gains `mcp__nexus__ci_push_claim`, the Codex-only push claim tool (nexus-o5x5r)
 - `codex/conexus/skills/code-review-expert/SKILL.md`: the reviewer rule lists `mcp__nexus__ci_push_claim` among the Nexus tools it must not call (nexus-o5x5r)
