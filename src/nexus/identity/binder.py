@@ -45,7 +45,7 @@ from nexus.identity.holder import (
     GONE, Processes, RegistryEntry, check_holder, holder_process, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, history_here, holder_is_local
-from nexus.identity.token_file import TokenFile, read_token_file, seat_name, token_path, update_token_file
+from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
 REGISTRY_WAIT_S: float = 5.0
 REGISTRY_POLL_S: float = 0.1
@@ -517,7 +517,7 @@ class SessionBinder:
                 identity=view["id"], generation=int(view["generation"]), token=token,
                 expires_at=token_contract.expires_at(lifetime, now=self._clock()), session_id=facts.session_id,
                 pid=facts.claude_pid, started_at=facts.started_at or 0, proc_start=facts.proc_start, host=facts.host,
-                registry_dir=str(self._procs.sessions_dir), session_ids=ids, seat=seat_name(view))
+                registry_dir=str(self._procs.sessions_dir), session_ids=ids)
 
         update_token_file(path, record)
         outcome = BindOutcome(action, row, identity=view["id"], generation=int(view["generation"]), event=event,

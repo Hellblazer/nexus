@@ -9,7 +9,7 @@ real tmux pane on a private server (``tmux -L``); the hook's registry lookup rea
 file written for the test process, an ancestor of the hook. No engine and no request.
 
 Argument contract the hook gives the helper (Step 5 reads it):
-``state since seen pane post session [600] [identity=<id>] [seat=<name>]`` with ``seen`` 1 or 0 and ``600`` on clear only;
+``state since seen pane post session [600] [identity=<id> generation=<n>]`` with ``seen`` 1 or 0 and ``600`` on clear only;
 the identity words come from the process's identity token file, when there is one (the identity section below).
 """
 from __future__ import annotations
@@ -29,6 +29,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-tmux-state"
 SESSION = "colophon s4"  # a space on purpose: the name is one argument
+STARTED = 1797781616988  # the registry's startedAt of the rig's session, and the startedAt of its identity token file
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh script")
 
@@ -213,7 +214,7 @@ class Rig:
         """A spawn that should not have happened would record within this window."""
         time.sleep(0.6)
 
-    def write_token(self, body: dict | str, *, pid: int | None = None, started_at: int = 1797781616988) -> Path:
+    def write_token(self, body: dict | str, *, pid: int | None = None, started_at: int = STARTED) -> Path:
         """An identity token file as the SessionStart hook leaves it: <identity dir>/<claude pid>.<startedAt>.token."""
         d = self.root / "acct" / ".config" / "nexus" / "identity"
         d.mkdir(parents=True, exist_ok=True)
@@ -296,7 +297,7 @@ def rig(tmp_path: Path):
         "FAKE_READLINK_LOG": str(root / "readlink.log"),
     }
     r = Rig(root, socket, pane, env)
-    r.write_registry({"name": SESSION})
+    r.write_registry({"name": SESSION, "startedAt": STARTED})
     try:
         yield r
     finally:
@@ -657,18 +658,13 @@ def test_without_perl_the_clear_spawn_keeps_its_seventh_argument(rig: Rig) -> No
 # --- the session's identity, from its token file (no engine call) -----------------------------------------------------
 
 
-def test_the_identity_and_seat_of_the_token_file_ride_after_the_name(rig: Rig) -> None:
-    rig.write_token({"identity": "i7", "seat": "elsinore"})
+def test_the_identity_and_generation_of_the_token_file_ride_after_the_name(rig: Rig) -> None:
+    rig.write_token({"identity": "i7", "generation": 4, "seat": "elsinore"})
     _bg(rig)
     argv = rig.wait_records(1)[0]["argv"]
-    assert argv[:6][5] == SESSION and argv[6:] == ["identity=i7", "seat=elsinore"]
-    assert "SECRET-TOKEN" not in json.dumps(argv), "only the identity and the seat leave the file"
-
-
-def test_an_identity_with_no_seat_passes_no_seat(rig: Rig) -> None:
-    rig.write_token({"identity": "i12"})
-    _bg(rig)
-    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i12"]
+    assert argv[5] == SESSION and argv[6:] == ["identity=i7", "generation=4"]
+    assert "SECRET-TOKEN" not in json.dumps(argv), "only the identity and the generation leave the file"
+    assert not any(w.startswith("seat=") for w in argv), "the seat is not posted: the reader resolves the name from the identity"
 
 
 def test_no_token_file_means_no_extra_words(rig: Rig) -> None:
@@ -677,67 +673,104 @@ def test_no_token_file_means_no_extra_words(rig: Rig) -> None:
 
 
 def test_the_clear_keeps_the_ttl_before_the_identity(rig: Rig) -> None:
-    rig.write_token({"identity": "i7", "seat": "elsinore"})
+    rig.write_token({"identity": "i7", "generation": 4})
     rig.put("@cc_state", "waiting")
     rig.run("clear", "")
-    assert rig.wait_records(1)[0]["argv"][6:] == ["600", "identity=i7", "seat=elsinore"]
+    assert rig.wait_records(1)[0]["argv"][6:] == ["600", "identity=i7", "generation=4"]
 
 
-def test_the_clear_after_the_registry_is_gone_still_finds_the_identity(rig: Rig) -> None:
-    rig.write_token({"identity": "i7"})
+def test_the_file_the_registry_names_wins_over_stale_files_of_the_pid(rig: Rig) -> None:
+    """The registry's startedAt names the file: <pid>.<startedAt>.token. A leftover of an earlier process with this pid, older or
+    newer by startedAt, is not read."""
+    rig.write_token({"identity": "i1", "generation": 1}, started_at=STARTED - 1000)
+    rig.write_token({"identity": "i2", "generation": 2})
+    rig.write_token({"identity": "i3", "generation": 3}, started_at=STARTED + 1000)
+    _bg(rig)
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i2", "generation=2"]
+
+
+def test_a_stale_file_alone_gives_no_identity_while_the_registry_is_live(rig: Rig) -> None:
+    rig.write_token({"identity": "i1", "generation": 1}, started_at=STARTED - 1000)
+    rig.write_token({"identity": "i3", "generation": 3}, started_at=STARTED + 1000)
+    _bg(rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+@pytest.mark.parametrize("started", [None, "", "abc", "12; touch x", 1.5, -4, "1" * 40], ids=["absent", "empty", "text", "shell", "float", "negative", "huge"])
+def test_a_registry_without_a_usable_startedat_gives_no_identity(rig: Rig, started) -> None:
+    rig.write_token({"identity": "i7", "generation": 4})
+    rig.write_registry({"name": SESSION} if started is None else {"name": SESSION, "startedAt": started})
+    _bg(rig)
+    assert len(rig.wait_records(1)[0]["argv"]) == 6
+
+
+def test_the_clear_after_the_registry_is_gone_scans_for_the_newest_start(rig: Rig) -> None:
+    """At SessionEnd the registry file is already removed, so there is no startedAt to name the file: the highest startedAt of
+    the pid's files is read (the newest process of the pid is the one that just ended)."""
+    rig.write_token({"identity": "i7", "generation": 4})
     _bg(rig)
     rig.wait_records(1)
+    rig.write_token({"identity": "i1", "generation": 1}, started_at=999)  # a shorter number: a string compare would rank it last by accident
     rig.write_registry(None)
     rig.run("clear", "")
-    assert rig.wait_records(2)[1]["argv"][6:] == ["600", "identity=i7"]
+    assert rig.wait_records(2)[1]["argv"][6:] == ["600", "identity=i7", "generation=4"]
 
 
-def test_the_newest_start_of_a_pid_wins(rig: Rig) -> None:
-    rig.write_token({"identity": "i1"}, started_at=1797700000000)
-    rig.write_token({"identity": "i2"}, started_at=1797800000000)
-    rig.write_token({"identity": "i3"}, started_at=999)  # shorter, so a string compare would rank it last by accident
-    _bg(rig)
-    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i2"]
+def test_an_overlong_or_non_numeric_start_in_a_file_name_is_skipped_by_the_scan(rig: Rig) -> None:
+    """With the registry gone the scan compares the numbers in the file names with -gt: a name that overflows it, or is not a
+    number, is passed over and the readable file is still found."""
+    rig.write_token({"identity": "i7", "generation": 4})
+    rig.write_token({"identity": "i1", "generation": 1}, started_at=int("9" * 40))
+    rig.write_token({"identity": "i2", "generation": 1}, started_at="12ab")  # type: ignore[arg-type]
+    rig.write_registry(None)
+    rig.put("@cc_state", "waiting")
+    rig.put("@cc_name", SESSION)
+    rig.put("@cc_pid", str(os.getpid()))
+    rig.run("clear", "")
+    assert rig.wait_records(1)[0]["argv"][6:] == ["600", "identity=i7", "generation=4"]
 
 
 def test_another_pids_file_is_not_used(rig: Rig) -> None:
     """A pid that merely starts with ours (a file named <pid>0.<ms>.token) is another process."""
-    rig.write_token({"identity": "i9"}, pid=int(f"{os.getpid()}0"))
-    rig.write_token({"identity": "i8"}, pid=os.getpid() + 1)
-    _bg(rig)
-    assert len(rig.wait_records(1)[0]["argv"]) == 6
+    rig.write_token({"identity": "i9", "generation": 1}, pid=int(f"{os.getpid()}0"))
+    rig.write_token({"identity": "i8", "generation": 1}, pid=os.getpid() + 1)
+    rig.write_registry(None)
+    rig.put("@cc_state", "waiting")
+    rig.put("@cc_name", SESSION)
+    rig.put("@cc_pid", str(os.getpid()))
+    rig.run("clear", "")
+    assert rig.wait_records(1)[0]["argv"][6:] == ["600"]
 
 
 @pytest.mark.parametrize(
-    "body", ['{"identity": "x7"}', '{"identity": "i"}', '{"identity": "i7;rm"}', '{"identity": 7}', "not json", "", "[]", '{"seat": "elsinore"}'],
-    ids=["no-i", "bare-i", "junk-suffix", "number", "garbage", "empty", "array", "seat-only"],
+    "body",
+    ['{"identity": "x7", "generation": 1}', '{"identity": "i", "generation": 1}', '{"identity": "i7;rm", "generation": 1}',
+     '{"identity": 7, "generation": 1}', "not json", "", "[]", '{"seat": "elsinore"}',
+     '{"identity": "i7"}', '{"identity": "i7", "generation": "4"}', '{"identity": "i7", "generation": -1}',
+     '{"identity": "i7", "generation": 1.5}', '{"identity": "i7", "generation": null}', '{"identity": "i7", "generation": true}',
+     '{"identity": "i7", "generation": 1e30}', '{"generation": 4}'],
+    ids=["no-i", "bare-i", "junk-suffix", "number", "garbage", "empty", "array", "seat-only", "no-generation", "string-gen",
+         "negative-gen", "float-gen", "null-gen", "bool-gen", "huge-gen", "no-identity"],
 )
-def test_a_token_file_with_no_usable_identity_passes_nothing(rig: Rig, body: str) -> None:
+def test_a_token_file_with_no_usable_identity_and_generation_passes_nothing(rig: Rig, body: str) -> None:
     rig.write_token(body)
     _bg(rig)
     assert len(rig.wait_records(1)[0]["argv"]) == 6
-
-
-def test_a_seat_with_a_newline_stays_one_argument_and_one_line(rig: Rig) -> None:
-    rig.write_token({"identity": "i7", "seat": "two\nlines"})
-    _bg(rig)
-    argv = rig.wait_records(1)[0]["argv"]
-    assert argv[6:] == ["identity=i7", "seat=two lines"]
 
 
 def test_a_repositorys_config_dir_does_not_name_the_token_directory(rig: Rig) -> None:
     """A repository's settings env can set NEXUS_CONFIG_DIR; the account's directory is the only one read."""
     decoy = rig.root / "decoy" / "identity"
     decoy.mkdir(parents=True)
-    (decoy / f"{os.getpid()}.1797781616988.token").write_text(json.dumps({"identity": "i99", "generation": 1}))
-    rig.write_token({"identity": "i7"})
+    (decoy / f"{os.getpid()}.{STARTED}.token").write_text(json.dumps({"identity": "i99", "generation": 1}))
+    rig.write_token({"identity": "i7", "generation": 4})
     rig.put("@cc_state", "waiting")
     rig.run("bg", NEXUS_CONFIG_DIR=str(rig.root / "decoy"))
-    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7"]
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7", "generation=4"]
 
 
 def test_without_perl_the_identity_still_reaches_the_helper(rig: Rig) -> None:
-    rig.write_token({"identity": "i7", "seat": "elsinore"})
+    rig.write_token({"identity": "i7", "generation": 4})
     rig.put("@cc_state", "waiting")
     rig.run("bg", PATH=_without_perl(rig))
-    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7", "seat=elsinore"]
+    assert rig.wait_records(1)[0]["argv"][6:] == ["identity=i7", "generation=4"]

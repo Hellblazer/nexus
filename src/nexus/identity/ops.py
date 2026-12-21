@@ -43,7 +43,7 @@ from nexus.identity.holder import (
 )
 from nexus.identity.hostname import bindings_here, describe_host, holder_is_local
 from nexus.identity.sweep import sweep_host
-from nexus.identity.token_file import TokenFile, read_token_file, seat_name, token_path, update_token_file
+from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
 _ID = re.compile(r"^i[0-9]+$")
 SDK_ENTRYPOINT = "sdk-cli"
@@ -797,6 +797,6 @@ def _write_token(env: IdentityEnv, bound: Mapping[str, Any], token: str | None, 
         return TokenFile(identity=bound["id"], generation=int(bound["generation"]), token=token,
                          expires_at=token_contract.expires_at(lifetime, now=env.clock()), session_id=entry.session_id,
                          pid=entry.pid, started_at=entry.started_at, proc_start=proc_start, host=env.host,
-                         registry_dir=str(env.procs.sessions_dir), session_ids=ids, seat=seat_name(bound))
+                         registry_dir=str(env.procs.sessions_dir), session_ids=ids)
 
     update_token_file(path, record)
