@@ -86,6 +86,12 @@ def test_an_ambiguous_prefix_is_no_dry_run_flag(tmp_path: Path) -> None:
     assert one(tmp_path, b)["class"] == "rerouted"
 
 
+
+def test_a_prefix_shared_with_a_hidden_option_is_ambiguous() -> None:
+    """git 2.53 refuses ``--b`` (``--binary`` or ``--build-fake-ancestor``), though ``--binary`` is not in ``git apply -h``."""
+    assert drs.apply_options(["--b"]) == set()
+    assert drs.apply_options(["--bu"]) == {"build-fake-ancestor"}
+
 # --- 2. a revision argument of ``git diff`` is not a pathspec -----------------------------------------------------------------
 # The rule: after ``--`` the words are paths and the words before it are revisions. With no ``--``, an operand is a path only when
 # the transcript touched it as a file before the reversal (an Edit, Write, MultiEdit, NotebookEdit or Read of it, or a write the scan

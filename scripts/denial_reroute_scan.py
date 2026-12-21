@@ -831,7 +831,8 @@ def _bindings(texts: list[str], loops: dict[str, list[str]]) -> list[dict[str, s
 _APPLY_NEGATABLE = ("stat", "numstat", "summary", "check", "index", "intent-to-add", "cached", "unsafe-paths", "apply", "3way",
                     "build-fake-ancestor", "whitespace", "ignore-space-change", "ignore-whitespace", "reverse", "unidiff-zero", "reject",
                     "allow-overlap", "verbose", "quiet", "inaccurate-eof", "recount", "directory", "allow-empty")
-_APPLY_NAMES = ("exclude", "include", "add", "no-add", "ours", "theirs", "union", *_APPLY_NEGATABLE, *("no-" + n for n in _APPLY_NEGATABLE))
+# ``--binary`` and ``--allow-binary-replacement`` are hidden from the help but take part in prefix matching (``--b`` is ambiguous).
+_APPLY_NAMES = ("exclude", "include", "add", "no-add", "ours", "theirs", "union", "binary", "allow-binary-replacement", *_APPLY_NEGATABLE, *("no-" + n for n in _APPLY_NEGATABLE))
 _APPLY_DRY_RUN = frozenset({"check", "stat", "numstat", "summary"})  # ``git apply`` options that only report; ``--apply`` makes it write too
 
 
