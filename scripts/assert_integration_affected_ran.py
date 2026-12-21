@@ -43,6 +43,10 @@ ALL_SKIP_ALLOWED: dict[str, str] = {
         "runner limit: no Codex CLI on CI runners; hand-run on the laptop under release Step 3"
         " with NX_CODEX_GATE_REQUIRED=1"
     ),
+    "tests/test_codex_push_claim_live.py": (
+        "runner limit: no Codex CLI on CI runners; hand-run on a host with Codex (chas) with"
+        " NX_PUSH_CLAIM_REQUIRED=1, last run in T2 nexus/o5x5r-codex-push-claim-live-run-2026-12-20"
+    ),
 }
 
 
