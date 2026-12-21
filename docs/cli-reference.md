@@ -3361,7 +3361,7 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 The one board write a woken turn may make is a wake ack of a red it owns. The engine mails the owner of a claimed push one notice
 when the push goes red, and acking that mail does not touch the board. Before its `tuple_ack` the turn calls `ci_owner_ack(base, sha,
 nonce)` once with the values of the notice's ack line (the notice has an ack line and a disclaim line), and says `Red on <base> at
-<sha7>: acked on the board.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
+<sha7>: acked on the board.`, `Red on <base> at <sha7>: ack written, not confirmed.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
 `board/ci/<base>--owner` and never the mail. It posts `{kind: ack, sha, via: wake}` with that nonce only when the red is open and not
 escalated, its owner is the caller, `sha` is a tip of the red, the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>` and the
 engine advertises `ci_wake_ack_supported` in `GET /version`. Otherwise it refuses with a reason and writes nothing (an engine without the

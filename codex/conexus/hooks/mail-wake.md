@@ -34,6 +34,7 @@ If an answer would need one of these, do not release the row: ack it with a repl
 Keep the visible trace brief. Skip commentary and do not repeat the mail body or tool procedure.
 Count a reply as sent only when Nexus returns `Acked claim ... with reply <id>`.
 For an owner notice add one line: `Red on <base> at <sha7>: acked on the board.` when the tool answered ACKED,
+`Red on <base> at <sha7>: ack written, not confirmed.` when it answered ACK NOT CONFIRMED,
 otherwise `Red on <base> at <sha7>: not acked (<its reason>).`
 For one confirmed reply say `Reply sent to <sender>.` For several, give the count.
 If you only acknowledged mail, say how many messages you acknowledged. Report any blocker in one short line.
