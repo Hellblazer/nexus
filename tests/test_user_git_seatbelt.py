@@ -429,7 +429,9 @@ def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
     for label in ("checkout of a path", "restore"):
         text = sb.deny_text(sb.Hit(label, "state"))
         assert "keep a copy outside the repository" in text
-        assert sb.RESTORE_COMMAND in text
+        assert sb.RESTORE_COPY in text and sb.RESTORE_WRITE in text
+        assert text.index(sb.RESTORE_COPY) < text.index("Only if that worked") < text.index(sb.RESTORE_WRITE)
+        assert "&&" not in text
         assert "If that fails, put the copy back." in text
         assert "For anything else, ask the user to run it." in text
         assert len(text) < 600, len(text)
@@ -458,17 +460,19 @@ def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters
     sub = str(target.parent)
     assert sb.decide("git checkout -- a.up", sub).label == "checkout of a path"
     copy = dirty_repo.parent / "a.up.copy"
-    command = sb.RESTORE_COMMAND.replace("<copy>", copy.as_posix()).replace("<file>", "a.up")
-    assert "<" not in command
-    assert sb.decide(command, sub) is None
-    subprocess.run([_git_bash.bash(), "-c", command], cwd=sub, check=True)
+    step_copy = sb.RESTORE_COPY.replace("<copy>", copy.as_posix()).replace("<file>", "a.up")
+    step_write = sb.RESTORE_WRITE.replace("<file>", "a.up")
+    assert "<" not in step_copy and "<" not in step_write.replace("> a.up", "")
+    assert sb.decide(step_copy, sub) is None and sb.decide(step_write, sub) is None
+    subprocess.run([_git_bash.bash(), "-c", step_copy], cwd=sub, check=True)
+    subprocess.run([_git_bash.bash(), "-c", step_write], cwd=sub, check=True)
     assert target.read_bytes() == b"HELLO\n"
     assert copy.read_bytes() == b"CHANGED\n"
 
     target.write_bytes(b"CHANGED\n")
-    no_copy = sb.RESTORE_COMMAND.replace("<copy>", (copy.parent / "missing" / "a").as_posix()).replace("<file>", "a.up")
+    no_copy = sb.RESTORE_COPY.replace("<copy>", (copy.parent / "missing" / "a").as_posix()).replace("<file>", "a.up")
     assert subprocess.run([_git_bash.bash(), "-c", no_copy], cwd=sub, capture_output=True).returncode != 0
-    assert target.read_bytes() == b"CHANGED\n", "a failed copy must leave the file alone"
+    assert target.read_bytes() == b"CHANGED\n", "a failed copy leaves the file alone, and the route stops there"
 
 
 # ---------------------------------------------------------------------------

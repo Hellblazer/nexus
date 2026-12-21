@@ -857,7 +857,8 @@ ROWS: tuple[Row, ...] = (
         _stash,
         "This repository has more than one worktree, and `refs/stash` lives in the shared git dir, so "
         "`git stash pop` can apply a peer's entry. For a revert-and-retest control copy the file aside "
-        "and write the old version over it (`cp f <copy> && git cat-file --filters HEAD:./f > f; <test>; cp <copy> f`).",
+        "and write the old version over it: `cp f <copy>`; only if that worked, `git cat-file --filters HEAD:./f > f`; "
+        "then `<test>`; then `cp <copy> f`.",
         hints=("stash",),
     ),
     Row(

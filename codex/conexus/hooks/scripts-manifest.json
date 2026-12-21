@@ -6,6 +6,6 @@
   "_exec_path.py": "2cbf94fe4763fb517f72babf550159fd35cd0e3e4dd45c457fb0de8195e75398",
   "_interpreter.py": "fbaaf8273ee844baa294e7d2ba3bc3dd5bd4d0c2ce87c76e5f04d5f7f609a7a7",
   "routing/_lib.py": "69d24f08a2053e3d8c5e482e2ef9f72bba6d6f2d893ad21b54a7f84f11518a85",
-  "routing/_user_git_seatbelt.py": "c4988ee52a5a65c5db593c3faa72ce196f309cdee081e0d0e7a1bdf66f2285df",
+  "routing/_user_git_seatbelt.py": "4626b1eaa7859b149c3daf252d06a54814c373c8825ac46f5b5da14c36306b88",
   "routing/subagent_git_write_requires_orchestrator.py": "177170387fcf8122e4f76d84ba43bab38e0a95a01b8bc8f7dedcef9eb261e057"
 }

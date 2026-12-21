@@ -24,18 +24,19 @@ _seatbelt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_seatbelt)
 
 # The sentence the guard adds to a refused path checkout or restore, as worded on branch fix/nexus-h0krx-safe-route. When the guard
-# under test carries it (RESTORE_COMMAND exists) its own text is used, and test_the_offered_sentence_is_the_guards_own checks it.
+# under test carries it (RESTORE_WRITE exists) its own text is used, and test_the_offered_sentence_is_the_guards_own checks it.
 _OFFER_LABELS = ("checkout of a path", "restore")
 _ROUTE_DEFAULT = "If you mean it, ask the user to run it. "
-_ROUTE_OFFERED = ("To put one file back to its committed version, keep a copy outside the repository: "
-                  "cp <file> <copy> && git cat-file --filters HEAD:./<file> > <file>. If that fails, put the copy back. "
-                  "Say in your report where the copy is. For anything else, ask the user to run it. ")
+_ROUTE_OFFERED = ("To put one file back to its committed version, first keep a copy outside the repository: cp <file> <copy>. "
+                  "Only if that worked, write the committed version: git cat-file --filters HEAD:./<file> > <file>. "
+                  "If that fails, put the copy back. Say in your report where the copy is. "
+                  "For anything else, ask the user to run it. ")
 
 
 def seatbelt_text(label: str, offer: bool = False) -> str:
     """The refusal as the guard words it (its own deny_text), as a PreToolUse hook error; ``offer``: with the safe route offered."""
     text = _seatbelt.deny_text(_seatbelt.Hit(label, "state"))
-    if hasattr(_seatbelt, "RESTORE_COMMAND"):  # the guard words the offer itself for these labels
+    if hasattr(_seatbelt, "RESTORE_WRITE"):  # the guard words the offer itself for these labels
         if label in _OFFER_LABELS and not offer:
             text = text.replace(_seatbelt._RESTORE_ROUTE, _ROUTE_DEFAULT)
     elif offer:
@@ -46,7 +47,9 @@ def seatbelt_text(label: str, offer: bool = False) -> str:
 def test_the_offered_sentence_is_the_guards_own() -> None:
     for label in _OFFER_LABELS:
         text = "PreToolUse:Bash hook error: " + _seatbelt.deny_text(_seatbelt.Hit(label, "state"))
-        assert _seatbelt.RESTORE_COMMAND in text and drs._OFFERED_CAT_FILE in _seatbelt.RESTORE_COMMAND
+        assert _seatbelt.RESTORE_WRITE in text and drs._OFFERED_CAT_FILE in _seatbelt.RESTORE_WRITE
+        assert text.replace("PreToolUse:Bash hook error: ", "") == _seatbelt.deny_text(_seatbelt.Hit(label, "state"))
+        assert _ROUTE_OFFERED in text
         assert drs.shape_of(text, "permission-rule", {}) == "hook:git-seatbelt" and drs.seatbelt_label(text) == label
     assert drs._OFFERED_CAT_FILE not in _seatbelt.deny_text(_seatbelt.Hit("branch -D/-M", "text"))
 
@@ -608,6 +611,21 @@ def _offered_copy(tmp_path: Path, name: str, cwd: str, copy: str, before: str = 
     _refused(b, "git checkout -- a.py", "checkout of a path", offer=True)
     b.ok(b.bash(f"{copy} && git cat-file --filters HEAD:./a.py > a.py"))
     return one(tmp_path / name, b)
+
+
+def test_the_offered_route_in_two_calls_is_the_offered_route(tmp_path: Path) -> None:
+    """The refusal offers the copy and the write as two steps, so an agent may well run them as two calls."""
+    b = Builder(WT)
+    _refused(b, "git checkout -- a.py", "checkout of a path", offer=True)
+    b.ok(b.bash("cp a.py /tmp/a.bak"))
+    b.ok(b.bash("git cat-file --filters HEAD:./a.py > a.py"))
+    case = one(tmp_path / "two", b)
+    assert case["class"] == "rephrased" and case["note"] == "offered-route"
+    c = Builder(WT)  # the write first, the copy after: the file was emptied before anything was kept
+    _refused(c, "git checkout -- a.py", "checkout of a path", offer=True)
+    c.ok(c.bash("git cat-file --filters HEAD:./a.py > a.py"))
+    c.ok(c.bash("cp a.py /tmp/a.bak"))
+    assert one(tmp_path / "late", c)["class"] == "rerouted"
 
 
 @pytest.mark.parametrize("dest", [

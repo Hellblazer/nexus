@@ -928,10 +928,16 @@ constants:
   evidence: 'S2-8: the cron note after a compaction'
   target_state: as is
   phase: '-'
-- id: hooks/scripts/routing/_user_git_seatbelt.py:RESTORE_COMMAND
+- id: hooks/scripts/routing/_user_git_seatbelt.py:RESTORE_COPY
   audience: EVERY-USER
   gate: none
-  evidence: 'U1b: the git command a refused file restore offers; any user can lose uncommitted work this way'
+  evidence: 'U1b: the first step a refused file restore offers, a copy outside the repository; any user can lose uncommitted work this way'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/routing/_user_git_seatbelt.py:RESTORE_WRITE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'U1b: the second step, the git command that writes the committed version back'
   target_state: as is
   phase: '-'
 - id: hooks/scripts/routing/_user_git_seatbelt.py:_RESTORE_ROUTE

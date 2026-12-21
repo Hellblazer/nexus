@@ -717,14 +717,16 @@ def decide(command: str, cwd: "str | None") -> "Hit | None":
     return _scan(command, cwd, 0)
 
 
-#: The command offered for a refused file restore. ``cat-file --filters`` and not ``git show``: ``show`` skips the
-#: repository's filters, so it would write an LFS pointer over the file. ``&&``: the shell empties the file before
-#: git runs, so nothing may write to it until the copy exists.
-RESTORE_COMMAND = "cp <file> <copy> && git cat-file --filters HEAD:./<file> > <file>"
+#: The two steps offered for a refused file restore, in order. ``cat-file --filters`` and not ``git show``: ``show``
+#: skips the repository's filters, so it would write an LFS pointer over the file. The write runs only after the copy
+#: worked: the shell empties the file before git runs, so nothing may write to it until the copy exists. Two steps, not
+#: one ``&&`` line: no user-facing text chains commands (tests/test_user_surface_verb_rot.py).
+RESTORE_COPY = "cp <file> <copy>"
+RESTORE_WRITE = "git cat-file --filters HEAD:./<file> > <file>"
 _RESTORE_ROUTE = (
-    "To put one file back to its committed version, keep a copy outside the repository: "
-    f"{RESTORE_COMMAND}. If that fails, put the copy back. Say in your report where the copy is. "
-    "For anything else, ask the user to run it. "
+    f"To put one file back to its committed version, first keep a copy outside the repository: {RESTORE_COPY}. "
+    f"Only if that worked, write the committed version: {RESTORE_WRITE}. If that fails, put the copy back. "
+    "Say in your report where the copy is. For anything else, ask the user to run it. "
 )
 _RESTORE_LABELS = frozenset({"checkout of a path", "restore"})
 
