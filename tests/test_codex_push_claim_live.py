@@ -41,7 +41,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -69,7 +69,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(sys.platform == "win32
 #: The acceptance checklist (T2 ``nexus/o5x5r-codex-acceptance-checklist-2026-12-20``) and what this run does with each step. Evidence
 #: lines are named ``<step>.<what>``. Step 12 (the data credential of a delegated identity: start, resume and takeover each 403) is the
 #: engine's own test and is not run here. In step 9 the idle thread and the moment it sees its notice are observed live; the 10 to 12
-#: minute prompt and the 20+ minute ``nx ci wait`` poll are not (no wake gateway runs here, and time is moved by backdating the open owner row).
+#: minute prompt and the 20+ minute ``nx ci wait`` poll are not (no wake gateway runs here, and time is moved by backdating the open owner row);
+#: the real watcher, the wake and the prompt at 0.6 of the deadline are scenario D of ``tests/test_codex_push_claim_wake_live.py``, in real time.
 STEPS = {
     1: "versions and environment: codex, nx, engine jar, commit",
     2: "the push from the thread's shell: CODEX_THREAD_ID is set, the lines the script prints, the claim lines last",
@@ -153,6 +154,7 @@ class Rig:
     kit: Any
     app: AppServer
     stack: contextlib.ExitStack
+    ack_deadline: int = 5                      # minutes: the group's ``--ack-deadline`` (the engine's lab minimum is 5)
     _scene: Scene | None = None
 
     def scene(self) -> Scene:
@@ -166,7 +168,7 @@ class Rig:
             actors = {"alpha": _actor(world, self.stack, "alpha", 100, tuples=store, uuid_session=True),
                       "beta": _actor(world, self.stack, "beta", 101, tuples=store, uuid_session=True)}
             group = world.q("train")
-            assert _cli(actors["alpha"], "form", group, "--serves", TOPIC, "--ack-deadline", "5").exit_code == 0
+            assert _cli(actors["alpha"], "form", group, "--serves", TOPIC, "--ack-deadline", str(self.ack_deadline)).exit_code == 0
             assert _cli(actors["beta"], "join", group).exit_code == 0
             self._scene = Scene(world, store, group, TOPIC, actors)
         return self._scene
@@ -185,7 +187,10 @@ class Rig:
 
 
 @contextlib.contextmanager
-def rig(name: str, handle: LabHandle, state: dict[str, Any], ev: Evidence, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+def rig(name: str, handle: LabHandle, state: dict[str, Any], ev: Evidence, monkeypatch: pytest.MonkeyPatch, *, ack_deadline: int = 5,
+        make_app: Callable[[GuardLab, Path, Any, contextlib.ExitStack], AppServer] | None = None) -> Iterator[Rig]:
+    """*make_app* (lab, working directory, log, the rig's stack) builds the app-server driver instead of the private stdio server; it
+    registers whatever must be torn down on the stack."""
     lab = handle.lab
     root = lab_dir(f"pc-{name}-")
     stack, app = contextlib.ExitStack(), None
@@ -200,8 +205,9 @@ def rig(name: str, handle: LabHandle, state: dict[str, Any], ev: Evidence, monke
                        path_tail=f"{lab.bin}{os.pathsep}{os.environ.get('PATH', '')}")
         lab.env.update(kit.env)                       # the app server, its hooks and its shell
         (lab.codex_home / "config.toml").write_text(handle.base_config + profile_text(kit, lab.home), encoding="utf-8")
-        app = AppServer(lab.codex, lab.env, repo.work, (root / "app.stderr").open("a", encoding="utf-8"))
-        yield Rig(name, lab, state, ev, monkeypatch, root, tenant, token, repo, kit, app, stack)
+        log = (root / "app.stderr").open("a", encoding="utf-8")
+        app = make_app(lab, repo.work, log, stack) if make_app else AppServer(lab.codex, lab.env, repo.work, log)
+        yield Rig(name, lab, state, ev, monkeypatch, root, tenant, token, repo, kit, app, stack, ack_deadline)
     finally:
         FakeModel.route = None
         if app is not None:
@@ -571,7 +577,8 @@ def test_the_live_cases_ran(request: pytest.FixtureRequest, ev: Evidence) -> Non
     here = [i for i in request.session.items if i.path == Path(__file__) and i.name != "test_the_live_cases_ran"]
     assert len(here) == 3, [i.nodeid for i in here]
     ev.finding("-", "9.long-waits-not-run", "the 10 to 12 minute prompt of an idle thread and a 20+ minute `nx ci wait` poll were not run in real time: "
-               "no wake gateway runs in this lab and the run never waits; time was moved by backdating the open owner row (step 9, scenario B)")
+               "no wake gateway runs in this lab and the run never waits; time was moved by backdating the open owner row (step 9, scenario B). "
+               "The wake and the prompt in real time are tests/test_codex_push_claim_wake_live.py")
     ev.finding("-", "12.not-run", "the data-credential checks (start, resume and takeover of a delegated identity each 403) are the engine's own tests")
     by_step: dict[str, list[str]] = {}
     for scenario, step_name, verdict in ev.steps:

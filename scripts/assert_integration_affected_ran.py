@@ -47,6 +47,10 @@ ALL_SKIP_ALLOWED: dict[str, str] = {
         "runner limit: no Codex CLI on CI runners; hand-run on a host with Codex (chas) with"
         " NX_PUSH_CLAIM_REQUIRED=1, last run in T2 nexus/o5x5r-codex-push-claim-live-run-2026-12-20"
     ),
+    "tests/test_codex_push_claim_wake_live.py": (
+        "runner limit: no Codex CLI on CI runners, and a real-time run (the ack deadline plus two minutes); hand-run on a host with"
+        " Codex (chas) with NX_PUSH_CLAIM_REQUIRED=1 NX_PUSH_CLAIM_WAKE_DEADLINE=20 (nexus-ti6rz)"
+    ),
 }
 
 
