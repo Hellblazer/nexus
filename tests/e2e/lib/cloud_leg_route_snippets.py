@@ -793,6 +793,21 @@ except IdentityApiError as exc:
     print(json.dumps({"status": exc.status, "code": exc.code}))
 """
 
+#: nexus-gs54o: the data credential's seat rename, probed with the session's own token on a name no seat holds, so the
+#: engine answers 404 unknown_name and renames nothing.
+IDENTITY_RENAME_PROBE = r"""
+import json, os
+from pathlib import Path
+from nexus.identity.bind_client import IdentityApiError, IdentityClient
+from nexus.identity.token_file import read_token_file
+token = read_token_file(Path(os.environ["NX_IDENTITY_TOKEN"]))
+try:
+    IdentityClient.from_config().rename("cloud-leg-no-such-seat", "cloud-leg-probe", token=token)
+    print(json.dumps({"status": 200}))
+except IdentityApiError as exc:
+    print(json.dumps({"status": exc.status, "code": exc.code}))
+"""
+
 
 #: RDR-229 R7 (nexus-p2m1x.25): the 27 read routes that refuse a label-addressed read of a retired collection with no live successor. The leg
 #: cannot make that tombstone (it would delete a collection's successor in the cloud), so the probe is the one request it CAN send to each route: a
