@@ -60,6 +60,7 @@ CAPTURED = (3).to_bytes(4, sys.byteorder) + b"/usr/bin/perl\0\0\0perl\0-e\0sleep
     (b"claude\0\0\0\0", None),  # a title rewritten in place: the rest is padding
     (b"claude\0\0FOO=bar\0", None),
     (b"claude\0--settings\0 \0A_1=b\0", ["claude", "--settings", " ", "A_1=b"]),  # a blank value is no title
+    (b"claude\0", ["claude"]),  # one argument only
     (b"claude --resume sid\0", None),  # argv[0] with spaces: a title, not a program
 ])
 def test_the_linux_cmdline_parse(crs, raw: bytes, want: list[str] | None) -> None:
@@ -106,6 +107,8 @@ def test_the_darwin_parse_keeps_a_trailing_empty_argument_and_stops_at_argc(crs)
     ("buffer cut inside the environment", _procargs2([b"claude", b"-n"], tail=b"")[:-3]),
     ("buffer cut inside an argument", _procargs2([b"claude", b"--resume", b"sid"], env=(), tail=b"")[:-2]),
     ("only the count", (3).to_bytes(4, sys.byteorder)),
+    ("argc one more than the arguments, cut on a NUL", _procargs2([b"claude", b"-n"], argc=3, env=(), tail=b"")),
+    ("buffer ends right after the padding", _procargs2([], argc=1, env=(), tail=b"")),
     ("no NUL after the path", (1).to_bytes(4, sys.byteorder) + b"/usr/bin/claude"),
     ("title rewritten, padded with spaces", _procargs2([b"claude", b" " * 22], argc=3, env=(b"FOO=bar",))),
     ("title rewritten, spaces in argv0", _procargs2([b"claude --resume abc", b" " * 22, b"FOO=bar"])),
@@ -207,3 +210,26 @@ def test_a_process_that_rewrote_its_title_gives_no_argument_list(crs, title: str
 def test_a_plain_process_still_gives_its_argument_list(crs) -> None:
     got = _argv_of_a_perl_that(crs, '$| = 1; print "up\\n"; <STDIN>')
     assert got is not None and got[1:3] == ["-e", '$| = 1; print "up\\n"; <STDIN>']
+
+
+def test_perl_is_there_on_macos() -> None:
+    """The real-process tests skip without perl; macOS ships it, so there a skip would hide a missing check."""
+    if sys.platform == "darwin":
+        assert PERL is not None
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or PERL is None, reason="the padding is a macOS layout")
+def test_the_padding_rule_matches_the_kernel_for_every_path_length(crs, tmp_path) -> None:
+    """The padding tests build buffers with the script's own formula; this one asks the kernel, through symlinks
+    to perl whose paths cover every length mod 8."""
+    for extra in range(8):
+        link = tmp_path / ("p" * (1 + extra))
+        link.symlink_to(PERL)
+        child = subprocess.Popen([str(link), "-e", '$| = 1; print "up\\n"; <STDIN>'], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE)
+        try:
+            assert child.stdout.readline().strip() == b"up"
+            assert crs._process_argv(child.pid) == [str(link), "-e", '$| = 1; print "up\\n"; <STDIN>'], extra
+        finally:
+            child.kill()
+            child.communicate()

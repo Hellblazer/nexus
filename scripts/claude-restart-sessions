@@ -2242,8 +2242,6 @@ def wake_resumed() -> None:
             log(f"WARN typed wake file {note} kept: its session is still mid-turn after {WAKE_FILE_WAIT}s")
 
 
-
-
 def _checked_argv(args: list[bytes]) -> list[str] | None:
     """*args* as text, or None when they cannot be what the process was started with.
 
@@ -2326,7 +2324,7 @@ def _process_argv(pid: int) -> list[str] | None:
             raw = _sysctl_procargs2(pid)
             return None if raw is None else _parse_procargs2(raw)
         return _parse_cmdline(Path(f"/proc/{pid}/cmdline").read_bytes())
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, IndexError):
         return None
 
 
