@@ -3358,7 +3358,7 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 (`tuple_subscriptions`, `tuple_in`, `tuple_rd`, `tuple_ack`, `tuple_release`,
 `mailbox_send`) and the Codex-only `ci_owner_ack` are annotated that way, and a test checks it.
 
-The one board write a woken turn may make is the ack of a red it owns (nexus-gpuil). The engine mails the owner of a claimed push one
+The one board write a woken turn may make is the ack of a red it owns. The engine mails the owner of a claimed push one
 notice when the push goes red, and acking that mail does not acknowledge the red. Before its `tuple_ack` the turn calls
 `ci_owner_ack(base, sha, nonce)` once with the values of the notice's `tuple_out` line, and says `Red on <base> at <sha7>: acked on the
 board.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the newest owner row the engine wrote on
