@@ -62,8 +62,9 @@ final class PciReindexPolicy {
     /**
      * The install reference for {@code dimension}: the median bytes per row over the anchors in
      * {@code anchorsAtDimension} whose origin is {@code built} (an adopted anchor is a snapshot of an index of unknown
-     * age, not a build figure) and that has no {@code build} parameters (an index rebuilt at stronger ones is bigger per row at
-     * some dimensions, and is not the default build the reference stands for). The caller passes the anchors of this install's indexes at that dimension; an anchor
+     * age, not a build figure) and that the remedy did not rebuild (an index rebuilt at stronger parameters is bigger per row at
+     * some dimensions, and is not the build the reference stands for; a new build, nexus-w47y6.1, counts: its bytes per row at ef_construction 200 are
+     * taken to be a legacy build's (one 8 KiB page per element at 1024 dimensions, measured at m=16 only), which was measured at 1024 dimensions only, and the median over a mix of the two moves with the mix). The caller passes the anchors of this install's indexes at that dimension; an anchor
      * with no rows or no bytes carries no ratio and is skipped. With none left, {@link #FALLBACK_BYTES_PER_ROW} at
      * {@link #FALLBACK_DIMENSION}, and empty at any other dimension (the rule that needs it is then inactive).
      *
@@ -73,8 +74,8 @@ final class PciReindexPolicy {
     static OptionalDouble installReference(int dimension, Collection<PciCatalog.Anchor> anchorsAtDimension) {
         List<Double> perRow = new ArrayList<>();
         for (PciCatalog.Anchor a : anchorsAtDimension) {
-            // A graph the engine rebuilt at other parameters (nexus-enew7) is not a default build's size.
-            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && a.buildParams() == null) {
+            // A graph the remedy rebuilt at other parameters (nexus-enew7) is not a build's size.
+            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && !PciRedRemedy.remedied(a)) {
                 perRow.add((double) a.bytes() / a.rows());
             }
         }
@@ -207,7 +208,7 @@ final class PciReindexPolicy {
     }
 
     /**
-     * The remedy's rebuild stands (the anchor records a {@code build} above the build's own pair, {@link PciRedRemedy#DEFAULTS}: the
+     * The remedy's rebuild stands (the anchor records a {@code build} above a build's own pairs, {@link PciRedRemedy#remedied}: the
      * policy's pair, or one an earlier policy rebuilt at and a rollback that did not land left) and the canary reads the index unused
      * ({@code unmeasured index_not_used}): the rollback the remedy ran after that rebuild did not land (a lock timeout, a lost
      * connection, an ended pass, or the engine restarted between the two), so every search over the collection scans. The
@@ -223,7 +224,8 @@ final class PciReindexPolicy {
         if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || c.canary() != PciCanary.State.UNMEASURED
             || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || PciCanary.ROUTED_EXACT.equals(c.canaryDetail())
             || c.anchor().exactRoute() != null
-            || c.anchor().buildParams() == null || c.anchor().buildParams().atOrBelow(PciRedRemedy.DEFAULTS)) {
+            || !PciRedRemedy.remedied(c.anchor())
+            || PciRedRemedy.rollbackPair(c.anchor()).equals(c.anchor().buildParams())) {   // an adopted index at its own pair: nothing to restore
             return false;
         }
         if (now.isBefore(c.anchor().builtAt().plus(RED_REINDEX_MIN_INTERVAL))) {
@@ -257,7 +259,7 @@ final class PciReindexPolicy {
         return red != null && anchor.relfilenode() != null && anchor.relfilenode() == red.relfilenode()
             && redQueries != null && !redQueries.isEmpty()
             && (red.queries().containsAll(redQueries) || plannerSkipsRemedy(red))
-            && !staleRolledBack(anchor, red)
+            && !staleHold(anchor, red)
             && rows * 100 < red.rows() * (100 + RED_UNFIXED_GROWTH_PERCENT);
     }
 
@@ -267,24 +269,28 @@ final class PciReindexPolicy {
     }
 
     /**
-     * A rollback hold names the pair the planner skipped ({@code rebuild_unused_rolled_back m=<M> ef_construction=<E>}), and the REBUILD
-     * remedy would try another pair for this index ({@link PciRedRemedy#decide}: the stronger of the anchor's build and the policy's on each
-     * number): an engine cut moved the pair after the hold was written, so the hold says nothing about the new one and does not hold. The remedy runs once more, and its outcome writes a new hold. Only the exact reason is read:
-     * the {@code _unmeasured} variant records the pair it restored, not the one it tried, a {@code rebuild_unused_rollback_} reason is
-     * {@link #rollbackOwed}'s, and a reason that does not parse keeps the rule above
+     * A hold names a pair, and the REBUILD remedy would now try another for this index ({@link PciRedRemedy#rebuildTarget}: the stronger of the
+     * anchor's build and the policy's on each number): an engine cut moved the pair after the hold was written, so the hold says nothing about
+     * the new one and does not hold. The remedy runs once more, and its outcome writes a new hold. Two reasons name a pair: a rollback's
+     * ({@code rebuild_unused_rolled_back m=<M> ef_construction=<E>}, the pair the planner skipped, stale when it is not the target) and
+     * {@code rebuild_exhausted m=<M> ef_construction=<E>} (the pair the index stood at, stale whenever the remedy has a pair to build for it,
+     * as an anchor of the released engine's 16/200 has: 16/400). Where the remedy has none ({@code rebuildTarget} is null: the index is at the
+     * target or records an {@code m} above the policy's) no hold is stale. The {@code _unmeasured} variant records the pair it restored, not the
+     * one it tried, a {@code rebuild_unused_rollback_} reason is {@link #rollbackOwed}'s, and a reason that does not parse keeps the rule above
      * ({@link PciRedRemedy#triedPair}). The lift is read by the red-canary trigger, so the retry runs at the next red-canary pass after
      * the 24 hour floor, and only if the canary still reads red.
      */
-    private static boolean staleRolledBack(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
+    private static boolean staleHold(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
         PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
         if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD) {
             return false;
         }
-        // the pair the remedy would try for this index (PciRedRemedy.decide): never weaker than what the anchor records, so an index
-        // already above the policy's pair is not judged stale by a pair it can never be rebuilt to
-        PciCatalog.BuildParams has = anchor.buildParams();
-        PciCatalog.BuildParams target = (has == null ? PciRedRemedy.DEFAULTS : has).max(choice.rebuildAt());
-        return PciRedRemedy.triedPair(red.reason()).filter(tried -> !tried.equals(target)).isPresent();
+        PciCatalog.BuildParams target = PciRedRemedy.rebuildTarget(anchor.buildParams(), choice);
+        if (target == null) {
+            return false;
+        }
+        var tried = PciRedRemedy.triedPair(red.reason());
+        return tried.isPresent() ? !tried.get().equals(target) : PciRedRemedy.exhaustedPair(red.reason()).isPresent();
     }
 
     /**
@@ -295,7 +301,7 @@ final class PciReindexPolicy {
      */
     private static boolean remedyDue(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
         return red != null && PciRedRemedyPolicy.current().remedy() != PciRedRemedyPolicy.Remedy.NONE
-            && anchor.buildParams() == null && anchor.exactRoute() == null && red.reason() == null;
+            && !PciRedRemedy.remedied(anchor) && anchor.exactRoute() == null && red.reason() == null;
     }
 
     /** {@code max(0, anchor.rows + written_since - rows_now)} is at least {@link #DELETES_SINCE_BUILD_FRACTION} of the rows. */

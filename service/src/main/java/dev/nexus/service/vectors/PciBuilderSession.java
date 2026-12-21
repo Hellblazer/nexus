@@ -80,9 +80,32 @@ public final class PciBuilderSession {
         return APPLICATION_NAME_PREFIX + bootNonce;
     }
 
-    /** HNSW {@code m} and {@code ef_construction}: must equal the leaf index's own (vectors-004, vectors-030). */
-    public static final int BUILD_M = 16;
-    public static final int BUILD_EF_CONSTRUCTION = 64;
+    /**
+     * The HNSW {@code m} of a build made before nexus-w47y6.1, and so what an anchor with no {@code build} field means (with
+     * {@link #LEGACY_BUILD_EF_CONSTRUCTION}). The leaf's own index is still built at 16/64 (vectors-004, vectors-030); nothing compares the two.
+     */
+    public static final int LEGACY_BUILD_M = 16;
+
+    /** The {@code ef_construction} of a build made before nexus-w47y6.1; see {@link #LEGACY_BUILD_M}. */
+    public static final int LEGACY_BUILD_EF_CONSTRUCTION = 64;
+
+    /**
+     * The HNSW {@code m} a new build is made at (nexus-w47y6.1, RDR-270 step 4). On bench group g (21 collections, cold searches at up to 6
+     * at once, a 5% bar on failed cold calls and 0.94 on recall for queries from outside the group) m/ef_construction 16/128 failed 4.1% and
+     * recalled 0.908, 24/200 failed 4.6% and recalled 0.947, 32/200 failed 20.0% and recalled 0.988. The rule fixed beforehand took the higher
+     * m that passed both, 24/200. Sam chose 16/200 instead on 2026-12-21 (T2 nexus/sam-rdr270-build-pair-16-200-2026-12-21): in the planner
+     * measurement (T2 nexus/astra-pci-split-20261221 and nexus/astra-pci-reset-20261221, 1024 dimensions, ef 600) the planner used 16/200 in 3 of 3
+     * cells and 24/200 in 3 of 6, skipping 24/200 at 30,000 rows of a 125,000 row leaf, which is normal routing, at 12,000 rows of a 20,000 row leaf
+     * and at 12,000 rows of a 50,000 row leaf; with partitioning off no search path forces the index.
+     * 16/200 is the leaf index's m with a higher ef_construction; it had no bad build in 48 replicates. 16/200 reads about 18% more blocks on a
+     * cold first query than 16/128 (84,209 against 71,329 over 12 queries, T2 nexus/astra-pci-cold-20261221), and 16/200 was not in the bench group g
+     * screening, so a fresh D4 run screens the build before partitioned search is turned on. Existing indexes are never rewritten to it; a new build
+     * records it in its anchor's {@code build} field ({@link PciCatalog.Anchor#buildParams()}) so the anchor is truthful.
+     */
+    public static final int NEW_BUILD_M = 16;
+
+    /** The {@code ef_construction} a new build is made at; see {@link #NEW_BUILD_M}. */
+    public static final int NEW_BUILD_EF_CONSTRUCTION = 200;
 
     /**
      * {@code statement_timeout} of a {@code CREATE INDEX CONCURRENTLY}: long enough that a build of a very large
@@ -125,7 +148,7 @@ public final class PciBuilderSession {
 
     private static final String BUILD_TEMPLATE =
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON %I.%I USING hnsw (%I " + OPERATOR_CLASS
-            + ") WITH (m = " + BUILD_M + ", ef_construction = " + BUILD_EF_CONSTRUCTION
+            + ") WITH (m = " + NEW_BUILD_M + ", ef_construction = " + NEW_BUILD_EF_CONSTRUCTION
             + ") WHERE collection = %L";
 
     /**
@@ -134,7 +157,7 @@ public final class PciBuilderSession {
      */
     private static final String BUILD_BY_ID_TEMPLATE =
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON %I.%I USING hnsw (%I " + OPERATOR_CLASS
-            + ") WITH (m = " + BUILD_M + ", ef_construction = " + BUILD_EF_CONSTRUCTION
+            + ") WITH (m = " + NEW_BUILD_M + ", ef_construction = " + NEW_BUILD_EF_CONSTRUCTION
             + ") WHERE collection_id = %L";
 
     private static final String DROP_TEMPLATE = "DROP INDEX CONCURRENTLY IF EXISTS %I.%I";

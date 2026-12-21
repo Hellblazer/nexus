@@ -287,8 +287,8 @@ walk at `ef_search = 1000`.
   name `pci_` plus a hash of (model, tenant, collection), to fit the 63-byte
   identifier limit (Index name, below). The operator class is schema-qualified:
   pgvector is installed in the `nexus` schema, which the builder's admin session
-  does not have on its `search_path`, so the bare name does not resolve. Build parameters match the
-  leaf index's (m 16, ef_construction 64). The collection is written with
+  does not have on its `search_path`, so the bare name does not resolve. Build parameters are m 16,
+  ef_construction 200 (RDR-270; the leaf index and the indexes built before it stay at m 16, ef_construction 64). The collection is written with
   `format('%L')`, never concatenated.
 - **Leaf, not collection.** Collection names repeat across tenants (Phase 0's
   first build landed on another tenant's leaf with the same `code__1-1`). The

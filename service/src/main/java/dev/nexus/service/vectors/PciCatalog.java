@@ -160,14 +160,15 @@ public final class PciCatalog {
      *                    writer sets it on the same session, right before the COMMENT)
      * @param redUnfixed  the optional {@code red_unfixed} field: a red recall canary that a REINDEX did not cure, or
      *                    {@code null}
-     * @param buildParams the optional {@code build} field: the HNSW {@code m} and {@code ef_construction} of an index the
-     *                    engine rebuilt at other than {@link PciBuilderSession#BUILD_M} and
-     *                    {@link PciBuilderSession#BUILD_EF_CONSTRUCTION} (nexus-enew7), or {@code null} for the defaults
+     * @param buildParams the optional {@code build} field: the HNSW {@code m} and {@code ef_construction} the engine built or rebuilt
+     *                    the index at ({@link PciRedRemedy#NEW_BUILD} or the remedy's), or {@code null}: {@link PciRedRemedy#LEGACY_BUILD}
      * @param exactRoute  the optional {@code exact_route} field: the serving path walks no graph for this collection while it
      *                    is small enough (nexus-enew7), or {@code null}
+     * @param priorBuild  the optional {@code prior_build} field: the pair the remedy replaced, which a retried rollback restores;
+     *                    {@code null} means {@link PciRedRemedy#LEGACY_BUILD}
      */
     public record Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode,
-                         RedUnfixed redUnfixed, BuildParams buildParams, ExactRoute exactRoute) {
+                         RedUnfixed redUnfixed, BuildParams buildParams, ExactRoute exactRoute, BuildParams priorBuild) {
         public Anchor {
             Objects.requireNonNull(builtAt, "builtAt");
             Objects.requireNonNull(origin, "origin");
@@ -178,6 +179,11 @@ public final class PciCatalog {
                 throw new IllegalArgumentException("relfilenode must not be negative");
             }
             builtAt = builtAt.truncatedTo(ChronoUnit.MICROS);
+        }
+
+        public Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode, RedUnfixed redUnfixed,
+                      BuildParams buildParams, ExactRoute exactRoute) {
+            this(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, null);
         }
 
         /** An anchor with no relfilenode yet (the writer stamps it). */
@@ -195,33 +201,35 @@ public final class PciCatalog {
 
         /** This anchor against {@code relfilenode}; {@code red_unfixed} is carried forward, its own condition lifts it. */
         public Anchor withRelfilenode(long relfilenode) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor with {@code red_unfixed} set to {@code red}. */
         public Anchor withRedUnfixed(RedUnfixed red) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor without {@code red_unfixed}. */
         public Anchor withoutRedUnfixed() {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor with the build parameters of the graph it describes ({@code null}: the defaults). */
         public Anchor withBuildParams(BuildParams params) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, params, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, params, exactRoute, priorBuild);
+        }
+
+        /** This anchor with the pair the remedy replaced ({@code null}: none). */
+        public Anchor withPriorBuild(BuildParams prior) {
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, prior);
         }
 
         /** This anchor with the exact route set to {@code route}. */
         public Anchor withExactRoute(ExactRoute route) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, route);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, route, priorBuild);
         }
 
-        /**
-         * Whether the index was rebuilt since this anchor was written: it has a relfilenode and the index's differs. An
-         * anchor without one, or an index whose relfilenode could not be read ({@code null}), is never rebuilt: no evidence.
-         */
+        /** Whether the index was rebuilt since this anchor was written: both relfilenodes are known and differ (else no evidence). */
         public boolean rebuiltSince(Long currentRelfilenode) {
             return relfilenode != null && currentRelfilenode != null && !relfilenode.equals(currentRelfilenode);
         }
@@ -232,9 +240,7 @@ public final class PciCatalog {
                 && origin.equals(other.origin);
         }
 
-        /**
-         * @throws IllegalStateException when the origin is neither {@link #ORIGIN_BUILT} nor {@link #ORIGIN_ADOPTED}
-         */
+        /** @throws IllegalStateException when the origin is neither {@link #ORIGIN_BUILT} nor {@link #ORIGIN_ADOPTED} */
         public void checkWritable() {
             if (!writable()) {
                 throw new IllegalStateException("not an origin this engine writes: " + origin);
@@ -248,8 +254,7 @@ public final class PciCatalog {
 
         /**
          * The comment text. It is built from numbers, a timestamp and one of two fixed words, so nothing in it needs
-         * escaping. The optional {@code relfilenode} is last, so an anchor without one is the text this engine wrote
-         * before the field existed (the engine always stamps before it writes).
+         * escaping. The optional fields follow {@code origin}; an anchor without any is the text this engine first wrote.
          *
          * @throws IllegalStateException when the origin is neither {@link #ORIGIN_BUILT} nor {@link #ORIGIN_ADOPTED}
          */
@@ -260,18 +265,17 @@ public final class PciCatalog {
                 + origin + "\"";
             String rf = relfilenode == null ? "" : ",\"relfilenode\":" + relfilenode;
             return head + rf + (buildParams == null ? "" : ",\"build\":" + buildParams.toJson())
+                + (priorBuild == null ? "" : ",\"prior_build\":" + priorBuild.toJson())
                 + (redUnfixed == null ? "" : ",\"red_unfixed\":" + redUnfixed.toJson())
                 + (exactRoute == null ? "" : ",\"exact_route\":" + exactRoute.toJson()) + "}";
         }
     }
 
     /**
-     * The HNSW build parameters of an index the engine rebuilt at other than the defaults (nexus-enew7), kept in the anchor:
-     * {@code "build":{"m":32,"ef_construction":200}}. An anchor with no such field describes an index at
-     * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
-     * index's reloptions, which a {@code REINDEX} carries, so the engine writes the field only when its own remedy rebuilt the
-     * index, and carries it across the REINDEXes that follow. An index built or adopted at other parameters by someone else
-     * has no such field: the engine does not read reloptions into the anchor, so the default mode records nothing new.
+     * The HNSW build parameters the engine built or rebuilt an index at, kept in the anchor: {@code "build":{"m":24,"ef_construction":200}}
+     * (a new build, nexus-w47y6.1, or the remedy's rebuild, nexus-enew7). No field means the legacy 16/64. A {@code REINDEX} carries the
+     * index's reloptions, so the field is carried too. An index found with no anchor is adopted with the field only when its reloptions
+     * say {@link PciRedRemedy#NEW_BUILD}; any other pair leaves it out and the index is taken to have the legacy pair.
      */
     public record BuildParams(int m, int efConstruction) {
         public BuildParams {
@@ -463,7 +467,7 @@ public final class PciCatalog {
                 ? rf.asLong() : null;
             return Optional.of(new Anchor(Instant.parse(builtAt.asText()), rows.asLong(), bytes.asLong(),
                 origin.asText(), relfilenode, parseRedUnfixed(n.get("red_unfixed")), parseBuildParams(n.get("build")),
-                parseExactRoute(n.get("exact_route"))));
+                parseExactRoute(n.get("exact_route")), parseBuildParams(n.get("prior_build"))));
         } catch (JsonProcessingException | DateTimeParseException e) {
             return Optional.empty();
         }

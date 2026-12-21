@@ -78,7 +78,7 @@ class PciRedRemedyIntegrationTest extends PciRedRemedyFixtureSupport {
 
         var after = fx.latest();
         assertThat(after.state()).as(PciCanary.line(after)).isEqualTo(State.GREEN);
-        assertThat(fx.reloptions()).contains("m=16").contains("ef_construction=100");
+        assertThat(fx.reloptions()).contains("m=16").contains("ef_construction=150");
         var anchor = fx.anchor();
         assertThat(anchor.redUnfixed()).as("a fixed index is not red_unfixed").isNull();
         assertThat(anchor.buildParams()).isEqualTo(STRONG);
@@ -117,7 +117,7 @@ class PciRedRemedyIntegrationTest extends PciRedRemedyFixtureSupport {
         assertThat(after.state()).as(PciCanary.line(after)).isEqualTo(State.RED);
         var anchor = fx.anchor();
         assertThat(anchor.redUnfixed()).isNotNull();
-        assertThat(anchor.redUnfixed().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=100");
+        assertThat(anchor.redUnfixed().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=150");
         assertThat(fx.reloptions()).contains("m=" + (WEAK_M + 1));
         assertThat(calls[0]).isEqualTo(1);
 
@@ -161,7 +161,7 @@ class PciRedRemedyIntegrationTest extends PciRedRemedyFixtureSupport {
         assertThat(entry.held().remedy()).isEqualTo("rebuild");
         assertThat(entry.held().recall()).isEqualTo(red.recall());
         assertThat(entry.held().at()).isEqualTo(red.at());
-        assertThat(entry.held().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=100");
+        assertThat(entry.held().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=150");
         var wire = entry.wire().get("red_unfixed");
         assertThat(wire).isInstanceOf(java.util.Map.class);
         assertThat(((java.util.Map<?, ?>) wire).get("held")).isEqualTo(true);

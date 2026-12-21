@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
@@ -30,16 +29,19 @@ class PciRedRemedyPlannerFixtureTest {
     private static final PciCanary.Result UNUSED = unused(PciPlanCheck.describePlan(
         "Seq Scan on chunks_leaf  (cost=0.00..100.00 rows=50 width=32)"));
     private static final Map<String, PciCanary.Result> ALL_USED = Map.of("16:64", USED, "16:200", USED, "32:200", USED);
+    private static final Map<String, PciCanary.Result> BUILD_PAIRS_USED = Map.of("16:64", USED, "16:200", USED, "16:400", USED);
 
     @ParameterizedTest
     @MethodSource("calibratedGrowth")
     void calibratedFixturesPreserveTheRecordedPlannerChoices(List<Integer> growth) {
-        var expected = Map.of("16:64", USED, "16:200", USED, "32:200", UNUSED);
         assertThatCode(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
-            1024, growth, CALIBRATED_FILLER, CALIBRATED_FILLER_ROWS, expected)).doesNotThrowAnyException();
-        assertThatThrownBy(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
-            1024, growth, CALIBRATED_FILLER, CALIBRATED_FILLER_ROWS, ALL_USED))
-            .isInstanceOf(AssertionError.class).hasMessageContaining("32/200 reads index_not_used");
+            1024, growth, CALIBRATED_FILLER, CALIBRATED_FILLER_ROWS, Map.of("16:64", USED, "16:200", USED))).doesNotThrowAnyException();
+        // a larger m is reported, not asserted: the planner skipped it in some cells and used it in others
+        for (var larger : List.of(USED, UNUSED)) {
+            assertThatCode(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
+                1024, growth, CALIBRATED_FILLER, CALIBRATED_FILLER_ROWS, Map.of("16:64", USED, "16:200", USED, "32:200", larger)))
+                .doesNotThrowAnyException();
+        }
     }
 
     private static Stream<Arguments> calibratedGrowth() {
@@ -56,14 +58,26 @@ class PciRedRemedyPlannerFixtureTest {
             .isInstanceOf(AssertionError.class).hasMessageContaining(unusedPair + " is used");
     }
 
+    /** The cells 16/400 was measured in: used at 30,000 rows of a 125,000 or a 50,000 row leaf (1024 dimensions) and of a 50,000 row leaf (768). */
     @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = {PciCanary.ROUTED_EXACT, "top=\"\" scans=\"\"", "unrecognized"})
-    void calibratedFixtureRequiresEvidenceFromThePlanner(String detail) {
-        var readings = Map.of("16:64", USED, "16:200", USED, "32:200", unused(detail));
-        assertThatThrownBy(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
-            1024, List.of(110_000), CALIBRATED_FILLER, CALIBRATED_FILLER_ROWS, readings))
-            .isInstanceOf(AssertionError.class).hasMessageContaining("32/200 reads index_not_used");
+    @MethodSource("measured400Cells")
+    void theRemedysPairIsRequiredToBeUsedInTheCellsItWasMeasuredIn(int dim, int filler) {
+        assertThatCode(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
+            dim, List.of(30_000), filler, filler, BUILD_PAIRS_USED)).doesNotThrowAnyException();
+        var unused400 = Map.of("16:64", USED, "16:200", USED, "16:400", UNUSED);
+        assertThatThrownBy(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(dim, List.of(30_000), filler, filler, unused400))
+            .isInstanceOf(AssertionError.class).hasMessageContaining("16:400 is used");
+    }
+
+    private static Stream<Arguments> measured400Cells() {
+        return Stream.of(Arguments.of(1024, 95_000), Arguments.of(1024, 20_000), Arguments.of(768, 20_000));
+    }
+
+    @Test
+    void theRemedysPairIsNotAssertedInACellItWasNotMeasuredIn() {
+        var unused400 = Map.of("16:64", USED, "16:200", USED, "16:400", UNUSED);
+        assertThatCode(() -> PciRedRemedyPlannerMeasurementTest.checkPartialIndexChoice(
+            1024, List.of(12_000), 38_000, 115_000, unused400)).doesNotThrowAnyException();
     }
 
     @Test

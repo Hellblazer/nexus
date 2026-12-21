@@ -23,16 +23,19 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * nexus-enew7 fix round: does the planner use a partial HNSW index built at (32,200) for the canary's query shape, at the sizes
+ * nexus-enew7 fix round: does the planner use a partial HNSW index built at a given (m, ef_construction) for the canary's query shape, at the sizes
  * where the router sends a collection to the index (above {@code NX_SEARCH_EXACT_MAX_ROWS}, 20,000 rows by default)? One leaf
  * per dimension, grown through {@code enew7.planner.sizes}; at each size and each parameter pair an index is built, the
  * canary ({@link PciCanary}, the same EXPLAIN check production runs) reads it at ef 600, and the index is dropped. Output is
  * {@code ENEW7-PLANNER} lines: rows, dimensions, (m, ef_construction), build seconds, the canary's reading.
  *
- * <p>Planner assertions apply to the 1024-dimensional fixtures in
- * {@code nexus/pci-partial-index-planner-measurement-2026-12-15}: three 115,000-row filler collections and a target measured
- * at 29,000 then 110,000 rows, or directly at 110,000 rows. Given all three pairs, an EXPLAIN must show that the planner
- * skipped 32/200, and 16/64 and 16/200 must be used. All distributions report planner choice and recall.
+ * <p>Planner assertions apply to the fixtures the pairs the engine builds were verified on, and to nothing else. The build is
+ * 16/200 and the red remedy 16/400 (nexus-w47y6.1); 16/64 is the legacy pair. At 1024 dimensions on the fixtures in
+ * {@code nexus/pci-partial-index-planner-measurement-2026-12-15} (three 115,000-row filler collections and a target measured at
+ * 29,000 then 110,000 rows, or directly at 110,000 rows) 16/64 and 16/200 must be used. Given 16/400 as well, it must be used at
+ * 30,000 rows in a leaf of 125,000 or 50,000 rows at 1024 dimensions and in a leaf of 50,000 rows at 768 dimensions (the cells it was
+ * measured in). A larger m is not asserted either way: the planner skipped 24/200 and 32/200 in some cells and used them in others,
+ * so a run that includes them reports the choice. All distributions report planner choice and recall.
  */
 @Tag("measurement")
 class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
@@ -53,8 +56,8 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     static final int LEAF_ROWS = Integer.getInteger("enew7.planner.leaf.rows", 0);
     /** Rows in one filler collection. */
     static final int FILLER_ROWS = Integer.getInteger("enew7.planner.filler.rows", 115_000);
-    /** A partial-index run includes all three comparison pairs by default. */
-    static final String PARAMS = System.getProperty("enew7.planner.params", LEAF_ROWS > 0 ? "16:64,16:200,32:200" : "16:64,32:200");
+    /** A partial-index run includes the legacy pair and the pairs the engine builds by default. */
+    static final String PARAMS = System.getProperty("enew7.planner.params", LEAF_ROWS > 0 ? "16:64,16:200,16:400" : "16:64,16:400");
     static final PciSettings ON = new PciSettings(true, B, EF, 16);
 
     @Override
@@ -191,23 +194,20 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
         boolean calibratedGrowth = growth.equals(List.of(29_000)) || growth.equals(List.of(29_000, 110_000))
             || growth.equals(List.of(110_000));
         if (dim == 1024 && totalFillerRows == 345_000 && rowsPerFillerCollection == 115_000 && calibratedGrowth
-            && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
-            assertPartialIndexChoice(readings, growth.getLast(), dim);
+            && readings.keySet().containsAll(List.of("16:64", "16:200"))) {
+            assertUsed(readings, List.of("16:64", "16:200"), growth.getLast(), dim);
+        }
+        boolean measured400 = growth.equals(List.of(30_000))
+            && (dim == 1024 && (totalFillerRows == 95_000 || totalFillerRows == 20_000) || dim == 768 && totalFillerRows == 20_000);
+        if (measured400 && readings.keySet().containsAll(List.of("16:64", "16:200", "16:400"))) {
+            assertUsed(readings, List.of("16:64", "16:200", "16:400"), growth.getLast(), dim);
         }
     }
 
-    /** The recorded planner choices for the calibrated fixtures. */
-    private static void assertPartialIndexChoice(Map<String, PciCanary.Result> readings, int size, int dim) {
-        var skipped = readings.get("32:200");
+    /** The recorded planner choices for the verified fixtures: each pair's canary reading carries a recall, so the planner used the index. */
+    private static void assertUsed(Map<String, PciCanary.Result> readings, List<String> pairs, int size, int dim) {
         String at = "rows=" + size + " dim=" + dim;
-        assertThat(skipped.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(skipped.reason()))
-            .as("32/200 reads index_not_used, " + at + ": " + PciCanary.line(skipped)).isTrue();
-        assertThat(skipped.detail()).as("32/200 reads index_not_used with EXPLAIN evidence, " + at)
-            .startsWith("top=\"")
-            .contains("\" scans=\"")
-            .endsWith("\"")
-            .isNotEqualTo(PciPlanCheck.describePlan(""));
-        for (String used : List.of("16:64", "16:200")) {
+        for (String used : pairs) {
             var r = readings.get(used);
             assertThat(r.meanRecall()).as(used + " is used, " + at + ": " + PciCanary.line(r)).isNotNull();
         }

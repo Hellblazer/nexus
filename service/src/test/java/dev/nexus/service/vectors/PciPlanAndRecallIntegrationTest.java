@@ -405,8 +405,8 @@ class PciPlanAndRecallIntegrationTest {
      */
     static void buildIndexLikeTheBuilder(Connection su, String name, String collection) throws Exception {
         PgContainerHelper.createBuilderHnswIndexConcurrently(su, "nexus", PciCatalogIntegrationTest.leafName(MODEL, TENANT),
-            name, PciCatalogIntegrationTest.column(MODEL), collection, PciBuilderSession.BUILD_M,
-            PciBuilderSession.BUILD_EF_CONSTRUCTION);
+            name, PciCatalogIntegrationTest.column(MODEL), collection, PciBuilderSession.LEGACY_BUILD_M,
+            PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
     }
 
     /**
@@ -415,8 +415,8 @@ class PciPlanAndRecallIntegrationTest {
      */
     static void buildIdIndexLikeTheBuilder(Connection su, String name, long collectionId) throws Exception {
         PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", PciCatalogIntegrationTest.leafName(MODEL, TENANT),
-            name, PciCatalogIntegrationTest.column(MODEL), collectionId, PciBuilderSession.BUILD_M,
-            PciBuilderSession.BUILD_EF_CONSTRUCTION);
+            name, PciCatalogIntegrationTest.column(MODEL), collectionId, PciBuilderSession.LEGACY_BUILD_M,
+            PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
     }
 
     void buildIndex(String collection) throws Exception {

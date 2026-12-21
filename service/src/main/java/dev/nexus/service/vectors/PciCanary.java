@@ -293,7 +293,7 @@ final class PciCanary implements PciCanarySchedule.Runner {
             PciCatalog.Anchor anchor = anchors.apply(target);
             // An index recorded red_unfixed, or one the engine rebuilt at other parameters (nexus-enew7 step 2: its first re-measure
             // is the after of a before the red_unfixed run gave).
-            if (anchor == null || (anchor.redUnfixed() == null && anchor.buildParams() == null)) {
+            if (anchor == null || (anchor.redUnfixed() == null && !PciRedRemedy.remedied(anchor))) {
                 log.info("event=pci_canary_ef_diag_skipped index={} collection={} tenant={} reason={}", target.index(),
                     target.collection(), target.tenant(), anchor == null ? "no_reading" : "not_red_unfixed");
                 return;
