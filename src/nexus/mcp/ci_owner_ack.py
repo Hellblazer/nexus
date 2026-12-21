@@ -13,7 +13,7 @@ engine that does not advertise it, the tool writes nothing and answers ``engine 
 
 It trusts the board and not the mail. It never reads a mailbox: the notice's text is how the turn learns the base, the sha and the nonce, and
 the tool checks all three against the engine's rows on ``board/ci/<base>--owner`` (``nexus.ci_reds.split``: the last red, not cleared). It
-posts ``{kind: ack, sha, via: wake}`` with that nonce only when
+posts ``{kind: ack, sha, via: wake}`` with that nonce (plus ``-wake``) only when
 
 * the red is open and its newest row is not an escalation, and names the caller's identity as ``owner``;
 * ``sha`` is a tip of that red (the dim of any of its owner rows, as ``nx ci ack`` and the engine take it);
@@ -21,7 +21,7 @@ posts ``{kind: ack, sha, via: wake}`` with that nonce only when
 
 The episode check is this tool's, not the engine's. The engine counts an ack whose kind is ack, whose sha is one of the red's tips and whose
 sender session maps to the owner; it reads neither the nonce nor the episode (``OwnerDecision`` ``schedule``), so an ack of a stale episode
-would count. The same nonce again is the same board row (the template's id is keys + nonce + ``from``), so a repeat call adds no row. After
+would count. The row is written under the checked nonce plus ``-wake``, so the notice's own nonce stays free for a hand ack (the same nonce with other dims is a conflict, whichever of the two comes second); the same wake nonce again is the same board row (the template's id is keys + nonce + ``from``), so a repeat call adds no row. After
 the write the tool reads its row back and says whether the row's sender stamp maps to the owner, as ``ci_push_claim`` does for its claim.
 
 Is the owner row one a client cannot have forged? The finding, from the engine's code and not a proof of anything. A row counts here only
@@ -69,6 +69,9 @@ _log = structlog.get_logger(__name__)
 TOOL_NAME = "ci_owner_ack"
 #: The dim every ack of this tool carries: a wake ack, which the engine counts as seen and not as taken.
 VIA = "wake"
+#: The wake ack is written under the notice's nonce plus this, so the notice's own nonce stays free for a hand ack (the same nonce with other
+#: dims is a conflict, whichever of the two comes second).
+NONCE_SUFFIX = "-wake"
 #: Rows of the owner subspace one call reads, newest first (the push claim's own figure).
 READ_ROWS = 300
 
@@ -184,7 +187,7 @@ def _ack(base: str, sha: str, nonce: str, deps: Deps) -> str:
                       "again since that notice")
     if not deps.wake_ack_supported():
         raise Refused("engine predates wake acks")
-    row_id = store.out(owner_sub, {"topic": topic}, {"kind": "ack", "sha": sha, "from": identity, "via": VIA}, None, nonce=nonce)
+    row_id = store.out(owner_sub, {"topic": topic}, {"kind": "ack", "sha": sha, "from": identity, "via": VIA}, None, nonce=nonce + NONCE_SUFFIX)
     return _report(store, deps.resolver(), owner_sub, base, sha, identity, str(row_id))
 
 
@@ -194,22 +197,26 @@ def _report(store: Any, resolver: ci_reds.AckResolver, owner_sub: str, base: str
     head = f"{sha[:12]} on {base}: row {row_id[:12]}"
     # The nonce is fixed by the red, so a second call writes the same row: a retry cannot change what this one says.
     by_hand = "A retry does not change it; the owner acks by hand with `nx ci ack`."
+
+    def unconfirmed(reason: str, counts: bool = False) -> str:
+        """``ACK NOT CONFIRMED``, then one short reason with no full stop in it (the turn's trace quotes it), then what to do."""
+        return f"ACK NOT CONFIRMED {sha[:12]} on {base} (row {row_id[:12]}): {reason}. {'The engine will not count it. ' if counts else ''}{by_hand}"
+
     try:
         rows = store.rd(owner_sub, {"topic": f"{base}--owner"}, n=READ_ROWS, order="desc")
         mine = next((r for r in rows if str(getattr(r, "id", "")) == row_id), None)
         if mine is None:
-            return f"ACK NOT CONFIRMED {head}: the row could not be read back, so whether it counts is not known. {by_hand}"
+            return unconfirmed("the row could not be read back")
         who, known = resolver.identity_of(mine)
     except Exception as exc:  # noqa: BLE001 -- the row is written: say so, and say the check failed
         _log.warning("ci_owner_ack_readback_failed", base=base[:64], error_type=type(exc).__name__)
-        return f"ACK NOT CONFIRMED {head}: written, but reading it back failed ({type(exc).__name__}), so whether it counts is not known. {by_hand}"
+        return unconfirmed(f"written, but reading it back failed ({type(exc).__name__})")
     if not known:
-        return (f"ACK NOT CONFIRMED {head}: its stamp could not be looked up (the identity service did not answer), so whether it counts "
-                f"is not known. {by_hand}")
+        return unconfirmed("its stamp could not be looked up")
     if who is None:
-        return f"ACK NOT CONFIRMED {head}: its stamp maps to no identity, so the engine will not count it. {by_hand}"
+        return unconfirmed("its stamp maps to no identity", counts=True)
     if who != identity:
-        return f"ACK NOT CONFIRMED {head}: its stamp maps to {who}, not to you ({identity}), so the engine will not count it. {by_hand}"
+        return unconfirmed(f"its stamp maps to {who}, not to you", counts=True)
     return f"ACKED {head}, stamped by {identity}, via wake: the engine has it as seen, and a hand ack (`nx ci ack`) is what holds the red."
 
 

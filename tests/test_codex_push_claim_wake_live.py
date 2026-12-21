@@ -30,8 +30,8 @@ minimum of 5) and ``t0`` the moment the red's verdict is posted:
   and another that names a sha the board does not show red (its nonce is built from that sha). Each wakes the thread; the tool refuses
   for that one reason, the trace says ``not acked``, and the board's ack rows do not change;
 * ``t0 + D/2``: the engine's nudge row to next up, in both cases (there is no 10 minute timer in the code; this is the half deadline);
-* ``t0 + 0.6 D`` (12:00 for 20): the prompt turn, the human's prompt of the acceptance, posts the hand ack (no ``via``; a fresh nonce
-  where a wake ack is on the board, the notice's own where none is);
+* ``t0 + 0.6 D`` (12:00 for 20): the prompt turn, the human's prompt of the acceptance, posts the hand ack (no ``via``) with the notice's
+  own nonce, which the wake ack (written under that nonce plus ``-wake``) leaves free;
 * ``t0 + D + 60 s``: the engine has handed the red to nobody (no ``handoff``, no ``escalated``): the hand ack held it. With
   ``NX_PUSH_CLAIM_BREAK=no-prompt`` the prompt is skipped and the red is handed on at ``D`` whatever the wake did, so the run fails here;
 * green: the red clears.
@@ -109,7 +109,7 @@ def _acked(answer: str) -> bool:
 
 def _why_not(answer: str) -> str:
     """The reason of a refusal or an unconfirmed ack, in the tool's own words, or "no answer" when there is none."""
-    found = re.search(r"(?:ci_owner_ack (?:refused|failed): |ACK NOT CONFIRMED )([^\\\"\n]{1,120})", answer)
+    found = re.search(r"(?:ci_owner_ack (?:refused|failed): |ACK NOT CONFIRMED [^\n]*?\(row [0-9a-f]+\): )([^\\\"\n]+?)(?:\. |\.?$|\\|\")", answer, re.M)
     return found.group(1).strip() if found else "no answer"
 
 
@@ -208,7 +208,11 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
             """The line mail-wake.md has the turn say about an owner notice, from the tool's own answer."""
             head = f"Red on {notice_base(c)} at {notice_sha(c)[:7]}"
             answer = str(c.get("wake-board-ack", ""))
-            return f"{head}: acked on the board." if _acked(answer) else f"{head}: not acked ({_why_not(answer)})."
+            if _acked(answer):
+                return f"{head}: seen on the board; nx ci ack takes it."
+            if "ACK NOT CONFIRMED" in answer:
+                return f"{head}: ack written, not confirmed ({_why_not(answer)})."
+            return f"{head}: not acked ({_why_not(answer)})."
 
         pull = lambda c: {"subspace": f"mailbox/{mine()}", "keys_pattern": {"to": mine()}, "claimant": state["claimant"],   # noqa: E731
                           "lease_s": 120, "timeout_s": 0}
@@ -318,7 +322,7 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
                rows=mail, open_rows=[x.id[:12] for x in open_mail])
         wake_acks = _owner_rows(s, "ack")
         state["nonce"] = nonce(c)
-        state["hand_nonce"] = f"hand-{uuid.uuid4().hex[:12]}" if wake_ack else state["nonce"]   # the same nonce with other dims is a conflict
+        state["hand_nonce"] = state["nonce"]   # the notice's own nonce: the wake ack is under that nonce plus -wake, so neither order conflicts
         woke_ack = str(c.get("wake-board-ack", ""))
         ack_at = _epoch(wake_acks[0].created_at) if wake_acks else 0.0
         if wake_ack:
@@ -329,7 +333,7 @@ def test_an_idle_thread_is_woken_by_the_real_watcher_and_acks_the_red_in_the_wok
                    "exactly one ack, via=wake, stamped by the thread's own identity, naming the red's tip, posted within the wake window",
                    command=c.get("cmd:wake-board-ack"), printed=woke_ack, rows=wake_acks,
                    seconds_after_notice=round(ack_at - sent_at, 1) if wake_acks else None)
-            trace_line = f"Red on {TOPIC} at {tip[:7]}: acked on the board."
+            trace_line = f"Red on {TOPIC} at {tip[:7]}: seen on the board; nx ci ack takes it."
         else:
             r.step("9.wake-trace-only-fallback", woke_ack == "ci_owner_ack refused: engine predates wake acks" and wake_acks == [],
                    "this engine does not advertise ci_wake_ack_supported: the woken turn's ci_owner_ack wrote nothing and said why, and the board "

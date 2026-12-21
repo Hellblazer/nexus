@@ -3361,8 +3361,8 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 The one board write a woken turn may make is a wake ack of a red it owns. The engine mails the owner of a claimed push one notice
 when the push goes red, and acking that mail does not touch the board. Before its `tuple_ack` the turn calls `ci_owner_ack(base, sha,
 nonce)` once with the values of the notice's ack line (the notice has an ack line and a disclaim line), and says `Red on <base> at
-<sha7>: acked on the board.`, `Red on <base> at <sha7>: ack written, not confirmed.` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
-`board/ci/<base>--owner` and never the mail. It posts `{kind: ack, sha, via: wake}` with that nonce only when the red is open and not
+<sha7>: seen on the board; nx ci ack takes it.`, `Red on <base> at <sha7>: ack written, not confirmed (<reason>).` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
+`board/ci/<base>--owner` and never the mail. It posts `{kind: ack, sha, via: wake}` under that nonce plus `-wake` (so the notice's own nonce stays free for a hand ack: one nonce with other dims is a conflict, whichever comes second) only when the red is open and not
 escalated, its owner is the caller, `sha` is a tip of the red, the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>` and the
 engine advertises `ci_wake_ack_supported` in `GET /version`. Otherwise it refuses with a reason and writes nothing (an engine without the
 capability gets `engine predates wake acks`). It posts no push, no disclaim and no other row, and takes no argument for `via`.
@@ -3370,7 +3370,7 @@ capability gets `engine predates wake acks`). It posts no push, no disclaim and 
 What a wake ack means: the owner thread saw the red. An engine that supports it counts the ack as seen, not taken: the original
 acknowledgement deadline stands and the nudge to next up still fires. Only a hand ack (`nx ci ack`, no `via`) holds the red for the stall
 window. The engine counts an ack by sha and sender session and checks neither nonce nor episode, so the episode check is the tool's. The
-same nonce again is the same board row. A client cannot write `from=engine` on a `board/ci` subspace (`BoardCiGuard.reservedDimRefusal`), so
+same wake nonce again is the same board row. A client cannot write `from=engine` on a `board/ci` subspace (`BoardCiGuard.reservedDimRefusal`), so
 a tenant token alone cannot forge the owner row the tool trusts; an engine older than that guard does not refuse it, and nothing in the row
 signs it. Gaps that remain: the tool authenticates the red, not the notice, so a call with the true values gets its ack whatever prompted
 it (a peer's mail can lead a turn to make a true call); any Codex turn of the thread can call it, not only a wake turn; the nonce is derived

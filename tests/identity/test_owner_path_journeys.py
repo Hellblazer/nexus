@@ -580,13 +580,15 @@ def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_c
             if supported:
                 assert said_ack.startswith("ACKED ") and eph.identity in said_ack, said_ack
                 assert ci_owner_ack.ack(s.topic, p0, ack_nonce, deps).startswith("ACKED "), "the same nonce again"
+                # the hand ack with the notice's own nonce, after the wake ack: the wake ack is under nonce + -wake, so no NonceReuseConflict
+                s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
             else:   # this engine predates wake acks: the tool writes nothing, and the owner acks by hand with the notice's own nonce
                 assert said_ack == "ci_owner_ack refused: engine predates wake acks", said_ack
                 assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
                 s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
         acks = [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
-        assert len(acks) == 1 and acks[0].dims["sha"] == p0 and acks[0].dims["from"] == eph.identity, acks
-        assert acks[0].dims.get("via") == ("wake" if supported else None), acks
+        assert len(acks) == (2 if supported else 1) and all(a.dims["sha"] == p0 and a.dims["from"] == eph.identity for a in acks), acks
+        assert sorted(str(a.dims.get("via")) for a in acks) == (["None", "wake"] if supported else ["None"]), acks
         # nexus-gpuil: no client can write the engine's own mark on the owner subspace, the row the tool trusts: a peer under its own token,
         # and a tenant token with no identity at all.
         for n, token in enumerate((s.actors["beta"].token_file, s.world.tmp / "no-such-token")):   # a peer; a tenant token with no identity

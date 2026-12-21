@@ -71,6 +71,8 @@ class Store:
     def out(self, subspace: str, keys: dict[str, str], dims: dict[str, str], body: str | None, *, nonce: str) -> str:
         assert subspace == f"board/ci/{BASE}--owner" and keys == {"topic": f"{BASE}--owner"}
         self.written.append({"dims": dims, "body": body, "nonce": nonce})
+        if nonce in self.by_nonce and self.by_nonce[nonce].dims != dims:
+            raise RuntimeError(f"NonceReuseConflict: nonce {nonce} names a row with other dims")   # the board's rule: one nonce, one set of dims
         if nonce not in self.by_nonce:
             row = SimpleNamespace(id=f"{50 + len(self.by_nonce):02d}".ljust(64, "0"), created_at="2026-12-20T10:40:00Z",
                                   dims=dict(dims), body=body or "", sender_session=self.stamp)
@@ -105,7 +107,7 @@ def test_the_owner_of_the_open_red_acks_the_tip_as_a_wake_ack_with_the_episode_n
     assert answer.startswith("ACKED cccccccccccc on nexus-develop") and "stamped by i7" in answer, answer
     assert "as seen" in answer and "nx ci ack" in answer, "the answer says what a wake ack is"
     (written,) = store.written
-    assert written["nonce"] == NONCE and written["body"] is None
+    assert written["nonce"] == NONCE + "-wake" and written["body"] is None, "under the notice's nonce plus -wake, so the notice's own stays free"
     assert written["dims"] == {"kind": "ack", "sha": TIP, "from": ME, "via": "wake"}, "the marker is always on the row and no argument sets it"
     assert len(store.acks) == 1
 
@@ -115,7 +117,33 @@ def test_a_repeat_call_with_the_same_nonce_adds_no_row() -> None:
     assert _ack(store).startswith("ACKED")
     assert _ack(store).startswith("ACKED")
     assert len(store.acks) == 1, "the board's id is keys + nonce, so the same nonce is the same row"
-    assert {w["nonce"] for w in store.written} == {NONCE}, "both calls named one nonce and one set of dims"
+    assert {w["nonce"] for w in store.written} == {NONCE + "-wake"}, "both calls named one nonce and one set of dims"
+
+
+HAND_DIMS = {"kind": "ack", "sha": TIP, "from": ME}
+
+
+def test_a_hand_ack_with_the_notices_own_nonce_and_the_wake_ack_conflict_in_neither_order() -> None:
+    """``nx ci ack`` or a hand ``tuple_out`` posts the notice's nonce with no ``via``. The wake ack is under another nonce, so whichever is second works."""
+    wake_first = Store([_owner_row(1)])
+    assert _ack(wake_first).startswith("ACKED")
+    assert wake_first.out(f"board/ci/{BASE}--owner", {"topic": f"{BASE}--owner"}, HAND_DIMS, None, nonce=NONCE), "no NonceReuseConflict"
+    assert _ack(wake_first).startswith("ACKED"), "a repeat wake call after the hand ack still lands on its own row"
+    assert len(wake_first.acks) == 2 and {r.dims.get("via") for r in wake_first.acks} == {"wake", None}
+
+    hand_first = Store([_owner_row(1)])
+    hand_first.out(f"board/ci/{BASE}--owner", {"topic": f"{BASE}--owner"}, HAND_DIMS, None, nonce=NONCE)
+    answer = _ack(hand_first)
+    assert answer.startswith("ACKED"), answer
+    assert len(hand_first.acks) == 2 and {w["nonce"] for w in hand_first.written} == {NONCE, NONCE + "-wake"}
+
+
+def test_the_fake_board_does_conflict_on_one_nonce_with_other_dims() -> None:
+    """The control for the test above: with the wake ack under the notice's own nonce, the second of the two would be refused."""
+    store = Store([_owner_row(1)])
+    store.out(f"board/ci/{BASE}--owner", {"topic": f"{BASE}--owner"}, {**HAND_DIMS, "via": "wake"}, None, nonce=NONCE)
+    with pytest.raises(RuntimeError, match="NonceReuseConflict"):
+        store.out(f"board/ci/{BASE}--owner", {"topic": f"{BASE}--owner"}, HAND_DIMS, None, nonce=NONCE)
 
 
 def test_a_refresh_of_the_same_episode_keeps_the_nonce_valid() -> None:
@@ -188,9 +216,9 @@ def test_rows_a_client_wrote_are_not_the_engines_and_decide_nothing() -> None:
     assert _ack(forged_clear).startswith("ACKED"), "a forged clear row does not end the red"
 
 
-def test_a_copied_mailbox_notice_is_not_a_source_the_tool_has() -> None:
-    """The tool takes the base, the sha and the nonce and reads only the board: a notice a peer sent (mailbox ``from`` is free text) with
-    a nonce for a sha the board does not name, or an episode it does not hold, is refused by the board row it cannot change."""
+def test_a_wrong_sha_or_a_wrong_episode_nonce_is_refused_whoever_sent_the_notice_it_came_from() -> None:
+    """The tool takes the base, the sha and the nonce and reads only the board (never mail): a peer's copy of a notice (mailbox ``from`` is
+    free text) with a sha the board does not name, or an episode it does not hold, is refused by the board row it cannot change."""
     store = Store([_owner_row(1)])
     peer_notice_sha = "e" * 40
     _refused(_ack(store, sha=peer_notice_sha, nonce="ack-" + "e" * 12 + "-" + EPISODE_36), "not a tip", store)
@@ -221,15 +249,15 @@ def test_arguments_of_the_wrong_shape_are_refused(base: str, sha: str) -> None:
 def test_the_sha_and_nonce_are_compared_lower_cased_and_stripped() -> None:
     store = Store([_owner_row(1)])
     assert _ack(store, sha=TIP.upper() + " ", nonce=" " + NONCE.upper()).startswith("ACKED")
-    assert store.written[0]["nonce"] == NONCE
+    assert store.written[0]["nonce"] == NONCE + "-wake"
 
 
 @pytest.mark.parametrize("stamp, text", [(None, "maps to no identity"), ("11111111-1111-4111-8111-111111111119", "maps to no identity"),
-                                         (S_OTHER, "maps to i9")])
+                                         (S_OTHER, "maps to i9, not to you")])
 def test_an_ack_whose_stamp_does_not_map_to_the_owner_is_not_reported_as_acked(stamp: str | None, text: str) -> None:
     store = Store([_owner_row(1)], stamp=stamp)
     answer = _ack(store)
-    assert answer.startswith("ACK NOT CONFIRMED") and text in answer and "will not count" in answer, answer
+    assert answer.startswith("ACK NOT CONFIRMED") and f"): its stamp {text}." in answer and "will not count" in answer, answer
     assert "retry does not change it" in answer and "nx ci ack" in answer, "the nonce is fixed, so a retry is no remedy; the hand ack is"
 
 
@@ -241,7 +269,7 @@ def test_a_stamp_that_cannot_be_looked_up_says_so() -> None:
     deps = _deps(store)
     deps.resolver = lambda: ci_reds.AckResolver(broken)
     answer = tool.ack(BASE, TIP, NONCE, deps)
-    assert answer.startswith("ACK NOT CONFIRMED") and "could not be looked up" in answer, answer
+    assert answer.startswith("ACK NOT CONFIRMED") and "): its stamp could not be looked up." in answer, answer
     assert len(store.acks) == 1
 
 
@@ -333,7 +361,7 @@ def test_a_read_back_that_fails_after_the_write_is_not_confirmed_not_failed() ->
 
     store = RdDownAfterWrite([_owner_row(1)])
     answer = _ack(store)
-    assert answer.startswith("ACK NOT CONFIRMED") and "written, but reading it back failed (ConnectionError)" in answer, answer
+    assert answer.startswith("ACK NOT CONFIRMED") and "): written, but reading it back failed (ConnectionError)." in answer, answer
     assert "nx ci ack" in answer and len(store.acks) == 1, "the row is there, and the answer must not call the call failed"
 
     class ResolverDown(Store):
@@ -358,3 +386,26 @@ def test_the_tool_takes_no_argument_for_the_marker_and_the_server_lists_three() 
     import inspect  # noqa: PLC0415
 
     assert list(inspect.signature(tool.ci_owner_ack).parameters) == ["base", "sha", "nonce"]
+
+
+def test_every_not_confirmed_answer_carries_one_short_reason_before_its_first_full_stop() -> None:
+    """The woken turn's trace is ``ack written, not confirmed (<reason>)``: the reason is what follows ``): `` up to the first full stop."""
+    class RdDown(Store):
+        def rd(self, *a: Any, **kw: Any) -> list[Any]:
+            if self.written:
+                raise ConnectionError("down")
+            return super().rd(*a, **kw)
+
+    def boom(_sid: str) -> dict[str, Any]:
+        raise RuntimeError("index down")
+
+    answers = [_ack(Store([_owner_row(1)], stamp=None)), _ack(Store([_owner_row(1)], stamp=S_OTHER)), _ack(RdDown([_owner_row(1)]))]
+    deps = _deps(Store([_owner_row(1)]))
+    deps.resolver = lambda: ci_reds.AckResolver(boom)
+    answers.append(tool.ack(BASE, TIP, NONCE, deps))
+    reasons = []
+    for answer in answers:
+        assert answer.startswith("ACK NOT CONFIRMED"), answer
+        reasons.append(answer.split("): ", 1)[1].split(". ", 1)[0])
+    assert reasons == ["its stamp maps to no identity", "its stamp maps to i9, not to you",
+                       "written, but reading it back failed (ConnectionError)", "its stamp could not be looked up"], reasons
