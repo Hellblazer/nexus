@@ -2242,7 +2242,6 @@ def wake_resumed() -> None:
             log(f"WARN typed wake file {note} kept: its session is still mid-turn after {WAKE_FILE_WAIT}s")
 
 
-_ENV_LOOKING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def _checked_argv(args: list[bytes]) -> list[str] | None:
@@ -2250,16 +2249,18 @@ def _checked_argv(args: list[bytes]) -> list[str] | None:
 
     None for an empty argv[0], and for a process that rewrote its own title (perl `$0 = ...`, setproctitle): that
     overwrites the argument area, so the system then reports the new title as argv[0] followed by padding, empty on
-    Linux and spaces on macOS, and on macOS the leftover environment strings counted as arguments. Those show as an
-    argv[0] with whitespace in it, a blank argument right after argv[0], or a blank argument right before a NAME=value
-    one. A real trailing empty argument (`--settings ''`) is none of these and stays.
+    Linux and spaces on macOS. Those show as an argv[0] with whitespace in it that is no file (a program path with a
+    space, such as one under "Application Support", is a file and stays), or a blank argument right after argv[0]. A
+    real trailing empty argument (`--settings ''`) is neither and stays. Not caught: on Linux a one-word title reads
+    as that word alone, the same as a process started with no arguments.
     """
     argv = [os.fsdecode(a) for a in args]
-    if not argv or not argv[0] or any(c.isspace() for c in argv[0]):
+    if not argv or not argv[0]:
         return None
-    for i, a in enumerate(argv[1:], 1):
-        if not a.strip() and (i == 1 or (i + 1 < len(argv) and _ENV_LOOKING.match(argv[i + 1]))):
-            return None
+    if any(c.isspace() for c in argv[0]) and not os.path.exists(argv[0]):
+        return None
+    if len(argv) > 1 and not argv[1].strip():
+        return None
     return argv
 
 

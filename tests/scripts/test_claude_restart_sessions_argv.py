@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import importlib.machinery
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -58,11 +59,21 @@ CAPTURED = (3).to_bytes(4, sys.byteorder) + b"/usr/bin/perl\0\0\0perl\0-e\0sleep
     (b"\0-e\0code\0", None),  # an empty argv[0]
     (b"claude\0\0\0\0", None),  # a title rewritten in place: the rest is padding
     (b"claude\0\0FOO=bar\0", None),
-    (b"claude\0--settings\0 \0A_1=b\0", None),
+    (b"claude\0--settings\0 \0A_1=b\0", ["claude", "--settings", " ", "A_1=b"]),  # a blank value is no title
     (b"claude --resume sid\0", None),  # argv[0] with spaces: a title, not a program
 ])
 def test_the_linux_cmdline_parse(crs, raw: bytes, want: list[str] | None) -> None:
     assert crs._parse_cmdline(raw) == want
+
+
+def test_a_program_whose_path_has_a_space_is_read(crs, tmp_path) -> None:
+    """Claude Desktop's own claude lives under "Application Support"; a path that exists is a program, not a title."""
+    program = tmp_path / "Application Support" / "claude"
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    raw = os.fsencode(program) + b"\0--resume\0sid\0"
+    assert crs._parse_cmdline(raw) == [str(program), "--resume", "sid"]
+    assert crs._parse_procargs2(_procargs2([os.fsencode(program), b"--resume", b"sid"])) == [str(program), "--resume", "sid"]
 
 
 # ---- the macOS KERN_PROCARGS2 parse ----
@@ -98,7 +109,6 @@ def test_the_darwin_parse_keeps_a_trailing_empty_argument_and_stops_at_argc(crs)
     ("no NUL after the path", (1).to_bytes(4, sys.byteorder) + b"/usr/bin/claude"),
     ("title rewritten, padded with spaces", _procargs2([b"claude", b" " * 22], argc=3, env=(b"FOO=bar",))),
     ("title rewritten, spaces in argv0", _procargs2([b"claude --resume abc", b" " * 22, b"FOO=bar"])),
-    ("whitespace argument before a NAME=value one", _procargs2([b"claude", b"--x", b" ", b"A=b"])),
 ])
 def test_the_darwin_parse_gives_up_when_it_cannot_be_sure(crs, name: str, raw: bytes) -> None:
     assert crs._parse_procargs2(raw) is None, name
@@ -182,8 +192,10 @@ def test_a_process_started_with_an_empty_argv0_gives_no_argument_list(crs) -> No
 def test_a_process_that_rewrote_its_title_gives_no_argument_list(crs, title: str) -> None:
     """`$0 = ...` overwrites the argument area. macOS then reports the title, spaces and an environment string,
     which the read refuses. Linux rewrites the whole command line: a title with a space is refused (whitespace in
-    argv[0]), and a one-word title reads as that word alone, which no rule can tell from a session started with no
-    arguments. A relaunch from it carries no flags, so fewer permissions, never more."""
+    an argv[0] that is no file), and a one-word title reads as that word alone, which no rule here can tell from a
+    session started with no arguments. That is a known gap, not a safe case: a relaunch from it drops every flag,
+    --disallowed-tools and --permission-mode among them, so it can change permissions either way. No Claude Code
+    session has been seen to rewrite its title."""
     got = _argv_of_a_perl_that(crs, f'$0 = "{title}"; $| = 1; print "up\\n"; <STDIN>')
     if sys.platform.startswith("linux") and " " not in title:
         assert got == [title]
