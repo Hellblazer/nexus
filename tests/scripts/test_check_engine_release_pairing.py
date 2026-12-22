@@ -237,13 +237,15 @@ def test_nothing_else_in_the_release_workflow_runs_the_check() -> None:
     assert jobs["create-release"]["if"] == "startsWith(github.ref, 'refs/tags/engine-service-v')"
 
 
-def test_create_release_keeps_its_other_steps_and_gains_only_the_check() -> None:
-    """The job's steps, by name, in order: the checkout (now full depth), the held-changeset check, the new check, then the
-    release creation. A step added, dropped or reordered here fails this test, so 'nothing else moved' is pinned and not
-    claimed. The timeout is 10 because the checkout now fetches full history."""
+def test_create_release_selects_tag_policy_before_release_checks() -> None:
+    """Select the tag's frozen policy after checkout so downstream jobs know whether assets may be
+    replaced. Both the held-changeset and wire-pairing checks must still precede release creation.
+    The ten-minute timeout allows for the full-history checkout.
+    """
     job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["create-release"]
     assert [s.get("name") or s["uses"].split("@")[0] for s in job["steps"]] == [
         "actions/checkout",
+        "Select the policy frozen in this tag",
         "Refuse a tag that carries a held changeset",
         "Refuse a tag that carries an undeclared both-halves wire change",
         "Create GitHub Release (idempotent)",
