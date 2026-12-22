@@ -160,6 +160,26 @@ NO_TELEMETRY_ENV = "NX_NO_TELEMETRY"  # nexus.install_ping.NO_TELEMETRY_ENV: any
 NO_TELEMETRY_VALUE = "1"
 
 
+def opt_out_of_telemetry(*config_dirs: Path, home: Path | None = None) -> dict[str, str]:
+    """Turn the install beacon off for every Nexus process that reads one of *config_dirs* or runs under the throwaway *home*, and return the env fragment to merge.
+
+    The env var alone is not enough: Codex hands a stdio MCP server only a small set of its own variables (HOME, PATH, TERM), so the
+    ``nx-mcp-codex`` and ``nx-mcp-catalog`` that the plugin's ``mcp.json`` starts never see ``NX_NO_TELEMETRY``. What they do read is
+    ``config.yml`` in ``$HOME/.config/nexus`` (no ``NEXUS_CONFIG_DIR`` reaches them either; that is *home*), and in each of
+    *config_dirs* for the processes that do get it. ``telemetry.enabled: false`` there is the opt-out ``nexus.install_ping`` reads (nexus-c6t9v)."""
+    import yaml  # noqa: PLC0415 -- only the callers that build a throwaway home need it
+
+    for directory in ((home / ".config" / "nexus",) if home else ()) + config_dirs:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "config.yml"
+        data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+        data = data if isinstance(data, dict) else {}
+        section = data.get("telemetry") if isinstance(data.get("telemetry"), dict) else {}
+        data["telemetry"] = {**section, "enabled": False}
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return {NO_TELEMETRY_ENV: NO_TELEMETRY_VALUE}
+
+
 def minimal_env(home: Path, codex_home: Path, path: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """An environment built from scratch: no inherited credentials, config or Nexus settings, and the install beacon off."""
     env = {"PATH": path, "HOME": str(home), "CODEX_HOME": str(codex_home), "TMPDIR": str(home / "tmp"),

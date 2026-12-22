@@ -72,6 +72,10 @@ from typing import Any
 
 import yaml
 
+if str(Path(__file__).resolve().parent) not in sys.path:  # loaded by path from a test or another script: its sibling modules must resolve
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from phase3_appserver import opt_out_of_telemetry  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CODEX_BIN_ENV = "NX_CODEX_BIN"
 REQUIRED_ENV = "NX_CODEX_GATE_REQUIRED"
@@ -657,8 +661,15 @@ class Gate:
         self.installed: dict[str, Path] = {}
         for path in (self.home, self.fake_home, self.config_dir, self.tool_dir, self.bin_dir, self.market, self.project):
             path.mkdir(parents=True, exist_ok=True)
+        self._telemetry_off = opt_out_of_telemetry(self.config_dir, home=self.fake_home)  # a throwaway home is a fresh install to the beacon
 
     # -- environments --------------------------------------------------------------------------------------------
+
+    def mail_server_env(self, refs: Path, calls: Path) -> dict[str, str]:
+        """The ``[mcp_servers.nexus.env]`` of the live mail test, written into its Codex config."""
+        return {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
+                "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home),
+                **self._telemetry_off}
 
     def _uv_dir(self, what: str) -> str:
         if what not in self._uv_dirs:
@@ -672,7 +683,7 @@ class Gate:
         env = {"PATH": f"{self.bin_dir}{os.pathsep}{self.real_path}", "HOME": str(self.fake_home),
                "TMPDIR": str(self.work), "LANG": os.environ.get("LANG", "en_US.UTF-8"), "TERM": "dumb",
                "NEXUS_CONFIG_DIR": str(self.config_dir), "CODEX_HOME": str(self.home), "UV_OFFLINE": "1",
-               "UV_NO_CONFIG": "1", "NX_NO_TELEMETRY": "1"}  # a fresh config dir is a fresh install to the beacon (nexus-c6t9v)
+               "UV_NO_CONFIG": "1", **self._telemetry_off}
         if cache := self._uv_dir("cache"):
             env["UV_CACHE_DIR"] = cache
         if python := self._uv_dir("python"):
@@ -1107,9 +1118,7 @@ class Gate:
                 raise GateAbort("no mail hook in the live home")
             self._trust(mail, home)
             python = self.tool_dir / "conexus" / "bin" / "python"
-            server_env = {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
-                          "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home),
-                          "NX_NO_TELEMETRY": "1"}
+            server_env = self.mail_server_env(refs, calls)
             config.write_text(
                 config.read_text(encoding="utf-8")
                 + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'

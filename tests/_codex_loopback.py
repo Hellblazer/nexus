@@ -22,6 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tests._codex_telemetry import opt_out_of_telemetry
+
 # RDR268_CODEX, else a codex on PATH (a lab host), else the ChatGPT app's bundled CLI (the laptop).
 BINARY = (os.environ.get("RDR268_CODEX") or shutil.which("codex")
           or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
@@ -163,7 +165,7 @@ class AppServer:
     def __init__(self, home: Path, work: Path, *, path: str = "/usr/bin:/bin", extra_env: dict[str, str] | None = None) -> None:
         self.home, self.work = home, work
         self.env = {"PATH": path, "HOME": str(home.parent), "CODEX_HOME": str(home), "LANG": "en_US.UTF-8", "TERM": "dumb",
-                    "NO_COLOR": "1", "NX_NO_TELEMETRY": "1", **(extra_env or {})}
+                    "NO_COLOR": "1", **(extra_env or {}), **opt_out_of_telemetry(home=home.parent)}  # last: an extra cannot drop it
         self._events: queue.Queue[dict | None] = queue.Queue()
         self._id = 0
         self.stderr = home.parent / "app-server.stderr"

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus.daemon.service_registry import service_identity
+from tests._codex_telemetry import opt_out_of_telemetry
 from tests._codex_hook_harness import AppServer, FakeModel, answer
 import http.server
 import threading
@@ -155,8 +156,8 @@ class GuardLab:
         FakeModel.script, FakeModel.requests, FakeModel.route = [], [], None
         self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.codex_home), "NO_COLOR": "1", "TERM": "dumb",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "NEXUS_CONFIG_DIR": str(root / "nx"),
-                    "NX_ROUTING_LOG_PATH": str(root / "routing.jsonl"), "NX_HOOK_PYTHON": nx_hook_python, "NX_NO_TELEMETRY": "1",
-                    "LANG": os.environ.get("LANG", "en_US.UTF-8")}
+                    "NX_ROUTING_LOG_PATH": str(root / "routing.jsonl"), "NX_HOOK_PYTHON": nx_hook_python,
+                    "LANG": os.environ.get("LANG", "en_US.UTF-8"), **opt_out_of_telemetry(root / "nx", home=self.home)}
         port = self.server.server_address[1]
         self.base = (f'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\nwire_api = "responses"\n'
                      f'base_url = "http://127.0.0.1:{port}/v1"\nsupports_websockets = false\n[analytics]\nenabled = false\n'

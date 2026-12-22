@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from tests._codex_guard_lab import call, git
+from tests._codex_telemetry import opt_out_of_telemetry
 from tests._codex_hook_harness import AppServer, FakeModel, answer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -205,7 +206,7 @@ def make_kit(root: Path, *, base_url: str, token: str, config_dir: Path, path_ta
     # PATH: the kit, then the machine's own directories except any checkout's virtualenv (the script refuses an nx found there)
     tail = os.pathsep.join(p for p in path_tail.split(os.pathsep) if p and "/.venv/" not in p + "/")
     env = {"PATH": f"{bin_dir}{os.pathsep}{tail}", "NX_SERVICE_URL": base_url, "NX_SERVICE_TOKEN": token, "NEXUS_CONFIG_DIR": str(config_dir),
-           "NX_NO_TELEMETRY": "1", "NX_ALLOW_PROD_WRITE": "push-claim acceptance lab: a throwaway engine only, never a real install"}
+           **opt_out_of_telemetry(config_dir), "NX_ALLOW_PROD_WRITE": "push-claim acceptance lab: a throwaway engine only, never a real install"}
     return Kit(bin_dir, gh_log, env)
 
 
@@ -215,7 +216,7 @@ def profile_text(kit: Kit, home: Path) -> str:
     def table(env: dict[str, str]) -> str:
         return "{ " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in env.items()) + " }"
 
-    mcp_env = {**kit.env, "HOME": str(home)}
+    mcp_env = {**kit.env, "HOME": str(home), **opt_out_of_telemetry(home=home)}  # the server's own HOME is where it reads config.yml
     return ("\n[shell_environment_policy]\ninherit = \"all\"\n" f"set = {table(kit.env)}\n"
             "\n[mcp_servers.nexus]\n" f"command = {json.dumps(sys.executable)}\n"
             'args = ["-c", "from nexus.codex_mcp import main; main()"]\nstartup_timeout_sec = 120\ntool_timeout_sec = 120\n'
