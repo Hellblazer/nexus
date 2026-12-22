@@ -46,6 +46,11 @@ Pairs with engine-service-v0.1.217 (8.10.10 shipped on 0.1.216), which lets a da
 - **The data credential no longer starts or resumes a delegated identity (nexus-j1zen).** A delegated identity is the one a `claude -p` child holds while its dispatcher runs it. The engine accepted a `start` or `resume` of such an identity from the data credential, which only its dispatcher should control. It now answers 403 `delegated_not_restartable` to a data-credential `start` or `resume` of a delegated identity in any state. Creating a child through `POST /v1/identity/delegated`, renewing it (a renewal extends liveness and returns no token), refreshing it with its own token and ending it work as before, and so do the tenant credential and every seat. No shipped client starts or resumes a delegated identity.
 - **Wide local searches can keep a reranked page on a slow CPU.** When per-collection search caps both vector and lexical candidates, the local reranker uses the first batch to estimate how many candidates it can score within the shared deadline. It can score fewer candidates from each list, which may change the ranking. Remaining rows follow in input order. If the deadline still expires, the engine discards all scores and reports the fallback. The default search route and cloud reranking stay unchanged.
 
+### Known issues
+
+- **A local engine upgrade can wait until a statement timeout ends it when a data-move worker's handle goes stale while a sibling worker is blocked** (nexus-bba1d). The packaged dml_utils migration coordinator does not bound that wait. It is present in every shipped engine, 0.1.217 included, and this release neither adds nor worsens it; the fix rides the next engine cut.
+- **The chunk-swap check can report missing indexes, and refuse the swap, when a tenant is created while the engine boots** (nexus-1qoc9). The false report reproduces on PostgreSQL 17.5; a full service failure was seen only on PostgreSQL 19. It is present in every shipped engine and is not changed by this release; the fix rides the next engine cut.
+
 ## [8.10.10] - 2026-12-20
 
 Pairs with engine-service-v0.1.216 (8.10.9 shipped on 0.1.215), which counts chosen reads of T2 memory rows and filters a scratch search by tag.
