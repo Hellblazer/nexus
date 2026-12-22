@@ -206,8 +206,10 @@ class FakeEngine:
         return self.create_ephemeral(display_name=name, created_by="session", evidence=evidence)
 
     def bind_ephemeral_thread(self, identity: str, event: str, generation: int,
-                              evidence: Mapping[str, Any]) -> dict[str, Any]:
-        return self.bind(identity, event, generation, {**evidence, "expected_kind": "ephemeral"})
+                              evidence: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+        if event == "release" and self._get(identity)["kind"] != "ephemeral":
+            raise _refuse(409, "binding_changed", "not ephemeral")
+        return self.bind(identity, event, generation, {**evidence, "expected_kind": "ephemeral"}, **kwargs)
 
     def replace_thread(self, identity: str, generation: int, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
         rec = self._get(identity)

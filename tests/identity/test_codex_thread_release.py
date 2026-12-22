@@ -278,7 +278,7 @@ def test_the_release_request_reaches_the_http_layer_with_the_send_timeout(machin
     green, and the wait of a returning thread rests on this bound."""
     wire = _Wire()
     assert wire.lease(machine, tmp_path, 4960).release_identity() == identity_lease.RELEASED
-    assert len(wire.requests) == 1 and wire.requests[0].url.path == "/v1/identity/i7/bind"
+    assert len(wire.requests) == 1 and wire.requests[0].url.path == "/v1/identity/i7/release-thread"
     sent: Any = wire.requests[0].extensions["timeout"]
     assert sent == {"connect": identity_lease.RELEASE_SEND_TIMEOUT_S, "read": identity_lease.RELEASE_SEND_TIMEOUT_S,
                     "write": identity_lease.RELEASE_SEND_TIMEOUT_S, "pool": identity_lease.RELEASE_SEND_TIMEOUT_S}, sent

@@ -47,6 +47,16 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `codex/conexus/agents/nexus-code-review-expert.toml` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/agents/nexus-substantive-critic.toml` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/skill-files.json` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/skills/code-review-expert/SKILL.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/skills/code-review-expert/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/skills/mailbox/full-skill-1.md` — nexus-5movx, document guarded self-promotion.
+- `codex/conexus/skills/peer-messaging/full-skill-1.md` — nexus-5movx, document guarded self-promotion.
+- `codex/conexus/skills/substantive-critic/SKILL.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `codex/conexus/skills/substantive-critic/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+
 
 ## Deferred to the next client release
 

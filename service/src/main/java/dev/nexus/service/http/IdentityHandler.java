@@ -452,7 +452,7 @@ public final class IdentityHandler implements HttpHandler {
                 selfService(ex, tenant, scope, id);
                 return repo.promote(tenant, id, string(readBody(ex), "name"));
             }
-            case "bind" -> {
+            case "bind", "release-thread" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();
                 require(Route.BIND, scope);
                 Map<String, Object> body = readBody(ex);
@@ -460,6 +460,8 @@ public final class IdentityHandler implements HttpHandler {
                 if (event == null) {
                     throw new IdentityException(400, "bad_event", "event is required");
                 }
+                boolean eviction = "release-thread".equals(seg[1]);
+                if (eviction && !"release".equals(event)) throw new IdentityException(400, "bad_event", "expected release");
                 if (!tenantScope(scope) && !DATA_EVENTS.contains(event)) {
                     throw new IdentityException(403, "forbidden",
                         "a '" + scope + "' credential may not send the '" + event + "' event");
@@ -481,7 +483,8 @@ public final class IdentityHandler implements HttpHandler {
                             Map.of("identity", id, "token_identity", releaser.identity()));
                     }
                 }
-                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body), releaser, !tenantScope(scope));
+                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body),
+                    releaser, !tenantScope(scope), null, eviction ? "ephemeral" : null);
                 return TOKEN_EVENTS.contains(event) ? withToken(tenant, bound) : bound;
             }
             case "gone" -> {

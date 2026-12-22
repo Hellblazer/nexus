@@ -763,6 +763,7 @@ class IdentityLease:
             identity, generation = self.identity, self.generation
         if identity is None or generation is None:
             return False
+        self._held_by = None
         try:
             # A release clears the holder without bumping the generation. A blind start would take back a
             # deliberately released seat. Apply the same session and holder checks as a process restart.
@@ -782,6 +783,7 @@ class IdentityLease:
             _log.warning("identity_lapse_not_recovered", identity=identity, error=str(exc))
             view = None
         if isinstance(view, Held):
+            self._held_by = view.holder
             return False
         if view is None:
             with self._lock:
@@ -894,9 +896,12 @@ class IdentityLease:
                         self._token_lapsed = True      # nothing to prove the holder with: the next tick starts it again
                     _log.info("identity_release_retry", identity=identity, reason="no live token to prove the holder")
                     return RETRY
-                client.bind(identity, "release", generation,
-                            evidence_body(client_version=self._version, **self._process_evidence()), token=token,
-                            timeout=RELEASE_SEND_TIMEOUT_S)
+                facts = self._process_session
+                if facts is None or not facts.resumable:
+                    return REFUSED
+                evidence = evidence_body(session_id=facts.session_id, client_version=self._version, **self._process_evidence())
+                client.bind_ephemeral_thread(identity, "release", generation, evidence, token=token,
+                                             timeout=RELEASE_SEND_TIMEOUT_S)
             except IdentityUnavailableError as exc:
                 self._drop_engine()                    # the endpoint may have moved: resolve it again next time
                 _log.info("identity_release_retry", identity=identity, error=str(exc))

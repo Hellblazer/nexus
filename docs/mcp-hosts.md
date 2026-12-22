@@ -510,16 +510,19 @@ thread's board entry to the new title if it is free. Renaming the chat
 in Codex leaves the Nexus name unchanged. Choose a unique name. The tool
 cannot undo promotion. Whether Codex asks for confirmation depends on
 the host approval policy. Upgrade the engine before enabling this client.
-Engine 0.1.212 lacks guarded thread creation, recovery and promotion.
-Codex mailboxes stay pending on that engine after the MCP server restarts.
+Engines through 0.1.217 lack guarded thread creation, recovery, eviction
+and promotion. Codex mailboxes stay pending there after the server restarts.
+Before promotion, stop older MCP processes for this thread and upgrade every
+client that can resume it. An older client can replace the session index on
+restart. Avoid resuming a named thread with a downgraded client.
 
 After restart the same thread can resume its named seat when its session
 and generation still match and the previous process is gone. A competing
 live holder leaves the binding pending. A released seat or one moved to
 another session cannot be reclaimed through the old thread. The old
 thread gets a fresh address once the engine verifies the old mapping.
-An unnamed thread can also get a new address after eviction from the
-16-thread cache. Check the mailbox before sending. A lapsed remote
+An unnamed thread normally keeps its address after eviction from the
+16-thread cache. If its identity ended, it gets a new address. Check the mailbox before sending. A lapsed remote
 holder can resume elsewhere once its reservation expires. If the old
 process cannot be verified as gone, have the operator inspect the
 binding before deciding whether to release it.

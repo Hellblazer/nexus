@@ -407,8 +407,13 @@ class IdentityClient:
                              "display_name": name, "bind": dict(evidence)})
 
     def bind_ephemeral_thread(self, identity: str, event: str, generation: int,
-                              evidence: Mapping[str, Any]) -> dict[str, Any]:
-        """Resume or recover a token only while the session still indexes this ephemeral binding."""
+                              evidence: Mapping[str, Any], *, token: str | TokenFile | None = None,
+                              timeout: float | None = None) -> dict[str, Any]:
+        """Resume, recover or evict only while the session still indexes this ephemeral binding."""
+        if event == "release":
+            return self._request("POST", f"/{identity}/release-thread", json={
+                **evidence, "event": event, "expected_generation": generation},
+                token=token if self._scope == SCOPE_DATA else None, timeout=timeout)
         return self._request("POST", f"/{identity}/bind-ephemeral-thread", json={
             **evidence, "event": event, "expected_generation": generation})
 

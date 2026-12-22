@@ -192,7 +192,7 @@ def test_a_changed_generation_after_sleep_notifies_subscribers_once(machine: Mac
     target = me["identity"]
     machine.engine.promote(target, "example")
     rec = machine.engine.records[target]
-    rec["holder"]["pid"] = 9500  # another holder died while we slept
+    machine.engine.bind(target, "takeover", me["generation"], {**rec["holder"], "pid": 9500})
     heard = []
     identity_lease.add_identity_listener(heard.append)
     try:
@@ -201,6 +201,24 @@ def test_a_changed_generation_after_sleep_notifies_subscribers_once(machine: Mac
     finally:
         identity_lease.remove_identity_listener(heard.append)
     assert again["generation"] > me["generation"] and heard == [None, target]
+
+
+def test_lapsed_seat_reports_the_new_holder_until_it_exits(machine: Machine) -> None:
+    server = machine.process()
+    me = _who(server, THREAD_A)
+    target = me["identity"]
+    machine.engine.promote(target, "example")
+    holder = machine.engine.show(target)["holder"]
+    machine.procs.start(9500, holder["proc_start"], registry=False)
+    machine.engine.bind(target, "takeover", me["generation"], {**holder, "pid": 9500})
+    machine.now[0] += 4000
+    assert _who(server, THREAD_A)["identity"] is None
+    lease = thread_identity._IDENTITIES.lease(THREAD_A)  # noqa: SLF001
+    assert lease.held_by_text == "pid 9500"
+    machine.procs.stop(9500)
+    lease.tick()
+    assert lease.held_by_text == ""
+    assert _who(server, THREAD_A)["identity"] == target
 
 
 def test_a_live_holder_keeps_the_seat_index_until_it_exits(machine: Machine) -> None:
