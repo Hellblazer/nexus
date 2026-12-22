@@ -43,6 +43,7 @@ ReembedJobRepository.java	recordMoveInTxn	REEMBED_JOB_MOVES	forUpdate	1	no-regis
 RegistryRowLocks.java	lockIfPresent	CATALOG_COLLECTIONS	forKeyShare	1	registry	the registry row itself: the verb FOR UPDATE, the writer FOR KEY SHARE, the stale-note repair FOR SHARE (registry first)
 RegistryRowLocks.java	lockIfPresent	CATALOG_COLLECTIONS	forUpdate	1	registry	the registry row itself: a collection delete takes its quarantine siblings' rows FOR UPDATE, with the origin's row in one statement on the delete by id, in collection_id order, after the re-embed start guard and before any child row (nexus-p2m1x.23 residual (b))
 RequestLedger.java	read	?	forUpdate	1	no-registry-lock	request ledger rows, no collection
+SwapVerificationUpgrade.java	upgrade	DATA_MOVES	forUpdate	1	no-registry-lock	locks one data_moves row without waiting, then reads only PostgreSQL catalogs and updates that same move
 TupleRepository.java	claimOnce	TUPLES	forNoKeyUpdate	1	no-registry-lock	tuple space rows
 TupleRepository.java	lockLiveClaimRow	?	forNoKeyUpdate	1	no-registry-lock	the claim row of the fenced aspect upsert, taken after the key share (AspectUpsertFencedLockOrderTest)
 TupleRepository.java	purgeExpiredTuplesQuery	TUPLES	forUpdate	1	no-registry-lock	tuple space rows

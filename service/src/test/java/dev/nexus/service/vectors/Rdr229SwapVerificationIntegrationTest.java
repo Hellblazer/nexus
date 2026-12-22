@@ -35,8 +35,10 @@ class Rdr229SwapVerificationIntegrationTest extends LeafIndexPassTestBase {
                 .where(m.LABEL.eq(CHUNKS_SWAP)).execute()).isEqualTo(1);
             assertThat(ctx.update(m).set(m.VERIFICATION, legacyCentroids).set(m.FAILED_AT, DSL.currentOffsetDateTime())
                 .set(m.FAILURE, "unrelated failure").where(m.LABEL.eq(CENTROIDS_SWAP)).execute()).isEqualTo(1);
-            SwapVerificationUpgrade.run(ctx);
-            SwapVerificationUpgrade.run(ctx);
+            for (String table : java.util.List.of("chunks", "taxonomy_centroids")) {
+                SwapVerificationUpgrade.run(ctx, table);
+                SwapVerificationUpgrade.run(ctx, table);
+            }
             var repaired = ctx.selectFrom(m).where(m.LABEL.eq(CHUNKS_SWAP)).fetchSingle();
             assertThat(repaired.get(m.VERIFICATION)).isEqualTo(Rdr229SwapMove.spec("chunks").verification());
             assertThat(repaired.get(m.PAUSED_AT)).isNotNull();

@@ -12,12 +12,16 @@ import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 public final class SwapVerificationUpgrade {
     private SwapVerificationUpgrade() {}
 
-    public static void run(DSLContext admin) {
+    public static void run(DSLContext admin, String table) {
+        String keyColumn = switch (table) {
+            case "chunks" -> "chash";
+            case "taxonomy_centroids" -> "topic_id";
+            default -> throw new IllegalArgumentException("no swap for " + table);
+        };
         admin.transaction(configuration -> {
             var tx = configuration.dsl();
             PgSession.setStatementAndLockBounds(tx, 5000, 1000);
-            upgrade(tx, "chunks", "chash");
-            upgrade(tx, "taxonomy_centroids", "topic_id");
+            upgrade(tx, table, keyColumn);
         });
     }
 
@@ -27,7 +31,7 @@ public final class SwapVerificationUpgrade {
         var legacy = m.LABEL.eq(label).and(m.COMPLETED_AT.isNull())
             .and(m.VERIFICATION.eq(Rdr229SwapMove.legacyLeafKeyVerification(table, keyColumn)));
         // Lock the matching row through the catalog check and update. Never execute text read from the registry.
-        var row = tx.select(m.FAILURE).from(m).where(legacy).forUpdate().fetchOne();
+        var row = tx.select(DATA_MOVES.FAILURE).from(DATA_MOVES).where(legacy).forUpdate().noWait().fetchOne();
         if (row == null) {
             return;
         }

@@ -105,7 +105,7 @@ class TableWideOnlyMarkerTest {
     void theCatalogOnlyCheck_refusesATextThatReadsAScopedTable() {
         String swap = Rdr229SwapMove.spec("chunks").verification();
         assertThat(readsOnlyTheCatalog(swap.replace("pg_catalog.pg_inherits", "nexus.chunks"))).isFalse();
-        assertThat(readsOnlyTheCatalog(swap.replace("WITH RECURSIVE tree", "WITH RECURSIVE other"))).isFalse();
+        assertThat(readsOnlyTheCatalog(swap.replace("tree(relid)", "other(relid)"))).isFalse();
         // negative controls: the check itself must fail a text a scoped table slipped into
         assertThat(readsOnlyTheCatalog("SELECT 1 FROM nexus.chunks t WHERE $1 IS NULL")).isFalse();
         assertThat(readsOnlyTheCatalog("SELECT 1 FROM pg_catalog.pg_index i JOIN nexus.chunks c ON true WHERE $1 IS NULL")).isFalse();

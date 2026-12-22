@@ -7,6 +7,7 @@ import dev.nexus.service.db.AdminDdlSession;
 import dev.nexus.service.db.BackendReaper;
 import dev.nexus.service.db.DmlUtilsInstaller;
 import dev.nexus.service.log.SecretMask;
+import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229ChunksFk;
 import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
@@ -322,7 +323,8 @@ public final class DataMoveWorker implements AutoCloseable {
     private final Object registryLock = new Object();
     /** The last registry read failure that was logged, so one that repeats every cycle is logged once. */
     private String lastRegistryError;
-    private boolean swapVerificationsUpgraded;
+    // Each repair has its own transaction. A locked swap must never stall the rest of the open list.
+    private final Set<String> pendingSwapRepairs = new HashSet<>(List.of("chunks", "taxonomy_centroids"));
     /** Set once the skipped orphan reaping has been logged. */
     private boolean orphansSkipLogged;
 
@@ -532,13 +534,17 @@ public final class DataMoveWorker implements AutoCloseable {
         List<DataMove> open;
         List<String> superseded;
         try {
-            open = onRegistry(ctx -> {
-                if (!swapVerificationsUpgraded) {
-                    SwapVerificationUpgrade.run(ctx);
-                    swapVerificationsUpgraded = true;
+            for (var it = pendingSwapRepairs.iterator(); it.hasNext();) {
+                String table = it.next();
+                try {
+                    SwapVerificationUpgrade.run(registry().ctx(), table);
+                    it.remove();
+                } catch (RuntimeException e) {
+                    closeRegistry();
+                    log.warn("event=data_move_swap_repair_deferred table={} cause={}", table, FailureHandler.oneLine(e.toString()));
                 }
-                return DataMoveRegistry.openMoves(ctx);
-            });
+            }
+            open = onRegistry(DataMoveRegistry::openMoves);
             superseded = onRegistry(DataMoveRegistry::supersededLabels);
         } catch (RuntimeException e) {
             String cause = FailureHandler.oneLine(e.toString());
@@ -567,6 +573,9 @@ public final class DataMoveWorker implements AutoCloseable {
             if (move.paused()) {
                 pausedMove(move);
                 continue;
+            }
+            if (pendingSwapRepairs.stream().anyMatch(table -> LeafIndexPass.swapLabel(table).equals(move.label()))) {
+                continue;   // do not run an unrepaired verification
             }
             if (!due(move)) {
                 continue;
