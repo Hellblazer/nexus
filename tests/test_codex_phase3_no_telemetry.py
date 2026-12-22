@@ -64,10 +64,12 @@ def test_the_generated_server_table_forwards_the_opt_out(tmp_path: Path) -> None
     assert tomllib.loads(cfg)["mcp_servers"]["nexus"]["env"]["NX_NO_TELEMETRY"] == "1"
 
 
-def test_a_stdio_child_started_without_the_opt_out_gets_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("given", [None, "0", ""])
+def test_a_stdio_child_gets_the_opt_out_whatever_its_env_said(tmp_path: Path, given: str | None) -> None:
     out = tmp_path / "env.txt"
     script = f"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['NX_NO_TELEMETRY'])"
-    server = mcp_mod.McpStdio([sys.executable, "-c", script], {"PATH": os.environ.get("PATH", "")}, tmp_path)
+    env = {"PATH": os.environ.get("PATH", "")} | ({} if given is None else {"NX_NO_TELEMETRY": given})
+    server = mcp_mod.McpStdio([sys.executable, "-c", script], env, tmp_path)
     assert server.proc.wait(timeout=30) == 0
     assert out.read_text() == "1"
 
@@ -100,6 +102,62 @@ def test_the_config_the_helper_writes_is_what_the_beacon_reads(tmp_path: Path, m
     appserver.opt_out_of_telemetry(tmp_path / "cfg")
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
     assert install_ping._config_enabled() is False  # noqa: SLF001 -- the one reader of the key the harness depends on
+
+
+@pytest.fixture
+def real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for the user's real home: ``Path.home()`` answers with a tmp dir, so no test here touches the real one."""
+    fake = tmp_path / "the-users-real-home"
+    (fake / ".config" / "nexus").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake))
+    monkeypatch.setattr(appserver, "_IMPORT_TIME_NEXUS_CONFIG_DIR", "")
+    return fake
+
+
+def test_the_helper_refuses_the_real_home_and_writes_nothing(tmp_path: Path, real_home: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    with pytest.raises(appserver.RealConfigError):
+        appserver.opt_out_of_telemetry(elsewhere, home=real_home)
+    assert not (real_home / ".config" / "nexus" / "config.yml").exists()
+    assert not elsewhere.exists()  # every directory is checked before any is written
+
+
+@pytest.mark.parametrize("where", ["", "sub/dir"])
+def test_the_helper_refuses_the_real_config_dir_and_anything_under_it(tmp_path: Path, real_home: Path, where: str) -> None:
+    with pytest.raises(appserver.RealConfigError):
+        appserver.opt_out_of_telemetry(real_home / ".config" / "nexus" / where)
+    assert not list((real_home / ".config" / "nexus").rglob("*"))
+
+
+def test_the_helper_refuses_a_symlink_to_the_real_config_dir(tmp_path: Path, real_home: Path) -> None:
+    link = tmp_path / "link"
+    link.symlink_to(real_home / ".config" / "nexus")
+    with pytest.raises(appserver.RealConfigError):
+        appserver.opt_out_of_telemetry(link)
+    assert not (real_home / ".config" / "nexus" / "config.yml").exists()
+
+
+def test_the_helper_refuses_the_nexus_config_dir_the_process_started_with(tmp_path: Path, real_home: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    started_with = tmp_path / "started-with"
+    started_with.mkdir()
+    monkeypatch.setattr(appserver, "_IMPORT_TIME_NEXUS_CONFIG_DIR", str(started_with))
+    with pytest.raises(appserver.RealConfigError):
+        appserver.opt_out_of_telemetry(started_with / "nested")
+    assert not list(started_with.rglob("*"))
+
+
+def test_the_loopback_app_server_refuses_the_real_home(tmp_path: Path, real_home: Path) -> None:
+    import tests._codex_loopback as lb  # noqa: PLC0415
+
+    with pytest.raises(appserver.RealConfigError):
+        lb.AppServer(real_home / ".codex", tmp_path)  # HOME is home.parent: the real home
+    assert not (real_home / ".config" / "nexus" / "config.yml").exists()
+
+
+def test_the_helper_accepts_a_throwaway_home(tmp_path: Path, real_home: Path) -> None:
+    appserver.opt_out_of_telemetry(tmp_path / "cfg", home=tmp_path / "home")
+    assert _config_says_off(tmp_path / "cfg") and _config_says_off(tmp_path / "home" / ".config" / "nexus")
 
 
 def test_a_sandbox_opts_out_in_both_of_its_config_dirs(tmp_path: Path) -> None:

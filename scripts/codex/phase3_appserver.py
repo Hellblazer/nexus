@@ -160,16 +160,52 @@ NO_TELEMETRY_ENV = "NX_NO_TELEMETRY"  # nexus.install_ping.NO_TELEMETRY_ENV: any
 NO_TELEMETRY_VALUE = "1"
 
 
+#: ``NEXUS_CONFIG_DIR`` as the process had it when this module was imported: the user's own, before any harness sets one of its own.
+_IMPORT_TIME_NEXUS_CONFIG_DIR = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
+
+
+class RealConfigError(Exception):
+    """A directory the harness was about to write config to is, or is under, the user's own Nexus config."""
+
+
+def _real_config_dirs() -> list[Path]:
+    dirs = [Path.home() / ".config" / "nexus"]  # read at call time, so a test can point Path.home() at a tmp dir
+    if _IMPORT_TIME_NEXUS_CONFIG_DIR:
+        dirs.append(Path(_IMPORT_TIME_NEXUS_CONFIG_DIR).expanduser())
+    return dirs
+
+
+def _is_or_under(path: Path, forbidden: Path) -> bool:
+    for candidate in (path, *path.parents):  # by file identity where both exist: a symlink or a case-insensitive spelling cannot slip by
+        try:
+            if os.path.samefile(candidate, forbidden):
+                return True
+        except OSError:
+            if candidate == forbidden or candidate == forbidden.resolve():
+                return True
+    return False
+
+
+def assert_not_real_config(path: Path) -> Path:
+    """Return *path* resolved, or raise ``RealConfigError`` when it is, or is under, the user's own Nexus config directory."""
+    resolved = path.expanduser().resolve()
+    for forbidden in _real_config_dirs():
+        if _is_or_under(resolved, forbidden):
+            raise RealConfigError(f"{resolved} is under {forbidden}: this harness never writes to the user's own Nexus config")
+    return resolved
+
+
 def opt_out_of_telemetry(*config_dirs: Path, home: Path | None = None) -> dict[str, str]:
     """Turn the install beacon off for every Nexus process that reads one of *config_dirs* or runs under the throwaway *home*, and return the env fragment to merge.
 
     The env var alone is not enough: Codex hands a stdio MCP server only a small set of its own variables (HOME, PATH, TERM), so the
     ``nx-mcp-codex`` and ``nx-mcp-catalog`` that the plugin's ``mcp.json`` starts never see ``NX_NO_TELEMETRY``. What they do read is
     ``config.yml`` in ``$HOME/.config/nexus`` (no ``NEXUS_CONFIG_DIR`` reaches them either; that is *home*), and in each of
-    *config_dirs* for the processes that do get it. ``telemetry.enabled: false`` there is the opt-out ``nexus.install_ping`` reads (nexus-c6t9v)."""
+    *config_dirs* for the processes that do get it. It raises ``RealConfigError`` for a directory that is, or is under, the user's own Nexus config. ``telemetry.enabled: false`` there is the opt-out ``nexus.install_ping`` reads (nexus-c6t9v)."""
     import yaml  # noqa: PLC0415 -- only the callers that build a throwaway home need it
 
-    for directory in ((home / ".config" / "nexus",) if home else ()) + config_dirs:
+    targets = [assert_not_real_config(d) for d in ((home / ".config" / "nexus",) if home else ()) + config_dirs]  # all checked before any write
+    for directory in targets:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / "config.yml"
         data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
