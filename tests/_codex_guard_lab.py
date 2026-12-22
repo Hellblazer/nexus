@@ -155,7 +155,7 @@ class GuardLab:
         FakeModel.script, FakeModel.requests, FakeModel.route = [], [], None
         self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.codex_home), "NO_COLOR": "1", "TERM": "dumb",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "NEXUS_CONFIG_DIR": str(root / "nx"),
-                    "NX_ROUTING_LOG_PATH": str(root / "routing.jsonl"), "NX_HOOK_PYTHON": nx_hook_python,
+                    "NX_ROUTING_LOG_PATH": str(root / "routing.jsonl"), "NX_HOOK_PYTHON": nx_hook_python, "NX_NO_TELEMETRY": "1",
                     "LANG": os.environ.get("LANG", "en_US.UTF-8")}
         port = self.server.server_address[1]
         self.base = (f'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\nwire_api = "responses"\n'

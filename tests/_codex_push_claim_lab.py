@@ -205,7 +205,7 @@ def make_kit(root: Path, *, base_url: str, token: str, config_dir: Path, path_ta
     # PATH: the kit, then the machine's own directories except any checkout's virtualenv (the script refuses an nx found there)
     tail = os.pathsep.join(p for p in path_tail.split(os.pathsep) if p and "/.venv/" not in p + "/")
     env = {"PATH": f"{bin_dir}{os.pathsep}{tail}", "NX_SERVICE_URL": base_url, "NX_SERVICE_TOKEN": token, "NEXUS_CONFIG_DIR": str(config_dir),
-           "NX_ALLOW_PROD_WRITE": "push-claim acceptance lab: a throwaway engine only, never a real install"}
+           "NX_NO_TELEMETRY": "1", "NX_ALLOW_PROD_WRITE": "push-claim acceptance lab: a throwaway engine only, never a real install"}
     return Kit(bin_dir, gh_log, env)
 
 

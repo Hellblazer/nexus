@@ -230,6 +230,7 @@ def child_env(base: dict[str, str], url: str, token: str, config_dir: Path) -> d
     env = {k: v for k, v in base.items() if k in ENV_ALLOW_EXACT or k.startswith(ENV_ALLOW_PREFIXES)}
     env.update({
         "NX_SERVICE_URL": url, "NX_SERVICE_TOKEN": token, "NEXUS_CONFIG_DIR": str(config_dir), "NX_LOCAL": "1",
+        "NX_NO_TELEMETRY": "1",  # the empty config dir is a fresh install to the install beacon (nexus-c6t9v)
         # Safe only because NX_SERVICE_URL above is the loopback URL require_loopback checked and the endpoint probe
         # re-checks in a child before anything is written.
         "NX_ALLOW_PROD_WRITE": PROD_WRITE_REASON,

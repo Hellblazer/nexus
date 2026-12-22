@@ -156,10 +156,17 @@ def hook_entries(listing: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [hook for group in listing.get("data", []) for hook in group.get("hooks", [])]
 
 
+NO_TELEMETRY_ENV = "NX_NO_TELEMETRY"  # nexus.install_ping.NO_TELEMETRY_ENV: any non-empty value other than "0" opts out
+NO_TELEMETRY_VALUE = "1"
+
+
 def minimal_env(home: Path, codex_home: Path, path: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    """An environment built from scratch: no inherited credentials, config or Nexus settings."""
+    """An environment built from scratch: no inherited credentials, config or Nexus settings, and the install beacon off."""
     env = {"PATH": path, "HOME": str(home), "CODEX_HOME": str(codex_home), "TMPDIR": str(home / "tmp"),
            "LANG": os.environ.get("LANG", "en_US.UTF-8"), "TERM": "dumb", "NO_COLOR": "1",
            "NEXUS_CONFIG_DIR": str(home / "nexus-config")}
     env.update(extra or {})
+    # After `extra`, so no caller can drop it. A fresh NEXUS_CONFIG_DIR is a fresh install to the install beacon; without
+    # this every nx-mcp a harness run starts mints an install and pings production (nexus-c6t9v).
+    env[NO_TELEMETRY_ENV] = NO_TELEMETRY_VALUE
     return env

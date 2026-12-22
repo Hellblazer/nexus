@@ -163,7 +163,7 @@ class AppServer:
     def __init__(self, home: Path, work: Path, *, path: str = "/usr/bin:/bin", extra_env: dict[str, str] | None = None) -> None:
         self.home, self.work = home, work
         self.env = {"PATH": path, "HOME": str(home.parent), "CODEX_HOME": str(home), "LANG": "en_US.UTF-8", "TERM": "dumb",
-                    "NO_COLOR": "1", **(extra_env or {})}
+                    "NO_COLOR": "1", "NX_NO_TELEMETRY": "1", **(extra_env or {})}
         self._events: queue.Queue[dict | None] = queue.Queue()
         self._id = 0
         self.stderr = home.parent / "app-server.stderr"

@@ -495,7 +495,7 @@ def nexus_server_config(cmd: list[str] | str, env: dict[str, str], enabled_tools
     (the throwaway home's own ``env`` plus only the keys that point at the engine). ``enabled_tools`` restricts the model to
     those tools of the server; the hook is not a model tool and is unaffected."""
     keys = ("NX_MCP_HOST", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_STORAGE_BACKEND", "NX_ALLOW_PROD_WRITE",
-            "NEXUS_CONFIG_DIR", "HOME", "TMPDIR")
+            "NEXUS_CONFIG_DIR", "HOME", "TMPDIR", "NX_NO_TELEMETRY")
     parts = [cmd] if isinstance(cmd, str) else list(cmd)
     keys = keys + tuple(k for k in env if k.startswith("STUB_"))
     lines = "".join(f"{k} = {json.dumps(env[k])}\n" for k in keys if k in env)

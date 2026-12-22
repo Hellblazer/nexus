@@ -672,7 +672,7 @@ class Gate:
         env = {"PATH": f"{self.bin_dir}{os.pathsep}{self.real_path}", "HOME": str(self.fake_home),
                "TMPDIR": str(self.work), "LANG": os.environ.get("LANG", "en_US.UTF-8"), "TERM": "dumb",
                "NEXUS_CONFIG_DIR": str(self.config_dir), "CODEX_HOME": str(self.home), "UV_OFFLINE": "1",
-               "UV_NO_CONFIG": "1"}
+               "UV_NO_CONFIG": "1", "NX_NO_TELEMETRY": "1"}  # a fresh config dir is a fresh install to the beacon (nexus-c6t9v)
         if cache := self._uv_dir("cache"):
             env["UV_CACHE_DIR"] = cache
         if python := self._uv_dir("python"):
@@ -1108,7 +1108,8 @@ class Gate:
             self._trust(mail, home)
             python = self.tool_dir / "conexus" / "bin" / "python"
             server_env = {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
-                          "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home)}
+                          "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home),
+                          "NX_NO_TELEMETRY": "1"}
             config.write_text(
                 config.read_text(encoding="utf-8")
                 + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'
