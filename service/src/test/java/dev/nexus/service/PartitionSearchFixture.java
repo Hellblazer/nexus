@@ -181,8 +181,8 @@ abstract class PartitionSearchFixture {
         PgSession.overrideSearchExactMaxRowsForTests(T);
         PgVectorRepository.resetSearchBoundMsForTests();
         SearchPartitionSettings.resetForTests();
-        // nexus-w47y6.16: the engine's default is off, so a partition test turns the switch on the way NX_SEARCH_PARTITION=on does;
-        // a test of the off route overrides it back to false.
+        // The engine's default is on (nexus-w47y6.19); a partition test pins it on anyway so the test does not follow the default,
+        // and a test of the off route overrides it back to false.
         SearchPartitionSettings.overrideEnabledForTests(true);
         repo.overrideFanoutBudgetMsForTests(0);
         scope.replaceFanoutArmGateForTests(5);

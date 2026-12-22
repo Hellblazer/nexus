@@ -7,11 +7,12 @@ package dev.nexus.service.vectors;
  *
  * <p>{@code NX_SEARCH_PARTITION} is the off-switch (Technical Design, Off-switch S4). It is read once, when this class is first used, the
  * way {@code NX_SEARCH_EXACT_MAX_ROWS} is read, so turning the partition off or on takes an engine restart. The value is {@code on} or
- * {@code off} (any case, surrounding space ignored); unset and blank are {@code off}. Any other value refuses to start, as the sibling
+ * {@code off} (any case, surrounding space ignored); unset and blank are {@code on}. Any other value refuses to start, as the sibling
  * {@code NX_SEARCH_*} knobs do ({@code event=pg_session_env_invalid}): a typo must not leave the switch silently in the wrong state.
  *
- * <p>The default is off since 2026-12-18 (nexus-w47y6.16): RDR-270 Step 4 failed its D4 pass bar at the shipped defaults, so the partition
- * is opt-in ({@code on}) until a D4 passes at {@code NX_SEARCH_FANOUT_ARM_PERMITS=10} and {@code NX_POOL_SIZE>=12}.
+ * <p>The default is on again since 2026-12-22 (nexus-w47y6.19). It was off from 2026-12-18 (nexus-w47y6.16) because RDR-270 Step 4's D4
+ * failed its pass bar at 5 arm permits and a pool of 10; a fresh D4 passed criteria 1 to 4 at {@code NX_SEARCH_FANOUT_ARM_PERMITS=10},
+ * {@code NX_POOL_SIZE=12} and {@code NX_SEARCH_FANOUT_BUDGET_MS=25000}, and those are now the shipped defaults.
  *
  * <p>The two test seams hold state on this class on purpose: the partition's decision is made deep inside the search statement, where no
  * test can hand a value in. {@link #resetForTests()} puts both back.
@@ -20,7 +21,7 @@ public final class SearchPartitionSettings {
 
     private SearchPartitionSettings() { }
 
-    /** The partition switch (S4): {@code on} enables the partition, {@code off} or unset leaves it off, anything else is refused at boot. */
+    /** The partition switch (S4): {@code off} turns the partition off, {@code on} or unset leaves it on, anything else is refused at boot. */
     public static final String ENV = "NX_SEARCH_PARTITION";
 
     private static final boolean ENABLED_FROM_ENV = parseEnabled(System.getenv(ENV));
@@ -29,13 +30,13 @@ public final class SearchPartitionSettings {
     private static volatile boolean allArmsExactOverride;
 
     /**
-     * {@code NX_SEARCH_PARTITION} as the engine reads it once at class init: {@code on}, {@code off}, or unset or blank (off).
+     * {@code NX_SEARCH_PARTITION} as the engine reads it once at class init: {@code on}, {@code off}, or unset or blank (on).
      *
      * @throws IllegalArgumentException for any other value, naming the variable
      */
     public static boolean parseEnabled(String raw) {
         if (raw == null || raw.isBlank()) {
-            return false;
+            return true;
         }
         String v = raw.strip();
         if ("on".equalsIgnoreCase(v)) {
@@ -44,7 +45,7 @@ public final class SearchPartitionSettings {
         if ("off".equalsIgnoreCase(v)) {
             return false;
         }
-        throw new IllegalArgumentException(ENV + " must be on or off (default off), got: " + raw);
+        throw new IllegalArgumentException(ENV + " must be on or off (default on), got: " + raw);
     }
 
     /**

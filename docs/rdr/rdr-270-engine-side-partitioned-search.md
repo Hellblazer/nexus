@@ -123,14 +123,13 @@ one was a statement timeout on a multi-collection code search. The read-only ana
 ### Technical Environment
 
 Java engine, PG17 (PostgreSQL 17) with pgvector (its vector-search extension), jOOQ (a Java library for writing SQL in code). The fan-out machinery (the code that runs one request's arms in parallel) reused here: a cross-request arm gate
-(a semaphore, a counter of permits each held by one running arm, of `pool/2` permits, never above `pool - 2`, where `pool` is the database connection pool; `R:2675-2678`, created at `R:3319`),
-per-request parallelism `pool/2` (`R:2650-2651`), a 20 s fan-out wall budget (the wall-clock limit for all arms of one request; `R:2212`), a 256
+(a semaphore, a counter of permits each held by one running arm, of 10 permits by default (`pool/2` until 2026-12-22), never above `pool - 2`, where `pool` is the database connection pool; `R:2675-2678`, created at `R:3319`),
+per-request parallelism `pool/2` (`R:2650-2651`), a 25 s fan-out wall budget (20 s until 2026-12-22; the wall-clock limit for all arms of one request; `R:2212`), a 256
 collection cap (`R:2190`), per-arm bounds `min(search bound, fan-out remaining, request remaining)`
 (`runArm`, `R:3693-3716`), and a deterministic merge by (distance, id, collection) (`MERGE_ORDER`,
-`R:2348-2351`). The default database connection pool is 10 (`NX_POOL_SIZE`, `Main.java:144`;
-`TenantScope.java:103`), so 5 arm permits by default; `NX_SEARCH_FANOUT_ARM_PERMITS` overrides the
+`R:2348-2351`). The default database connection pool is 12 (`NX_POOL_SIZE`, `TenantScope.DEFAULT_POOL_SIZE`, which `Main.java:144` reads; it was 10 until 2026-12-22), and the default arm permit count is 10 (`DEFAULT_FANOUT_ARM_PERMITS`, held to the ceiling `pool - 2`; it was `pool/2`, so 5, until 2026-12-22); `NX_SEARCH_FANOUT_ARM_PERMITS` overrides the
 count, and the cloud sets it from SSM (AWS Systems Manager's parameter store; conexus `render-engine-runtime-knobs-block.sh:41`). The
-SSM values of both were read on 2026-12-15 (A6): both are the defaults, which gives 5 permits. No deploy file sets `NX_POOL_SIZE`, so the pool is 10 by default; the running container's environment was not read.
+SSM values of both were read on 2026-12-15 (A6): both were the defaults then, which gave 5 permits. No deploy file sets `NX_POOL_SIZE`, so the cloud pool follows the engine default (10 then, 12 from 2026-12-22); the running container's environment was not read.
 
 Admission. Every statement, an arm's included, enters `TenantScope.withTenant` (the engine's entry point for one database statement), whose admission
 semaphore allows `2 x pool` callers at once per DataSource (`TenantScope.java:80-100, 137`), and
@@ -197,11 +196,11 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   48 in T2 57239 section 6 (since 2026-12-13 14:18Z, conexus-oqed) is the conexus edge's long-poll
   admission pool, 16 is the edge's main pool and 64 is the engine park cap; none is the engine's
   connection pool. No conexus deploy file sets `NX_POOL_SIZE` (conexus `6459610e89`),
-  so the engine runs the default 10 (5 permits) unless its container environment says otherwise, which was not read.
+  so the engine ran the default 10 (5 permits) on that date unless its container environment says otherwise, which was not read.
   Read on 2026-12-15 (research-11 E11): the SSM values `search-fanout-arm-permits` and
   `search-fanout-concurrency` are both `default`, and no deploy file sets `NX_POOL_SIZE`, so the
-  cloud engine runs pool 10 and 5 arm permits. The 10-permit form needs `NX_POOL_SIZE` of at least
-  12, a cloud setting change that waits for Sam's separate go. The running container's environment
+  cloud engine ran pool 10 and 5 arm permits. The 10-permit form needs `NX_POOL_SIZE` of at least
+  12; from 2026-12-22 both are the engine's shipped defaults (see Revision History). The running container's environment
   was not read.
   — **Status**: Verified by source search and a read-only SSM read; the running container's environment is unread — **Method**: Source Search and SSM read (2026-12-15)
 - [ ] **A7** The chas (the shared lab test host) harness at production row counts reproduces the timeout cold.
@@ -259,7 +258,7 @@ invalid after planning (Risks), which also walk the shared index; the gate makes
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3340-3391`), each calling
 `runPlainSearchStatement` with the selector restricted to its collection (`allSel.only(col)`, as
 at `R:3377`), and with `forceHnsw` set when the collection has a valid PCI and no exact-route anchor (research-26), so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
-`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2205`). The proposed cloud value is 25,000 ms (Day 2 Operations), because cold arms at K=6 reach 23.6 s (research-13).
+`DEFAULT_FANOUT_BUDGET_MS` (25 s since 2026-12-22, 20 s before; settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2205`). The value is the edge's 30 s bound minus a 5 s margin, because cold arms at K=6 reach 23.6 s (research-13).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
 **Failure (D1).** Any arm failure fails the request; partial pages are never served. Two causes get
@@ -268,7 +267,7 @@ two typed 503s, because the client treats them differently.
 - An arm's own statement runs past its bound: `search_statement_timeout`, naming the failed
   collections, with `route` = `partitioned:<arms>`. The client does not resend it: "The client does
   not resend it (the same statement runs to the same bound)" (`vector_errors.py:56`).
-- The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 20 s, settable by
+- The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 25 s, settable by
   `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts, or cuts an arm while it runs: a new reason, `search_fanout_exhausted`,
   naming the collections not yet finished, the running one included, with the same `route`. A request-budget cut while an arm runs gets the same reason here; today's per-collection route raises `RequestDeadlineExceededException` for it (`PgVectorRepository.java:3664-3666`), and this RDR changes that for the partitioned search only. It is retryable, because permits free up
   as other requests finish. The released client already resends a 503 of this kind (`http_vector_client.py:1686-1687`), but it records a shared gateway hold for a reason it does not know (`gateway_hold.py:440-441`). Adding the reason to `ENGINE_BUSY_REASONS` removes that hold; the change is part of the client release in Step 5. That release also cuts the resend to one, paced by the longer of the ladder's next step (2 s on a first refusal) and the response's `Retry-After`, after which the client raises the typed `SearchFanoutExhausted`; it records no shared hold. Each attempt can spend the whole fan-out budget, so the 2/5/10 s ladder would spend four.
@@ -279,14 +278,13 @@ additive on the wire (an old client cannot take it unchanged), so it needs its o
 
 **Arm gate (S3).** The default route now runs its arms through the arm gate that
 `/search-per-collection` uses. That gate was sized for the opt-in route: `max(1, pool / 2)` permits,
-5 at the default pool of 10 (research-10 E1). Criterion 2 on G-mid needed 10 permits (research-8),
-so the cloud sets `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE` to at least 12, because the
-permit ceiling is `max(1, pool - 2)` (research-10 E1; research-11 E11). Both are cloud settings that
-need Sam's separate go. A separate gate for the default route is not proposed here. RDR-247 names the
+5 at the old default pool of 10 (research-10 E1). Criterion 2 on G-mid needed 10 permits (research-8),
+so the engine's defaults are now `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE=12` (2026-12-22), because the
+permit ceiling is `max(1, pool - 2)` (research-10 E1; research-11 E11). A cloud that sets either variable keeps its setting. A separate gate for the default route is not proposed here. RDR-247 names the
 pool and the arm-permit defaults as the lever (RDR-247:732-734).
 
-**Off-switch (S4).** `NX_SEARCH_PARTITION`, default `off` since 2026-12-18 (it was `on` when this RDR was accepted; see Revision History).
-`on` enables the partition; `off`, or unset, is today's single walking statement. The switch is an environment variable, read once at class init. The existing router
+**Off-switch (S4).** `NX_SEARCH_PARTITION`, default `on` again since 2026-12-22 (it was `off` from 2026-12-18 to 2026-12-22; see Revision History).
+`on`, or unset, enables the partition; `off` is today's single walking statement. The switch is an environment variable, read once at class init. The existing router
 knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read the same way (`PgSession.java:831`). Turning the partition
 off or on therefore takes an engine restart. In the cloud that is a settings change Sam approves.
 
@@ -398,7 +396,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
 - Negative: a partitioned search takes one arm permit per collection it names, from the gate it shares
   with `/search-per-collection`. No count statement runs per arm or per search: the pass publishes the set (Leaf gate; A4 retired). A PCI arm without an exact-route anchor skips the router.
   The whole-selection probe that decides the trigger stays.
-- Negative: its wall budget is 20 s by default and 25 s in the cloud (proposed), not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
+- Negative: its wall budget is 25 s by default (20 s until 2026-12-22), not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
   (up to 600 s; research-10 E1).
 - Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
   rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read). The five existing PCIs cover
@@ -408,7 +406,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
 ### Risks and Mitigations
 
 - **Risk**: Permit contention: K parallel requests of N arms each (N up to 21 in the measured groups)
-  queue behind the 10 arm permits (cloud pool of at least 12) and spend the 20 s budget. RDR-247
+  queue behind the 10 arm permits (a pool of at least 12) and spend the 25 s budget. RDR-247
   measured the fan-out at 2.4 to 2.5 times the leaf graph under five concurrent multi-collection
   requests, and named the pool and arm-permit defaults as the lever (RDR-247:732-734). Arms also share
   `withTenant` admission and
@@ -451,7 +449,7 @@ them.
 - [ ] A3: read the three production exact log lines (open).
 - [ ] Snapshot write and read (Leaf gate): the pass publishes the required set per leaf, and the sweep's read half serves it on every engine. A build requirement.
 - [ ] Client release that adds `search_fanout_exhausted` to `ENGINE_BUSY_REASONS` and exempts it from the per-collection refan (Step 5); the engine deploy waits on it.
-- [ ] Cloud `NX_POOL_SIZE` of at least 12 before the 10-permit form is deployed (Day 2; a cloud setting change, Sam's separate go).
+- [x] `NX_POOL_SIZE` of at least 12 before the 10-permit form is deployed: the engine's default pool is 12 since 2026-12-22 (nexus-w47y6.19).
 - [ ] Built on the search-503 engine branch, or after it merges (D1 needs its typed 503).
 - [ ] Harness: the Phase 1 harness (`scripts/bench/rdr270/`) is on the local spike branch and not pushed; its size files carry production collection names.
 
@@ -493,9 +491,8 @@ at class init (`PgSession.java:928-930`), so each change is a restart.
 
 #### Step 4: After numbers and the gate
 
-Same harness and fixture, at the defaults (pool 10, 5 permits), which are production's values (A6). Cold bursts at K = 8, 10 and 12 are added as recorded figures, not pass criteria: K <= 6 is a floor on production concurrency, not a ceiling. Production concurrency is read from the `start_ms` and `elapsed_ms` of the `search_partition_decision` lines once Step 3 ships, not inferred from failure counts; until then K stays inferred (Problem Statement). The
-research-13 criterion-2 figures are at 10 permits, which need Sam's separate go on `NX_POOL_SIZE`; they do not
-stand for the 5-permit config. Ship only if every D4 line passes.
+Same harness and fixture, at the defaults as they stood on 2026-12-15 (pool 10, 5 permits), which were production's values (A6); the fresh D4 of 2026-12-22 ran at the new defaults (pool 12, 10 permits, 25 s budget). Cold bursts at K = 8, 10 and 12 are added as recorded figures, not pass criteria: K <= 6 is a floor on production concurrency, not a ceiling. Production concurrency is read from the `start_ms` and `elapsed_ms` of the `search_partition_decision` lines once Step 3 ships, not inferred from failure counts; until then K stays inferred (Problem Statement). The
+research-13 criterion-2 figures are at 10 permits; they did not stand for the 5-permit config, and 10 permits is now the default. Ship only if every D4 line passes.
 
 #### Step 5: Client release, before Phase 2
 
@@ -514,9 +511,9 @@ comparison.
 Persistent resources: one PCI per collection of each leaf, built by the PCI sweep (`NX_SEARCH_PCI_SWEEP_SECONDS`,
 default 600 s, `PgSession.java:877`), at the bytes and build time sized in Step 3b. Operational surface: the
 `search_partitioned` log line, the count of valid PCIs per leaf against its collection count, the index bytes, and the Day 2 metric: the share of `search_partition_decision` lines with outcome `partitioned`, out of all such lines.
-Day 2 settings, each a cloud change that waits for Sam's go: `NX_SEARCH_FANOUT_BUDGET_MS=25000` (the edge's 30 s bound minus a 5 s margin; cold K=6 walls reach 23.6 s, research-13), `NX_POOL_SIZE` of at least 12 with
-`NX_SEARCH_FANOUT_ARM_PERMITS=10`, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
-(39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION`, which is `off` by default since 2026-12-18 and is set to `on` only after a passing D4 at those settings (`off` is the rollback).
+Day 2 settings: `NX_SEARCH_FANOUT_BUDGET_MS=25000` (the edge's 30 s bound minus a 5 s margin; cold K=6 walls reach 23.6 s, research-13), `NX_POOL_SIZE` of at least 12 with
+`NX_SEARCH_FANOUT_ARM_PERMITS=10` (all three are the engine's defaults since 2026-12-22), and, each a cloud change that waits for Sam's go, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
+(39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION`, which is `on` by default again since 2026-12-22 (`off` is the rollback).
 
 ### New Dependencies
 
@@ -546,8 +543,8 @@ None.
   `search_fanout_exhausted`, naming the collections not yet run; no rows served.
 - **Scenario**: a budget ends while an arm's statement runs — **Verify**: typed 503
   `search_fanout_exhausted` naming that collection, not `search_statement_timeout`; no rows served.
-- **Scenario**: `NX_SEARCH_PARTITION=off`, or unset (the default since 2026-12-18) — **Verify**: today's single statement, with no partition,
-  after a restart with the variable unset or set to `off`; the decision line's outcome is `off`.
+- **Scenario**: `NX_SEARCH_PARTITION=off` (unset is `on` since 2026-12-22) — **Verify**: today's single statement, with no partition,
+  after a restart with the variable set to `off`; the decision line's outcome is `off`.
 - **Scenario**: a PCI dropped after planning — **Verify**: that arm walks wide; the request
   succeeds.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
@@ -603,7 +600,7 @@ Non-vacuity: the before run must show at least one timeout at some K <= 6 cold. 
 the harness does not reproduce production and the gate stops for a new fixture (A7).
 
 **Before run, fixture 1 (2026-12-14, chas, develop `617e19207a` gate jar; fails non-vacuity).**
-Engine defaults: pool 10, 5 arm permits, `ef_search` 600, 30 s statement timeout. Production row
+Engine defaults at that date: pool 10, 5 arm permits, `ef_search` 600, 30 s statement timeout. Production row
 counts for the 39-collection code leaf (419,521 rows); the group is the 15 collections above
 (166,512 rows, 40% of the leaf). Rows are 64 centroids shared by every collection, plus noise.
 40 cold starts (5 cycles x K x with and without 40 parked waits); all 1,170 calls answered 200.
@@ -732,7 +729,7 @@ The D4 measurement is Phase 1 Steps 1 and 4, in scope and blocking.
 - **Licensing**: N/A
 - **Deployment model**: engine, plus one client release for the new busy reason (Step 5); same code locally and in the cloud.
 - **IDE compatibility**: N/A
-- **Incremental adoption**: opt-in since 2026-12-18 (`NX_SEARCH_PARTITION=on`); once on, the trigger is automatic and `off` returns the single walk
+- **Incremental adoption**: on by default again since 2026-12-22 (it was opt-in from 2026-12-18); the trigger is automatic and `NX_SEARCH_PARTITION=off` returns the single walk
   (Technical Design, Off-switch).
 - **Secret/credential lifecycle**: N/A
 - **Memory management**: at most arms x `n_results` rows in flight per request.
@@ -762,3 +759,4 @@ Short by request. Hybrid and scoped routes, and prewarm, get their own record if
 - 2026-12-18: wording amended to reviewed code under standing grant 3: `no_snapshot` covers a leaf whose published required set is absent or older than its age bound (three sweep periods plus the catalog read bound), and a set survives an engine restart as a catalog row (nexus-w47y6.8; `SearchPartitionPlanner`, `PciIndexSweep`, `PciLeafRequiredSetSnapshotIntegrationTest.aSnapshotOlderThanItsAgeBound_readsAsAbsent`); the Existing Infrastructure Audit's Typed 503 row names the engine `SearchFanoutExhaustedException` and the client `SearchFanoutExhausted` (nexus-w47y6.12). No design change.
 - 2026-12-18: default of `NX_SEARCH_PARTITION` changed from `on` to `off` by Sam's decision (board ask `rdr270-d4-fail`, option a) after D4 failed at the shipped defaults (criterion 2, warm p50, 5 arm permits; T2 `nexus/rdr-270-step4-d4-results-2026-12-18`). It goes back on only after a passing D4 at `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE` of at least 12. The D4 criteria and results are unchanged (nexus-w47y6.16).
 - 2026-12-20: D4 criterion 1 changed from zero failed cold requests to at most 5% per group and fewer than with partitioning off, by Sam's decision (board ask `rdr270-cold-bar`, option 1; T2 `nexus/sam-rdr270-cold-bar-5pct-2026-12-20`), from the next run on. The figure was chosen after the Step 3c run, where group g failed 8 of 195 (4.1%) at the Day 2 settings; that run stays a fail, on criterion 3 as well. Criteria 2 to 4 are unchanged (nexus-w47y6.16).
+- 2026-12-22: default of `NX_SEARCH_PARTITION` back to on, with `NX_SEARCH_FANOUT_ARM_PERMITS` 10, `NX_POOL_SIZE` 12 and `NX_SEARCH_FANOUT_BUDGET_MS` 25000 as the shipped defaults, by Sam's decision (board ask `rdr270-partition-on`, option 1; T2 `nexus/sam-rdr270-partition-on-2026-12-22`) after the fresh D4 on 16/200 passed criteria 1-4 in s, m and g at these settings (T2 `nexus/rdr-270-step4-d4f-16x200-verdict-2026-12-22`) (nexus-w47y6.19).

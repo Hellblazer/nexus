@@ -1,0 +1,3 @@
+### Changed
+
+- **The engine's partitioned search is on by default again, with new defaults for the pool, the arm permits and the budget.** A search of several collections that the cardinality router sends to the HNSW walk can run one statement per collection again when `NX_SEARCH_PARTITION` is unset; `off` still turns it off. The same release changes three defaults that it needs: `NX_POOL_SIZE` 12 (was 10), `NX_SEARCH_FANOUT_ARM_PERMITS` 10 (was half the pool, 5), and `NX_SEARCH_FANOUT_BUDGET_MS` 25000 (was 20000). Any of the four that you set yourself keeps its value, and an arm permit count above the pool minus 2 is still clamped. A local engine now opens up to 12 database connections instead of 10; the bundled Postgres allows 100 (RDR-270, nexus-w47y6.19).

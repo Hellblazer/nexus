@@ -81,7 +81,7 @@ class PgVectorSearchPerCollectionIntegrationTest {
         cfg.setJdbcUrl(pg.getJdbcUrl());
         cfg.setUsername(PgContainerHelper.SVC_USERNAME);
         cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
-        cfg.setMaximumPoolSize(12);
+        cfg.setMaximumPoolSize(16);   // above TenantScope.DEFAULT_POOL_SIZE (12), so the probe scope's clamp is distinguishable from the real pool's limit
         cfg.setAutoCommit(true);
         ds = new HikariDataSource(cfg);
         scope = new TenantScope(ds);
@@ -429,9 +429,9 @@ class PgVectorSearchPerCollectionIntegrationTest {
         List<String> cols = tinyCollections(tenant, 12);
         probe.reset();
         probe.holdMs = 60;
-        // A non-Hikari DataSource is sized at the TenantScope default pool of 10: default is 5.
+        // A non-Hikari DataSource is sized at the TenantScope default pool (12 since nexus-w47y6.19): default is 6.
         probeRepo.searchPerCollection(tenant, QUERY, cols, 3, 100, null, null, false);
-        assertThat(probe.peak.get()).isEqualTo(5);
+        assertThat(probe.peak.get()).isEqualTo(TenantScope.DEFAULT_POOL_SIZE / 2);
     }
 
     @Test
@@ -443,14 +443,14 @@ class PgVectorSearchPerCollectionIntegrationTest {
         try {
             probe.reset();
             probe.holdMs = 60;
-            // The probe's TenantScope sizes itself at the default pool of 10 (admission limit 20);
-            // the real pool behind it holds 12 connections. 24 arms, an absurd request of 10000.
+            // The probe's TenantScope sizes itself at the default pool of 12 (admission limit 24);
+            // the real pool behind it holds 16 connections. 24 arms, an absurd request of 10000.
             PerCollectionResult r = probeRepo.searchPerCollection(tenant, QUERY, cols, 3, 100, null, null,
                                                                   false, 10_000);
             assertThat(r.rows()).hasSize(72);
             assertThat(probe.peak.get())
-                .as("clamped to the pool size (10); a clamp to the admission limit (20) would reach the 12 the pool holds")
-                .isEqualTo(10);
+                .as("clamped to the pool size (12); a clamp to the admission limit (24) would reach the 16 the pool holds")
+                .isEqualTo(TenantScope.DEFAULT_POOL_SIZE);
         } finally {
             probeScope.replaceFanoutArmGateForTests(5);
         }

@@ -23,10 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * HTTP, and the phase lines of every arm on every outcome.
  *
  * <p>The ruling (D1, TP14): a statement cut by the fan-out budget is {@code search_fanout_exhausted}, whatever the statement's own bound.
- * With the default search bound (30 s) above the fan-out budget (20 s), the budget is always what cuts a slow arm, so a cold exact arm
+ * With the default search bound (30 s) above the fan-out budget (25 s), the budget is always what cuts a slow arm, so a cold exact arm
  * answers {@code search_fanout_exhausted}, which a client may retry; {@code search_statement_timeout} needs the search bound below the
  * remaining budget. The Step 2 test of the second case overrides the bound; these two keep it at the default and shrink the budget instead
- * (a slow-statement hook makes the arm outlast it in about a second, not 20).
+ * (a slow-statement hook makes the arm outlast it in about a second, not 25).
  *
  * <p>Each fixture collection holds 12 rows, at most T = 20, so the probe of a single-collection arm sends it to the exact route. The
  * selection is three collections outside the leaf's required set (which holds only {@code P7}, valid and not selected), so no arm walks an
@@ -98,7 +98,7 @@ class SearchPartitionDefaultBoundsHttpTest extends PartitionSearchFixture {
     }
 
     /**
-     * SB1: with the search bound below what remains of the fan-out budget (the default 20 s here), the statement's own bound cuts the arm
+     * SB1: with the search bound below what remains of the fan-out budget (the default 25 s here), the statement's own bound cuts the arm
      * and the answer is {@code search_statement_timeout}, naming that arm and the bound.
      */
     @Test

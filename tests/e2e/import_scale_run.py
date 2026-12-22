@@ -15,7 +15,7 @@ temp tables, the restored tenant) plus WAL, so on chas run it on ``lab-l``; ``la
 What it does, in order:
 
 1. initdb and start a PostgreSQL (``max_connections`` 100, ``shared_buffers`` 2 GB), then the engine jar with
-   ``NX_POOL_SIZE`` 10, every ``NX_EXPORT_*`` setting at its default, and ``NX_IMPORT_LOAD_MAX`` raised to ``--load-max`` (the
+   ``NX_POOL_SIZE`` 12, every ``NX_EXPORT_*`` setting at its default, and ``NX_IMPORT_LOAD_MAX`` raised to ``--load-max`` (the
    run measures the load, so the default bound must not cut it).
 2. Create the source tenant and seed it by SQL as the superuser: the export run's seed (chunks, manifest, documents,
    the id-keyed ``memory`` table) and then EVERY other data and derived table of the registry, with the references a
@@ -293,7 +293,7 @@ def _count(cluster: esr.Cluster, table: str, tenant: str) -> int:
 @click.command()
 @click.option("--chunks", default=500_000, show_default=True, help="Chunks to seed (the gate wants at least 500,000).")
 @click.option("--memory-rows", default=esr._MEMORY_ROWS, show_default=True, help="Rows of the id-keyed table in all; the tenant owns a tenth.")
-@click.option("--pool-size", default=10, show_default=True, help="NX_POOL_SIZE (the engine's default is 10).")
+@click.option("--pool-size", default=12, show_default=True, help="NX_POOL_SIZE (the engine's default is 12).")
 @click.option("--load-max", default=21_600, show_default=True,
               help="NX_IMPORT_LOAD_MAX in seconds for THIS run (the default is 3960). A run that must learn how long the load takes "
                    "cannot be cut at the bound it is meant to set; the summary records the value used.")
