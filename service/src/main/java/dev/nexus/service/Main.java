@@ -741,6 +741,7 @@ public final class Main {
         // RDR-230 Phase 1 (Sam, 2026-11-06): plus the recall canary's per-index list, which GET /v1/status does not carry.
         service.chunksLeaves(leafBloatSweep::status, leafBloatSweep::periodSeconds, pciReconciler::maintenance);
         // nexus-w47y6.19: the operator's rebuild of the indexes the partitioned search's build gate leaves out. Bound, never started: the pass runs it when POST /v1/admin/pci-rebuild asks.
+        pciReconciler.rebuildJob().expireAfter(java.time.Duration.ofSeconds(3L * pciReconciler.status().sweepSeconds()));   // a request no pass takes in three periods expires
         service.pciRebuild(pciReconciler.rebuildJob(), () -> pciReconciler.status().builderState().wire());
         // nexus-6pfgb.43: the chunk CHECK add/validate routes run DDL on the admin connection; nothing calls them.
         service.chunkConstraintAdmin(new dev.nexus.service.vectors.ChunkConstraintAdmin(adminConnection, gate3));

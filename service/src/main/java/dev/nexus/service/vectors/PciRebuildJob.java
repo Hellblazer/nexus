@@ -3,11 +3,13 @@
 package dev.nexus.service.vectors;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -18,14 +20,18 @@ import java.util.UUID;
  *
  * <p><b>Who runs it.</b> The job is a request held here and carried out by the reconciler's pass ({@link PciReindexPhase#runRebuildJob}), on
  * the engine that holds the builder lock, because that pass owns the one admin connection that may run {@code ALTER INDEX} and
- * {@code REINDEX}. {@link #request} only records it; a request to an engine that does not hold the lock stays {@code requested}, which the
- * status shows with the engine's builder state.
+ * {@code REINDEX}. {@link #request} only records it. The route refuses a request while this engine's builder state is not {@code ok}, and a
+ * request no pass takes within {@link #expireAfter} expires.
  *
  * <p><b>Resumable.</b> What is left to do is read from the anchors at the start of each run, never kept here: an index that passes the gate is
  * skipped, so a second request after a finished or an interrupted run, a restart included, rebuilds only what still fails. A run that the pass
  * cuts short (the engine stops, the lock is lost) goes back to {@code requested} and the next pass takes it up again; a failed index is
  * reported and left for the next request. One job at a time; it lives in memory, like the engine's other jobs, and a restart forgets its report
  * but not its work.
+ *
+ * <p><b>Expiry.</b> A request that no pass takes within {@link #expireAfter} (three sweep periods; the engine that got it is not the builder, or
+ * the builder is not running) ends {@code expired}, so it cannot start at a time the operator did not choose. The time a run waits for the
+ * next pass after a pass budget stop counts from that stop, not from the request.
  *
  * <p><b>Visible.</b> {@link #status} is the whole report: the state, the counts, the index being rebuilt, and one entry per index with its
  * outcome (the same facts are logged as {@code event=pci_rebuild_*}). It names indexes, which embed a tenant hash, so the route that serves it is
@@ -44,14 +50,16 @@ public final class PciRebuildJob {
         /** The operator stopped it. */
         STOPPED,
         /** The run itself failed (not an index): {@code error} says how. A new request starts again. */
-        FAILED;
+        FAILED,
+        /** No pass took the request in time ({@link #expireAfter}); nothing ran. A new request starts again. */
+        EXPIRED;
 
         public String wire() {
             return name().toLowerCase(java.util.Locale.ROOT);
         }
     }
 
-    /** One index's outcome. {@code from} is the build the anchor recorded ({@code 32/200}, {@code unrecorded}); {@code outcome} is {@code rebuilt} (or {@code rebuilt_anchor_owed}: the new anchor is written by the next pass), {@code would_rebuild}, {@code failed:<ddl outcome>} or {@code skipped:<why>}. */
+    /** One index's outcome. {@code from} is the build the anchor recorded ({@code 32/200}, {@code unrecorded}); {@code outcome} is {@code rebuilt} (or {@code rebuilt_anchor_owed}: the new anchor is written by the next pass), {@code would_rebuild}, {@code failed:<ddl outcome>} or {@code skipped:<why>} ({@code anchor_owed}: an earlier REINDEX owes its anchor; {@code passes_gate}: the anchor now records a build the gate takes). */
     public record Entry(String index, String leaf, String collection, String from, String outcome, long ms) {
         Map<String, Object> wire() {
             var m = new LinkedHashMap<String, Object>();
@@ -65,7 +73,7 @@ public final class PciRebuildJob {
         }
     }
 
-    /** The most entries a report keeps; the counts stay exact past it. */
+    /** The most entries a report lists; the counts cover every index. */
     static final int MAX_ENTRIES = 2000;
 
     /** What a start answers: the job, and whether this call created it. */
@@ -85,24 +93,28 @@ public final class PciRebuildJob {
         }
     }
 
+    /** How long a request waits for a pass when {@link #expireAfter} was never set: three of the default sweep periods. */
+    static final Duration DEFAULT_EXPIRY = Duration.ofMinutes(30);
+
     private final Clock clock;
+    private volatile Duration expiry = DEFAULT_EXPIRY;
     private String id;
     private boolean dryRun;
     private State state;
     private Instant requestedAt;
+    /** When the job last began to wait for a pass: the request, or the end of a run the pass budget cut short. */
+    private Instant waitingSince;
     private Instant startedAt;
     private Instant finishedAt;
     private boolean stopRequested;
-    private int found;
-    private int rebuilt;
-    private int failed;
-    private int skipped;
-    private int listed;
     private int leavesSkipped;
     private String error;
     private int runs;
     private String current;
-    private final List<Entry> entries = new ArrayList<>();
+    /** Every index any run of this job listed; the report's {@code found}. */
+    private final Set<String> seen = new LinkedHashSet<>();
+    /** The latest outcome of each index, in the order first reported: a resumed run replaces an index's entry, so no count is added twice. */
+    private final Map<String, Entry> byIndex = new LinkedHashMap<>();
 
     public PciRebuildJob() {
         this(Clock.systemUTC());
@@ -117,6 +129,7 @@ public final class PciRebuildJob {
      * {@link Conflict}; otherwise a new job replaces the last report.
      */
     public synchronized Started request(boolean dryRun) {
+        expireIfStale();
         if (state == State.REQUESTED || state == State.RUNNING) {
             if (this.dryRun != dryRun) {
                 throw new Conflict(id, this.dryRun);
@@ -127,14 +140,34 @@ public final class PciRebuildJob {
         this.dryRun = dryRun;
         state = State.REQUESTED;
         requestedAt = clock.instant();
+        waitingSince = requestedAt;
         startedAt = null;
         finishedAt = null;
         stopRequested = false;
-        found = rebuilt = failed = skipped = listed = leavesSkipped = runs = 0;
+        leavesSkipped = runs = 0;
         error = null;
         current = null;
-        entries.clear();
+        seen.clear();
+        byIndex.clear();
         return new Started(id, true);
+    }
+
+    /** How long a {@code requested} job waits for a pass before it expires (the handler's engine sets three sweep periods). */
+    public void expireAfter(Duration d) {
+        if (d == null || d.isZero() || d.isNegative()) {
+            throw new IllegalArgumentException("expiry must be positive, got " + d);
+        }
+        this.expiry = d;
+    }
+
+    /** A {@code requested} job that waited longer than {@link #expireAfter} for a pass ends {@code expired}. */
+    private void expireIfStale() {
+        if (state == State.REQUESTED && waitingSince != null && clock.instant().isAfter(waitingSince.plus(expiry))) {
+            state = State.EXPIRED;
+            finishedAt = clock.instant();
+            error = "no reconciler pass took the request within " + expiry.toSeconds() + " seconds; send it to the engine that holds the "
+                + "index builder role (builder_state ok) and has NX_SEARCH_PCI on";
+        }
     }
 
     /**
@@ -143,6 +176,7 @@ public final class PciRebuildJob {
      * @return whether there was a job to stop
      */
     public synchronized boolean stop() {
+        expireIfStale();
         if (state == State.REQUESTED) {
             state = State.STOPPED;
             finishedAt = clock.instant();
@@ -159,6 +193,7 @@ public final class PciRebuildJob {
 
     /** The pass takes a {@code requested} job up: true when it is now {@code running} and is the pass's to run. */
     synchronized boolean take() {
+        expireIfStale();
         if (state != State.REQUESTED) {
             return false;
         }
@@ -178,11 +213,12 @@ public final class PciRebuildJob {
         return stopRequested;
     }
 
-    /** This run found {@code n} indexes that fail the gate (the first run's figure stays: the later ones are what is left). */
-    synchronized void found(int n, int leavesSkipped) {
-        if (runs == 1) {
-            found = n;
-        }
+    /**
+     * This run lists these indexes as failing the gate. {@code found} in the report is every index any run listed, so a resumed run adds the
+     * ones it sees that the first did not and never counts one twice.
+     */
+    synchronized void found(Collection<String> indexes, int leavesSkipped) {
+        seen.addAll(indexes);
         this.leavesSkipped = leavesSkipped;
     }
 
@@ -190,20 +226,11 @@ public final class PciRebuildJob {
         current = index;
     }
 
+    /** An index's outcome; a later one of the same index (a resumed run, an anchor written late) replaces the earlier. */
     synchronized void record(Entry e) {
         current = null;
-        if (e.outcome().startsWith("rebuilt")) {
-            rebuilt++;
-        } else if (e.outcome().equals("would_rebuild")) {
-            listed++;
-        } else if (e.outcome().startsWith("failed")) {
-            failed++;
-        } else if (e.outcome().startsWith("skipped")) {
-            skipped++;
-        }
-        if (entries.size() < MAX_ENTRIES) {
-            entries.add(e);
-        }
+        seen.add(e.index());
+        byIndex.put(e.index(), e);
     }
 
     /** The run itself failed; the job ends {@code failed} and says how. */
@@ -219,6 +246,7 @@ public final class PciRebuildJob {
         current = null;
         if (!complete) {
             state = State.REQUESTED;   // cut short by the pass: the next pass reads what is left from the anchors
+            waitingSince = clock.instant();
             return;
         }
         state = stopRequested ? State.STOPPED : State.DONE;
@@ -232,6 +260,28 @@ public final class PciRebuildJob {
         if (id == null) {
             return null;
         }
+        expireIfStale();
+        int rebuilt = 0;
+        int failed = 0;
+        int skipped = 0;
+        int listed = 0;
+        for (Entry e : byIndex.values()) {
+            if (e.outcome().startsWith("rebuilt")) {
+                rebuilt++;
+            } else if (e.outcome().equals("would_rebuild")) {
+                listed++;
+            } else if (e.outcome().startsWith("failed")) {
+                failed++;
+            } else if (e.outcome().startsWith("skipped")) {
+                skipped++;
+            }
+        }
+        int remaining = 0;
+        for (String name : seen) {
+            if (!byIndex.containsKey(name)) {
+                remaining++;
+            }
+        }
         var m = new LinkedHashMap<String, Object>();
         m.put("job_id", id);
         m.put("state", state.wire());
@@ -240,22 +290,24 @@ public final class PciRebuildJob {
         m.put("requested_at", String.valueOf(requestedAt));
         m.put("started_at", startedAt == null ? null : startedAt.toString());
         m.put("finished_at", finishedAt == null ? null : finishedAt.toString());
-        m.put("found", found);
+        m.put("runs", runs);
+        m.put("found", seen.size());
         m.put("rebuilt", rebuilt);
         m.put("failed", failed);
         m.put("skipped", skipped);
         m.put("would_rebuild", listed);
-        m.put("remaining", Math.max(0, found - rebuilt - failed - skipped - listed));
+        m.put("remaining", remaining);
         m.put("leaves_skipped", leavesSkipped);
         m.put("stopping", stopRequested && state == State.RUNNING);
         m.put("current", current);
         m.put("error", error);
-        m.put("entries", entries.stream().map(Entry::wire).toList());
+        m.put("entries", byIndex.values().stream().limit(MAX_ENTRIES).map(Entry::wire).toList());
         return m;
     }
 
     /** The state, for a test. */
     synchronized State state() {
+        expireIfStale();
         return state;
     }
 }

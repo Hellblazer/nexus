@@ -67,18 +67,20 @@ final class PartitionedSearch {
         public boolean getAsBoolean() {
             SearchPartitionPlanner.Plan p = SearchPartitionPlanner.plan(SearchPartitionSettings.enabled(), model, tenant, selection,
                 pci.requiredSet(model, tenant), pci);
+            java.util.SortedMap<String, Integer> gated = gatedBuilds();
+            if (p.outcome() == SearchPartitionPlanner.Outcome.PARTITIONED && !gated.isEmpty()) {
+                // A collection of this search (or of the leaf's required set) has an index the build gate leaves out. It still exists, so an
+                // arm for its collection would let Postgres pick it: neither today's statement nor anything D4 measured. The whole request
+                // takes today's single statement, and the decision line says which builds shut it (reviewer F1, nexus-w47y6.19).
+                p = SearchPartitionPlanner.Plan.of(SearchPartitionPlanner.Outcome.GATE_SHUT);
+            }
             plan = p;
-            decision.decided(p.outcome(), selection.size(), gatedBuilds());
+            decision.decided(p.outcome(), selection.size(), gated);
             return p.outcome() == SearchPartitionPlanner.Outcome.PARTITIONED;
         }
 
         SearchPartitionPlanner.Plan plan() {
             return plan;
-        }
-
-        /** The index set the arms of this search read: the engine's with the build gate applied. */
-        PciIndexSet armIndexes() {
-            return pci;
         }
 
         /**

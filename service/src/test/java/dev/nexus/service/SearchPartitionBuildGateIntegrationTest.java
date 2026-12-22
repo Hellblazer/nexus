@@ -13,11 +13,12 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * RDR-270 (nexus-w47y6.19), Sam's ruling of 2026-12-22 (T2 {@code nexus/sam-rdr270-old-indexes-2026-12-22}): a per-collection index is an arm
- * only when its anchor records a build at m 16 and ef_construction at least 200. Any other collection takes the route it takes with no
- * PCI, and the decision line says how many indexes were left out. The fixture is {@link PartitionSearchFixture}'s (a P collection holds 12
- * rows, an L collection 30, the router threshold is 20), so a left-out L collection walks wide on the shared index and a left-out P
- * collection is exact: those are the routes the arm lines show.
+ * RDR-270 (nexus-w47y6.19), Sam's ruling of 2026-12-22 (T2 {@code nexus/sam-rdr270-old-indexes-2026-12-22}), as the fix round of the same day
+ * corrected it (reviewer F1): a per-collection index is an arm only when its anchor records a build at m 16 and ef_construction at least 200,
+ * and an index the gate leaves out still exists, so ANY collection of the search (or of the leaf's required set) that has one shuts the gate
+ * for the whole request: it is today's single statement, {@code gate_shut}, and the decision line says how many indexes and at which builds.
+ * A collection with no index at all keeps its outside-set arm. The fixture is {@link PartitionSearchFixture}'s (a P collection holds 12 rows,
+ * an L collection 30, the router threshold is 20).
  */
 class SearchPartitionBuildGateIntegrationTest extends PartitionSearchFixture {
 
@@ -49,21 +50,32 @@ class SearchPartitionBuildGateIntegrationTest extends PartitionSearchFixture {
     }
 
     /**
-     * An index outside the leaf's required set is still an arm of its own when it is valid; built at 32/200 it is not. The collection is
-     * large, so with no PCI its arm walks the shared index wide, which is the route the arm line shows, and it counts in O, not P.
+     * An index outside the leaf's required set is still an arm of its own when it is valid; built at 32/200 it is not, and because it still
+     * exists (Postgres could pick it for an arm of that collection) the whole request is today's single statement.
      */
     @Test
-    void anOutsideSetIndexAt32x200_isNotAnArm_itsCollectionTakesTheRouteWithNoPci() {
+    void anOutsideSetIndexAt32x200_shutsTheGate_theWholeRequestIsTheSingleStatement() {
         open(p(0, 1));
         pci.valid.add(id(L.get(0)));
         pci.builds.put(id(L.get(0)), new PciCatalog.BuildParams(32, 200));
 
         search(List.of(P.get(0), P.get(1), L.get(0)));
 
-        assertDecision("partitioned", 1);
+        assertDecision("gate_shut", 1);
         assertThat(decisions().get(0)).contains("gated_builds=32/200x1");
-        assertThat(arm(L.get(0))).as("no PCI: the large collection walks the shared index wide").containsEntry("exact", "false")
-            .containsEntry("walked_wide", "true");
+        assertThat(partitioned()).as("no partition: no arm of the gated collection, and none of the others").isEmpty();
+        assertThat(arms()).isEmpty();
+    }
+
+    /** A collection with no index at all (outside the set) is not gated: it keeps its arm, which takes the route it takes with no index. */
+    @Test
+    void anOutsideSetCollectionWithNoIndexAtAll_keepsItsArm() {
+        open(p(0, 1));
+
+        search(List.of(P.get(0), P.get(1), L.get(0)));
+
+        assertDecision("partitioned", 0);
+        assertThat(arm(L.get(0))).as("no PCI: the large collection walks the shared index wide").containsEntry("walked_wide", "true");
         assertThat(kv(partitioned().get(0))).containsEntry("p", "2").containsEntry("o", "1");
     }
 
@@ -82,30 +94,30 @@ class SearchPartitionBuildGateIntegrationTest extends PartitionSearchFixture {
 
     /** 16/128 (the unreleased first nexus-w47y6.1 build) is below the ef_construction line. */
     @Test
-    void anOutsideSetIndexAt16x128_isNotAnArm() {
+    void anOutsideSetIndexAt16x128_shutsTheGate() {
         open(p(0, 1));
         pci.valid.add(id(L.get(0)));
         pci.builds.put(id(L.get(0)), new PciCatalog.BuildParams(16, 128));
 
         search(List.of(P.get(0), P.get(1), L.get(0)));
 
-        assertDecision("partitioned", 1);
+        assertDecision("gate_shut", 1);
         assertThat(decisions().get(0)).contains("gated_builds=16/128x1");
-        assertThat(arm(L.get(0))).containsEntry("walked_wide", "true");
+        assertThat(arms()).isEmpty();
     }
 
-    /** An index whose anchor records no build is a legacy 16/64 build, or was adopted at it: not an arm. */
+    /** An index whose anchor records no build is a legacy 16/64 build, or was adopted at it: the gate leaves it out. */
     @Test
-    void anOutsideSetIndexWithNoRecordedBuild_isNotAnArm() {
+    void anOutsideSetIndexWithNoRecordedBuild_shutsTheGate() {
         open(p(0, 1));
         pci.valid.add(id(L.get(0)));
         pci.unrecorded.add(id(L.get(0)));
 
         search(List.of(P.get(0), P.get(1), L.get(0)));
 
-        assertDecision("partitioned", 1);
+        assertDecision("gate_shut", 1);
         assertThat(decisions().get(0)).contains("gated_builds=unrecordedx1");
-        assertThat(arm(L.get(0))).containsEntry("walked_wide", "true");
+        assertThat(arms()).isEmpty();
     }
 
     /**

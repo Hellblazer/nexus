@@ -6,10 +6,11 @@ import java.util.Optional;
 
 /**
  * RDR-270 (nexus-w47y6.19): the index set a partitioned search sees. It is the engine's set with {@link PciBuildGate} applied: an index
- * whose anchor does not record a build the gate takes is not valid here, and has no anchor (so no exact route) either, which is exactly
- * what the planner and the arm's statement read for a collection with no PCI. The collection then takes the route it takes without one: an
- * outside-set arm is exact up to the router's bound and walks the shared index wide above it; an index of the leaf's required set that is
- * gated out shuts the gate ({@code gate_shut}), as a required index that is not built does.
+ * whose anchor does not record a build the gate takes is not valid here, and has no anchor (so no exact route) either. The planner reads
+ * this set, so a member of the leaf's required set that is gated out shuts the gate ({@code gate_shut}), as a required index that is not built
+ * does. {@link PartitionedSearch.Divert} goes further: when ANY collection of the search, in or out of the required set, has an index the
+ * gate leaves out, the whole request is {@code gate_shut}, because that index still exists and an arm for its collection would let Postgres
+ * pick it. A collection with no index at all keeps its outside-set arm.
  *
  * <p>Only the partitioned search is given this set. A search of one collection reads the engine's own set and still uses an older index.
  * It answers from memory, as {@link PciIndexSet} requires.

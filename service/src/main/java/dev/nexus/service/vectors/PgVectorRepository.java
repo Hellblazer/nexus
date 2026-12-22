@@ -1667,7 +1667,7 @@ public final class PgVectorRepository {
                 RequestDeadlineProbe.currentDeadlineNanos(), defaultFanoutBudgetMs(), boundMs,
                 (arm, route, run, requestDeadlineNanos, fanoutDeadlineNanos) -> runArm(tenant, model, arm.collection(),
                     sel.only(arm.collection()), dim, queryVec, wherePlan, nResults, requestDeadlineNanos, fanoutDeadlineNanos, boundMs,
-                    armGate, run, null, route, divert.armIndexes()));
+                    armGate, run, null, route));
             rows = rowsOf(page);
             ringVector = new QueryVector(model, embedResult.embeddings().get(0), page.isEmpty() ? null : page.get(0).collection());
         } else {
@@ -1757,23 +1757,6 @@ public final class PgVectorRepository {
                                                              CanaryHook canary,
                                                              boolean forceHnsw,
                                                              java.util.function.BooleanSupplier divert) {
-        return runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, statementTimeoutMs, rebindBeforeExactRerun, phases,
-                                       forceExact, manifestWhere, canary, forceHnsw, divert, pciIndexes);
-    }
-
-    /** As above over {@code pciIndexes}, the per-collection indexes the statement reads: a partition's arm reads the build-gated set (nexus-w47y6.19). */
-    private Result<? extends Record> runPlainSearchStatement(String tenant, String model, org.jooq.Table<?> fn,
-                                                             int dim, CollectionSelector sel,
-                                                             int nResults,
-                                                             java.util.function.IntSupplier statementTimeoutMs,
-                                                             boolean rebindBeforeExactRerun,
-                                                             ArmPhases phases,
-                                                             boolean forceExact,
-                                                             WherePlan manifestWhere,
-                                                             CanaryHook canary,
-                                                             boolean forceHnsw,
-                                                             java.util.function.BooleanSupplier divert,
-                                                             PciIndexSet pciIndexes) {
         final long setupStartNanos = System.nanoTime();
         // RDR-227 Step 1: a statement over exactly one collection that has no valid per-collection index walks
         // the shared leaf index, filtered down to that collection, and stops at the first rows the filter
@@ -3454,7 +3437,7 @@ public final class PgVectorRepository {
                         rows = runArm(tenant, model, col, allSel.only(col), dims[i], queryVec, wherePlan,
                                       perCollectionK, requestDeadlineNanos,
                                       fanoutDeadlineNanos, searchBoundMs, armGate, run,
-                                      chashAllow, PartitionedSearch.Route.ROUTER, pciIndexes);
+                                      chashAllow, PartitionedSearch.Route.ROUTER);
                     }
                     merger.accept(i, col, thresholdMap.get(col), rows);
                 } catch (Throwable t) {
@@ -3768,7 +3751,7 @@ public final class PgVectorRepository {
                                    Vector queryVec,
                                    WherePlan wherePlan, int k, long requestDeadlineNanos,
                                    long fanoutDeadlineNanos, int searchBoundMs, Semaphore armGate,
-                                   ArmRun run, byte[][] chashAllow, PartitionedSearch.Route route, PciIndexSet armIndexes) {
+                                   ArmRun run, byte[][] chashAllow, PartitionedSearch.Route route) {
         org.jooq.Table<?> fn = chashAllow == null
             ? plainSearchFn(dim, queryVec, sel, wherePlan, k, model, tenant)
             : chashAllowedSearchFn(dim, queryVec, chashAllow, sel, wherePlan, k, model, tenant);
@@ -3784,7 +3767,7 @@ public final class PgVectorRepository {
                 return bound.timeoutMs();
             }, true, run.phases, chashAllow != null || route == PartitionedSearch.Route.EXACT,
                 chashAllow == null && wherePlan.manifest() != null ? wherePlan : null, null,
-                route == PartitionedSearch.Route.HNSW, null, armIndexes));
+                route == PartitionedSearch.Route.HNSW, null));
         } finally {
             armGate.release();
         }
