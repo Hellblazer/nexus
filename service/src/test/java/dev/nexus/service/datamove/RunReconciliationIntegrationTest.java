@@ -10,14 +10,83 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RunReconciliationIntegrationTest extends DataMoveIntegrationBase {
     @Test
+    void noRunVisibleWhileAnAutonomousWorkerIsStillActive() throws Exception {
+        String label = "m-creating";
+        register(label, "plain_rows", 50_000, 0);
+        var w = worker(resetInstaller(), 0);
+        var calls = new AtomicInteger();
+        w.beforeCallHook = calls::incrementAndGet;
+        int free = MovePreflight.freeWorkerSlots(ctx());
+        try (var connection = adminPool.getConnection()) {
+            var admin = DSL.using(connection, org.jooq.SQLDialect.POSTGRES);
+            var lock = admin.select(DSL.function("pg_advisory_xact_lock", Object.class, DSL.val(6721901L)));
+            connection.setAutoCommit(false);
+            try {
+                lock.fetch();
+                admin.select(DSL.function(DSL.name("public", "pg_background_launch"), Object.class,
+                    DSL.val(admin.renderInlined(lock)), DSL.val(0), DSL.val("creating"))).fetch();
+                awaitFreeSlots(free - 1);
+                assertThat(DataMoveRuns.activeRun(ctx(), label)).isNull();
+                w.runCycle();
+                assertThat(calls.get()).as("no CALL while creation may still commit").isZero();
+                assertThat(DataMoveRuns.activeRun(ctx(), label)).isNull();
+            } finally {
+                connection.rollback();
+                awaitFreeSlots(free);
+            }
+        }
+    }
+
+    @Test
+    void aPendingNonterminalBoundaryCannotHideBehindTwoUnderstatedCounters() throws Exception {
+        String label = "m-undercount";
+        register(label, "plain_rows", 50_000, 0);
+        var advanced = new AtomicInteger();
+        var w = worker(resetInstaller(), 0, FailureHandler.BLOCK_ALWAYS, context -> {
+            advanced.incrementAndGet();
+            return MoveFinisher.Result.leftOpen();
+        });
+        w.afterCallHook = () -> {
+            var run = DataMoveRuns.activeRun(ctx(), label);
+            assertThat(run.total()).isEqualTo(2);
+            var rows = DSL.field(DSL.name("rows_affected"), Long.class);
+            var id = DSL.field(DSL.name("run_id"), Long.class);
+            var number = DSL.field(DSL.name("boundary_no"), Long.class);
+            var boundaries = table("dml_utils_data", "migration_boundary");
+            var first = ctx().select(rows).from(boundaries).where(id.eq(run.runId())).and(number.eq(0L)).fetchSingle().value1();
+            setReplicationRole("replica");
+            try {
+                assertThat(ctx().update(boundaries).setNull(rows)
+                    .setNull(DSL.field(DSL.name("completed_at"), java.time.OffsetDateTime.class))
+                    .where(id.eq(run.runId())).and(number.eq(1L)).execute()).isOne();
+                assertThat(ctx().update(table("dml_utils_data", "migration_run"))
+                    .set(DSL.field(DSL.name("total_chunks"), Long.class), 1L)
+                    .set(DSL.field(DSL.name("total_chunks_completed"), Long.class), 1L)
+                    .set(DSL.field(DSL.name("total_rows_affected"), Long.class), first)
+                    .where(id.eq(run.runId())).execute()).isOne();
+            } finally {
+                setReplicationRole("origin");
+            }
+        };
+        w.runCycle();
+        assertThat(DataMoveRuns.activeRun(ctx(), label).done()).isOne();
+        assertThat(advanced.get()).isZero();
+    }
+
+    private void setReplicationRole(String role) {
+        ctx().select(DSL.function("set_config", String.class, DSL.val("session_replication_role"), DSL.val(role),
+            DSL.inline(false))).fetch();
+    }
+
+    @Test
     void activityTrackingMustBeAvailableBeforeAdmittingARetry() {
         ctx().select(DSL.function("set_config", String.class, DSL.val("track_activities"), DSL.val("off"), DSL.val(false))).fetch();
         try {
-            assertThat(DataMoveRuns.drained(ctx(), 42L)).isFalse();
+            assertThat(DataMoveRuns.drained(ctx(), CALL_APPLICATION_NAME)).isFalse();
         } finally {
             ctx().select(DSL.function("set_config", String.class, DSL.val("track_activities"), DSL.val("on"), DSL.val(false))).fetch();
         }
-        assertThat(DataMoveRuns.drained(ctx(), 42L)).isTrue();
+        assertThat(DataMoveRuns.drained(ctx(), CALL_APPLICATION_NAME)).isTrue();
     }
 
     @Test
@@ -30,17 +99,24 @@ class RunReconciliationIntegrationTest extends DataMoveIntegrationBase {
         assertEveryRowMovedOnce("plain_rows", 100_000);
     }
 
-    @Test
-    void stalledCallIsCancelledBeforeTheHeldChunkCompletes() throws Exception {
-        register("m-stalled", "plain_rows", 100_000, 0, "hold-stamp-template.sql");
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void stalledCallIsCancelledBeforeTheHeldChunkCompletes(boolean loseCancel) throws Exception {
+        String label = loseCancel ? "m-cancel-lost" : "m-stalled";
+        register(label, "plain_rows", 100_000, 0, "hold-stamp-template.sql");
         var w = worker(resetInstaller(), 0);
         w.progressLimit = java.time.Duration.ofSeconds(1);
         var calls = new AtomicInteger();
+        var attempts = new AtomicInteger();
+        if (loseCancel) {
+            w.stallCancel = ignored -> attempts.incrementAndGet();
+        }
         w.beforeCallHook = calls::incrementAndGet;
         w.runCycle();
+        assertThat(attempts.get()).isEqualTo(loseCancel ? 1 : 0);
         assertThat(calls.get()).isOne();
-        assertThat(w.states().state("m-stalled").orElseThrow().kind()).isEqualTo(MoveStates.Kind.BLOCKED);
-        assertThat(DataMoveRuns.activeRun(ctx(), "m-stalled").completedAt()).isNull();
+        assertThat(w.states().state(label).orElseThrow().kind()).isEqualTo(MoveStates.Kind.BLOCKED);
+        assertThat(DataMoveRuns.activeRun(ctx(), label).completedAt()).isNull();
     }
 
     @Test

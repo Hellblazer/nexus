@@ -46,45 +46,50 @@ public final class DataMoveRuns {
     public record Progress(long done, long total) { }
 
     /**
-     * A lost pg_background handle says nothing about the transaction it launched. Look from the
-     * admin's autocommit session on every retry, including the first one after a process restart.
-     * Both supported pg_background builds expose the run label set by coordinate_migration_chunks.
-     * Do not assume an unidentified worker is unrelated.
+     * Check before reading the run. Its creator commits autonomously and may not have
+     * published a run id yet. The engine serializes migration calls on its admin role.
+     * Treat any of that role's pg_background workers as potentially still committing,
+     * including workers with no label. Also fence a coordinator left by a lost socket.
      */
-    static boolean drained(DSLContext admin, long runId) {
+    static boolean drained(DSLContext admin, String callName) {
         var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
         var type = DSL.field(DSL.name("backend_type"), String.class);
         var name = DSL.field(DSL.name("application_name"), String.class);
-        var query = DSL.field(DSL.name("query"), String.class);
         var state = DSL.field(DSL.name("state"), String.class);
         var tracking = DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("track_activities"));
-        var unknown = name.isNull().or(name.eq("")).or(query.isNull()).or(query.eq(""))
-            .or(state.isNull()).or(state.eq("disabled")).or(query.eq("<insufficient privilege>"));
-        var matching = name.startsWith("pg_background:run " + runId + " ")
-            .or(query.startsWith("SELECT dml_utils_lib.process_migration_chunk(" + runId + ","));
+        var caller = name.eq(callName).or(name.startsWith(DataMoveWorker.APPLICATION_NAME_PREFIX).and(name.endsWith("-call")));
+        var busy = type.isNull().or(type.eq("pg_background"))
+            .or(caller.and(state.isNull().or(state.ne("idle"))));
         return Boolean.TRUE.equals(admin.select(tracking.eq("on").andNotExists(
-            admin.selectOne().from(activity).where(DataMoveOrphans.ours())
-                .and(type.isNull().or(type.eq("pg_background").and(unknown.or(matching))))))
-            .fetchSingle().value1());
+            admin.selectOne().from(activity).where(DataMoveOrphans.ours()).and(busy))).fetchSingle().value1());
     }
 
     /**
-     * Re-read the exact active run and its committed boundaries in one fresh snapshot. The
-     * terminal high-water boundary has no completion and contributes neither a chunk nor rows.
+     * Re-read this run and all boundaries in one snapshot. A nonempty run has contiguous
+     * numbers 0..N. Only N (the terminal high-water mark) must remain unprocessed.
+     * Empty sources have no boundaries. The primary key prevents duplicate numbers.
      */
     static boolean reconciled(DSLContext admin, long runId) {
         var boundaries = DSL.table(DSL.name("dml_utils_data", "migration_boundary"));
         var affected = DSL.field(DSL.name("rows_affected"), Long.class);
+        var number = DSL.field(DSL.name("boundary_no"), Long.class);
+        var completed = DSL.field(DSL.name("migration_boundary", "completed_at"), OffsetDateTime.class);
         var reported = DSL.field(DSL.name("total_rows_affected"), Long.class);
-        var totals = admin.select(DSL.count().cast(Long.class).as("chunks"),
-                DSL.count(affected).cast(Long.class).as("counted"),
-                DSL.coalesce(DSL.sum(affected), java.math.BigDecimal.ZERO).as("affected"))
-            .from(boundaries).where(RUN_ID.eq(runId)).and(COMPLETED_AT.isNotNull()).asTable("totals");
-        return admin.fetchExists(admin.selectOne().from(RUN).crossJoin(totals)
-            .where(RUN_ID.eq(runId)).and(ARCHIVED_AT.isNull()).and(COMPLETED_AT.isNotNull())
-            .and(CANCELLED_AT.isNull()).and(TOTAL.eq(DONE))
-            .and(DONE.eq(totals.field("chunks", Long.class))).and(DONE.eq(totals.field("counted", Long.class)))
-            .and(reported.cast(java.math.BigDecimal.class).eq(totals.field("affected", java.math.BigDecimal.class))));
+        var r = admin.select(TOTAL, DONE, reported, DSL.count(number), DSL.count(completed),
+                DSL.count(affected), DSL.max(number), DSL.max(number).filterWhere(completed.isNotNull()),
+                DSL.coalesce(DSL.sum(affected), java.math.BigDecimal.ZERO))
+            .from(RUN.leftJoin(boundaries).using(RUN_ID))
+            .where(RUN_ID.eq(runId)).and(ARCHIVED_AT.isNull())
+            .and(DSL.field(DSL.name("migration_run", "completed_at")).isNotNull())
+            .and(DSL.field(DSL.name("migration_run", "cancelled_at")).isNull())
+            .groupBy(TOTAL, DONE, reported).fetchOne();
+        if (r == null) {
+            return false;
+        }
+        long n = r.value1();
+        return r.value2() == n && r.value5() == n && r.value6() == n
+            && (n == 0 ? r.value4() == 0 : r.value4() == n + 1 && r.value7() == n && r.value8() == n - 1)
+            && r.value9().compareTo(java.math.BigDecimal.valueOf(r.value3())) == 0;
     }
 
     /** The active run of one run label; {@code threads} is the worker count it stores, which a resumed CALL uses. */

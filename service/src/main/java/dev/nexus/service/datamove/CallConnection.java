@@ -52,13 +52,17 @@ final class CallConnection implements AutoCloseable {
     /** The context the CALL runs on: the DEFAULT dialect makes the routine a callable statement, see CommittingProcedure. */
     private final org.jooq.Configuration callConfiguration;
     private final int backendPid;
+    private final java.time.OffsetDateTime backendStart;
+    private final String applicationName;
     /** The statement in flight, for {@link #cancel} from another thread; null between runs. */
     private volatile Statement running;
     /** Set first by {@link #cancel}: a statement about to start sees it and does not start. */
     private volatile boolean cancelled;
     private volatile boolean closed;
 
-    private CallConnection(Connection conn, int backendPid) {
+    private CallConnection(Connection conn, int backendPid, java.time.OffsetDateTime backendStart, String applicationName) {
+        this.backendStart = backendStart;
+        this.applicationName = applicationName;
         this.conn = conn;
         this.ctx = DSL.using(conn, SQLDialect.POSTGRES);
         this.callConfiguration = new DefaultConfiguration().set(conn).set(SQLDialect.DEFAULT)
@@ -84,9 +88,12 @@ final class CallConnection implements AutoCloseable {
         Connection c = DriverManager.getConnection(admin.url(), props);
         try {
             c.setAutoCommit(true);
-            int pid = DSL.using(c, SQLDialect.POSTGRES)
-                .select(DSL.function("pg_backend_pid", SQLDataType.INTEGER)).fetchOne(0, Integer.class);
-            return new CallConnection(c, pid);
+            var pid = DSL.field(DSL.name("pid"), Integer.class);
+            var backend = DSL.using(c, SQLDialect.POSTGRES)
+                .select(pid, DSL.field(DSL.name("backend_start"), SQLDataType.TIMESTAMPWITHTIMEZONE))
+                .from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                .where(pid.eq(DSL.function("pg_backend_pid", SQLDataType.INTEGER))).fetchSingle();
+            return new CallConnection(c, backend.value1(), backend.value2(), applicationName);
         } catch (SQLException | RuntimeException e) {
             try {
                 c.close();
@@ -183,6 +190,32 @@ final class CallConnection implements AutoCloseable {
             } catch (SQLException e) {
                 log.debug("event=data_move_call_cancel_failed cause=\"{}\"", FailureHandler.oneLine(e.toString()));
             }
+        }
+    }
+
+    /** Retire this connection before an asynchronous cancel can race a subsequent CALL. */
+    void retire() {
+        cancelled = true;
+    }
+
+    /** An unacknowledged cancellation must not strand the JDBC reader or leave a scheduling coordinator. */
+    void abortStalled(AdminConnection admin) {
+        // As in TenantExportReads, Connection.abort(Executor) fails its permission check on JDK 24+.
+        try {
+            conn.unwrap(org.postgresql.core.BaseConnection.class).getQueryExecutor().abort();
+        } catch (SQLException | RuntimeException e) {
+            log.warn("event=data_move_abort_failed pid={} cause={}", backendPid, FailureHandler.oneLine(e.toString()));
+        }
+        // The socket going away need not end a server-side CALL. Never signal a recycled pid.
+        try (var session = DataMoveOrphans.openSession(admin, "stall", 5, 2_000, 3_000)) {
+            var pid = DSL.field(DSL.name("pid"), Integer.class);
+            session.ctx().select(DSL.function("pg_terminate_backend", SQLDataType.BOOLEAN, pid))
+                .from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                .where(DataMoveOrphans.ours()).and(pid.eq(backendPid))
+                .and(DSL.field(DSL.name("backend_start"), SQLDataType.TIMESTAMPWITHTIMEZONE).eq(backendStart))
+                .and(DSL.field(DSL.name("application_name"), String.class).eq(applicationName)).fetch();
+        } catch (RuntimeException e) {
+            log.warn("event=data_move_stall_terminate_failed pid={} cause={}", backendPid, FailureHandler.oneLine(e.toString()));
         }
     }
 

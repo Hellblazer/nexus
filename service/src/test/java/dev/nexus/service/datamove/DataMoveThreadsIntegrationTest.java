@@ -352,6 +352,9 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
             Thread.sleep(50);
         }
         assertThat(chunkWorkerPids()).isEmpty();
+        var drained = DataMoveRuns.activeRun(ctx(), "m-nodrain");
+        assertThat(drained.done()).isEqualTo(drained.total());
+        assertThat(drained.completedAt()).isNull();
         assertThat(second.runCycle()).isOne();
         assertThat(callStart.get()).isNotNull();
         assertThat(chunksRunningAt("m-nodrain", callStart.get())).isZero();

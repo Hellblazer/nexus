@@ -12,9 +12,10 @@ final class RunProgressWatch implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(RunProgressWatch.class);
     private final Thread thread;
     private boolean closed;
+    private boolean aborting;
 
     RunProgressWatch(AdminConnection admin, CallConnection call, String label, DataMoveRuns.ActiveRun initial,
-                     Duration interval) {
+                     Duration interval, java.util.function.Consumer<CallConnection> cancel) {
         thread = Thread.ofVirtual().name("data-move-progress").start(() -> {
             var last = initial;
             try {
@@ -36,11 +37,21 @@ final class RunProgressWatch implements AutoCloseable {
                     FailureHandler.oneLine(unreadable.toString()));
             }
             synchronized (this) {
-                if (!closed) {
-                    log.warn("event=data_move_progress_cancel run={} interval={}", label, interval);
-                    call.cancel();
-                }
+                if (closed) return;
+                call.retire();
+                log.warn("event=data_move_progress_cancel run={} interval={}", label, interval);
+                Thread.startVirtualThread(() -> cancel.accept(call));
             }
+            try {
+                Thread.sleep(Duration.ofSeconds(3));
+            } catch (InterruptedException done) {
+                return;
+            }
+            synchronized (this) {
+                if (closed) return;
+                aborting = true;
+            }
+            call.abortStalled(admin);
         });
     }
 
@@ -48,6 +59,6 @@ final class RunProgressWatch implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
-        thread.interrupt();
+        if (!aborting) thread.interrupt();
     }
 }
