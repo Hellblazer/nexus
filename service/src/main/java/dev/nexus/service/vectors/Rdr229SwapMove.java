@@ -221,41 +221,7 @@ public final class Rdr229SwapMove {
                AND c.relkind IN ('r', 'f')""".formatted(table));
     }
 
-    /** Upgrade only the known swap SQL before the data-move worker reads open moves. */
-    public static void upgradeLeafVerifications(org.jooq.DSLContext admin) {
-        admin.transaction(configuration -> {
-            var tx = configuration.dsl();
-            tx.execute("SET LOCAL statement_timeout = '5s'");
-            tx.execute("SET LOCAL lock_timeout = '1s'");
-            upgradeLeafVerification(tx, "chunks", "chash");
-            upgradeLeafVerification(tx, "taxonomy_centroids", "topic_id");
-        });
-    }
-
-    private static void upgradeLeafVerification(org.jooq.DSLContext tx, String table, String keyColumn) {
-        String label = LeafIndexPass.swapLabel(table);
-        String updated = leafKeyVerification(table, keyColumn);
-        // A legacy table-wide failure may be genuine. Reopen it only if the corrected
-        // verifier sees no missing key. Leave pause fields intact, and preserve other failures and completed rows.
-        String failurePrefix = "verification of " + label;
-        String counts = " found old-shape rows in nexus[.]" + table + ": table-wide=[1-9][0-9]*[+]?";
-        String eligibleFailure = "^(" + failurePrefix + counts + "|" + failurePrefix
-            + " in the completion transaction" + counts + " [(]written after the first pass[)])$";
-        tx.execute("""
-            UPDATE nexus.data_moves AS m
-               SET verification = ?,
-                   (failed_at, failure) = (
-                       SELECT CASE WHEN retry THEN NULL ELSE m.failed_at END,
-                              CASE WHEN retry THEN NULL ELSE m.failure END
-                         FROM (SELECT m.failure ~ ?
-                             AND NOT EXISTS (%s) AS retry) decision
-                   )
-             WHERE m.label = ? AND m.completed_at IS NULL AND m.verification = ?
-            """.formatted(updated.replace("$1", "NULL")), updated, eligibleFailure,
-            label, legacyLeafKeyVerification(table, keyColumn));
-    }
-
-    static String legacyLeafKeyVerification(String table, String keyColumn) {
+    public static String legacyLeafKeyVerification(String table, String keyColumn) {
         return dev.nexus.service.datamove.DataMove.TABLE_WIDE_ONLY_MARKER + "\n" + """
             SELECT 1
               FROM pg_catalog.pg_partition_tree('nexus.%s'::pg_catalog.regclass) pt

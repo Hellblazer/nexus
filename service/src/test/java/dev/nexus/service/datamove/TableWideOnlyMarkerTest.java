@@ -69,7 +69,7 @@ class TableWideOnlyMarkerTest {
 
     private static final Pattern RELATION = Pattern.compile("(?i)\\b(?:from|join)\\s+([\\w.\"]+)");
 
-    /** The relations and functions a text reads from, named in a FROM or JOIN; every one must be a pg_catalog name. */
+    /** The relations and functions a text reads from, named in a FROM or JOIN; including references to the local recursive CTE. */
     private static List<String> readFrom(String text) {
         var out = new ArrayList<String>();
         Matcher m = RELATION.matcher(text);
@@ -81,7 +81,10 @@ class TableWideOnlyMarkerTest {
 
     private static boolean readsOnlyTheCatalog(String text) {
         List<String> from = readFrom(text);
-        return !from.isEmpty() && from.stream().allMatch(r -> r.toLowerCase(java.util.Locale.ROOT).startsWith("pg_catalog."));
+        // Only the local recursive CTE may be unqualified. Still inspect every relation inside it.
+        boolean tree = text.startsWith(DataMove.TABLE_WIDE_ONLY_MARKER + "\nWITH RECURSIVE tree(relid) AS (");
+        return from.stream().anyMatch(r -> r.startsWith("pg_catalog."))
+            && from.stream().allMatch(r -> r.startsWith("pg_catalog.") || (tree && r.equals("tree")));
     }
 
     @Test
@@ -90,7 +93,8 @@ class TableWideOnlyMarkerTest {
         for (String table : SWAP_TABLES) {
             String text = Rdr229SwapMove.spec(table).verification();
             assertThat(readFrom(text)).as("the relations the %s swap's verification reads", table)
-                .containsExactlyInAnyOrder("pg_catalog.pg_partition_tree", "pg_catalog.pg_index", "pg_catalog.pg_attribute");
+                .containsExactlyInAnyOrder("pg_catalog.pg_inherits", "tree", "tree", "pg_catalog.pg_class",
+                    "pg_catalog.pg_index", "pg_catalog.pg_attribute");
             assertThat(readsOnlyTheCatalog(text)).as("the %s swap's verification reads only pg_catalog", table).isTrue();
             examined++;
         }
@@ -99,6 +103,9 @@ class TableWideOnlyMarkerTest {
 
     @Test
     void theCatalogOnlyCheck_refusesATextThatReadsAScopedTable() {
+        String swap = Rdr229SwapMove.spec("chunks").verification();
+        assertThat(readsOnlyTheCatalog(swap.replace("pg_catalog.pg_inherits", "nexus.chunks"))).isFalse();
+        assertThat(readsOnlyTheCatalog(swap.replace("WITH RECURSIVE tree", "WITH RECURSIVE other"))).isFalse();
         // negative controls: the check itself must fail a text a scoped table slipped into
         assertThat(readsOnlyTheCatalog("SELECT 1 FROM nexus.chunks t WHERE $1 IS NULL")).isFalse();
         assertThat(readsOnlyTheCatalog("SELECT 1 FROM pg_catalog.pg_index i JOIN nexus.chunks c ON true WHERE $1 IS NULL")).isFalse();

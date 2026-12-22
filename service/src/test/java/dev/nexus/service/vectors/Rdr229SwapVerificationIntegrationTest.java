@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.nexus.service.vectors;
 
+import dev.nexus.service.datamove.SwapVerificationUpgrade;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Tag("integration")
@@ -26,32 +29,29 @@ class Rdr229SwapVerificationIntegrationTest extends LeafIndexPassTestBase {
                 + (completionTransaction ? " in the completion transaction" : "")
                 + " found old-shape rows in nexus.chunks: table-wide=4"
                 + (completionTransaction ? " (written after the first pass)" : "");
-            assertThat(ctx.execute("""
-                UPDATE nexus.data_moves SET verification=?, failed_at=now(), failure=?, paused_at=now(), paused_by='operator'
-                WHERE label=?
-                """, legacy, reason,
-                CHUNKS_SWAP)).isEqualTo(1);
-            assertThat(ctx.execute("""
-                UPDATE nexus.data_moves SET verification=?, failed_at=now(), failure='unrelated failure'
-                WHERE label=?
-                """, legacyCentroids, CENTROIDS_SWAP)).isEqualTo(1);
-            Rdr229SwapMove.upgradeLeafVerifications(ctx);
-            Rdr229SwapMove.upgradeLeafVerifications(ctx);
-            var repaired = ctx.fetchOne("SELECT verification, failed_at, failure, paused_at, paused_by FROM nexus.data_moves WHERE label=?", CHUNKS_SWAP);
-            assertThat(repaired.get("verification")).isEqualTo(Rdr229SwapMove.spec("chunks").verification());
-            assertThat(repaired.get("paused_at")).isNotNull();
-            assertThat(repaired.get("paused_by")).isEqualTo("operator");
+            var m = DATA_MOVES;
+            assertThat(ctx.update(m).set(m.VERIFICATION, legacy).set(m.FAILED_AT, DSL.currentOffsetDateTime())
+                .set(m.FAILURE, reason).set(m.PAUSED_AT, DSL.currentOffsetDateTime()).set(m.PAUSED_BY, "operator")
+                .where(m.LABEL.eq(CHUNKS_SWAP)).execute()).isEqualTo(1);
+            assertThat(ctx.update(m).set(m.VERIFICATION, legacyCentroids).set(m.FAILED_AT, DSL.currentOffsetDateTime())
+                .set(m.FAILURE, "unrelated failure").where(m.LABEL.eq(CENTROIDS_SWAP)).execute()).isEqualTo(1);
+            SwapVerificationUpgrade.run(ctx);
+            SwapVerificationUpgrade.run(ctx);
+            var repaired = ctx.selectFrom(m).where(m.LABEL.eq(CHUNKS_SWAP)).fetchSingle();
+            assertThat(repaired.get(m.VERIFICATION)).isEqualTo(Rdr229SwapMove.spec("chunks").verification());
+            assertThat(repaired.get(m.PAUSED_AT)).isNotNull();
+            assertThat(repaired.get(m.PAUSED_BY)).isEqualTo("operator");
             if (missingKey) {
-                assertThat(repaired.get("failed_at")).isNotNull();
-                assertThat(repaired.get("failure")).isEqualTo(reason);
+                assertThat(repaired.get(m.FAILED_AT)).isNotNull();
+                assertThat(repaired.get(m.FAILURE)).isEqualTo(reason);
             } else {
-                assertThat(repaired.get("failed_at")).isNull();
-                assertThat(repaired.get("failure")).isNull();
+                assertThat(repaired.get(m.FAILED_AT)).isNull();
+                assertThat(repaired.get(m.FAILURE)).isNull();
             }
-            var other = ctx.fetchOne("SELECT verification, failed_at, failure FROM nexus.data_moves WHERE label=?", CENTROIDS_SWAP);
-            assertThat(other.get("verification")).isEqualTo(Rdr229SwapMove.spec("taxonomy_centroids").verification());
-            assertThat(other.get("failed_at")).isNotNull();
-            assertThat(other.get("failure")).isEqualTo("unrelated failure");
+            var other = ctx.selectFrom(m).where(m.LABEL.eq(CENTROIDS_SWAP)).fetchSingle();
+            assertThat(other.get(m.VERIFICATION)).isEqualTo(Rdr229SwapMove.spec("taxonomy_centroids").verification());
+            assertThat(other.get(m.FAILED_AT)).isNotNull();
+            assertThat(other.get(m.FAILURE)).isEqualTo("unrelated failure");
             return null;
         });
     }

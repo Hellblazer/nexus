@@ -534,7 +534,7 @@ public final class DataMoveWorker implements AutoCloseable {
         try {
             open = onRegistry(ctx -> {
                 if (!swapVerificationsUpgraded) {
-                    dev.nexus.service.vectors.Rdr229SwapMove.upgradeLeafVerifications(ctx);
+                    SwapVerificationUpgrade.run(ctx);
                     swapVerificationsUpgraded = true;
                 }
                 return DataMoveRegistry.openMoves(ctx);

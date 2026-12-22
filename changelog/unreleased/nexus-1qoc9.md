@@ -1,1 +1,3 @@
-Fix a startup race between tenant creation and RDR-229 swap verification.
+### Fixed
+
+- Fixed a startup race between tenant creation and swap verification that could leave a migration stalled. (nexus-1qoc9)
