@@ -1121,10 +1121,14 @@ class SeedCache:
         )
 
     def _touch(self, entry: Path, man: dict) -> None:
-        """Record this use, atomically, so the 30-day eviction counts from it."""
-        man = dict(man, last_used_at=_iso(self.clock()))
+        """Record this use, atomically, so the 30-day eviction counts from it. ``man`` is what the restore read: an entry saved at
+        another time now stands under this name (a fetch replaced it), and writing ``man`` onto it would get it rejected."""
         tmp = entry / f".{MANIFEST}.tmp"
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            have = json.loads((entry / MANIFEST).read_text(encoding="utf-8"))
+            if have.get("saved_at") != man.get("saved_at"):
+                return
+            man = dict(have, last_used_at=_iso(self.clock()))
             tmp.write_text(json.dumps(man, indent=1) + "\n", encoding="utf-8")
             os.replace(tmp, entry / MANIFEST)
 

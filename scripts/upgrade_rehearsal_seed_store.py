@@ -25,7 +25,8 @@ input the launcher cannot know (the restore reads it from the install), so it is
 use of the entry (``last_used_at`` is set to the fetch's time), or the cache's 30-day eviction would remove an entry baked
 earlier than that the first time a sibling start restored. A fetch also stamps the store's ``tar_sha256`` into the entry.
 A rebake under the same name replaces the copy a host already holds: a seed when the store's was saved later than the host's
-(otherwise the host's is kept, and the fetch's line says so), an install cache when it is not the store's copy.
+(otherwise the host's is kept, and the fetch's line says so), an install cache when it is not the store's copy. A seed is
+replaced with the cache's lock held exclusive, so no restore is reading it.
 
 The store changes no criterion. A fetched entry is an ordinary cache entry: the restore checks it as it checks any (the
 inventory with every file's sha256, the row floor, the manifest's row count, a clean shutdown), seeds in full on any
@@ -689,6 +690,49 @@ def _finalize_script(cache: str, tmp: str, name: str, *, replace: bool = False) 
     )
 
 
+#: Run on the host (``python3 -``; macOS has no flock binary): put the unpacked temp dir in place of a seed entry with the seed
+#: cache's lock held exclusive, so a restore, which holds it shared while it reads its entry, is waited for. Python 3.9 is enough.
+_REPLACE_UNDER_LOCK = """
+import fcntl, os, shutil, sys, time
+
+root, tmp, name, lock, wait = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+new, entry = os.path.join(root, tmp), os.path.join(root, name)
+aside = os.path.join(root, ".old-%s.%d" % (name, os.getpid()))
+fd = os.open(os.path.join(root, lock), os.O_CREAT | os.O_RDWR, 0o600)
+deadline = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit("the cache lock was not free in %g s (a restore holds it): the host keeps its copy" % wait)
+        time.sleep(0.05)
+if os.path.isdir(entry):
+    os.rename(entry, aside)
+    os.utime(aside)  # a rename keeps the old mtime, and the cache sweeps leftovers by age
+try:
+    os.rename(new, entry)
+except OSError:
+    if os.path.isdir(aside):
+        os.rename(aside, entry)
+    raise
+os.close(fd)
+shutil.rmtree(aside, ignore_errors=True)
+if not os.path.isfile(os.path.join(entry, "manifest.json")):
+    sys.exit("the entry has no manifest.json after the rename")
+"""
+
+
+def _replace_seed(target: Endpoint, c: str, tmp: str, name: str) -> None:
+    """Rename ``tmp`` over the seed entry ``name`` under the cache's exclusive lock. A ``StoreError`` when it could not be done."""
+    if not target.test(have_command("python3")):
+        raise StoreError(f"{target.label} has no python3 to take the cache lock with: the host keeps its copy")
+    wait = seed_cache.LOCK_TIMEOUT_S
+    args = " ".join(shlex.quote(a) for a in (tmp, name, seed_cache.LOCK_NAME, str(wait)))
+    target.run(f'R={c}; python3 - "$R" {args}', input=_REPLACE_UNDER_LOCK.encode(), timeout=wait + 300.0)
+
+
 def _stamp_use(target: Endpoint, c: str, entry: str, extra: dict | None = None) -> None:
     """Make the fetch a use: set ``last_used_at`` to now in the manifest of ``entry`` (a dir of the cache: the one just
     unpacked, or one already there). The cache ages an entry from it (30 days), and a value already older than that gets the
@@ -796,7 +840,10 @@ def fetch(
             if not checked:
                 note = "not digest-checked here (no python3 on the host); every run checks it before use"
         _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
-        target.run(_finalize_script(c, tmp, name, replace=replacing))
+        if replacing and area == "seed":
+            _replace_seed(target, c, tmp, name)
+        else:
+            target.run(_finalize_script(c, tmp, name, replace=replacing))
         if replacing:
             note = "; ".join(x for x in ("replaced the older bake of this entry", note) if x)
         return Fetched("fetched", version, name, note, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)

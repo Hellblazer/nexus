@@ -28,6 +28,7 @@ import platform
 import shutil
 import stat
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -359,6 +360,48 @@ def test_a_seed_the_store_is_not_newer_than_is_kept_and_said_once(hosts: Hosts, 
     assert res.status == "present" and res.bytes == 0, res.line()
     assert "kept the host's copy" in res.line() and "\n" not in res.line(), res.line()
     assert _saved_at(hosts.run_cache, k) == held and (hosts.run_cache / k.name / "kept").is_file()
+
+
+def _old_copy_on_the_host(hosts: Hosts, tmp_path: Path) -> tuple[object, str, str]:
+    """The run host holds a bake of a key that the store has since rebaked: (key, the host's saved_at, the store's)."""
+    k, cache = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    old = _saved_at(hosts.run_cache, k)
+    return k, old, _rebake(hosts, tmp_path, k, cache)
+
+
+def _dirs(cache: Path) -> list[str]:
+    return sorted(p.name for p in cache.iterdir() if p.is_dir())
+
+
+def test_a_replace_waits_while_a_restore_holds_the_cache_lock(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    """nexus-wdst1: a restore reads its entry under the cache's shared lock for as long as its PG phase runs. A fetch that renamed
+    over the entry meanwhile got the new bake rejected and evicted by the next restore."""
+    k, old, new = _old_copy_on_the_host(hosts, tmp_path)
+    got: list = []
+    fetcher = threading.Thread(target=lambda: got.append(st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)))
+    with sc._locked(hosts.run_cache, exclusive=False, timeout_s=5) as held:  # what a restore holds
+        assert held
+        fetcher.start()
+        fetcher.join(3.0)
+        assert fetcher.is_alive() and not got, "the replace did not wait for the restore"
+        assert _saved_at(hosts.run_cache, k) == old
+    fetcher.join(60)
+    assert got and got[0].status == "fetched", got and got[0].line()
+    assert _saved_at(hosts.run_cache, k) == new and _dirs(hosts.run_cache) == [k.name]
+
+
+def test_a_replace_that_never_gets_the_cache_lock_fails_and_keeps_the_hosts_copy(
+    hosts: Hosts, tmp_path: Path, ssh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    k, old, _new = _old_copy_on_the_host(hosts, tmp_path)
+    monkeypatch.setattr(st.seed_cache, "LOCK_TIMEOUT_S", 0.2)
+    with sc._locked(hosts.run_cache, exclusive=False, timeout_s=5) as held:
+        assert held
+        res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "failed" and "cache lock" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == old and _dirs(hosts.run_cache) == [k.name], "no temp and nothing renamed aside"
 
 
 def test_the_bakers_own_entry_is_the_stores_copy_and_is_not_fetched(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:

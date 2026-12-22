@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,8 @@ from tests.test_upgrade_rehearsal_seed_cache import (
     key,
     make_run,
     new_run,
+    read_fn,
+    rewrite_fn,
     sc,
     seeded_cache,
 )
@@ -231,3 +234,27 @@ def test_a_stale_temp_dir_from_a_killed_save_is_removed_on_the_next_save(
     assert not stale.exists() and fresh.exists(), (
         "another run's save in flight is left alone"
     )
+
+
+def test_a_restore_does_not_write_its_manifest_over_an_entry_replaced_under_it(tmp_path: Path) -> None:
+    """nexus-wdst1: an entry of the same key put in place while a restore was in its PG phase got the old manifest written onto it
+    when the restore recorded its use, so the next restore rejected the new bake and evicted it."""
+    k = key()
+    assert cache(tmp_path).save(k, make_run(tmp_path, "seed-old"), floor=FLOOR).saved
+    later = sc.SeedCache(tmp_path / "newer", read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                         pick_port=lambda: 55123, clock=lambda: Clock()() + 86400)
+    assert later.save(k, make_run(tmp_path, "seed-new"), floor=FLOOR).saved
+    entry, newer = tmp_path / "cache" / k.name, tmp_path / "newer" / k.name
+    want = (newer / "manifest.json").read_text()
+
+    def replaced_mid_restore(config: Path, pairs, shift_s: float = 0.0) -> object:
+        got = rewrite_fn(config, pairs, shift_s)
+        shutil.rmtree(entry)
+        shutil.copytree(newer, entry, symlinks=True)
+        return got
+
+    res = cache(tmp_path, rewrite_fn=replaced_mid_restore).restore(k, new_run(tmp_path), floor=FLOOR)
+    assert res.ok, res.reason
+    assert (entry / "manifest.json").read_text() == want, "the new entry's manifest was overwritten"
+    again = cache(tmp_path).restore(k, new_run(tmp_path / "again"), floor=FLOOR)
+    assert again.ok, again.reason
