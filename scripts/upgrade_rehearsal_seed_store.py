@@ -23,8 +23,9 @@ collection count and cache schema, and a store that holds only entries that diff
 ``NEEDS BAKE`` (nothing is relayed, since the restore would miss and the start would seed in full). The engine pin is the one
 input the launcher cannot know (the restore reads it from the install), so it is the restore's to compare. A fetch counts as a
 use of the entry (``last_used_at`` is set to the fetch's time), or the cache's 30-day eviction would remove an entry baked
-earlier than that the first time a sibling start restored. A fetch also stamps the store's ``tar_sha256`` into the entry,
-seed and install alike, so a rebake under the same name replaces the copy a host already holds.
+earlier than that the first time a sibling start restored. A fetch also stamps the store's ``tar_sha256`` into the entry.
+A rebake under the same name replaces the copy a host already holds: a seed when the store's was saved later than the host's
+(otherwise the host's is kept, and the fetch's line says so), an install cache when it is not the store's copy.
 
 The store changes no criterion. A fetched entry is an ordinary cache entry: the restore checks it as it checks any (the
 inventory with every file's sha256, the row floor, the manifest's row count, a clean shutdown), seeds in full on any
@@ -602,19 +603,28 @@ def _install_refusal(target: Endpoint, c: str, man: dict) -> tuple[str, str] | N
     return None
 
 
-def _entry_is_stale(target: Endpoint, c: str, name: str, man: dict, area: str) -> bool:
-    """True when the host's entry ``name`` is not the store's copy: a fetch stamps the store's ``tar_sha256`` into the entry's
-    manifest. An entry with no stamp (made on this host, or a seed fetched before seeds were stamped) is the store's copy when
-    what its bake recorded agrees: the tree digest of an install cache, the ``saved_at`` of a seed."""
+def _check_held(target: Endpoint, c: str, name: str, man: dict, area: str) -> tuple[bool, str]:
+    """(replace it, what to say when it is kept) for the entry ``name`` the host already holds. A fetch stamps the store's
+    ``tar_sha256`` into the entry's manifest; an entry with no stamp was made on this host, or is a seed fetched before seeds were
+    stamped.
+
+    An install cache is replaced when it is not the store's copy: another stamp, or with none, another tree digest. A seed is
+    replaced only when the store's was saved later than the host's: a host that seeded itself again (it may have rejected the
+    store's copy) keeps what it made."""
     try:
         have = json.loads(target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json'))
     except (StoreError, ValueError):
-        return True
-    if have.get("store_tar_sha256"):
-        return have["store_tar_sha256"] != man.get("tar_sha256")
-    if area != "install":
-        return have.get("saved_at") != man.get("saved_at")
-    return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256")
+        return True, ""
+    stamp = have.get("store_tar_sha256")
+    if area == "install":
+        if stamp:
+            return stamp != man.get("tar_sha256"), ""
+        return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256"), ""
+    theirs, ours = str(man.get("saved_at") or ""), str(have.get("saved_at") or "")
+    if theirs > ours:  # TS_FORMAT sorts as time
+        return True, ""
+    differs = stamp != man.get("tar_sha256") if stamp else theirs != ours
+    return False, f"kept the host's copy (saved {ours}): the store's differs and is not newer (saved {theirs})" if differs else ""
 
 
 #: Run on the host that holds the unpacked entry, after the install cache module's own source (``python3 -``): the tree digest
@@ -732,10 +742,9 @@ def fetch(
             if blamed:
                 return Fetched(blamed[0], version, name, blamed[1], seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            if _entry_is_stale(target, c, name, man, area):
-                replacing = True  # the store was rebaked under this name: the host's copy is the old bake
-            else:
-                why = "already in the host's cache"
+            replacing, kept = _check_held(target, c, name, man, area)  # replacing: the store was rebaked under this name
+            if not replacing:
+                why = "; ".join(x for x in ("already in the host's cache", kept) if x)
                 try:
                     _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
                 except (StoreError, ValueError, KeyError) as exc:

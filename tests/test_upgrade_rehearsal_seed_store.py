@@ -327,11 +327,46 @@ def test_a_seed_rebaked_under_the_same_name_replaces_the_hosts_older_copy(hosts:
     assert again.status == "present", again.line()
 
 
+def _save_again(cache_dir: Path, tmp_path: Path, k, days: int, tag: str) -> str:
+    """The key saved afresh in the cache at ``cache_dir``, ``days`` after the clock of :func:`baked`; returns its saved_at."""
+    c = sc.SeedCache(cache_dir, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                     pick_port=lambda: 55123, clock=lambda: Clock()() + days * 86400)
+    c.discard(k)
+    assert c.save(k, make_run(tmp_path, f"{tag}-{k.name}"), floor=FLOOR).saved
+    return _saved_at(cache_dir, k)
+
+
+@pytest.mark.parametrize("case", ["host-reseeded", "store-overwritten-with-an-older-bake", "same-bake-other-bytes"])
+def test_a_seed_the_store_is_not_newer_than_is_kept_and_said_once(hosts: Hosts, tmp_path: Path, ssh: Path, case: str) -> None:
+    """nexus-wdst1: only a newer store entry replaces a host's seed. A host that seeded itself again after the store's bake (it may
+    have rejected the store's copy) must not get that copy back on every fetch."""
+    k, _ = baked(hosts, tmp_path)
+    if case == "store-overwritten-with-an-older-bake":
+        _save_again(hosts.baker_cache, tmp_path, k, 1, "newer")
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    if case == "host-reseeded":
+        _save_again(hosts.run_cache, tmp_path, k, 1, "reseed")  # its own save: a new manifest with no store stamp
+    elif case == "store-overwritten-with-an-older-bake":
+        _save_again(hosts.baker_cache, tmp_path, k, 0, "older")
+        assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True).status == "published"
+    else:
+        assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True, codec="gzip").status == "published"
+    held = _saved_at(hosts.run_cache, k)
+    (hosts.run_cache / k.name / "kept").write_text("x")
+
+    res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "present" and res.bytes == 0, res.line()
+    assert "kept the host's copy" in res.line() and "\n" not in res.line(), res.line()
+    assert _saved_at(hosts.run_cache, k) == held and (hosts.run_cache / k.name / "kept").is_file()
+
+
 def test_the_bakers_own_entry_is_the_stores_copy_and_is_not_fetched(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
     k, _ = baked(hosts, tmp_path)
     st.publish(hosts.baker(), k.name, hosts.store())
     res = st.fetch(hosts.store(), hosts.baker(), "8.0.0", platform=PLAT)
     assert res.status == "present" and res.bytes == 0, res.line()
+    assert "kept the host's copy" not in res.line(), "it is the store's copy: nothing to say"
 
 
 def test_a_start_the_store_does_not_hold_is_none_and_names_the_platform(hosts: Hosts, tmp_path: Path) -> None:

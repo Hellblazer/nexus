@@ -38,7 +38,7 @@
 #      only a part whose copy is cold. A moved part keeps the class of the host it was planned on;
 #   3b. before that dispatch, the shared seed store's baked entries are fetched (`scripts/upgrade_rehearsal_seed_store.py
 #      fetch`, relayed through this laptop: hellmini cannot ssh to chas; a fetch skips an entry the host already holds, unless the
-#      store's was rebaked under the same name, which replaces it)
+#      store's was rebaked under the same name: a newer seed, or a different install cache, replaces it)
 #      to each start's planned host and, for a start planned on a Linux host, to every other Linux host in --hosts (a part
 #      can move between those). hellmini, the macOS host, gets only the starts planned there. A fetch that cannot finish
 #      says why in fetch-<host>.log and in this output, and that start seeds in full; a store entry that cannot serve this
