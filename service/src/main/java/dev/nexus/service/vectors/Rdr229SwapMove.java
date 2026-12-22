@@ -221,7 +221,7 @@ public final class Rdr229SwapMove {
                AND c.relkind IN ('r', 'f')""".formatted(table));
     }
 
-    /** Upgrade only the known swap SQL before the data-move worker starts. */
+    /** Upgrade only the known swap SQL before the data-move worker reads open moves. */
     public static void upgradeLeafVerifications(org.jooq.DSLContext admin) {
         admin.transaction(configuration -> {
             var tx = configuration.dsl();
@@ -236,7 +236,7 @@ public final class Rdr229SwapMove {
         String label = LeafIndexPass.swapLabel(table);
         String updated = leafKeyVerification(table, keyColumn);
         // A legacy table-wide failure may be genuine. Reopen it only if the corrected
-        // verifier sees no missing key. Preserve pauses, other failures, and completed rows.
+        // verifier sees no missing key. Leave pause fields intact, and preserve other failures and completed rows.
         String failurePrefix = "verification of " + label;
         String counts = " found old-shape rows in nexus[.]" + table + ": table-wide=[1-9][0-9]*[+]?";
         String eligibleFailure = "^(" + failurePrefix + counts + "|" + failurePrefix
@@ -247,7 +247,7 @@ public final class Rdr229SwapMove {
                    (failed_at, failure) = (
                        SELECT CASE WHEN retry THEN NULL ELSE m.failed_at END,
                               CASE WHEN retry THEN NULL ELSE m.failure END
-                         FROM (SELECT m.paused_at IS NULL AND m.failure ~ ?
+                         FROM (SELECT m.failure ~ ?
                              AND NOT EXISTS (%s) AS retry) decision
                    )
              WHERE m.label = ? AND m.completed_at IS NULL AND m.verification = ?

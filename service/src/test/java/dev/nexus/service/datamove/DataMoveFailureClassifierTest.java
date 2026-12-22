@@ -9,6 +9,7 @@ import dev.nexus.service.db.AdminDdlSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -28,6 +29,27 @@ class DataMoveFailureClassifierTest {
 
     private static SQLException raised(String sqlstate) {
         return new SQLException("raised " + sqlstate, sqlstate);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"55000", "42704"})
+    void retriesOnlyNativeWaitErrorsFromTheCoordinator(String state) {
+        String context = "PL/pgSQL function dml_utils_lib.coordinate_migration_chunks(text) line 340 at IF";
+        var workerError = postgresError(state, "pg_background_wait", context);
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, workerError, List.of(), "lost handle").permanent()).isFalse();
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, workerError, List.of(recorded("23505")), "chunk failed").permanent()).isTrue();
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, raised(state), List.of(), "other").permanent()).isTrue();
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL,
+            postgresError(state, "pg_background_cancel", context), List.of(), "cancel").permanent()).isTrue();
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL,
+            postgresError(state, "pg_background_wait", "PL/pgSQL function public.other() line 1 at IF"),
+            List.of(), "unrelated wait").permanent()).isTrue();
+    }
+
+    private static SQLException postgresError(String state, String routine, String context) {
+        var error = new org.postgresql.util.ServerErrorMessage("SERROR\0C" + state + "\0Mfixture\0Fpg_background.c\0R"
+            + routine + "\0W" + context + "\0\0");
+        return new org.postgresql.util.PSQLException(error);
     }
 
     // ── a chunk error dml_utils recorded ────────────────────────────────────────────────────────────────────

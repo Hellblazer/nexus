@@ -322,6 +322,7 @@ public final class DataMoveWorker implements AutoCloseable {
     private final Object registryLock = new Object();
     /** The last registry read failure that was logged, so one that repeats every cycle is logged once. */
     private String lastRegistryError;
+    private boolean swapVerificationsUpgraded;
     /** Set once the skipped orphan reaping has been logged. */
     private boolean orphansSkipLogged;
 
@@ -531,7 +532,13 @@ public final class DataMoveWorker implements AutoCloseable {
         List<DataMove> open;
         List<String> superseded;
         try {
-            open = onRegistry(DataMoveRegistry::openMoves);
+            open = onRegistry(ctx -> {
+                if (!swapVerificationsUpgraded) {
+                    dev.nexus.service.vectors.Rdr229SwapMove.upgradeLeafVerifications(ctx);
+                    swapVerificationsUpgraded = true;
+                }
+                return DataMoveRegistry.openMoves(ctx);
+            });
             superseded = onRegistry(DataMoveRegistry::supersededLabels);
         } catch (RuntimeException e) {
             String cause = FailureHandler.oneLine(e.toString());

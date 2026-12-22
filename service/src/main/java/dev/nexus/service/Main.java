@@ -305,10 +305,6 @@ public final class Main {
         }
         try {
             SchemaMigrator.migrate(migrationDs, dmlUtilsInstaller);
-            try (var connection = migrationDs.getConnection()) {
-                dev.nexus.service.vectors.Rdr229SwapMove.upgradeLeafVerifications(
-                    org.jooq.impl.DSL.using(connection, org.jooq.SQLDialect.POSTGRES));
-            }
         } catch (SchemaMigrator.MigrationException e) {
             // Close the migration pool BEFORE System.exit: exit does not run finally blocks,
             // so explicit close here avoids leaking the pool on the error path.
