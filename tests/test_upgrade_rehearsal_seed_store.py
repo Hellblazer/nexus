@@ -404,6 +404,27 @@ def test_a_replace_that_never_gets_the_cache_lock_fails_and_keeps_the_hosts_copy
     assert _saved_at(hosts.run_cache, k) == old and _dirs(hosts.run_cache) == [k.name], "no temp and nothing renamed aside"
 
 
+def test_an_ssh_drop_while_reading_the_hosts_copy_is_a_failure_that_keeps_it(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    """nexus-wdst1: the host's manifest could not be read, so the copy was taken for stale and overwritten, a newer one too."""
+    k, old, _new = _old_copy_on_the_host(hosts, tmp_path)
+    drop = f'cat "$R"/{k.name}/manifest.json'
+    fake = ssh.parent / "bin" / "ssh"
+    fake.write_text(fake.read_text().replace(
+        "dest=$1; shift\n",
+        f'dest=$1; shift\n[ "$dest" = me@run ] && printf %s "$*" | grep -qF \'{drop}\' && {{ echo "ssh: Connection reset" >&2; exit 255; }}\n',
+    ))
+    res = st.fetch(hosts.store(), hosts.runner("me@run"), "8.0.0", platform=PLAT)
+    assert res.status == "failed" and "Connection reset" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == old and _dirs(hosts.run_cache) == [k.name]
+
+
+def test_an_unreadable_manifest_on_the_host_is_replaced(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    k, _old, new = _old_copy_on_the_host(hosts, tmp_path)
+    (hosts.run_cache / k.name / "manifest.json").write_text("{not json")
+    res = st.fetch(hosts.store(), hosts.runner("me@run"), "8.0.0", platform=PLAT)
+    assert res.status == "fetched" and _saved_at(hosts.run_cache, k) == new, res.line()
+
+
 def test_the_bakers_own_entry_is_the_stores_copy_and_is_not_fetched(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
     k, _ = baked(hosts, tmp_path)
     st.publish(hosts.baker(), k.name, hosts.store())

@@ -611,10 +611,16 @@ def _check_held(target: Endpoint, c: str, name: str, man: dict, area: str) -> tu
 
     An install cache is replaced when it is not the store's copy: another stamp, or with none, another tree digest. A seed is
     replaced only when the store's was saved later than the host's: a host that seeded itself again (it may have rejected the
-    store's copy) keeps what it made."""
+    store's copy) keeps what it made.
+
+    A manifest that cannot be read as one is replaced. A host that cannot be reached is a ``StoreError`` out of here (the script
+    exits 0 whatever ``cat`` did), so an ssh drop fails the fetch and keeps the host's copy."""
+    text = target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json 2>/dev/null; exit 0')
     try:
-        have = json.loads(target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json'))
-    except (StoreError, ValueError):
+        have = json.loads(text)
+    except ValueError:
+        return True, ""
+    if not isinstance(have, dict):
         return True, ""
     stamp = have.get("store_tar_sha256")
     if area == "install":
