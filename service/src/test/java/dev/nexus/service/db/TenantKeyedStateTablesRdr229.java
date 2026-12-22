@@ -231,6 +231,8 @@ final class TenantKeyedStateTablesRdr229 {
         notKeyed.put("DataMoveWorker.EMPTY_STORE_FINISHABLE", "the closed allow-list of registry move labels the worker may finish over an "
             + "empty table with no libraries, built once from the completion check's read set and two constants; immutable, labels only, "
             + "no tenant, collection or row");
+        notKeyed.put("DataMoveWorker.pendingSwapRepairs", "the two global swap table names still awaiting registry repair"
+            + " since worker startup. Entries can only be removed and never include tenant identifiers or data.");
         notKeyed.put("DataMoveWorker.libraryBlocked", "the labels of allow-listed moves whose last pass found a table that is not empty "
             + "and no worker libraries: registry move labels only, added and removed by the worker's own thread as each pass finds them, "
             + "emptied as moves finish or leave the open set; engine-wide, no tenant, collection or row, and a restart starts it again");
