@@ -780,8 +780,8 @@ jobs:
 
   test:
     # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-6c18g` is the owned lab pool
-    # (6 cores, 18 GB hard cap, see docs/agents/self-hosted-runners.md). The class is shaped for this job: six of them fit on chas at once
-    # (118 GB allocatable). The test step runs 4 xdist workers there. Five fit
+    # (6 cores, 18 GB hard cap, see docs/agents/self-hosted-runners.md). The class is shaped for this job: eight of them fit on chas at once
+    # (14 GB reserved each, 118 GB allocatable). The test step runs 4 xdist workers there. Five fit
     # in memory, but each worker also drives an engine JVM and a Postgres, and
     # at five on six CPUs three runs each lost a different timing-sensitive
     # test (2026-10-11). Four was tried the same day and taken off again when
