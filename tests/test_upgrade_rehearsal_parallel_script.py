@@ -300,6 +300,9 @@ def _classes(cp: subprocess.CompletedProcess[str]) -> dict[str, str]:
         ("lab-s", "lab-s", "lab-s", "lab-mac-s"),
         ("lab-4c8g", "lab-4c8g", "lab-4c8g", "lab-mac-m"),
         ("lab-l", "lab-l", "lab-l", "lab-mac-m"),
+        ("lab-xl", "lab-xl", "lab-xl", "lab-mac-m"),
+        ("lab-6c18g", "lab-6c18g", "lab-6c18g", "lab-mac-m"),
+        ("lab-16c16g", "lab-16c16g", "lab-16c16g", "lab-mac-m"),  # a linux class the script does not list
         ("chas=lab-s,qwent=lab-4c8g", "lab-s", "lab-4c8g", "lab-mac-m"),
         ("lab-m,hellmini=lab-mac-s", "lab-m", "lab-m", "lab-mac-s"),
         ("lab-s,hellmini=lab-m", "lab-s", "lab-s", "lab-m"),  # a named host's class is passed as given
@@ -310,6 +313,34 @@ def test_a_macos_host_gets_the_mac_class_of_a_linux_class(lab: dict, spec: str |
     """nexus-wdst1: `lab-remote --host hellmini -c lab-m` is refused (linux class, macos host), so that part died at once."""
     args = ["--class", spec] if spec else []
     assert _classes(_script(lab, *args, "--dry-run")) == {"chas": chas, "qwent": qwent, "hellmini": hellmini}
+
+
+@pytest.mark.parametrize(
+    ("spec", "said"),
+    [
+        (None, "lab-m as lab-mac-m"),
+        ("lab-l", "lab-l as lab-mac-m"),
+        ("lab-16c16g", "lab-16c16g as lab-mac-m"),
+        ("lab-s", None),
+        ("lab-4c8g", None),
+        ("lab-m,hellmini=lab-mac-s", None),
+    ],
+)
+def test_a_class_reduced_for_a_macos_host_is_said_in_one_line(lab: dict, spec: str | None, said: str | None) -> None:
+    cp = _script(lab, *(["--class", spec] if spec else []), "--dry-run")
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    lines = [ln for ln in cp.stdout.splitlines() if "is a macOS host" in ln]
+    if said is None:
+        assert lines == []
+    else:
+        assert len(lines) == 1 and "hellmini" in lines[0] and said in lines[0], lines
+
+
+def test_a_real_run_says_the_reduced_class_once(lab: dict) -> None:
+    _all(lab)
+    cp = _script(lab, "--class", "lab-l")
+    assert [ln for ln in cp.stdout.splitlines() if "is a macOS host" in ln] == [
+        "hellmini is a macOS host: its part runs lab-l as lab-mac-m, a smaller grant (6c/10G)"], cp.stdout
 
 
 def test_every_part_gets_the_run_id_and_the_merge_is_given_the_plan(lab: dict) -> None:

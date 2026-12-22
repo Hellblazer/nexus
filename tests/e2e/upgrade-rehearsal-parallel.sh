@@ -79,8 +79,8 @@
 #   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
 #                          (default lab-m; qwent runs lab-4c8g or smaller while develop CI has shards queued,
 #                          AGENTS.md rule 12; that class has no reading for this gate yet. hellmini, a macOS host, takes a
-#                          plain or default lab-s as lab-mac-s and a larger linux class as lab-mac-m; a hellmini=<class>
-#                          entry is passed as given).
+#                          plain or default lab-s as lab-mac-s and any other linux class as lab-mac-m, in one line when that
+#                          is a smaller grant; a hellmini=<class> entry is passed as given).
 #                          lab-remote never moves a lab-m or larger part onto qwent (labrun #290); a part planned on qwent
 #                          with lab-m or larger is sent to chas (the only other Linux host), or refused with exit 75 and a
 #                          `--host qwent!` hint when chas's status cannot be read; `--class qwent=lab-4c8g` keeps it on qwent
@@ -232,9 +232,9 @@ for h in "${HOST_LIST[@]}"; do
 done
 
 # --class: one class for every part, or host=class entries (a host not named runs lab-m). lab-remote refuses a linux class on
-# a macOS host, so there a plain or default linux class is run as its mac one (lab-s: lab-mac-s; larger: lab-mac-m). A class
-# given for the host by name is passed as given.
-class_for() {
+# a macOS host, so there a plain or default linux class is run as its mac one (lab-s: lab-mac-s; any other: lab-mac-m, the
+# largest). A class given for the host by name is passed as given.
+asked_class() { # host -> the class --class gives it, before the macOS mapping
     local item plain=""
     local -a items
     IFS=',' read -r -a items <<<"$CLASS_SPEC"
@@ -245,14 +245,35 @@ class_for() {
             *) plain="$item" ;;
         esac
     done
-    plain="${plain:-lab-m}"
+    echo "${plain:-lab-m}"
+}
+class_for() { # host -> the class its part runs at
+    local cls
+    cls="$(asked_class "$1")"
     if [ "$(os_family "$1")" = darwin ]; then
-        case "$plain" in
-            lab-s) plain=lab-mac-s ;;
-            lab-4c8g | lab-m | lab-6c18g | lab-l | lab-xl) plain=lab-mac-m ;;
+        case ",$CLASS_SPEC," in
+            *",$1="*) ;;
+            *) case "$cls" in
+                lab-mac-*) ;;
+                lab-s) cls=lab-mac-s ;;
+                *) cls=lab-mac-m ;;
+            esac ;;
         esac
     fi
-    echo "$plain"
+    echo "$cls"
+}
+reduced_note() { # host -> one line when it runs a smaller grant than --class asked (nothing otherwise)
+    local asked got
+    asked="$(asked_class "$1")"
+    got="$(class_for "$1")"
+    case "$asked" in "$got" | lab-s | lab-4c8g) return 0 ;; esac # lab-mac-s and lab-mac-m hold those two
+    echo "$1 is a macOS host: its part runs $asked as $got, a smaller grant (6c/10G)"
+}
+reduced_notes() { # one line for each host with a part and a smaller grant than asked
+    local h
+    for h in "${HOST_LIST[@]}"; do
+        case " ${PART_HOST[*]} " in *" $h "*) reduced_note "$h" ;; esac
+    done
 }
 case "$CLASS_SPEC" in ""|,*|*,|*,,*|*=|*=,*) die "--class '$CLASS_SPEC' has an empty class" ;; esac
 
@@ -372,6 +393,7 @@ if [ "$DRY" = 1 ]; then
     echo "DRY RUN: RELEASE_SHA $REL_HEAD, part worktrees under $PARTS_ROOT"
     echo "DRY RUN: slots $SLOTS_SHOWN"
     [ -z "$PLAN_NOTE" ] || echo "DRY RUN: $PLAN_NOTE"
+    reduced_notes
     if [ "$SEED_FETCH" = 1 ]; then
         for h in "${HOST_LIST[@]}"; do
             fetch_cmd "$h"
@@ -571,6 +593,7 @@ mkdir "$OUT"
 
 echo "upgrade rehearsal (parallel): run $RUN_ID, $PARTS_N parts, output in $OUT, slots $SLOTS_SHOWN"
 [ -z "$PLAN_NOTE" ] || echo "$PLAN_NOTE"
+reduced_notes
 if [ "$SEED_FETCH" = 1 ]; then
     # The seeds, relayed from the shared store before any part starts, to each start's planned host and to the Linux hosts
     # it could move to (host_bases). A fetch never fails the gate: the restore checks what arrived, and a start with no
