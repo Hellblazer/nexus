@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>What has to hold with three workers at once: every row is moved exactly once ({@code n} is the move's counter, a row
  * moved once ends at 1), the run's progress counters add up, the table ends as the one-worker run leaves it, chunks really
- * overlap, and a run stopped part way resumes (at once, with chunk workers of the dead CALL still running, or later), with the
+ * overlap, and a run stopped part way resumes after the dead CALL's workers exit, with the
  * stored worker count brought to the setting up or down. A move that is not vetted, a throttled run, a host short of slots and a
  * failing read or write of the run's tuning each have their own case.
  *
@@ -47,9 +47,6 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     /** 8 s a chunk, five chunks of {@value #HOLD_CHUNK} rows: a dead CALL's workers outlast the next engine's start by seconds. */
     private static final String HOLD = "hold-stamp-template.sql";
     private static final int HOLD_CHUNK = 20_000;
-    /** How long the new CALL's lock wait is sampled for: half the hold, so a slow host still samples inside it. */
-    private static final Duration SAMPLE_WINDOW = Duration.ofSeconds(4);
-
     private DataMoveWorker threaded(Integer sleepOverrideMs, Integer threadsOverride) {
         var w = worker(resetInstaller(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
         w.threadedMoves = label -> true;
@@ -330,18 +327,9 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         assertThat(storedThreads("m-kill3")).isEqualTo(3);
     }
 
-    /**
-     * The new engine starts while the dead one's chunk workers are still inside their chunk. Each of those chunks takes 8 s, the
-     * second worker is built before the kill (its schema migration is behind it), and the kill waits until two chunk workers
-     * are in flight, so the new CALL starts well inside them. Its coordinator picks the lowest chunks not yet completed, which are
-     * the ones the dead CALL's workers hold; each of its own workers blocks on the boundary's row lock, and sees the boundary
-     * completed when the dead one's worker commits (the benign P0C01). Nothing is moved twice.
-     *
-     * <p>The overlap is asserted, not assumed: chunks of the run were claimed before the new CALL started and committed after it,
-     * and while the orphans held their rows a chunk worker of the new CALL was waiting on a lock.
-     */
+    /** A retry may start only after the previous coordinator's workers have exited. */
     @Test
-    void aRunResumedWhileTheDeadCallsChunkWorkersAreStillRunning_movesEveryRowOnce() throws Exception {
+    void defersRetryUntilTheDeadCallsChunkWorkersExit() throws Exception {
         register("m-nodrain", "plain_rows", HOLD_CHUNK, 0, HOLD);
         var first = threaded(0, 3);
         var second = threaded(0, 3);
@@ -356,19 +344,17 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         var orphans = chunkWorkerPids();   // the dead CALL's workers: no other chunk worker exists yet
         assertThat(orphans).as("chunk workers of the dead CALL").hasSizeGreaterThanOrEqualTo(2);
 
-        var resumed = async(second::runCycle);
-        long blocked = 0;
-        long until = System.nanoTime() + SAMPLE_WINDOW.toNanos();   // well inside the hold: the orphans are still in their chunk
-        while (blocked == 0 && System.nanoTime() < until) {
-            blocked = chunkWorkersBlockedBy(orphans);
-            Thread.sleep(10);
+        second.runCycle();
+        assertThat(callStart.get()).as("a live orphan must defer admission").isNull();
+        assertThat(chunkWorkersBlockedBy(orphans)).isZero();
+        long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!chunkWorkerPids().isEmpty() && System.nanoTime() < until) {
+            Thread.sleep(50);
         }
-        assertThat(resumed.get(2, TimeUnit.MINUTES)).isEqualTo(1);
-
-        assertThat(callStart.get()).as("the new CALL started").isNotNull();
-        assertThat(blocked).as("a chunk worker of the new CALL was blocked by a worker of the dead CALL").isPositive();
-        assertThat(chunksRunningAt("m-nodrain", callStart.get())).as("chunks of the dead CALL still running when the new CALL started")
-            .isGreaterThanOrEqualTo(2);
+        assertThat(chunkWorkerPids()).isEmpty();
+        assertThat(second.runCycle()).isOne();
+        assertThat(callStart.get()).isNotNull();
+        assertThat(chunksRunningAt("m-nodrain", callStart.get())).isZero();
         var end = progress("m-nodrain");
         assertThat(end.done()).isEqualTo(end.total()).isEqualTo(midway.total());
         assertEveryRowMovedOnce("plain_rows", ROWS);

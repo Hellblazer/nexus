@@ -279,6 +279,8 @@ public final class DataMoveWorker implements AutoCloseable {
     Runnable beforeSessionOpenHook;
     /** Test seam: runs after a CALL has returned and the call connection is clean, before the run's row is read again. */
     Runnable afterCallHook;
+    /** Bound a stall, not the duration of a whole migration. A test shortens this interval. */
+    Duration progressLimit = Duration.ofMinutes(5);
     /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
     Runnable beforeCallHook;
     /** Test seam: which moves may run on more than one worker; production reads {@link #threadSafeMove}. */
@@ -1085,7 +1087,7 @@ public final class DataMoveWorker implements AutoCloseable {
                            String tenant) {
         DataMoveRuns.ActiveRun existing = DataMoveRuns.activeRun(ctx, runLabel);
         if (existing != null && existing.completedAt() != null) {
-            return true;
+            return verifiedRun(listed, ctx, existing, runLabel, drivingSchema, drivingTable, tenant);
         }
         // a pause, a superseding row, a failure or a completion set since the pass began: no further CALL starts
         Optional<DataMove> current = DataMoveRegistry.reload(ctx, listed.label());
@@ -1101,6 +1103,10 @@ public final class DataMoveWorker implements AutoCloseable {
         if (existing != null && existing.cancelledAt() != null) {
             return fail(move, ctx, FailureHandler.Stage.CANCELLED, runLabel, drivingSchema, drivingTable, tenant, 0, null,
                 "run " + runLabel + " cancelled at " + existing.cancelledAt());
+        }
+        if (existing != null && !DataMoveRuns.drained(ctx, existing.runId())) {
+            states.blocked(move, "waiting for prior workers of run " + runLabel + " to exit", keptPage(move));
+            return false;
         }
         int sleepMs = settings.sleepOverrideMs() != null ? settings.sleepOverrideMs() : move.sleepMs();
         if (existing != null && existing.sleepMs() != sleepMs) {
@@ -1139,7 +1145,9 @@ public final class DataMoveWorker implements AutoCloseable {
             if (beforeCall != null) {
                 beforeCall.run();
             }
-            conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
+            try (var watch = new RunProgressWatch(admin, conn, runLabel, existing, progressLimit.plusMillis(sleepMs))) {
+                conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
+            }
         } catch (SQLException e) {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
                 return stoppedPass(move, "run " + runLabel + " was cancelled by the worker's stop");
@@ -1171,8 +1179,20 @@ public final class DataMoveWorker implements AutoCloseable {
             return fail(move, ctx, FailureHandler.Stage.INCOMPLETE, runLabel, drivingSchema, drivingTable, tenant,
                 errorMark, null, "run " + runLabel + " returned without completing");
         }
+        if (!verifiedRun(move, ctx, after, runLabel, drivingSchema, drivingTable, tenant)) {
+            return false;
+        }
         MoveEvents.runComplete(move.label(), runLabel, tenant);
         return true;
+    }
+
+    private boolean verifiedRun(DataMove move, DSLContext ctx, DataMoveRuns.ActiveRun run, String label,
+                                String schema, String table, String tenant) {
+        if (DataMoveRuns.reconciled(ctx, run.runId())) {
+            return true;
+        }
+        return fail(move, ctx, FailureHandler.Stage.PASS, label, schema, table, tenant, 0, null,
+            "completed run " + label + " does not match its committed chunk and affected-row totals");
     }
 
     /**
