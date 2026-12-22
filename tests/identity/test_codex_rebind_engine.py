@@ -54,7 +54,7 @@ class _Flaky:
         self.release_error: Exception | None = None
         self.release_outages = 0     # release attempts the engine cannot be reached for before it answers again
 
-    def bind(self, identity, event, *args, **kwargs):
+    def bind_ephemeral_thread(self, identity, event, *args, **kwargs):
         if event == "release" and self.release_error is not None:
             raise self.release_error
         if event == "release" and self.release_outages > 0:
@@ -64,7 +64,7 @@ class _Flaky:
             self.starts += 1
             if self.down:
                 raise IdentityUnavailableError("the engine cannot be reached")
-        return self._client.bind(identity, event, *args, **kwargs)
+        return self._client.bind_ephemeral_thread(identity, event, *args, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self._client, name)

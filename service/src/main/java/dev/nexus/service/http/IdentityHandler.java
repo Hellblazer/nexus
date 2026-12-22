@@ -33,6 +33,9 @@ import java.util.Set;
  *   POST /v1/identity/delegated            {parent, display_name?, bind:{evidence}}: a delegated identity, generation 1
  *   POST /v1/identity/rename               {old, new}: retire the old alias, take the new, retitle the board entry
  *   POST /v1/identity/&lt;id&gt;/promote         {name}: an ephemeral identity becomes a seat
+ *   POST /v1/identity/&lt;id&gt;/promote-thread  {name, expected_generation, expected_holder} plus the owner's token
+ *   POST /v1/identity/&lt;id&gt;/resume-thread   {expected_generation, expected_holder, ...evidence} for a held seat
+ *   POST /v1/identity/&lt;id&gt;/bind-ephemeral-thread   {event, expected_generation, ...evidence} for an indexed thread
  *   POST /v1/identity/&lt;id&gt;/bind            {event, expected_generation, ...evidence, holder_gone?}: the compare-and-set; an
  *                                          event after which the caller holds the identity also returns an identity_token
  *   POST /v1/identity/&lt;id&gt;/gone            {expected_generation, holder_gone}: record that the holder is gone
@@ -306,7 +309,20 @@ public final class IdentityHandler implements HttpHandler {
             require(Route.CREATE_EPHEMERAL, scope);
             return withToken(tenant, repo.createEphemeral(tenant, display, createdBy, evidence(map(body, "bind"))));
         }
-        throw new IdentityException(400, "bad_kind", "kind must be seat or ephemeral");
+        if ("thread_initial".equals(kind)) {
+            require(Route.CREATE_EPHEMERAL, scope);
+            return withToken(tenant, repo.createEphemeral(tenant, display, createdBy, evidence(map(body, "bind")),
+                null, null, true));
+        }
+        if ("thread_replacement".equals(kind)) {
+            require(Route.CREATE_EPHEMERAL, scope);
+            String prior = string(body, "previous_identity");
+            Integer generation = integer(body, "previous_generation");
+            if (prior == null || generation == null) throw new IdentityException(400, "missing_binding", "previous binding required");
+            return withToken(tenant, repo.createEphemeral(tenant, display, createdBy, evidence(map(body, "bind")),
+                prior, generation, false));
+        }
+        throw new IdentityException(400, "bad_kind", "unknown identity kind");
     }
 
     private Map<String, Object> delegated(HttpExchange ex, String tenant, String method, String scope, String[] seg)
@@ -396,6 +412,39 @@ public final class IdentityHandler implements HttpHandler {
                 if (!"GET".equals(method)) throw methodNotAllowed();
                 require(Route.LOG, scope);
                 return Map.of("identity", id, "bindings", repo.bindingLog(tenant, id));
+            }
+            // Separate routes keep old engines from silently ignoring the precondition.
+            case "promote-thread" -> {
+                if (!"POST".equals(method)) throw methodNotAllowed();
+                require(Route.PROMOTE, scope);
+                if (RequestContext.identity() == null) {
+                    throw new IdentityException(403, "identity_token_required", "thread promotion needs a live identity token");
+                }
+                fence.requireOwner(ex, tenant, id);
+                Map<String, Object> body = readBody(ex);
+                var expected = threadBinding(body);
+                if (!Integer.valueOf(expected.generation()).equals(RequestContext.identityGeneration())) {
+                    throw new IdentityException(409, "binding_changed", "the identity token generation differs");
+                }
+                return repo.promote(tenant, id, string(body, "name"), expected);
+            }
+            case "bind-ephemeral-thread" -> {
+                if (!"POST".equals(method)) throw methodNotAllowed();
+                require(Route.BIND, scope);
+                Map<String, Object> body = readBody(ex);
+                String event = string(body, "event");
+                if (!"resume".equals(event) && !"start".equals(event)) {
+                    throw new IdentityException(400, "bad_event", "expected start or resume");
+                }
+                return withToken(tenant, repo.bind(tenant, id, event, integer(body, "expected_generation"),
+                    evidence(body), null, !tenantScope(scope), null, "ephemeral"));
+            }
+            case "resume-thread" -> {
+                if (!"POST".equals(method)) throw methodNotAllowed();
+                require(Route.BIND, scope);
+                Map<String, Object> body = readBody(ex);
+                var expected = threadBinding(body);
+                return withToken(tenant, repo.bind(tenant, id, "resume", expected.generation(), evidence(body), null, !tenantScope(scope), expected, "seat"));
             }
             case "promote" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();
@@ -562,6 +611,12 @@ public final class IdentityHandler implements HttpHandler {
         }
         return new IdentityEvidence.Process(string(m, "host"), integer(m, "pid"), longValue(m, "started_at"),
             string(m, "proc_start"));
+    }
+
+    private static IdentityRepository.ThreadBinding threadBinding(Map<String, Object> body) {
+        Integer generation = integer(body, "expected_generation");
+        if (generation == null) throw new IdentityException(400, "missing_generation", "expected_generation is required");
+        return new IdentityRepository.ThreadBinding(generation, evidence(map(body, "expected_holder")));
     }
 
     private static IdentityEvidence evidence(Map<String, Object> m) {

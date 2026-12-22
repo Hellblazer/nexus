@@ -500,8 +500,29 @@ expire during sleep, the next call starts the identity again, and a new one bind
 While binding is pending or expired, `mailbox_send` returns an error.
 Use only the bound identity as a sender override for `mailbox_send`.
 A `tuple_ack` mailbox reply with no sender also requires a bound identity.
-The host label is for display only. No existing seat is claimed. Set
-`NX_IDENTITY_BIND=0` to disable binding.
+The host label is for display only. Set `NX_IDENTITY_BIND=0` to disable binding.
+
+In Codex, ask explicitly to give the current thread a permanent seat name.
+The `mcp__nexus__identity_promote` tool takes one argument, for example
+`{"name":"docs-editor"}`. The server supplies the current thread's identity
+and credential. The mailbox ID stays the same. The engine also moves the
+thread's board entry to the new title if it is free. Renaming the chat
+in Codex leaves the Nexus name unchanged. Choose a unique name. The tool
+cannot undo promotion. Whether Codex asks for confirmation depends on
+the host approval policy. Upgrade the engine before enabling this client.
+Engine 0.1.212 lacks guarded thread creation, recovery and promotion.
+Codex mailboxes stay pending on that engine after the MCP server restarts.
+
+After restart the same thread can resume its named seat when its session
+and generation still match and the previous process is gone. A competing
+live holder leaves the binding pending. A released seat or one moved to
+another session cannot be reclaimed through the old thread. The old
+thread gets a fresh address once the engine verifies the old mapping.
+An unnamed thread can also get a new address after eviction from the
+16-thread cache. Check the mailbox before sending. A lapsed remote
+holder can resume elsewhere once its reservation expires. If the old
+process cannot be verified as gone, have the operator inspect the
+binding before deciding whether to release it.
 
 1. Use the Nexus MCP tool `tuple_subscriptions` after startup. The
    `mailbox/i…` entry gives this server's reply address. A separate shell

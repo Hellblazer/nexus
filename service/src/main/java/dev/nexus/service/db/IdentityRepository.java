@@ -234,6 +234,12 @@ public final class IdentityRepository {
 
     /** Creates an ephemeral identity already bound to the launching process: generation 1, live, a {@code start} row. */
     public Map<String, Object> createEphemeral(String tenant, String displayName, String createdBy, IdentityEvidence ev) {
+        return createEphemeral(tenant, displayName, createdBy, ev, null, null, false);
+    }
+
+    /** A replacement may only displace the exact historical index entry the caller read. */
+    public Map<String, Object> createEphemeral(String tenant, String displayName, String createdBy, IdentityEvidence ev,
+                                               String previous, Integer previousGeneration, boolean initialThread) {
         requireProcess(ev, true);
         bounded(displayName, "display_name");
         if (!"session".equals(createdBy) && !"restart".equals(createdBy)) {
@@ -241,9 +247,17 @@ public final class IdentityRepository {
         }
         return scope.withTenant(tenant, ctx -> {
             OffsetDateTime now = now();
+            // As in createSeatForIdentity, take the identity lock before the tenant counter.
+            IdentityRecordsRecord old = previous == null ? null : IdentityRows.lock(ctx, tenant, previous);
             String id = nextId(ctx, tenant);
+            if (old != null) {
+                requireIndex(ctx, tenant, ev.sessionId(), previous, previousGeneration);
+                if (isHeld(old) && ev.sessionId().equals(old.getHolderSessionId())) {
+                    throw bindingChanged();
+                }
+            }
             IdentityRecordsRecord rec = insertRecord(ctx, tenant, id, "ephemeral", null, displayName, createdBy, now);
-            firstStart(ctx, rec, ev, now);
+            firstStart(ctx, rec, ev, now, initialThread);
             log.info("event=identity_created tenant={} id={} kind=ephemeral", tenant, id);
             return IdentityRows.view(rec, null);
         });
@@ -261,20 +275,33 @@ public final class IdentityRepository {
             OffsetDateTime now = now();
             String id = nextId(ctx, tenant);
             IdentityRecordsRecord rec = insertRecord(ctx, tenant, id, "delegated", parent, displayName, "dispatch", now);
-            firstStart(ctx, rec, ev, now);
+            firstStart(ctx, rec, ev, now, false);
             log.info("event=identity_created tenant={} id={} kind=delegated parent={}", tenant, id, parent);
             return IdentityRows.view(rec, null);
         });
     }
 
-    private static void firstStart(DSLContext ctx, IdentityRecordsRecord rec, IdentityEvidence ev, OffsetDateTime now) {
+    private static void firstStart(DSLContext ctx, IdentityRecordsRecord rec, IdentityEvidence ev, OffsetDateTime now,
+                                   boolean initialThread) {
         rec.setGeneration(1);
         rec.setState("live");
         IdentityRows.setHolder(rec, ev);
         rec.setLastRenewal(now);
         IdentityRows.appendBinding(ctx, rec, "start", now, ev, null);
         rec.update();
-        IdentityRows.indexSession(ctx, rec.getTenantId(), ev.sessionId(), rec.getId(), 1, now);
+        if (initialThread) {
+            // A missing row cannot be locked. A concurrent winner rolls this entire creation back.
+            int inserted = ctx.insertInto(IDENTITY_SESSIONS)
+                .set(IDENTITY_SESSIONS.TENANT_ID, rec.getTenantId())
+                .set(IDENTITY_SESSIONS.SESSION_ID, ev.sessionId())
+                .set(IDENTITY_SESSIONS.IDENTITY_ID, rec.getId())
+                .set(IDENTITY_SESSIONS.GENERATION, 1)
+                .set(IDENTITY_SESSIONS.AT, now)
+                .onConflict(IDENTITY_SESSIONS.TENANT_ID, IDENTITY_SESSIONS.SESSION_ID).doNothing().execute();
+            if (inserted != 1) throw bindingChanged();
+        } else {
+            IdentityRows.indexSession(ctx, rec.getTenantId(), ev.sessionId(), rec.getId(), 1, now);
+        }
     }
 
     /**
@@ -287,11 +314,49 @@ public final class IdentityRepository {
      * {@code board_entries_retitled} is always present, which is how a client tells this engine from an older one.
      */
     public Map<String, Object> promote(String tenant, String id, String name) {
+        return promote(tenant, id, name, null);
+    }
+
+    /** The exact binding read by a thread client. Compare it while holding the row through the mutation. */
+    public record ThreadBinding(int generation, IdentityEvidence holder) {
+        public ThreadBinding {
+            requireProcess(holder, true);
+        }
+    }
+
+    private static IdentityException bindingChanged() {
+        return new IdentityException(409, "binding_changed", "the thread no longer holds this binding");
+    }
+
+    private static void requireIndex(DSLContext ctx, String tenant, String session, String id, Integer generation) {
+        var index = ctx.selectFrom(IDENTITY_SESSIONS).where(IDENTITY_SESSIONS.TENANT_ID.eq(tenant))
+            .and(IDENTITY_SESSIONS.SESSION_ID.eq(session)).forUpdate().fetchOne();
+        if (index == null || !id.equals(index.getIdentityId()) || !index.getGeneration().equals(generation)) {
+            throw bindingChanged();
+        }
+    }
+
+    private static void requireThread(DSLContext ctx, IdentityRecordsRecord rec, ThreadBinding expected) {
+        IdentityEvidence holder = expected.holder();
+        if (!isHeld(rec) || rec.getGeneration() != expected.generation()
+            || !holder.sessionId().equals(rec.getHolderSessionId())
+            || !holder.process().sameAs(IdentityRows.holder(rec))) {
+            throw bindingChanged();
+        }
+        requireIndex(ctx, rec.getTenantId(), holder.sessionId(), rec.getId(), expected.generation());
+    }
+
+    public Map<String, Object> promote(String tenant, String id, String name, ThreadBinding expected) {
         requireId(id);
         requireAliasName(name);
         AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
         Map<String, Object> promoted = scope.withTenant(tenant, ctx -> {
             IdentityRecordsRecord rec = IdentityRows.lock(ctx, tenant, id);
+            if (expected != null) {
+                IdentityRows.lapseIfDue(ctx, rec, now());
+                requireThread(ctx, rec, expected);
+                if (!"live".equals(rec.getState())) throw bindingChanged();
+            }
             if (!"ephemeral".equals(rec.getKind())) {
                 throw new IdentityException(409, "not_ephemeral", id + " is a " + rec.getKind() + ", not an ephemeral identity");
             }
@@ -481,6 +546,12 @@ public final class IdentityRepository {
      */
     public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
                                     IdentityEvidence ev, DataCaller dataCaller, boolean dataCredential) {
+        return bind(tenant, id, event, expectedGeneration, ev, dataCaller, dataCredential, null, null);
+    }
+
+    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
+                                    IdentityEvidence ev, DataCaller dataCaller, boolean dataCredential,
+                                    ThreadBinding expected, String expectedKind) {
         requireId(id);
         if (event == null || !BIND_EVENTS.contains(event)) {
             throw new IdentityException(400, "bad_event", "event must be one of " + new java.util.TreeSet<>(BIND_EVENTS));
@@ -496,6 +567,17 @@ public final class IdentityRepository {
             if (rec.getGeneration() != expectedGeneration.intValue()) {
                 throw HOLDER_EVENTS.contains(event) && expectedGeneration < rec.getGeneration()
                     ? superseded(rec, expectedGeneration) : conflict(rec, expectedGeneration);
+            }
+            if (expectedKind != null && !expectedKind.equals(rec.getKind())) throw bindingChanged();
+            if ("ephemeral".equals(expectedKind)) {
+                if (evidence.sessionId() == null || (!"unheld".equals(rec.getState())
+                    && (!isHeld(rec) || !evidence.sessionId().equals(rec.getHolderSessionId())))) throw bindingChanged();
+                requireIndex(ctx, tenant, evidence.sessionId(), id, expectedGeneration);
+            }
+            if (expected != null) {
+                if (!"resume".equals(event) || !"seat".equals(rec.getKind())
+                    || !expected.holder().sessionId().equals(evidence.sessionId())) throw bindingChanged();
+                requireThread(ctx, rec, expected);
             }
             int before = rec.getGeneration();
             boolean noop = false;

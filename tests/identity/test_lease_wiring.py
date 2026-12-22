@@ -212,6 +212,7 @@ def row_codex_threads_keep_their_identity_and_mailbox_across_a_restart(world: Wo
     from mcp import ClientSession  # noqa: PLC0415 — the transport is only needed for this row
     from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: PLC0415
 
+    from nexus.mcp import push_notices  # noqa: PLC0415
     from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
 
     thread_a, thread_b = str(uuid.uuid4()), str(uuid.uuid4())
@@ -225,7 +226,6 @@ def row_codex_threads_keep_their_identity_and_mailbox_across_a_restart(world: Wo
                NX_ALLOW_PROD_WRITE="Codex thread identity journey writes only to the pytest loopback tenant",
                PYTHONPATH=os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH")))),
                PYTHONDONTWRITEBYTECODE="1")
-    params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
 
     async def mailbox_of(client: ClientSession, thread: str) -> str:
         result = await client.call_tool("tuple_subscriptions", {}, meta={"threadId": thread, "sessionId": thread})
@@ -234,21 +234,68 @@ def row_codex_threads_keep_their_identity_and_mailbox_across_a_restart(world: Wo
         assert entries, "the server advertised no inbox for the thread"
         return entries[0]["subspace"]
 
-    async def serve(*threads: str) -> list[str]:
+    seat = world.q("codex-seat")
+    env["NX_SERVICE_TOKEN"] = world.data_client.credential()
+    params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
+
+    async def serve(*threads: str, promote: bool = False) -> list[str]:
         async with asyncio.timeout(60), stdio_client(params) as (read, write), ClientSession(read, write) as client:
             await client.initialize()
-            return [await mailbox_of(client, thread) for thread in threads]
+            addresses = [await mailbox_of(client, thread) for thread in threads]
+            if promote:
+                result = await client.call_tool("identity_promote", {"name": seat}, meta={"threadId": thread_a})
+                assert not result.is_error, result.content
+                assert await mailbox_of(client, thread_a) == addresses[0]
+                # A second real MCP process must leave the live seat and its index alone.
+                async with stdio_client(params) as (r2, w2), ClientSession(r2, w2) as contender:
+                    await contender.initialize()
+                    blocked = await contender.call_tool("tuple_subscriptions", {}, meta={"threadId": thread_a})
+                    assert not blocked.is_error and not any("mailbox/" in b.text for b in blocked.content)
+                    assert world.client.session(thread_session_id(thread_a))["identity"] == addresses[0].split("/")[1]
+                sender, recipient, body = thread_b, seat, "before restart"
+            else:
+                sender, recipient, body = thread_a, addresses[0].removeprefix("mailbox/"), "after restart"
+            sent = await client.call_tool("mailbox_send", {"to": recipient, "body": body}, meta={"threadId": sender})
+            assert not sent.is_error, sent.content
+            assert json.loads(sent.content[0].text)["from"] == addresses[threads.index(sender)].removeprefix("mailbox/")
+            return addresses
 
-    first = asyncio.run(serve(thread_a, thread_b, thread_a))
+    first = asyncio.run(serve(thread_a, thread_b, thread_a, promote=True))
     assert first[0] == first[2] != first[1], first
     me_a = world.client.session(thread_session_id(thread_a))["identity"]
     me_b = world.client.session(thread_session_id(thread_b))["identity"]
     assert first[0] == f"mailbox/{me_a}" and first[1] == f"mailbox/{me_b}" and me_a != me_b
     assert world.identity(me_a)["state"] in ("live", "lapsed"), "the exit left the thread's identity open"
 
-    second = asyncio.run(serve(thread_a))
-    assert second == [first[0]], "the same thread, a new process: the same address"
+    assert world.client.alias(seat)["identity"] == me_a
+    assert world.identity(me_b)["kind"] == "ephemeral"
+    second = asyncio.run(serve(thread_b, thread_a))
+    assert second == [first[1], first[0]], "both ephemeral and named identities survive restart"
+    assert world.client.alias(seat)["identity"] == me_a
     assert world.identity(me_a)["state"] == "live" and int(world.identity(me_a)["generation"]) >= 2
+    store = HttpTupleStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
+    for receiver, sender, body in [(me_a, thread_b, "before restart"), (me_b, thread_a, "after restart")]:
+        mail = store.rd(f"mailbox/{receiver}", {"to": receiver}, n=1)[0]
+        assert mail.body == body and mail.sender_session == thread_session_id(sender)
+        assert push_notices._row_case(mail) is None, "both senders must verify"  # noqa: SLF001
+
+
+def row_codex_thread_move_during_promotion_cannot_name_the_new_holder(world: World) -> None:
+    from nexus.identity.bind_client import IdentityApiError  # noqa: PLC0415
+    from nexus.identity.token_file import TokenFile  # noqa: PLC0415
+
+    sid = world.q("original")
+    holder = dict(host=world.host, pid=7701, started_at=1234, proc_start="2026-11-17T08:00:00Z", session_id=sid)
+    first = world.data_client.create_ephemeral(display_name="thread", created_by="session", evidence=holder)
+    record = TokenFile(identity=first["id"], generation=first["generation"], token=first["identity_token"],
+                       expires_at=None, **holder)
+    moved = world.client.bind(record.identity, "clear", record.generation, {**holder, "session_id": world.q("new")})
+    assert moved["generation"] == record.generation
+    for client in (world.client, world.data_client):
+        with pytest.raises(IdentityApiError) as refused:
+            client.promote_thread(record, world.q("old-thread"))
+        assert refused.value.code == "binding_changed"
+    assert world.identity(record.identity)["kind"] == "ephemeral"
 
 
 def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_and_verified_mail(world: World) -> None:
@@ -339,4 +386,5 @@ ROWS = (
     row_standalone_mcp_over_stdio,
     row_standalone_mcp_binds_and_exchanges_mail_with_claude,
     row_codex_threads_keep_their_identity_and_mailbox_across_a_restart,
+    row_codex_thread_move_during_promotion_cannot_name_the_new_holder,
 )

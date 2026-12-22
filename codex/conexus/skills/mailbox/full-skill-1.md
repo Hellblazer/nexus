@@ -105,6 +105,14 @@ UUID is never a Nexus reply address.
    identity. For a longer report, send a reference to an authorized T2 note.
    A successful send confirms storage. Only a matching reply confirms receipt.
 
+Only when the user explicitly requests a permanent seat name for this thread,
+call `mcp__nexus__identity_promote` with just `name`. It keeps your identity and
+mailbox. Verify the address again with `mcp__nexus__tuple_subscriptions`.
+The name must be unique. This tool cannot undo promotion. A host approval
+prompt depends on policy. Changing a chat title has no effect on the seat.
+If the binding is missing or stale or the engine lacks guarded promotion,
+stop and report it. Never copy a credential into a tool argument.
+
 ### How delivery works
 
 A subscription does not wake an idle Codex thread. Claude peers may have a

@@ -46,7 +46,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -657,11 +657,14 @@ class IdentityLease:
             self._held_by = view.holder
             return False
         if view is None:
-            view = self._engine().create_ephemeral(
-                display_name=facts.name, created_by="session",
-                evidence=evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
-                                       **self._process_evidence()))
-        return self._adopt_process_view(facts, view)
+            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                     **self._process_evidence())
+            client = self._engine()
+            if facts.resumable:
+                view = client.create_thread(facts.name, evidence)
+            else:
+                view = client.create_ephemeral(display_name=facts.name, created_by="session", evidence=evidence)
+        return self._adopt_process_view(self._process_session, view)
 
     def _adopt_process_view(self, facts: ProcessSession, view: dict[str, Any]) -> bool:
         token, life = token_contract.token_from_response(view)
@@ -683,39 +686,69 @@ class IdentityLease:
         return holder_process(holder) if verdict.state == GONE else None
 
     def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
-        """Take up the identity this session id was last bound to, for a session that outlives its process. None when
-        there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
-        process holds it with no verdict that it is gone, or a rival is taking it (:class:`Held`: the caller waits and asks
-        again; it mints no second identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
-        that verdict, as the SessionStart hook does."""
+        """Resume the indexed ephemeral identity or the same thread's still-held seat. A session index is historical:
+        it can outlive a release, a change of holder or a move to another session. Never follow a seat across those
+        changes. Keep a contested seat pending so a fresh bind cannot overwrite its index during a restart."""
         client = self._engine()
-        try:
-            indexed = client.session(facts.session_id)
-        except IdentityApiError as exc:
-            if exc.status == 404:
-                return None
-            raise
-        target = indexed["identity"]
-        view = client.show(target)
-        if view.get("kind") != "ephemeral" or view.get("state") == "ended":
-            return None
         for attempt in (1, 2):
-            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
-                                     holder_gone=self._holder_gone(view, facts), **self._process_evidence())
             try:
-                return client.bind(target, "resume", int(view["generation"]), evidence)
+                indexed = client.session(facts.session_id)
+            except IdentityApiError as exc:
+                if exc.status == 404:
+                    return None
+                raise
+            target = indexed["identity"]
+            view = client.show(target)
+            seat = view.get("kind") == "seat"
+
+            def replace_indexed() -> dict[str, Any]:
+                return client.replace_thread(target, indexed["generation"], facts.name, evidence_body(
+                    session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
+
+            if not seat and (view.get("state") == "ended" or view.get("kind") != "ephemeral"):
+                return replace_indexed()
+            gone = self._holder_gone(view, facts)
+            process = facts
+            holder = view.get("holder")
+            if seat:
+                if indexed.get("current_generation") != view["generation"]:
+                    if attempt == 1:
+                        continue  # a concurrent restart between session and show
+                    raise IdentityApiError(409, "binding_changed", "inconsistent thread binding")
+                if (view.get("state") not in ("live", "lapsed") or not isinstance(holder, dict)
+                        or holder.get("session_id") != facts.session_id):
+                    return replace_indexed()
+                if indexed.get("generation") != view["generation"]:
+                    raise IdentityApiError(409, "binding_changed", "stale session index")
+                # The engine alone knows when a lapsed remote holder's reservation has elapsed.
+                remote_lapse = view["state"] == "lapsed" and holder.get("host") != facts.host
+                if gone is None and not remote_lapse:
+                    # LRU eviction drops the lease while this server still runs. Only this exact process and
+                    # session may reuse its logical start time. Never borrow another process's evidence.
+                    if (holder.get("host") != facts.host or holder.get("pid") != facts.pid
+                            or not facts.proc_start or holder.get("proc_start") != facts.proc_start
+                            or not isinstance(holder.get("started_at"), int)):
+                        return Held(holder)
+                    process = replace(facts, started_at=holder["started_at"])
+            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                     holder_gone=gone, host=process.host, pid=process.pid,
+                                     proc_start=process.proc_start, started_at=process.started_at)
+            try:
+                if seat:
+                    bound = client.resume_thread(target, int(view["generation"]), holder, evidence)
+                else:
+                    bound = client.bind_ephemeral_thread(target, "resume", int(view["generation"]), evidence)
             except IdentityApiError as exc:
                 if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
-                    view = client.show(target)
                     continue
                 if exc.status == 409 and exc.code in ("held", "holder_mismatch", "generation_conflict"):
                     # a live rival has the identity (``held``), took it between our verdict and our bind
                     # (``holder_mismatch``), or keeps binding it (a second lost compare-and-set): wait, never mint a second
                     holder = exc.body.get("holder") if isinstance(exc.body, Mapping) else None
                     return Held(holder if isinstance(holder, Mapping) else {})
-                if exc.status in (404, 409):
-                    return None
                 raise
+            self._process_session = process
+            return bound
         return None
 
     def _recover_lapse(self) -> bool:
@@ -731,20 +764,35 @@ class IdentityLease:
         if identity is None or generation is None:
             return False
         try:
-            view = self._engine().bind(identity, "start", generation, evidence_body(
-                session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
+            # A release clears the holder without bumping the generation. A blind start would take back a
+            # deliberately released seat. Apply the same session and holder checks as a process restart.
+            client = self._engine()
+            if facts.resumable and client.show(identity).get("kind") == "seat":
+                view = self._resume_process(facts)
+            else:
+                evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                         **self._process_evidence())
+                if facts.resumable:
+                    view = client.bind_ephemeral_thread(identity, "start", generation, evidence)
+                else:
+                    view = client.bind(identity, "start", generation, evidence)
         except IdentityApiError as exc:
             if exc.status not in (404, 409):
                 raise
             _log.warning("identity_lapse_not_recovered", identity=identity, error=str(exc))
+            view = None
+        if isinstance(view, Held):
+            return False
+        if view is None:
             with self._lock:
                 self.identity = self.generation = self.token = self.token_expires_at = None
                 self.superseded = False
             return self._bind_process()
-        self._adopt_process_view(facts, view)
+        self._adopt_process_view(self._process_session, view)
         if not self._token_lapsed:
-            _log.info("identity_lapse_recovered", identity=identity)
-            self._notify(identity)
+            _log.info("identity_lapse_recovered", identity=self.identity)
+            if (self.identity, self.generation) == (identity, generation):  # _adopt notified a changed binding
+                self._notify(identity)
         return not self._token_lapsed
 
     def _ready(self) -> bool:

@@ -9,7 +9,7 @@ priority: medium
 author: colophon
 reviewed-by: self
 created: 2026-12-13
-related_issues: ["nexus-hxa24", "nexus-didxm"]
+related_issues: ["nexus-hxa24", "nexus-didxm", "nexus-5movx"]
 ---
 
 # RDR-268: Native Conexus Integration for Codex
@@ -481,6 +481,34 @@ bound. After the sender's lease lapses (300 seconds without renewal) the label
 reads unresolved, as it does for an ended Claude sender (`tuple_sender.py`;
 `IdentityFence.java:212`; `IdentityHandler.java:52`; live run 4, i564 to i7;
 changelog `nexus-hxa24-changed.md`).
+
+#### Amendment, 2026-12-15 (nexus-5movx) — named thread seats
+
+On the user's explicit request, `identity_promote(name)` promotes the calling
+thread's ephemeral identity in place. The name is unique and permanent.
+The tool has no undo operation. The approval hints describe a consequential
+write. Whether a prompt appears depends on the host policy. The engine
+authenticates the thread's binding and cannot establish human consent.
+
+The `promote-thread` route requires the identity token even with a tenant
+credential. Both promotion and `resume-thread` compare the expected holder,
+session, generation and locked session index inside the write transaction.
+A release or session move can leave the generation unchanged. Replacement
+of an obsolete seat mapping also compares the previous index entry under lock.
+The first thread bind uses an insert that must win the unique session key.
+Ephemeral restart and token recovery use `bind-ephemeral-thread` to lock
+and check the current index before writing. Deploy the engine first.
+An older engine leaves Codex thread binding pending. The client never
+retries these operations through an unconditional route.
+
+Restart and eviction preserve a named thread's mailbox. A competing
+holder leaves it pending. The engine decides when a remote holder's
+reservation has expired. An explicitly released seat or a seat now held
+by another session leaves the old thread eligible for a fresh address.
+The host supplies the thread metadata. The derived session ID is public,
+and the process evidence is readable. Resume relies on a trusted local
+client to report process death and supply its own process details, as
+in RDR-253. The engine verifies consistency and issues a fresh token.
 
 #### Scratch (T1) under Codex
 

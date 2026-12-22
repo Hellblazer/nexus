@@ -710,6 +710,56 @@ def call_session_id() -> str | None:
     return None if thread_id is None or _IDENTITIES is None else thread_session_id(thread_id)
 
 
+def identity_promote(name: str) -> str:
+    """Give this Codex thread's temporary identity a permanent seat name, keeping its mailbox. Use only at the user's
+    explicit request. Choose a unique name of up to 64 letters, digits, dots, underscores or hyphens starting with
+    a letter or digit. Identity IDs are reserved.
+    """
+    from contextlib import closing  # noqa: PLC0415
+
+    from mcp.server.mcpserver.exceptions import ToolError  # noqa: PLC0415
+
+    from nexus.identity import token_contract  # noqa: PLC0415
+    from nexus.identity.bind_client import IdentityApiError, IdentityClient  # noqa: PLC0415
+
+    # The pinned lease is the only source of authority. No launcher, token file, tree root or caller-supplied target.
+    sid = call_session_id()
+    record = _IDENTITIES.record() if sid and _IDENTITIES is not None else None
+    if not sid or record is None or record.session_id != sid or not token_contract.usable(record.token, record.expires_at):
+        raise ToolError("This Codex thread has no live Nexus binding. Check tuple_subscriptions.")
+    try:
+        with closing(IdentityClient.from_config()) as client:
+            # Check the index even on a local engine whose tenant credential alone would authorize promotion.
+            indexed = client.session(sid)
+            if (indexed.get("identity") != record.identity or indexed.get("state") != "live"
+                    or indexed.get("generation") != record.generation or indexed.get("current_generation") != record.generation):
+                raise ToolError("This thread's binding changed. Check tuple_subscriptions before trying again.")
+            if indexed.get("kind") != "ephemeral":
+                raise ToolError("Only a temporary identity can be promoted.")
+            # The index retains older sessions even when the same process changed session without a generation bump.
+            current = client.show(record.identity)
+            holder = current.get("holder") or {}
+            if (current.get("state") != "live" or current.get("generation") != record.generation
+                    or any(holder.get(key) != getattr(record, key) for key in ("host", "pid", "started_at", "session_id"))
+                    or not token_contract.usable(record.token, record.expires_at)):
+                raise ToolError("This thread no longer holds the binding. Check tuple_subscriptions.")
+            view = client.promote_thread(record, name)
+    except ToolError:
+        raise
+    except IdentityApiError as exc:
+        if exc.status == 404:
+            raise ToolError("Nexus could not find the guarded promotion route or identity. Check the engine version.") from None
+        reason = {"name_taken": "That seat name is taken.", "reserved_name": "Identity IDs are reserved.",
+                  "bad_name": "Invalid seat name.", "not_ephemeral": "Only a temporary identity can be promoted."}
+        raise ToolError(reason.get(exc.code, "Nexus refused promotion. Check this thread's binding.")) from None
+    except Exception:  # noqa: BLE001 — never serialize a credential provider's exception to the caller
+        raise ToolError("Nexus could not confirm promotion. Check the identity before retrying.") from None
+    if view.get("id") != record.identity or view.get("kind") != "seat" or view.get("name") != name:
+        raise ToolError("The engine did not confirm the requested seat.")
+    note = " The board title was already taken and stayed unchanged." if view.get("board_retitle") == "title_taken" else ""
+    return f"{record.identity} is now the seat {name}. Mailbox: mailbox/{record.identity}.{note}"
+
+
 def call_tree_session_id() -> str | None:
     """The session id of the call's thread tree (the root thread's, for a spawned child), which T1 scratch and the
     tier-write telemetry are scoped by; None where :func:`call_session_id` is."""
@@ -803,6 +853,14 @@ def _build_lease(host: str) -> Callable[[str], Any]:
 
 async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
     """A ``tools/call`` under the identity of its thread and the T1 scope of its tree."""
+    if isinstance(ctx.params, Mapping) and ctx.params.get("name") == "identity_promote":
+        # The SDK otherwise silently drops unknown keys. Reject an attempted target override before any binding.
+        args = ctx.params.get("arguments")
+        if not isinstance(args, Mapping) or set(args) != {"name"}:
+            from mcp.types import CallToolResult, TextContent  # noqa: PLC0415
+
+            error = TextContent(type="text", text="identity_promote accepts only the seat name.")
+            return CallToolResult(content=[error], is_error=True)
     thread_id = thread_of(ctx.params)
     if thread_id is None:
         from nexus.mcp import identity_lease  # noqa: PLC0415

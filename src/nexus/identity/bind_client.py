@@ -388,6 +388,36 @@ class IdentityClient:
             body["display_name"] = display_name
         return self._request("POST", "/delegated", json=body, token=token)
 
+    def promote_thread(self, record: TokenFile, name: str) -> dict[str, Any]:
+        """Promote only this live binding. An older engine must refuse rather than ignore the precondition."""
+        holder = evidence_body(session_id=record.session_id, host=record.host, pid=record.pid,
+                               started_at=record.started_at, proc_start=record.proc_start)
+        return self._request("POST", f"/{record.identity}/promote-thread", token=record, json={
+            "name": name, "expected_generation": record.generation, "expected_holder": holder})
+
+    def resume_thread(self, identity: str, generation: int, holder: Mapping[str, Any],
+                      evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Resume a seat only if its holder and session index are still the ones we inspected."""
+        return self._request("POST", f"/{identity}/resume-thread", json={
+            **evidence, "expected_generation": generation, "expected_holder": dict(holder)})
+
+    def create_thread(self, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Create the first binding only if the session is still unindexed."""
+        return self._request("POST", "", json={"kind": "thread_initial", "created_by": "session",
+                             "display_name": name, "bind": dict(evidence)})
+
+    def bind_ephemeral_thread(self, identity: str, event: str, generation: int,
+                              evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Resume or recover a token only while the session still indexes this ephemeral binding."""
+        return self._request("POST", f"/{identity}/bind-ephemeral-thread", json={
+            **evidence, "event": event, "expected_generation": generation})
+
+    def replace_thread(self, identity: str, generation: int, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Replace an obsolete session index entry without displacing a concurrent owner."""
+        return self._request("POST", "", json={"kind": "thread_replacement", "previous_identity": identity,
+                             "previous_generation": generation, "created_by": "session", "display_name": name,
+                             "bind": dict(evidence)})
+
     def promote(self, identity: str, name: str, *, token: str | TokenFile | None = None) -> dict[str, Any]:
         """Make an ephemeral identity a seat named *name* (tenant credential, or the data credential with *token*,
         which must name *identity*)."""

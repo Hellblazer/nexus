@@ -265,16 +265,18 @@ class _Live:
 
 
 def _counting_creates(codex: _Codex) -> list[str]:
-    """The identities the row's engine client made, as ``create_ephemeral`` returned them."""
+    """Count initial, replacement and legacy creates so a fallback cannot hide a duplicate."""
     made: list[str] = []
-    real = codex.client._client.create_ephemeral  # noqa: SLF001
 
-    def create(*args: Any, **kwargs: Any) -> dict:
-        view = real(*args, **kwargs)
-        made.append(view["id"])
-        return view
+    def counting(real):
+        def create(*args: Any, **kwargs: Any) -> dict:
+            view = real(*args, **kwargs)
+            made.append(view["id"])
+            return view
+        return create
 
-    codex.client.create_ephemeral = create  # type: ignore[attr-defined]
+    for method in ("create_thread", "replace_thread", "create_ephemeral"):
+        setattr(codex.client, method, counting(getattr(codex.client, method)))
     return made
 
 
