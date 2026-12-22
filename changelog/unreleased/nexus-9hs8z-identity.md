@@ -1,3 +1,0 @@
-### Added
-
-- **The `session/state` row names the identity its process's token file holds.** When the tmux state hook posts a session's state it adds `identity` (`i` and digits) and `generation` (an integer) to the row body, so a reader can tell sessions apart when the session name is prompt text. The hook reads both with no engine call from the posting process's own identity token file (`<pid>.<startedAt>.token`, `startedAt` from the live registry file). The pair is what that file names, not proof the process still holds the identity: a reader keeps an identity only when the generation equals the engine's current one, and takes the highest `seq` among rows that carry it. A session with no usable token file posts the same row as before (RDR-265, nexus-9hs8z).
