@@ -77,7 +77,8 @@ if [ -n "$missing" ]; then
   echo "::error::release $tag is missing assets:$missing -- leaving it a DRAFT (nexus-cl14i)"
   exit 1
 fi
-count="$(printf '%s\n' $expected | wc -l | tr -d ' ')"
+read -r -a names <<< "$expected"
+count="${#names[@]}"
 echo "all $count expected assets present on $tag"
 assets_json="$(mktemp "${TMPDIR:-/tmp}/promote-assets.XXXXXX")"
 trap 'rm -f "$assets_json"' EXIT
@@ -86,5 +87,7 @@ if ! python3 "$HERE/check_engine_cut_riders.py" sizes "$tag" --assets-json "$ass
   echo "::error::release $tag has a native binary over its size ceiling (or the sizes could not be read) -- leaving it a DRAFT (nexus-ujbz8)"
   exit 1
 fi
+# Check the immutable tag policy here too, including on a promotion-only rerun.
+python3 "$HERE/engine_qualification.py" "$tag" "$repo" "${names[@]}"
 gh release edit "$tag" --repo "$repo" --draft=false
 echo "published $tag"
