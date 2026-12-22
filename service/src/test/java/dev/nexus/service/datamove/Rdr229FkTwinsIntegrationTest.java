@@ -139,7 +139,7 @@ class Rdr229FkTwinsIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private DataMoveWorker productionWorker() {
-        return worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
     }
 
     private String failure(String label) {

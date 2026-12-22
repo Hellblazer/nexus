@@ -1,5 +1,5 @@
 {
- "codex": "0.177.4 hooks/list currentHash, declaration half",
+ "codex": "0.177.4 hooks/list currentHash, declaration half (PreToolUse: 0.179.0-alpha.5.1)",
  "hooks": {
   "PreCompact": {
    "group": {
@@ -12,6 +12,20 @@
     ]
    },
    "hash": "sha256:a99ae661b1cb15d8bbd449213d2acd2b19ecd7674f2c9f72a7c460bd2c4f8877"
+  },
+  "PreToolUse": {
+   "group": {
+    "hooks": [
+     {
+      "command": "nx-hook codex-git-guard --codex",
+      "statusMessage": "Checking a dispatched agent's destructive Git commands",
+      "timeout": 15,
+      "type": "command"
+     }
+    ],
+    "matcher": "Bash"
+   },
+   "hash": "sha256:14804fe54bbae11fe28c38149f00db5d4351b5029d89c21bf55ccae2c3938916"
   },
   "SessionEnd": {
    "group": {

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""``t2_prefix_scan.reachability_warning``: the fire-only SessionStart line that survives the scan's move behind ``nx brief memory``.
+"""``t2_prefix_scan.reachability_warning``: the fire-only SessionStart line that survives the removal of the T2 scan from SessionStart.
 
 The scan carried the nexus-8fvp2 contract: a T2 that cannot be reached, or whose freshest entry is stale, is never silent. With
 the scan no longer injected, this probe (one namespace listing, nothing rendered) keeps that signal at session start. It

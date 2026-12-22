@@ -30,7 +30,7 @@ import java.util.Set;
  * red row posted later for a tip between (a rerun that fails) withdraws that verdict and can open the red again. The
  * suspects are every tip after the last green up to the red tip; the owner is the pusher of the earliest suspect, or
  * the leader with the first reason that holds (owner_unleased, owner_not_live, owner_not_member, no_record,
- * chain_gap). Rows: at most one per call. A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
+ * codex_push_unclaimed, chain_gap). Rows: at most one per call. A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
  *
  * <p>Reading of the escalation counter: {@code handoffs} counts hands-on, the escalation to Sam included. The
  * first missed deadline hands the red to next up (handoffs 1, {@code next} null, since Sam is the one after); the
@@ -88,6 +88,8 @@ public final class OwnerDecision {
     public static final String REASON_DISCLAIMED = "disclaimed";
     public static final String REASON_ESCALATED = "escalated";
     public static final String REASON_STAMPER_ERROR = "stamper_error";
+    /** The Codex push script committed to a claim code and no thread has claimed the push: the leader takes it (nexus-o5x5r). */
+    public static final String REASON_CODEX_UNCLAIMED = "codex_push_unclaimed";
     static final int MAX_SUSPECTS = 10;
     static final int MAX_BODY_BYTES = 1024;
 
@@ -244,7 +246,8 @@ public final class OwnerDecision {
      * row naming the leader if live, else the first live member, else no one, with {@code handoffs} one higher, the
      * suspects carried over and no deadline. Nothing for an escalated or clear row, no row, or no live group.
      *
-     * <p>An ack from the row's owner on the row's own tip, read from the ack rows alone, moves the escalation from the
+     * <p>A TAKEN ack ({@link #takenAck}: not {@code via=wake}, written at or after the row's {@code episode_at}) from the row's
+     * owner on the row's own tip, read from the ack rows alone, moves the escalation from the
      * acknowledgement deadline to the stall deadline ({@link #failSafeDue}): the later of {@code episode_at} and the ack,
      * plus {@code stall_factor} deadlines. So a fault in the evaluation no longer leaves an acknowledged red to stand for
      * ever, and the row it then posts is a stall escalation ({@code stalled: true}, {@code stalled_owner} the acker,
@@ -302,8 +305,9 @@ public final class OwnerDecision {
     }
 
     /**
-     * The time of the latest ack of the current owner row's owner on the row's own tip, or null: a stamped ack (a
-     * non-null sender session) whose {@code from} is the owner and that was posted at or after the row, read when
+     * The time of the latest taken ack ({@link #takenAck}: not {@code via=wake}, from the current episode) of the current
+     * owner row's owner on the row's own tip, or null: a stamped ack (a non-null sender session) whose {@code from} is the
+     * owner and that was posted at or after the row, read when
      * {@code ids} is null or carries no mapping at all (the identity read was not made or failed); with the read in hand,
      * one whose session the session index maps to the owner instead.
      */
@@ -313,8 +317,9 @@ public final class OwnerDecision {
             return null;
         }
         Instant best = null;
+        Instant episode = episodeOf(cur);
         for (BoardRow a : owners) {
-            if (!"ack".equals(a.kind()) || !cur.sha().equals(a.sha())) {
+            if (!takenAck(a, episode) || !cur.sha().equals(a.sha())) {
                 continue;
             }
             // With the identity read in hand its mapping decides (a typed from proves nothing); without it (not made,
@@ -329,8 +334,39 @@ public final class OwnerDecision {
         return best;
     }
 
+    /** The dim value of an ack written by the Codex wake turn: the owner was told, which is "seen", not "taken" (nexus-gpuil). */
+    static final String VIA_WAKE = "wake";
+
     /**
-     * Whether the owner's stamped ack exists on the current owner row's own tip, posted at or after the row: an ack
+     * Whether an ack row counts as the owner having TAKEN the red (the full stall-window hold), before the owner and the
+     * tip are checked: its kind is {@code ack}, it was written at or after the current episode's start, and it is not a
+     * wake ack. The ack's time is its tuple's server-side {@code created_at} (the database clock, never a client field);
+     * the episode's start is the open owner row's {@code episode_at} FIELD, which the stamper wrote from the JVM clock and a
+     * refresh carries unchanged (it is not the row's own creation time). Residual: the two clocks are compared, so a JVM
+     * clock running ahead of the database's can make an ack written just after the row read as before the episode, and the
+     * ack is then ignored; the deadline's timer still runs, so the effect is an early hand-off, a false wake and never a
+     * suppression. A stale ack, from before the episode, no longer counts; a {@code via=wake} ack is "seen" and moves no
+     * timer, so the original deadline stands and the half-deadline nudge still fires. A hand ack (no {@code via}) after a
+     * wake ack counts as it always did.
+     *
+     * <p>{@code via} is a dim the owner's own session writes, and nothing verifies it: only the owner's session counts
+     * at all, so a peer's ack counts for nothing whatever its {@code via} says. Any value but {@code wake} counts as a hand
+     * ack, and an owner turn that posts a raw {@code tuple_out} ack with no {@code via} is a hand ack and takes the full
+     * hold. The barrier against an injected woken turn doing that is the wake procedure's tool allowlist, not the engine.
+     * That is no new exposure: any owner turn could already hand-ack.
+     */
+    static boolean takenAck(BoardRow a, Instant episode) {
+        return "ack".equals(a.kind()) && !a.createdAt().isBefore(episode) && !VIA_WAKE.equals(a.dim("via"));
+    }
+
+    /** The start of the episode an owner row belongs to: its {@code episode_at}, or the row's own creation time when the body has none. */
+    private static Instant episodeOf(BoardRow cur) {
+        return parse(cur.body()).get("episode_at") instanceof String e ? Instant.parse(e) : cur.createdAt();
+    }
+
+    /**
+     * Whether a TAKEN ack ({@link #takenAck}: not {@code via=wake}, written at or after the row's {@code episode_at})
+     * of the owner's exists on the current owner row's own tip, posted at or after the row: an ack
      * row with a non-null {@code sender_session} whose {@code from} equals the row's owner. The engine stamps an ack's
      * {@code from} with the identity of its sender session at write time (and leaves it as typed when the session maps
      * to nothing), so this reads the identity the deadline counts from the row itself and needs no identity read; the
@@ -341,8 +377,10 @@ public final class OwnerDecision {
      * escalation off while the read is down (a recovered read then matches nothing and escalates). Known transition: a
      * pre-0.1.200 ack row has a typed {@code from} (perhaps an alias) and does not match, so during a liveness fault an
      * open red acknowledged before the deploy escalates with owner null, a bounded false wake. This check is also
-     * narrower than the normal count ({@link #lastAck}): an owner's ack before its owner row, or on an older tip, makes
-     * the fail-safe escalate where the normal path would count it, the safe direction.
+     * narrower than the normal count ({@code schedule}) in two ways: the ack must be on the row's own tip (the normal path
+     * takes any red tip of the episode), and on the {@code from} path it must be posted at or after the row itself (the
+     * normal path needs only the episode's start). A taken ack that fails either makes the fail-safe escalate where the
+     * normal path would hold, the safe direction. A wake ack is ignored by both.
      */
     static boolean ackOnTip(List<BoardRow> owners) {
         return ownerAckAt(owners, null) != null;
@@ -377,12 +415,17 @@ public final class OwnerDecision {
                 reason = "owner_unleased";
             } else if (!in.ids().live(pusher)) {
                 reason = "owner_not_live";
-            } else if (!g.isMember(pusher)) {
+            } else if (!g.isMember(pusher) && !(in.ids().liveEphemeral(pusher)
+                && PushChain.namedByClaim(earliest, in.ids()::identityOf))) {
+                // A seat outside the group goes to the leader. A live, leased ephemeral that a valid claim named as the
+                // pusher (nexus-o5x5r) owns the red without joining.
                 reason = "owner_not_member";
             }
         }
         if (reason == null && (pusher == null || !tip.recorded())) {
-            reason = "no_record";
+            // A push the Codex script made and committed to (claim_sha256) that nobody claimed is told apart from a
+            // push with no record; a claimed one has a pusher and is never labelled unclaimed.
+            reason = pusher == null && PushChain.commitment(earliest) != null ? REASON_CODEX_UNCLAIMED : "no_record";
         }
         if (reason == null && gap) {
             reason = "chain_gap";
@@ -599,7 +642,7 @@ public final class OwnerDecision {
         List<Sign> pushes = pushSigns(c);
         Sign ack = null;
         for (BoardRow a : in.owners()) {
-            if ("ack".equals(a.kind()) && c.redTips().contains(a.sha()) && owner.equals(in.ids().identityOf(a.senderSession()))) {
+            if (takenAck(a, episode) && c.redTips().contains(a.sha()) && owner.equals(in.ids().identityOf(a.senderSession()))) {
                 ack = Sign.later(ack, new Sign(a.createdAt(), owner, "ack", null));
             }
         }
@@ -682,9 +725,12 @@ public final class OwnerDecision {
 
     // ── owner and next up ────────────────────────────────────────────────────
 
-    /** The identity a suspect's push record names through its stamp, or null: unrecorded, unstamped or unmapped. */
+    /**
+     * The identity that pushed a suspect, or null: its record's own stamp when that maps to an identity, else the first
+     * valid claim of a Codex thread ({@link PushChain#pusherOf}), else nobody (unrecorded, unstamped, unmapped).
+     */
     private static String pusherOf(PushChain.Node node, Identities ids) {
-        return node.push() == null ? null : ids.identityOf(node.push().senderSession());
+        return PushChain.pusherOf(node, ids::identityOf);
     }
 
     /**

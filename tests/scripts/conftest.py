@@ -62,6 +62,13 @@ def _restart_prune_never_touches_the_real_tmp(
 
 
 @pytest.fixture(autouse=True)
+def _push_script_is_no_codex_shell_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``scripts/git-push-develop.sh`` commits to a claim code when CODEX_THREAD_ID is set (nexus-o5x5r), which a test run from inside a
+    Codex shell would inherit and then see an extra record option. The claim tests set it on purpose (``test_git_push_develop_sh_claim.py``)."""
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _stage0_reads_no_github_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stage 0 prints the develop Service CI livelock line from a ``gh api`` read (nexus-zzbtl.5). A test that runs stage 0 must not reach
     GitHub: the line says it was not read. A test of the line itself passes its own listing to ``livelock_line(ctx, fetch=...)``."""

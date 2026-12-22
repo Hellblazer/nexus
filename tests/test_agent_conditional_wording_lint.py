@@ -509,14 +509,14 @@ def test_no_line_requires_beads_created_outside_the_beads_condition():
 
 
 def test_the_injected_hook_text_never_says_implementation_plans_go_in_beads():
-    """The SubagentStart tool block and the SessionStart capabilities line reach every user; a user without `.beads/` has no
-    such place, so the text says what the library does not hold, not where the other plans go."""
+    """The SubagentStart tool block reaches every user (the SessionStart capabilities line went with the removed ``nx brief caps``
+    topic, nexus-hczdo); a user without `.beads/` has no such place, so the text says what the library does not hold, not
+    where the other plans go."""
     texts = [
         (PROJECT_ROOT / "src" / "nexus" / "hooks" / "subagent_start.py").read_text(encoding="utf-8"),
-        (PROJECT_ROOT / "src" / "nexus" / "hooks" / "session_context.py").read_text(encoding="utf-8"),
     ]
     carrying = [t for t in texts if "retrieval plans" in t or "retrieval only" in t]
-    assert len(carrying) == 2, "non-vacuity: both files describe the plan library"
+    assert len(carrying) == 1, "non-vacuity: the file describes the plan library"
     for t in texts:
         assert not re.search(r"implementation plans go in", t), "an implementation plan has no place for a user without beads"
         assert "never implementation plans" in t

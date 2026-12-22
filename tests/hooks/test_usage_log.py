@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""``nexus.hooks.usage_log``: the one rotating JSON-line file behind the 30-day ``nx brief`` review.
+"""``nexus.hooks.usage_log``: the one rotating JSON-line file behind the ``nx brief`` usage review (the 30-day review of 2026-12-20 is done).
 
 ``brief_load`` lines (one per ``nx brief`` / MCP ``brief`` call) and ``session_start`` lines (one per SessionStart, the
 denominator) share this writer, so their counts are read from one place. Past 1 MB the file moves to ``brief.log.1``.

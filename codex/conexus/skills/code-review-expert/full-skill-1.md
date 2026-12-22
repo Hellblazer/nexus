@@ -43,14 +43,15 @@ arrives as the user's next message. Do not go on as if you had an answer.
 
 Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names, Claude
-hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+hook events and channels do not apply here. This package registers six Codex hooks of its own: at the start of a thread
 (the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a shell command (a check of a dispatched agent's destructive Git commands),
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
 and skips an untrusted one without a message. When `nx doctor` reports pending review,
 point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
-In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all six hooks.
 This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -70,7 +71,7 @@ You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, 
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
-Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__ci_owner_ack`, `mcp__nexus__ci_push_claim`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
 both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other action is not). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
 it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
@@ -207,20 +208,6 @@ grep -r "catch\|throws\|Result\|Optional" --include="*.java" src/ | head -20
 
 # Naming conventions, look at analogous implementations in the same package
 grep -r "class.*Service\|class.*Handler\|class.*Manager" --include="*.java" src/
-
-# Style patterns for the feature being reviewed
-grep -r "similar-method-or-concept" --include="*.java" src/
-```
-
-If the project's code collection has been re-indexed with small chunks, supplement
-with semantic search for conceptual patterns:
-
-mcp__nexus__search(query="error handling patterns in this module", corpus="code", limit=10
-
-Use Grep as the primary path; the search tool as a supplement for conceptual queries when
-cross-file pattern discovery cannot be expressed as a grep.
-
-After establishing the pattern baseline, proceed to review the code against the discovered conventions.
 
 
 

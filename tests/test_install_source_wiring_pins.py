@@ -10,6 +10,7 @@ nexus-cp9b8 shape). Every one of these lines was measured absent on
 """
 from __future__ import annotations
 
+import ast
 import email
 import json
 import os
@@ -63,8 +64,6 @@ def test_the_install_facades_stay_pure_re_exports() -> None:
     generation_match_prefixes calls it inside the core's namespace where a
     facade rebinding cannot reach.
     """
-    import ast
-
     for facade in ("src/nexus/install_census.py", "src/nexus/install_layout.py"):
         tree = ast.parse(_text(facade))
         defs = [
@@ -247,18 +246,65 @@ def test_every_override_home_bounds_pdftext_below_07(resolved_under_home: dict[s
 
 
 @pytest.fixture(scope="module")
-def built_wheel_requires(tmp_path_factory: pytest.TempPathFactory) -> list[Requirement]:
-    """The ``Requires-Dist`` of the wheel this checkout builds."""
+def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The wheel this checkout builds (one build for every test below)."""
     out = tmp_path_factory.mktemp("wheel")
     built = subprocess.run(
         [_uv(), "build", "--wheel", "--out-dir", str(out), str(_REPO)], capture_output=True, text=True, check=False,
     )
     assert built.returncode == 0, built.stderr
     (wheel,) = out.glob("conexus-*.whl")
-    with zipfile.ZipFile(wheel) as zf:
+    return wheel
+
+
+@pytest.fixture(scope="module")
+def built_wheel_requires(built_wheel: Path) -> list[Requirement]:
+    """The ``Requires-Dist`` of the wheel this checkout builds."""
+    with zipfile.ZipFile(built_wheel) as zf:
         (meta_name,) = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
         meta = email.message_from_bytes(zf.read(meta_name))
     return [Requirement(r) for r in meta.get_all("Requires-Dist") or []]
+
+
+def _unix(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def test_the_built_wheel_carries_no_hook_script_except_the_byte_paired_ones(built_wheel: Path) -> None:
+    """nexus-e7rm4: the Codex Git guard's scripts travel in the Codex package (``codex/conexus/hooks/scripts``). A file in the wheel
+    that is the same bytes as one of the nine (line ends aside), whatever its name or place, is a copy a plugin-only release would
+    leave behind, so the only ones allowed are the two ``BYTE_PAIRED`` files, which ``tests/hooks/test_audience_parity.py`` holds equal,
+    and the package scripts are named exactly those."""
+    sys.path.insert(0, str(_REPO / "scripts"))
+    try:
+        import build_codex_plugins as builder  # noqa: PLC0415
+    finally:
+        sys.path.remove(str(_REPO / "scripts"))
+    scripts = _REPO / "conexus" / "hooks" / "scripts"
+    needed = builder.guard_script_files(scripts)
+    assert len(needed) == 9 and (scripts / builder.GUARD_SCRIPT).is_file(), "non-vacuity: the nine scripts exist to be looked for"
+    by_bytes = {_unix((scripts / rel).read_bytes()): rel for rel in needed}
+    assert len(by_bytes) == len(needed), "two scripts with the same bytes would hide one"
+    found: dict[str, str] = {}
+    with zipfile.ZipFile(built_wheel) as zf:
+        names = zf.namelist()
+        for name in names:
+            if name.endswith("/"):
+                continue
+            rel = by_bytes.get(_unix(zf.read(name)))
+            if rel is not None:
+                found[name] = rel
+    assert len(names) > 100, "non-vacuity: the wheel holds the package"
+    assert found == {Path(client).relative_to("src").as_posix(): rel for rel, client in builder.BYTE_PAIRED.items()}, found
+    assert not [n for n in names if "hook-scripts" in n or "hooks/scripts" in n], "no directory of plugin scripts either"
+
+
+def test_no_build_setting_maps_a_hook_script_into_the_wheel_or_the_sdist() -> None:
+    build = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]
+    assert build["wheel"]["force-include"], "non-vacuity: the wheel maps other plugin trees"
+    named = [*build["wheel"]["force-include"], *build["wheel"]["force-include"].values(), *build["sdist"]["include"]]
+    assert not [n for n in named if "hooks" in n], named
+    assert not (_REPO / "src/nexus/_resources/hook-scripts").exists(), "the editable-install link to the scripts is gone"
 
 
 def test_the_pdftext_bound_travels_in_the_built_wheels_requires_dist(built_wheel_requires: list[Requirement]) -> None:

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The one detector for a ``bd`` that is installed but has no database (GH #1689).
 
-Three readers (the console's needs-sam read, the SessionStart ``nx brief beads`` topic and the ``nx command-context``
-preamble) tell this case from a ``bd`` that is broken. They share ``nexus.beads_state``; a fourth copy of the sentinel
-is what this file refuses.
+Two readers (the console's needs-sam read and the ``nx command-context`` preamble) tell this case from a ``bd`` that is
+broken. They share ``nexus.beads_state``; a third copy of the sentinel is what this file refuses.
 """
 from __future__ import annotations
 

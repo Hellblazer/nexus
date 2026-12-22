@@ -338,9 +338,9 @@ class TestSubagentHookInjection:
 
         assert "Résumé parsing — naïve (42)" in section
 
-    def test_both_hooks_read_the_cache_as_utf8_under_a_non_utf8_locale(self, tmp_path: Path) -> None:
+    def test_the_subagent_hook_reads_the_cache_as_utf8_under_a_non_utf8_locale(self, tmp_path: Path) -> None:
         """The pins above pass on a UTF-8 locale with or without the fix. This
-        one runs both hooks' readers in a child whose locale encoding is ASCII
+        one runs the SubagentStart reader in a child whose locale encoding is ASCII
         (the C locale, UTF-8 mode and locale coercion off), so a dropped
         ``encoding="utf-8"`` fails here on POSIX as cp1252 does on Windows: the
         read raises and the hook's handler returns no map (nexus-3fme8)."""
@@ -355,11 +355,9 @@ class TestSubagentHookInjection:
             "import os, sys, locale\n"
             "assert sys.flags.utf8_mode == 0 and locale.getpreferredencoding(False).lower() != 'utf-8', "
             "locale.getpreferredencoding(False)\n"
-            "from nexus import brief\n"
             "from nexus.hooks.subagent_start import _knowledge_map_section, _repo_root\n"
             "sub = _knowledge_map_section(_repo_root(dict(os.environ)))\n"
-            "sess = brief.render('map').text\n"
-            "sys.stdout.buffer.write(('SUB:' + sub + '\\nSESS:' + sess).encode('utf-8'))\n"
+            "sys.stdout.buffer.write(('SUB:' + sub).encode('utf-8'))\n"
         )
         env = {
             **os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0",
@@ -369,9 +367,7 @@ class TestSubagentHookInjection:
         result = subprocess.run([sys.executable, "-c", driver], cwd=str(repo_dir), env=env, capture_output=True)
         assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
         out = result.stdout.decode("utf-8")
-        sub, _, sess = out.partition("\nSESS:")
-        assert label in sub, f"SubagentStart dropped or garbled the map: {sub[:300]!r}"
-        assert label in sess, f"nx brief map dropped or garbled the map: {sess[:300]!r}"
+        assert label in out, f"SubagentStart dropped or garbled the map: {out[:300]!r}"
 
     def test_hook_reads_the_cache_from_nexus_config_dir(self, tmp_path: Path, monkeypatch) -> None:
         """The cache lives where nexus.context writes it, under NEXUS_CONFIG_DIR
@@ -495,53 +491,31 @@ class TestSubagentHookInjection:
 
 
 class TestSessionHookInjection:
-    """Verify ``nx brief map`` reads the L1 context cache.
+    """SessionStart does not print the Knowledge Map (``nx brief map`` was removed, nexus-hczdo); it only stats the cache
+    ``nx context refresh`` writes, for its hygiene block. The path it stats must be the path refresh writes."""
 
-    SessionStart used to inject the map (``nexus.hooks.session_context.run()``, the port of the plugin's
-    ``session_start_hook.py``, RDR-215 bead nexus-q02nx.21); since the progressive-disclosure change it is the ``map`` topic of
-    :mod:`nexus.brief`, rendered by the same function. The filename ``nx context refresh`` writes must be the filename it
-    reads, and the SessionStart hook must NOT print the map any more (only stat it, for its hygiene block).
-    """
-
-    def test_hook_emits_knowledge_map(self, tmp_path: Path, monkeypatch) -> None:
-        """``nx brief map`` outputs the cached knowledge map content; the SessionStart hook does not."""
-        import hashlib
-
-        from nexus import brief
+    def test_hook_does_not_print_the_knowledge_map(self, tmp_path: Path, monkeypatch) -> None:
         from nexus.hooks import session_context
 
         repo_dir = tmp_path / "fakerepo"
-        repo_dir.mkdir()
-
-        context_dir = tmp_path / ".config" / "nexus" / "context"
-        context_dir.mkdir(parents=True)
-        repo_hash = hashlib.sha1(str(repo_dir.resolve()).encode()).hexdigest()[:8]
-        cache_file = context_dir / f"fakerepo-{repo_hash}.txt"
-        cache_file.write_bytes("## Knowledge Map\n\ncode: Session Topic \u2014 r\u00e9sum\u00e9 (77)\n".encode("utf-8"))
-
+        TestSubagentHookInjection._seed_cache(
+            tmp_path / ".config" / "nexus" / "context", repo_dir, "## Knowledge Map\n\ncode: Session Topic (77)\n"
+        )
         monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows' home for expanduser
-        # The cache is read from NEXUS_CONFIG_DIR when set, as nexus.context writes it
-        # (nexus-3fme8); the suite's fence sets one, so point it here.
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / ".config" / "nexus"))
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo_dir))
         monkeypatch.chdir(repo_dir)
-
-        result = brief.render("map")
-        assert result.ok
-        assert "Session Topic \u2014 r\u00e9sum\u00e9 (77)" in result.text, (
-            f"nx brief map did not emit the Knowledge Map. text={result.text[:500]}"
-        )
         monkeypatch.setattr(session_context, "_t2_reachability_lines", lambda project: [])  # no engine in this test
         hook = session_context.run(None).stdout or ""
-        assert "Session Topic" not in hook, "the SessionStart hook must not print the map any more"
+        assert "Session Topic" not in hook, "the SessionStart hook must not print the map"
 
-    def test_hook_reads_the_cache_from_nexus_config_dir(self, tmp_path: Path, monkeypatch) -> None:
-        """The cache lives where nexus.context writes it, under NEXUS_CONFIG_DIR
-        when set. SessionStart looked under ~/.config/nexus regardless, so with
-        the override it showed no map (nexus-3fme8). The cache here is only
-        under the override, and home is empty."""
-        from nexus import brief
+    def test_hook_stats_the_cache_under_nexus_config_dir(self, tmp_path: Path, monkeypatch) -> None:
+        """The cache lives where nexus.context writes it, under NEXUS_CONFIG_DIR when set (nexus-3fme8). The cache here
+        is only under the override, and home is empty."""
+        import hashlib
+
+        from nexus.hooks import session_context
 
         repo_dir = tmp_path / "cfgrepo"
         config_dir = tmp_path / "elsewhere"
@@ -553,10 +527,8 @@ class TestSessionHookInjection:
         monkeypatch.setenv("HOME", str(empty_home))
         monkeypatch.setenv("USERPROFILE", str(empty_home))
         monkeypatch.setenv("NEXUS_CONFIG_DIR", str(config_dir))
-        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo_dir))
-        monkeypatch.chdir(repo_dir)
-
-        assert "Session Override Topic (8)" in brief.render("map").text
+        digest = hashlib.sha1(str(repo_dir.resolve()).encode()).hexdigest()[:8]
+        assert session_context._knowledge_map_path(str(repo_dir)) == str(config_dir / "context" / f"cfgrepo-{digest}.txt")
 
 
 class TestRefreshContextL1:

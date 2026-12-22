@@ -292,7 +292,7 @@ def _restart_box(crs, monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
     monkeypatch.setattr(crs, "pane_state", lambda _p: None)
     monkeypatch.setattr(crs, "TO_WAKE", [])
-    monkeypatch.setattr(crs, "_ps_args", lambda pid: f"/x/claude --channels {P} -n w --resume sid-1 #{pid}")
+    monkeypatch.setattr(crs, "_launch_line", lambda pid: f"/x/claude --channels {P} -n w --resume sid-1 #{pid}")
     monkeypatch.setattr(crs, "prompt_count", lambda _sid: 2)
     monkeypatch.setattr(crs, "wake", lambda _r: pytest.fail("woken inside restart(): it waits for the loop"))
     return sessions_dir
@@ -351,7 +351,7 @@ def test_revive_wakes_each_session_it_resumed(crs, monkeypatch, tmp_path) -> Non
 
     monkeypatch.setattr(crs, "tmux", fake_tmux)
     monkeypatch.setattr(crs, "alive", lambda pid: pid == 42)
-    monkeypatch.setattr(crs, "_ps_args", lambda _pid: "")
+    monkeypatch.setattr(crs, "_launch_line", lambda _pid: "")
     monkeypatch.setattr(crs, "prompt_count", lambda _sid: 0)
     # no real tmux: the CI pytest hosts have none, and a dev box's own server is not this test's business
     monkeypatch.setattr(crs, "tmux_run", lambda *a: subprocess.CompletedProcess(["tmux", *a], 0, "", ""))

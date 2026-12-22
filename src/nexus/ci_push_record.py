@@ -19,6 +19,8 @@ escape, and so does each push-time check it overrode (``skips``, a name to reaso
 commit stood for the tip), not an override.
 The whole body stays under the template's cap (:data:`BODY_MAX_BYTES`, ``max_body_bytes`` in ``board-ci.yaml``), so
 the reason is cut by serialized UTF-8 bytes, never by characters, and control characters and newlines in it become spaces.
+A push the Codex script made carries ``claim_sha256`` (``--claim-sha256``, nexus-o5x5r) on both records: the sha256 of a one-time code the
+script printed once, which a thread later presents through the ``ci_push_claim`` tool to be named the pusher. Only the hash is written.
 Nothing here raises: the caller's push has already landed.
 """
 from __future__ import annotations
@@ -87,13 +89,17 @@ def _proofs_for(fields: dict[str, Any], proofs: Mapping[str, Mapping[str, Any]] 
 
 
 def body(from_sha: str, count: int | None, red_fix: str | None, skips: Mapping[str, str] | None = None,
-         proofs: Mapping[str, Mapping[str, Any]] | None = None, release_ci: str | None = None) -> str:
-    """The record body as JSON: ``base`` (the tip the push replaced), ``n`` when given, ``skips`` (the push-time checks the
+         proofs: Mapping[str, Mapping[str, Any]] | None = None, release_ci: str | None = None,
+         claim_sha256: str | None = None) -> str:
+    """The record body as JSON: ``base`` (the tip the push replaced), ``n`` when given, ``claim_sha256`` when given (a fixed 64
+    hex digits, so the fitting below never cuts it), ``skips`` (the push-time checks the
     push overrode, name to reason) and ``proofs`` (the heavy-leg runs it relied on) when any, ``red_fix`` when given and not empty after cleaning. The skips are fitted first
     (:func:`_skips_for`), then the reason is cut to the longest prefix with which the whole body fits :data:`BODY_MAX_BYTES`."""
     fields: dict[str, Any] = {"base": from_sha}
     if count is not None:
         fields["n"] = count
+    if claim_sha256:
+        fields["claim_sha256"] = claim_sha256
     fields = _skips_for(_proofs_for(fields, proofs), skips)
     if note := clean_reason(release_ci)[:RELEASE_CI_MAX].rstrip():
         fields["release_ci"] = note   # the release-PR CI count line the push saw: report data, never a reason to drop a field
@@ -139,7 +145,7 @@ def _stamp_state(store: Any) -> tuple[bool, bool, int, int]:
 
 def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, label: str, red_fix: str | None,
           skips: Mapping[str, str] | None = None, proofs: Mapping[str, Mapping[str, Any]] | None = None,
-          release_ci: str | None = None) -> str:
+          release_ci: str | None = None, claim_sha256: str | None = None) -> str:
     """Write the push record; the one status line: ``PUSH_RECORD_OK`` (stamped), ``PUSH_RECORD_UNSTAMPED`` (written, with no
     session stamp), ``PUSH_RECORD_FALLBACK`` (the stamped write failed, the minimal unstamped record stands) or
     ``PUSH_RECORD_FAILED`` (neither landed). Never raises."""
@@ -150,7 +156,7 @@ def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, 
     nonce = f"push-{to_sha}"
     session, identity, retries, id_drops = _stamp_state(store)
     try:
-        store.out(subspace, {"topic": topic}, dims, body(from_sha, count, red_fix, skips, proofs, release_ci), nonce=nonce)
+        store.out(subspace, {"topic": topic}, dims, body(from_sha, count, red_fix, skips, proofs, release_ci, claim_sha256), nonce=nonce)
     except Exception as first:  # noqa: BLE001 -- the push landed; a record fault is reported, never raised
         why = _why(first)
     else:
@@ -172,7 +178,8 @@ def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, 
     _, _, _, drops_before = _stamp_state(store)
     try:
         with without_session_header():
-            store.out(subspace, {"topic": topic}, dims, body(from_sha, None, red_fix, skips, proofs, release_ci), nonce=nonce)
+            store.out(subspace, {"topic": topic}, dims, body(from_sha, None, red_fix, skips, proofs, release_ci, claim_sha256),
+                      nonce=nonce)
     except Exception as second:  # noqa: BLE001
         return f"PUSH_RECORD_FAILED {why}; the minimal unstamped retry failed too ({_why(second)}) (the push stands, no record was written)"
     _, _, _, drops_after = _stamp_state(store)

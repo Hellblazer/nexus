@@ -192,6 +192,7 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
         seed("gate-keep");
         registerSwaps();
         previousFailure(CHUNKS_SWAP, "sqlstate=55P03 lock timeout" + MoveRetryPolicy.AUTOVACUUM_MARK);
+        tenantsUsed.add("avkeep");   // the build mints this tenant's leaf; removeScenario drops it
         try (InFlightIndexBuild build = InFlightIndexBuild.start(this, "avkeep", BUILDER, "av_keep_idx")) {
             assertThat(sessionsNamed(BUILDER)).as("non-vacuity: the build is running").isEqualTo(1);
 
@@ -211,6 +212,7 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
         seed("gate-end");
         registerSwaps();
         previousFailure(CHUNKS_SWAP, "sqlstate=55P03 lock timeout");
+        tenantsUsed.add("avend");   // the build mints this tenant's leaf; removeScenario drops it
         var build = InFlightIndexBuild.start(this, "avend", BUILDER, "av_end_idx");
         try {
             assertThat(sessionsNamed(BUILDER)).as("non-vacuity: the build is running").isEqualTo(1);

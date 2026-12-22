@@ -83,10 +83,11 @@
         <nexus.surefire.reports.dir>${project.build.directory}/surefire-reports</nexus.surefire.reports.dir>
         <!-- The fork bound in seconds (see forkedProcessTimeoutInSeconds below); a measurement run lifts it with
              -Dnexus.test.fork.timeout=0 (0 = never).
-             3600 since 2026-12-07 (Sam, ask linda/java-ci-fork-bound option 1, nexus-p2m1x.35): the main suite's
-             longest fork reached 2700 s on develop 934aa3cf2e (all 14873 tests ran, then the bound fired); a chas
-             run of the fixed tip took 2575 s. Raised together with service-ci.yml's timeout-minutes (60 -> 75). -->
-        <nexus.test.fork.timeout>3600</nexus.test.fork.timeout>
+             4500 since 2026-12-20 (Sam, ask java-suite-limits-75-95): green main suites took 52 to 59 min of the 60,
+             and develop f39662c459 hit the bound at 61 min under host load with no failed test. Raised together with
+             service-ci.yml's timeout-minutes (75 -> 95). 3600 had been set on 2026-12-07 (Sam, ask
+             linda/java-ci-fork-bound option 1, nexus-p2m1x.35) when the longest fork passed 2700 s on 934aa3cf2e. -->
+        <nexus.test.fork.timeout>4500</nexus.test.fork.timeout>
 
         <!-- nexus-13eb0: surefire fork-level parallelism. Each fork is a
              separate JVM, so per-class Testcontainers PG containers
@@ -394,8 +395,8 @@
                          not systemPropertyVariables, because JUL reads the property when the
                          LogManager initialises, which can be before surefire's property
                          injection runs in the fork. -->
-                    <!-- Fork heap bound: with none, each fork defaults to 25% of the cgroup limit (4 GB on lab-16c16g),
-                         so 4 forks plus Maven could pass the 16 GB cap. Green runs 2026-12-06..12 peaked at 14.1 GB p50
+                    <!-- Fork heap bound: with none, each fork defaults to 25% of the cgroup limit (6 GB on lab-16c24g),
+                         so the CI pool's forks plus Maven could pass the cap. Green runs 2026-12-06..12 peaked at 14.1 GB p50
                          and 16.0 GB max (chas lab-runs.log anon_peak_mb); OOM kills on 12-07 and 12-12 (run 49013038319).
                          The Postgres containers run in dockerd, outside the cap. -->
                     <argLine>-Xmx2g -Duser.timezone=UTC -Djava.util.logging.config.file=${project.basedir}/src/test/resources/logging-quiet-liquibase.properties</argLine>
@@ -417,23 +418,25 @@
                          process after a certain number of seconds" (0 = never).
                          It bounds the fork JVM's lifetime, and with reuseForks=true
                          the docs have that JVM execute the classes assigned to it,
-                         so with forkCount=1 (CI pins it) one bound covers the WHOLE
-                         main-suite run, not one class; with forkCount above 1 each
-                         fork is bounded separately. The docs do not spell out the
+                         so with forkCount=1 (CI's GitHub-hosted fallback) one bound
+                         covers the WHOLE main-suite run, not one class; with forkCount
+                         above 1 (4 on the lab pool) each fork is bounded separately. The docs do not spell out the
                          per-class case; this is read from the two parameters. The
                          CI integration-group step is a second, separate mvn
                          invocation under this same setting (no profile change), so
                          it gets its own fork and its own bound (nexus.test.fork.timeout,
-                         3600s since 2026-12-07; see that property). The history below
+                         4500s since 2026-12-20; see that property). The history below
                          is of the earlier 2700s, which was about 2x the MAIN-step maximum:
                          22.1 min on 2026-09-30 (15.0 to 22.1 min over 14 runs in
                          30 hours; the step varies 5.5 min between trees that differ
                          only in non-test files, so runner variance is real). The
                          earlier 1800s was derived on 2026-09-12 from an 11 to 13.5
                          minute whole job (2945 tests); the suite is 3,800+ tests now
-                         and that basis is history. Re-derive by the same rule (about
-                         2x the measured main-step maximum) when the maximum moves;
-                         do not remove the bound. -->
+                         and that basis is history. The 2x rule stopped holding with
+                         3600s (2026-12-07): 3600 and 4500 are Sam's rulings, sized
+                         to the job's timeout-minutes rather than to 2x the maximum.
+                         Move the two together when the maximum moves; do not remove
+                         the bound. -->
                     <forkedProcessTimeoutInSeconds>${nexus.test.fork.timeout}</forkedProcessTimeoutInSeconds>
                     <!-- nexus-1hj1d: deliberately NO rerunFailingTestsCount.
                          A blanket rerun retries EVERY failing test, so a racy

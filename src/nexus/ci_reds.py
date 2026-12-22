@@ -31,6 +31,10 @@ from nexus.tuple_directory import looks_like_identity_id, looks_like_session_id
 #: The owner-row reasons the engine posts for a hand-on; each carries a new ``episode_at`` and continues the open red.
 HAND_ON_REASONS = ("handoff", "escalated")
 
+#: The ``via`` dim of an ack written by a Codex wake turn (``ci_owner_ack``): the engine counts it as seen, not taken
+#: (nexus-gpuil, ``OwnerDecision.takenAck``). ``via`` is written by the owner's own session and nothing verifies it.
+WAKE_VIA = "wake"
+
 Lookup = Callable[[str], Mapping[str, Any]]
 
 
@@ -39,6 +43,17 @@ def instant(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
     except ValueError:
         return None
+
+
+def taken_ack(ack: Any, at: datetime, episode_at: datetime | None) -> bool:
+    """Whether the ack row *ack*, written at *at*, is an ack the engine counts as TAKEN (``OwnerDecision.takenAck``): it is not
+    a ``via=wake`` ack (seen, not taken), and it was written at or after *episode_at*, the ``episode_at`` field of the owner
+    row current at *at* (the stamper's clock, carried unchanged by a refresh). With no *episode_at* (no owner row read, or one
+    with no readable field) only the ``via`` test applies: the red's own bounds (an ack before the red's first row is
+    dropped by the caller) are all the episode check left."""
+    if (ack.dims or {}).get("via") == WAKE_VIA:
+        return False
+    return episode_at is None or at >= episode_at
 
 
 def json_body(row: Any) -> dict[str, Any]:
@@ -78,7 +93,8 @@ def _is_state(row: Any, kind: str) -> bool:
 
 
 def split(rows: list[Any]) -> tuple[list[Episode], list[tuple[datetime, Any]]]:
-    """The reds of *rows* oldest first, and the ack rows with their times. A row with no readable time is skipped, and
+    """The reds of *rows* oldest first, and EVERY ack row with its time, a ``via=wake`` or stale one included: whether an ack
+    is taken is the reader's call (:func:`taken_ack`, which needs the owner row current at the ack's time). A row with no readable time is skipped, and
     so is an owner or clear row the engine did not write (:func:`_is_state`). A ``disclaim`` row joins the red open at its
     time (:attr:`Episode.disclaims`); one posted with no red open is dropped."""
     ordered = sorted(rows, key=lambda r: (r.created_at or "", r.id))

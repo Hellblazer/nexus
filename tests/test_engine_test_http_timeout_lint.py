@@ -76,7 +76,12 @@ TIMEOUTLESS_HISTORY_ENV = "NX_ENGINE_HTTP_TIMEOUT_REQUESTS_HISTORY"
 
 _BARE_CLIENT = re.compile(r"HttpClient\.newHttpClient\(\)")
 _REQUEST_BUILDER = re.compile(r"HttpRequest\.newBuilder")
-_TIMEOUT = re.compile(r"\.timeout\(")
+# Builder.timeout(Duration) supplies a deadline; HttpRequest.timeout() only reads it.
+# The possessive repeat keeps skipped whitespace and comments out of the argument.
+_TIMEOUT_SETTER = re.compile(
+    r"\.\s*timeout\s*\("
+    r"(?=(?:\s+|/\*[\s\S]*?\*/|//[^\r\n]*)*+[^)\s])"
+)
 
 
 def _java_files() -> list[Path]:
@@ -96,7 +101,7 @@ def _counts() -> tuple[int, int, dict[str, int]]:
             per_file[str(path.relative_to(_REPO))] = n_bare
         bare += n_bare
         builders += len(_REQUEST_BUILDER.findall(src))
-        timeouts += len(_TIMEOUT.findall(src))
+        timeouts += len(_TIMEOUT_SETTER.findall(src))
     return bare, max(0, builders - timeouts), per_file
 
 

@@ -3,8 +3,7 @@
 
 * I1a/I1c: the T1 block's heading and lifetime line are every user's; the retired-``share_t1`` parenthetical is gone.
 * I1b: the dispatch-protocol sentence is process: every session gets it, whoever the user is and whatever the project's settings.
-* I2: the index line names ``beads`` and ``rdr`` only where the project has beads (a ``.beads/`` directory or ``bd``)
-  or an RDR directory; with both it is the line this module always carried.
+* The index line is one static line naming only ``me``; no project data changes it.
 * There is no marker line and no account flag: nothing in this hook asks who the user is.
 
 Everything is in-process and stubs the live sections, so it reaches no engine and mints no tenant.
@@ -32,7 +31,6 @@ def project(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(board_due, "due_lines", lambda sid, **k: [])
     monkeypatch.setattr(identity_notes, "notes_lines", lambda sid, **k: [])
     monkeypatch.setattr(session_context, "_render_bd_prime", lambda project_dir: [])
-    monkeypatch.setattr(session_context, "which", lambda cmd: False)
     return proj
 
 
@@ -77,61 +75,18 @@ def test_the_block_is_the_old_block_less_the_parenthetical() -> None:
     assert session_context._T1_DISPATCH_PROTOCOL in session_context._T1_TOP_LINES
 
 
-# --- I2: the index line -------------------------------------------------------------------------
+# --- the index line -----------------------------------------------------------------------------
 
 
-def _topics(line: str) -> set[str]:
-    return {t for t in session_context.BRIEF_TOPICS if f"{t} (" in line}
-
-
-def test_a_project_with_no_beads_and_no_rdr_directory_gets_neither_topic(project: Path) -> None:
-    line = session_context.brief_index_line(project)
-    assert _topics(line) == {"memory", "caps", "map", "me"}
-    assert "bd usage" not in line and "RDR" not in line
-    assert line.startswith("More on demand (`nx brief <topic>` or the `brief` MCP tool): ")
+def test_every_project_gets_the_same_index_line_naming_only_me(project: Path, monkeypatch) -> None:
+    """The line is static since the topics memory, beads, caps, map and rdr were removed (nexus-hczdo): no data gate
+    decides what it names, so a project with beads and an RDR directory gets the same line as a bare one."""
+    line = session_context.BRIEF_INDEX_LINE
+    assert line == "Your startup note, if you have one: `nx brief me` or the `brief` MCP tool"
     assert _out({"cwd": str(project)}).endswith(line)
-
-
-def test_a_beads_directory_with_bd_on_path_adds_the_beads_topic(project: Path, monkeypatch) -> None:
     (project / ".beads").mkdir()
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd == "bd")
-    assert _topics(session_context.brief_index_line(project)) == {"memory", "beads", "caps", "map", "me"}
-
-
-def test_a_beads_directory_without_bd_does_not(project: Path) -> None:
-    """Plan S2-1: beads are named where the project tracks work in them, a ``.beads/`` directory with ``bd`` on PATH. A
-    directory with no tool to run is no tracker the session can use."""
-    (project / ".beads").mkdir()
-    assert "beads" not in _topics(session_context.brief_index_line(project))
-
-
-def test_bd_on_path_without_a_beads_directory_does_not(project: Path, monkeypatch) -> None:
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd == "bd")
-    assert "beads" not in _topics(session_context.brief_index_line(project))
-
-
-def test_an_rdr_directory_adds_the_rdr_topic(project: Path) -> None:
     (project / "docs" / "rdr").mkdir(parents=True)
-    assert _topics(session_context.brief_index_line(project)) == {"memory", "caps", "map", "rdr", "me"}
-
-
-def test_a_project_with_both_gets_the_line_this_module_always_carried(project: Path, monkeypatch) -> None:
-    (project / ".beads").mkdir()
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd == "bd")
-    (project / "docs" / "rdr").mkdir(parents=True)
-    assert session_context.brief_index_line(project) == session_context.BRIEF_INDEX_LINE
-
-
-def test_a_gate_that_cannot_be_read_leaves_the_topics_in(project: Path, monkeypatch) -> None:
-    """The data gates remove text, so on error they keep it (the line is then what it always was)."""
-
-    def boom(*_a, **_k):
-        raise OSError("unreadable")
-
-    (project / ".beads").mkdir()  # the directory is there, so the gate has to ask for bd
-    monkeypatch.setattr(session_context, "which", boom)
-    monkeypatch.setattr("nexus.hooks.rdr_verb._rdr_dir", boom)
-    assert session_context.brief_index_line(project) == session_context.BRIEF_INDEX_LINE
+    assert _out({"cwd": str(project)}).endswith(line)
 
 
 # --- no marker line, no flag -----------------------------------------------------------------------

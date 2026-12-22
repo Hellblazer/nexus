@@ -11,8 +11,11 @@ import dev.nexus.service.vectors.Rdr229SwapMove;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.junit.jupiter.api.TestInstance;
 
 import java.sql.Connection;
 import java.time.OffsetDateTime;
@@ -23,7 +26,27 @@ import java.time.OffsetDateTime;
  * (the drop move renames it). A completed drop move whose key kept the old name reads as broken. There is no crash window to tolerate: the move is
  * bounded, so {@code VerifyingFinisher} runs its {@code on_complete} in the transaction that writes {@code completed_at}.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CompletionCheckP41ManifestKeyTest {
+
+    private StoreClones stores;
+
+    @BeforeAll
+    void boot() throws Exception {
+        stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+    }
+
+    @AfterEach
+    void dropCopy() throws Exception {
+        stores.dropCopies();
+    }
+
+    @AfterAll
+    void stop() throws Exception {
+        if (stores != null) {
+            stores.close();
+        }
+    }
 
     private static final String TABLE = "catalog_document_chunks";
     private static final String OLD = Rdr229SwapMove.childKeyConstraint(TABLE);
@@ -37,9 +60,7 @@ class CompletionCheckP41ManifestKeyTest {
 
     @Test
     void beforeTheDropMoveTheOldNameIsRead_afterItOnlyTheNewNameIs() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores.copy()) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             String label = Rdr229SwapMove.validationLabel(TABLE);
 
@@ -66,17 +87,13 @@ class CompletionCheckP41ManifestKeyTest {
             var broken = state(ctx, label);
             assertThat(broken.status()).as("drop complete, key still under the old name").isEqualTo(CompletionCheck.Status.INCOMPLETE);
             assertThat(broken.why()).contains(NEW).contains("missing");
-        } finally {
-            pg.stop();
         }
     }
 
     /** The legacy name key is also called {@code fk_catalog_chunks_chunk}, so a read that accepts the new name when the old is absent reads this as complete. */
     @Test
     void beforeTheDropMoveAnAbsentIdKeyReadsMissingEvenThoughTheNameKeyHasTheNewName() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores.copy()) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             String label = Rdr229SwapMove.validationLabel(TABLE);
             assertThat(PgCatalogProbes.constraintExists(ctx, NEW)).as("non-vacuity: the pre-drop name key carries the new name").isTrue();
@@ -87,16 +104,12 @@ class CompletionCheckP41ManifestKeyTest {
             var missing = state(ctx, label);
             assertThat(missing.status()).as("id key absent, drop move not registered").isEqualTo(CompletionCheck.Status.INCOMPLETE);
             assertThat(missing.why()).contains(OLD).contains("missing");
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void theCompletionResultReadsCompleteOnBobsPostDropFixtureWithTheNewName() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores.copy()) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             CompletionCheck.Result before = CompletionCheck.evaluate(ctx);
             assertThat(before.gate1()).as("non-vacuity: the pre-drop store's gates hold (they are what the fixture must keep)").isTrue();
@@ -117,8 +130,6 @@ class CompletionCheckP41ManifestKeyTest {
                 .as("no label reads unsatisfied on the post-drop fixture (the manifest key under its new name included)").isEmpty();
             assertThat(after.labels().stream().filter(l -> l.label().equals(Rdr229SwapMove.validationLabel(TABLE))).findFirst().orElseThrow().status())
                 .isEqualTo(CompletionCheck.Status.COMPLETE);
-        } finally {
-            pg.stop();
         }
     }
 

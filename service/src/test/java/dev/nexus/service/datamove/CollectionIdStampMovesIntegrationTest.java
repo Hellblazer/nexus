@@ -117,7 +117,7 @@ class CollectionIdStampMovesIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private DataMoveWorker productionWorker(Integer sleepOverrideMs) {
-        return worker(installed(), sleepOverrideMs, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+        return worker(resetInstaller(), sleepOverrideMs, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
             new VerifyingFinisher());
     }
 
@@ -375,7 +375,7 @@ class CollectionIdStampMovesIntegrationTest extends DataMoveIntegrationBase {
         // one row a chunk, a pause between chunks: the run is in flight for seconds
         register(table, Map.of("chunk_size", 1));
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), 300);   // the engine that dies: the runs only, as the base's kill test builds it (a production handler would back the move off)
+        var first = worker(resetInstaller(), 300);   // the engine that dies: the runs only, as the base's kill test builds it (a production handler would back the move off)
         var cycle = async(first::runCycle);
         awaitAnOldRowStamped(table, tenant, seeded.old());
         int pid = -1;

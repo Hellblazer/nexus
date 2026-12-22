@@ -77,14 +77,13 @@ def test_session_context_spawns_git_and_bd_off_the_cwd(windows_box, spawned, mon
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd in {"nx", "bd"})
-    # SessionStart spawns only the repo-name probe (progressive disclosure); `bd ready` and the scan's project lookup are the brief's.
+    # SessionStart spawns only the repo-name probe (progressive disclosure); no `bd ready`, no scan.
     session_context.run(None)
     assert _heads(spawned) == [GIT], spawned
     spawned.clear()
-    session_context._render_t2_memory(str(tmp_path))
-    session_context._render_beads(tmp_path)
-    assert _heads(spawned) == [GIT, BD], spawned
+    (tmp_path / ".beads").mkdir()
+    session_context._render_bd_prime(tmp_path)  # the primer's own bd spawn, off the cwd too
+    assert _heads(spawned) == [BD], spawned
 
 
 def test_session_context_with_only_a_planted_git_and_bd_spawns_nothing(
@@ -95,10 +94,9 @@ def test_session_context_with_only_a_planted_git_and_bd_spawns_nothing(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd in {"nx", "bd"})
     session_context.run(None)  # never raises into the hook
-    session_context._render_t2_memory(str(tmp_path))
-    session_context._render_beads(tmp_path)  # nor into the brief
+    (tmp_path / ".beads").mkdir()
+    session_context._render_bd_prime(tmp_path)  # nor into the primer
     assert spawned == []
     assert session_context.run_command(["git", "status"], 5) is None
 

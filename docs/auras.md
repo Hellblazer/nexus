@@ -26,7 +26,7 @@ There are ten displays. `<owner>` is the owner's alias, else its identity id: fr
 | The row says | The block says | Wakes you |
 |---|---|---|
 | You own it, the red is from your push (`earliest_suspect`) | `Develop is red at <sha>, first red in your push. Diagnose it.` | yes |
-| You own it, the leader takes it (`owner_unleased`, `owner_not_live`, `owner_not_member`, `no_record`, `chain_gap`, `stamper_error`) | `Develop is red at <sha>; the leader takes it (<reason>). Diagnose it.` | yes |
+| You own it, the leader takes it (`owner_unleased`, `owner_not_live`, `owner_not_member`, `no_record`, `codex_push_unclaimed`, `chain_gap`, `stamper_error`) | `Develop is red at <sha>; the leader takes it (<reason>). Diagnose it.` | yes |
 | You own it after a hand-off (`handoff`) | `Develop is red at <sha>; it was handed to you after no acknowledgement. Diagnose it.` | yes |
 | You own it after the previous owner said it is not theirs (`disclaimed`, from `nx ci ack --not-mine`) | `Develop is red at <sha>; handed to you: <previous owner> said it is not theirs. Diagnose it.` | yes |
 | Escalated because the red stayed open past the stall window (`escalated` with `stalled`), and it names you or no one | `Develop is red at <sha>, still open after N min; last activity: <who> <acknowledged\|pushed> at hh:mm UTC. Raise an ask to Sam.`, or with no sign of life `Develop is red at <sha>, still open after N min with no acknowledgement or fix push. Raise an ask to Sam.` | yes |

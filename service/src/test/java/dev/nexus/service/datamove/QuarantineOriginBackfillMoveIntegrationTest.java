@@ -92,7 +92,7 @@ class QuarantineOriginBackfillMoveIntegrationTest extends DataMoveIntegrationBas
     }
 
     private DataMoveWorker productionWorker() {
-        return worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
     }
 
     private static String name(String tenant, String what) {
@@ -402,7 +402,7 @@ class QuarantineOriginBackfillMoveIntegrationTest extends DataMoveIntegrationBas
         }
         register(Map.of("chunk_size", 1));
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), 300);   // the engine that dies: the runs only, as the base's kill test builds it
+        var first = worker(resetInstaller(), 300);   // the engine that dies: the runs only, as the base's kill test builds it
         var cycle = async(first::runCycle);
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (keys.stream().noneMatch(k -> row(T1, k).hasKey()) && System.nanoTime() < deadline) {

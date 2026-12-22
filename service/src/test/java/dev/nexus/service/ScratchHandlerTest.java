@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
-import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -102,7 +101,7 @@ class ScratchHandlerTest {
 
         service = new NexusService(0, TOKEN, svcDs);
         service.start();
-        http = HttpClient.newHttpClient();
+        http = TestHttp.client();
     }
 
     @AfterAll
@@ -418,26 +417,24 @@ class ScratchHandlerTest {
 
     @Test
     void auth_401OnMissingToken() throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + "/v1/t1/list"))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + "/v1/t1/list")
             .POST(HttpRequest.BodyPublishers.ofString("{\"session_id\":\"s\"}"))
             .header("X-Nexus-Tenant", TENANT)
             .header("Content-Type", "application/json")
             .build();
-        var resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        var resp = TestHttp.sendString(http, req);
         assertThat(resp.statusCode()).isEqualTo(401);
     }
 
     @Test
     void auth_401OnBadToken() throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + "/v1/t1/list"))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + "/v1/t1/list")
             .POST(HttpRequest.BodyPublishers.ofString("{\"session_id\":\"s\"}"))
             .header("Authorization", "Bearer wrong-token-999")
             .header("X-Nexus-Tenant", TENANT)
             .header("Content-Type", "application/json")
             .build();
-        var resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        var resp = TestHttp.sendString(http, req);
         assertThat(resp.statusCode()).isEqualTo(401);
     }
 
@@ -489,26 +486,24 @@ class ScratchHandlerTest {
 
     private HttpResponse<String> postWithSession(String path, String tenant,
                                                  String rawSessionToken, String body) throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + path))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + path)
             .header("Authorization", "Bearer " + tokenFor(tenant))
             .header("X-Nexus-Tenant", tenant)
             .header("X-Nexus-T1-Session", rawSessionToken)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString());
+        return TestHttp.sendString(http, req);
     }
 
     private HttpResponse<String> post(String path, String tenant, String body) throws Exception {
-        var req = HttpRequest.newBuilder()
-            .uri(URI.create("http://127.0.0.1:" + service.getPort() + path))
+        var req = TestHttp.request("http://127.0.0.1:" + service.getPort() + path)
             .header("Authorization", "Bearer " + tokenFor(tenant))
             .header("X-Nexus-Tenant", tenant)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build();
-        return http.send(req, HttpResponse.BodyHandlers.ofString());
+        return TestHttp.sendString(http, req);
     }
 
     /** Phase E: each tenant authenticates with its own bound token (no wildcard). */

@@ -682,7 +682,14 @@ class TestMailboxSend:
         self, t2_service_env, monkeypatch,
     ) -> None:
         monkeypatch.setenv("NX_T1_SESSION_ID", str(uuid.uuid4()))
-        dest = f"i{uuid.uuid4().int % 10**12}"
+        # nexus-6n1kh: a send to an identity id needs an identity the engine knows; a seat nobody holds is one.
+        from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415 -- test-local
+
+        client = IdentityClient.from_config()
+        try:
+            dest = client.create_seat(_uniq("direct-send"))["id"]
+        finally:
+            client.close()
         result = mailbox_send(dest, body="hello", kind="ping", correlation_id="corr-1")
         assert isinstance(result, dict) and "error" not in result
         assert result["to"] == dest

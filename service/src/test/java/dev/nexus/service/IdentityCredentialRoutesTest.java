@@ -33,8 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * and the dispatcher hold the tenant credential; the MCP server holds the data credential and may renew, refresh,
  * end, send the fork row, make the pending bind and keep memberships, and (RDR-253 amendment, Sam 2026-11-19) create
  * a seat, promote or delegate for the identity its own token names (IdentityDataSelfServiceTest), and (Sam 2026-12-08,
- * ask i256-gone-scope option 1) record the {@code gone} verdict of a lapsed holder on its own host (IdentityGoneRouteTest).
- * Purge and rename are tenant-only, a data credential may not send take-over or clear (and releases an ephemeral identity only, IdentityDataReleaseTest), and a mint or
+ * ask i256-gone-scope option 1) record the {@code gone} verdict of a lapsed holder on its own host (IdentityGoneRouteTest), and
+ * (Sam 2026-12-21) rename the seat its own token names (IdentityDataSelfServiceTest).
+ * Purge is tenant-only, a data credential may not send take-over or clear (and releases an ephemeral identity only, IdentityDataReleaseTest), and a mint or
  * board-ci credential reaches none of it.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -132,7 +133,9 @@ class IdentityCredentialRoutesTest {
         // The MCP server's pending bind creates an ephemeral identity with its data credential.
         p.add(new Probe("create ephemeral", "POST", "", Map.of("kind", "ephemeral", "created_by", "session", "bind", bind), true));
         p.add(new Probe("delegated", "POST", "/delegated", Map.of("parent", "i999999", "bind", bind), true));
-        p.add(new Probe("rename", "POST", "/rename", Map.of("old", "nobody", "new", "somebody"), false));
+        // RDR-253 amendment (Sam 2026-12-21, nexus-gs54o): the data credential reaches rename for the seat its own token
+        // names; an unknown name answers 404 unknown_name before the fence (admitted, not forbidden).
+        p.add(new Probe("rename", "POST", "/rename", Map.of("old", "nobody", "new", "somebody"), true));
         p.add(new Probe("promote", "POST", "/i999999/promote", Map.of("name", "x"), true));
         // RDR-253 amendment (Sam 2026-12-08, ask i256-gone-scope option 1): the data credential reaches gone only, and
         // the handler fences it with a live identity token (with none: 403 identity_token_required, admitted).

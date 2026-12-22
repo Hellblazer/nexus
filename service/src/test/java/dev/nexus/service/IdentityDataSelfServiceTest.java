@@ -17,6 +17,7 @@ import java.util.concurrent.Future;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
+import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -120,6 +121,170 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
         Resp r = data(null, "/v1/identity/delegated", Map.of("parent", parent.id(), "bind", childBind(217)));
         assertThat(r.status()).as(r.raw()).isEqualTo(403);
         assertThat(r.error()).isEqualTo("identity_token_required");
+    }
+
+    /** A delegated child of {@code parent}, created through the data credential: its id, generation, token and evidence. */
+    private record Child(String id, int generation, String token, Map<String, Object> evidence) { }
+
+    private Child child(Seat parent, int pid) {
+        Map<String, Object> ev = childBind(pid);
+        Resp made = data(parent.token(), "/v1/identity/delegated", Map.of("parent", parent.id(), "bind", ev));
+        assertThat(made.status()).as(made.raw()).isEqualTo(200);
+        return new Child(made.text("id"), made.json().get("generation").asInt(), made.text("identity_token"), ev);
+    }
+
+    private Map<String, Object> bindBody(Map<String, Object> ev, String event, int generation) {
+        Map<String, Object> body = new LinkedHashMap<>(ev);
+        body.put("event", event);
+        body.put("expected_generation", generation);
+        return body;
+    }
+
+    private void setState(String id, String state) {
+        scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_RECORDS).set(IDENTITY_RECORDS.STATE, state)
+            .set(IDENTITY_RECORDS.LAPSED_AT, "lapsed".equals(state) ? OffsetDateTime.now(ZoneOffset.UTC) : null)
+            .where(IDENTITY_RECORDS.TENANT_ID.eq(TENANT)).and(IDENTITY_RECORDS.ID.eq(id)).execute());
+    }
+
+    /**
+     * nexus-j1zen (found while building nexus-o5x5r): the data credential alone could bring an ended delegated child back
+     * with {@code start}, because that bind needs no token and acquire did not check the kind. A delegated identity
+     * is not started or resumed from the data credential (round 2 widened this to every state: see the live-child test).
+     */
+    @Test
+    void aDataStartWithNoTokenMayNotReviveAnEndedDelegatedChild() {
+        Seat parent = bindSeat("revive-parent", 218);
+        Child c = child(parent, 219);
+        assertThat(data(null, "/v1/identity/" + c.id() + "/bind", bindBody(c.evidence(), "end", c.generation())).status()).isEqualTo(200);
+        String bind = "/v1/identity/" + c.id() + "/bind";
+
+        Resp r = data(null, bind, bindBody(childBind(220), "start", c.generation()));
+
+        assertThat(r.text("identity_token")).as(r.raw()).isNull();
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("delegated_not_restartable");
+        assertThat(get(null, "/v1/identity/" + c.id()).text("state")).as("still ended").isEqualTo("ended");
+    }
+
+    @Test
+    void aDataResumeMayNotReviveAnEndedDelegatedChildEitherWithOrWithoutTheChildsOwnToken() {
+        Seat parent = bindSeat("resume-parent", 221);
+        Child c = child(parent, 222);
+        assertThat(data(null, "/v1/identity/" + c.id() + "/bind", bindBody(c.evidence(), "end", c.generation())).status()).isEqualTo(200);
+        String bind = "/v1/identity/" + c.id() + "/bind";
+
+        for (String token : new String[] {null, c.token(), parent.token()}) {
+            Resp r = data(token, bind, bindBody(c.evidence(), "resume", c.generation()));
+            assertThat(r.status()).as("resume with token " + (token == null ? "none" : "given") + ": " + r.raw()).isEqualTo(403);
+            assertThat(r.text("identity_token")).isNull();
+        }
+        Resp fork = data(c.token(), bind, bindBody(childBind(223), "fork", c.generation()));
+        assertThat(fork.status()).as("a fork of an ended child is no way back either: " + fork.raw()).isGreaterThanOrEqualTo(400);
+        assertThat(fork.text("identity_token")).isNull();
+        assertThat(get(null, "/v1/identity/" + c.id()).text("state")).isEqualTo("ended");
+    }
+
+    @Test
+    void aDataStartOrResumeMayNotBringBackALapsedDelegatedChildButRenewStillExtendsItWithNoToken() {
+        Seat parent = bindSeat("lapse-parent", 224);
+        Child c = child(parent, 225);
+        String bind = "/v1/identity/" + c.id() + "/bind";
+        setState(c.id(), "lapsed");
+
+        for (String event : new String[] {"start", "resume"}) {
+            Resp r = data(null, bind, bindBody(c.evidence(), event, c.generation()));
+            assertThat(r.status()).as("lapsed " + event + ": " + r.raw()).isEqualTo(403);
+            assertThat(r.error()).isEqualTo("delegated_not_restartable");
+            assertThat(r.text("identity_token")).isNull();
+        }
+        assertThat(get(null, "/v1/identity/" + c.id()).text("state")).as("not revived").isEqualTo("lapsed");
+
+        Resp renewed = data(null, "/v1/identity/" + c.id() + "/renew", Map.of("generation", c.generation()));
+        assertThat(renewed.status()).as("the dispatcher's renewal revives it: " + renewed.raw()).isEqualTo(200);
+        assertThat(renewed.text("identity_token")).as("a renewal hands out no token").isNull();
+        assertThat(get(null, "/v1/identity/" + c.id()).text("state")).isEqualTo("live");
+    }
+
+    /**
+     * nexus-j1zen, review round 2: a tokenless renew revives a lapsed child, and a live child needs no renew, so a start or
+     * resume that names the holder's own host, pid and started_at (all readable on the board) must not hand out a token in
+     * either state.
+     */
+    @Test
+    void aRenewedLapsedChildAndALiveChildAreNotStartedOrResumedWithTheHoldersOwnEvidence() {
+        Seat parent = bindSeat("evidence-parent", 237);
+        Child lapsed = child(parent, 238);
+        setState(lapsed.id(), "lapsed");
+        assertThat(data(null, "/v1/identity/" + lapsed.id() + "/renew", Map.of("generation", lapsed.generation())).status())
+            .isEqualTo(200);
+        Child live = child(parent, 239);
+
+        for (Child c : new Child[] {lapsed, live}) {
+            for (String event : new String[] {"start", "resume"}) {
+                Resp r = data(null, "/v1/identity/" + c.id() + "/bind", bindBody(c.evidence(), event, c.generation()));
+                assertThat(r.status()).as(c.id() + " " + event + ": " + r.raw()).isEqualTo(403);
+                assertThat(r.error()).isEqualTo("delegated_not_restartable");
+                assertThat(r.text("identity_token")).as(c.id() + " " + event + " returns no token").isNull();
+            }
+        }
+        assertThat(get(null, "/v1/identity/" + lapsed.id()).text("state")).isEqualTo("live");
+        assertThat(get(null, "/v1/identity/" + live.id()).text("state")).isEqualTo("live");
+    }
+
+    @Test
+    void theParentsOwnLiveChildIsStillRenewedRefreshedAndEnded() {
+        Seat parent = bindSeat("live-parent", 226);
+        Child c = child(parent, 227);
+        String bind = "/v1/identity/" + c.id() + "/bind";
+
+        assertThat(data(null, "/v1/identity/" + c.id() + "/renew", Map.of("generation", c.generation())).status()).isEqualTo(200);
+        Resp refreshed = data(c.token(), bind, bindBody(c.evidence(), "refresh", c.generation()));
+        assertThat(refreshed.status()).as(refreshed.raw()).isEqualTo(200);
+        assertThat(refreshed.text("identity_token")).isNotBlank();
+        Resp stranger = data(null, bind, bindBody(childBind(228), "start", c.generation()));
+        assertThat(stranger.status()).as("a data start of a delegated child is refused whoever sends it: " + stranger.raw()).isEqualTo(403);
+        assertThat(stranger.error()).isEqualTo("delegated_not_restartable");
+        assertThat(stranger.text("identity_token")).isNull();
+        assertThat(data(null, bind, bindBody(c.evidence(), "end", c.generation())).status()).isEqualTo(200);
+        assertThat(get(null, "/v1/identity/" + c.id()).text("state")).isEqualTo("ended");
+    }
+
+    @Test
+    void theTenantCredentialKeepsItsRulesForADelegatedChild() {
+        Seat parent = bindSeat("tenant-parent", 229);
+        Child c = child(parent, 230);
+        String bind = "/v1/identity/" + c.id() + "/bind";
+        assertThat(post(null, bind, bindBody(c.evidence(), "end", c.generation())).status()).isEqualTo(200);
+
+        Resp r = post(null, bind, bindBody(childBind(231), "start", c.generation()));
+
+        assertThat(r.status()).as("the tenant credential is the operator's: " + r.raw()).isEqualTo(200);
+        assertThat(r.text("identity_token")).isNotBlank();
+    }
+
+    @Test
+    void aSeatRestartedByTheDataCredentialAfterItEndedStillStartsAndGetsAToken() {
+        Seat seat = bindSeat("restart-seat", 232);
+        assertThat(seatEvent(seat, "end").status()).isEqualTo(200);
+        Map<String, Object> ev = evidence("sess-restart-232", 233, null);
+
+        Resp r = data(null, "/v1/identity/" + seat.id() + "/bind", bindBody(ev, "start", seat.generation()));
+
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(r.text("identity_token")).as("a seat's start from the data credential is unchanged").isNotBlank();
+    }
+
+    @Test
+    void aNewChildIsStillCreatedThroughTheDataCredentialAfterAnotherEnded() {
+        Seat parent = bindSeat("again-parent", 234);
+        Child first = child(parent, 235);
+        assertThat(data(null, "/v1/identity/" + first.id() + "/bind", bindBody(first.evidence(), "end", first.generation())).status())
+            .isEqualTo(200);
+
+        Child second = child(parent, 236);
+
+        assertThat(second.id()).isNotEqualTo(first.id());
+        assertThat(second.token()).isNotBlank();
     }
 
     // ── create a seat ────────────────────────────────────────────────────────
@@ -388,12 +553,156 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     // ── what stays as it was ─────────────────────────────────────────────────
 
     @Test
-    void renameAndPurgeStayTenantOnlyEvenWithAToken() {
+    void purgeStaysTenantOnlyEvenWithAToken() {
         Seat s = bindSeat("tenant-only", 231);
-        assertThat(data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", unique("renamed"))).error())
-            .isEqualTo("forbidden");
-        assertThat(data(s.token(), "/v1/identity/" + s.id() + "/purge", Map.of("operator", true)).error())
-            .isEqualTo("forbidden");
+        Resp r = data(s.token(), "/v1/identity/" + s.id() + "/purge", Map.of("operator", true));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("forbidden");
+    }
+
+    // ── rename (Sam 2026-12-21, own seat only) ───────────────────────────────────────────────────────────────
+
+    private void putThreadsEntry(String title, String identityId) {
+        scope.withTenant(TENANT, ctx -> ctx.insertInto(MEMORY)
+            .set(MEMORY.TENANT_ID, TENANT).set(MEMORY.PROJECT, "threads").set(MEMORY.TITLE, title)
+            .set(MEMORY.CONTENT, "identity: " + identityId + "\n## the work\nstate: running\n")
+            .set(MEMORY.TIMESTAMP, OffsetDateTime.now(ZoneOffset.UTC)).execute());
+    }
+
+    private List<String> threadsTitles() {
+        return scope.withTenant(TENANT, ctx -> ctx.select(MEMORY.TITLE).from(MEMORY)
+            .where(MEMORY.TENANT_ID.eq(TENANT)).and(MEMORY.PROJECT.eq("threads")).fetch(MEMORY.TITLE));
+    }
+
+    @Test
+    void theDataCredentialRenamesTheSeatItsOwnTokenNamesAndTheBoardEntryFollows() {
+        Seat s = bindSeat("rename-own", 291);
+        putThreadsEntry(s.name(), s.id());
+        String to = unique("renamed-own");
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(r.text("name")).isEqualTo(to);
+        assertThat(r.text("renamed_from")).isEqualTo(s.name());
+        assertThat(r.json().path("board_entries_retitled").asInt()).isEqualTo(1);
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(to);
+        assertThat(get(null, "/v1/identity/alias/" + s.name()).text("state")).isEqualTo("retired");
+        assertThat(threadsTitles()).contains(to).doesNotContain(s.name());
+        // The seat's own token still holds: a rename is no new binding.
+        Seat renamed = new Seat(s.id(), to, s.generation(), s.token(), s.sessionId(), s.pid(), s.evidence());
+        String again = unique("renamed-twice");
+        assertThat(data(renamed.token(), "/v1/identity/rename", Map.of("old", s.id(), "new", again)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aDataRenameWithAnotherIdentitysTokenIsRefusedAndNothingChanges() {
+        Seat mine = bindSeat("rename-mine", 292);
+        Seat theirs = bindSeat("rename-theirs", 293);
+        Resp r = data(mine.token(), "/v1/identity/rename", Map.of("old", theirs.name(), "new", unique("stolen-name")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("not_owner");
+        Resp byId = data(mine.token(), "/v1/identity/rename", Map.of("old", theirs.id(), "new", unique("stolen-id")));
+        assertThat(byId.status()).as(byId.raw()).isEqualTo(403);
+        assertThat(byId.error()).isEqualTo("not_owner");
+        assertThat(get(null, "/v1/identity/" + theirs.id()).text("name")).isEqualTo(theirs.name());
+    }
+
+    @Test
+    void aDataRenameWithNoTokenIsRefused() {
+        Seat s = bindSeat("rename-tokenless", 294);
+        Resp r = data(null, "/v1/identity/rename", Map.of("old", s.name(), "new", unique("tokenless-new")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("identity_token_required");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+    }
+
+    @Test
+    void aDataRenameWithASupersededTokenIsRefused() {
+        Seat first = bindSeat("rename-superseded", 295);
+        resumeInNewProcess(first, 296, true);
+        Resp r = data(first.token(), "/v1/identity/rename", Map.of("old", first.name(), "new", unique("late")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("generation_superseded");
+        assertThat(get(null, "/v1/identity/" + first.id()).text("name")).isEqualTo(first.name());
+    }
+
+    @Test
+    void aDataRenameToATakenNameIsTheExistingCollisionAndKeepsTheName() {
+        Seat s = bindSeat("rename-collide", 297);
+        Seat other = bindSeat("rename-collide-other", 298);
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", other.name()));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("name_taken");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+    }
+
+    @Test
+    void aDataRenameOfAnUnknownNameIs404AndOfAnEphemeralIsNotASeat() {
+        Seat e = bindEphemeral(299);
+        Resp unknown = data(e.token(), "/v1/identity/rename", Map.of("old", unique("nobody"), "new", unique("x")));
+        assertThat(unknown.status()).as(unknown.raw()).isEqualTo(404);
+        assertThat(unknown.error()).isEqualTo("unknown_name");
+        Resp eph = data(e.token(), "/v1/identity/rename", Map.of("old", e.id(), "new", unique("eph-new")));
+        assertThat(eph.status()).as(eph.raw()).isEqualTo(409);
+        assertThat(eph.error()).isEqualTo("not_a_seat");
+    }
+
+    @Test
+    void aDataRenameWithTheTokenOfASeatThatEndedOrWasReleasedIsRefused() {
+        // All seats of this harness share host h1; the refusal is the fence's, not a host check.
+        Seat ended = bindSeat("rename-ended", 303);
+        assertThat(seatEvent(ended, "end").status()).isEqualTo(200);
+        Resp r = data(ended.token(), "/v1/identity/rename", Map.of("old", ended.name(), "new", unique("after-end")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("identity_not_held");
+        Seat released = bindSeat("rename-released", 304);
+        assertThat(seatEvent(released, "release").status()).isEqualTo(200);
+        Resp rr = data(released.token(), "/v1/identity/rename", Map.of("old", released.name(), "new", unique("after-release")));
+        assertThat(rr.status()).as(rr.raw()).isEqualTo(409);
+        assertThat(rr.error()).isEqualTo("identity_not_held");
+        assertThat(get(null, "/v1/identity/" + ended.id()).text("name")).isEqualTo(ended.name());
+    }
+
+    @Test
+    void aDataRenameNamingARetiredAliasInGraceIsUnknownName() {
+        Seat s = bindSeat("rename-retired", 305);
+        String second = unique("second-name");
+        assertThat(post(null, "/v1/identity/rename", Map.of("old", s.name(), "new", second)).status()).isEqualTo(200);
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", unique("third-name")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(404);
+        assertThat(r.error()).isEqualTo("unknown_name");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(second);
+    }
+
+    @Test
+    void aDataRenameOfADelegatedIdentityWithItsOwnTokenIsNotASeat() {
+        Seat parent = bindSeat("rename-parent", 306);
+        Child c = child(parent, 307);
+        Resp r = data(c.token(), "/v1/identity/rename", Map.of("old", c.id(), "new", unique("child-new")));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("not_a_seat");
+    }
+
+    @Test
+    void aDataRenameWhoseBoardTitleIsTakenRollsTheAliasBack() {
+        Seat s = bindSeat("rename-board", 308);
+        String to = unique("board-taken");
+        putThreadsEntry(s.name(), s.id());
+        putThreadsEntry(to, "i999999");
+        Resp r = data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("board_title_taken");
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(s.name());
+        assertThat(get(null, "/v1/identity/alias/" + s.name()).text("state")).isEqualTo("live");
+        assertThat(get(null, "/v1/identity/alias/" + to).status()).isEqualTo(404);
+    }
+
+    @Test
+    void theTenantCredentialStillRenamesAnySeatWithNoToken() {
+        Seat s = bindSeat("rename-tenant", 300);
+        String to = unique("tenant-renamed");
+        Resp r = post(null, "/v1/identity/rename", Map.of("old", s.name(), "new", to));
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(get(null, "/v1/identity/" + s.id()).text("name")).isEqualTo(to);
     }
 
     // ── gone (Sam 2026-12-08, ask i256-gone-scope option 1) ─────────────────────────────────────────────────────

@@ -19,8 +19,10 @@ import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.junit.jupiter.api.TestInstance;
 
 import java.sql.Connection;
 import java.util.ArrayList;
@@ -46,7 +48,32 @@ import java.util.regex.Pattern;
  * latch). {@link #aLatchedSeededStoreGoesThroughBothShapesAndKeepsItsRows} is the one test on the real starting state: the harness engine drives
  * the store to the gate 3 latch and the completed name-key drop move, rows are seeded, the engine stops, the strict {@code apply} runs.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229PostDropSchemaFixtureTest {
+
+    private StoreClones stores;
+
+    /** One booted pre-drop store; each test that needs one works on its own copy, so a shape applied by one is not there for the next. */
+    private StoreClones stores() throws Exception {
+        if (stores == null) {
+            stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+        }
+        return stores;
+    }
+
+    @AfterEach
+    void dropCopies() throws Exception {
+        if (stores != null) {
+            stores.dropCopies();
+        }
+    }
+
+    @AfterAll
+    void stopTemplate() throws Exception {
+        if (stores != null) {
+            stores.close();
+        }
+    }
 
     private static final Set<String> CHUNK_FAMILY =
         Set.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments");
@@ -94,9 +121,7 @@ class Rdr229PostDropSchemaFixtureTest {
 
     @Test
     void post2DropsTheFourChunkFamilyNameColumnsAndKeepsTheOtherElevenAndEveryTwinValid() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             assertThat(columnsPresent(su)).as("non-vacuity: the pre-drop store has every name column it should").hasSizeGreaterThanOrEqualTo(17);
 
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
@@ -108,16 +133,12 @@ class Rdr229PostDropSchemaFixtureTest {
             assertThat(keyColumns(su, "catalog_collections_pk")).as("the registry key is step 5's").isEqualTo("tenant_id, name");
             assertThat(columnExists(su, "catalog_collections", "superseded_by")).as("superseded_by stays until step 5").isTrue();
             assertBootsAgain(su);
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void post5DropsAllSeventeenNameColumnsAndSupersededByAndKeepsEveryTwinValid() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
 
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
 
@@ -136,32 +157,24 @@ class Rdr229PostDropSchemaFixtureTest {
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);   // idempotent: a second call finds nothing to drop
             assertShape(su, Shape.POST5);
             assertBootsAgain(su);
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void post5IsReachableFromPost2OnTheSameStore() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
             assertShape(su, Shape.POST2);
             var stalePost2 = survivingStep4(staleNames(su));
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
             assertShape(su, Shape.POST5);
             assertThat(staleNames(su)).as("more columns dropped, no fewer stale bodies").containsAll(stalePost2);
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void aStoreWhoseTwinIsMissingOrWhoseCheckIsUnvalidatedIsRefusedAndLeftAlone() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             int before = columnsPresent(su).size();
 
             PgContainerHelper.dropIndex(su, "nexus", "idx_pdf_pipeline_id_uq");
@@ -176,16 +189,12 @@ class Rdr229PostDropSchemaFixtureTest {
             assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
                 .as("a CHECK the stamp never validated").isInstanceOf(IllegalStateException.class).hasMessageContaining("topics_collection_id_check");
             assertThat(columnsPresent(su)).hasSize(before);
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void aStoreThatNeverLatchedIsRefusedBeforeAnyDdl_andAHalfLatchedOneIsToo() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             int before = columnsPresent(su).size();
             assertThat(before).as("non-vacuity").isGreaterThanOrEqualTo(17);
 
@@ -201,44 +210,32 @@ class Rdr229PostDropSchemaFixtureTest {
             assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.apply(Shape.POST2, su))
                 .as("latched, drop move not complete").isInstanceOf(IllegalStateException.class).hasMessageContaining(NameKeyDropMove.LABEL);
             assertThat(columnsPresent(su)).hasSize(before);
-        } finally {
-            pg.stop();
         }
     }
 
     @Test
     void aStoreAlreadyPastTheShapeIsRefused_andAnAbsentIdCheckIsNotStamped() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
 
             // an id CHECK that is not on its table while the name column is: never stamped (before, the null read passed)
             ctx(su).alterTable(DSL.table(DSL.name("nexus", "topics"))).dropConstraint(DSL.name("topics_collection_id_check")).execute();
             assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
                 .as("an absent CHECK where the name column is").isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("topics_collection_id_check").hasMessageContaining("absent");
-        } finally {
-            pg.stop();
         }
 
-        PostgreSQLContainer<?> pg2 = BootedSchema.startContainer();
-        try (Connection su = pg2.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST5, su);
             assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
                 .as("POST2 on a POST5 store: a shape cannot be put back").isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("already past POST2");
             assertShape(su, Shape.POST5);
-        } finally {
-            pg2.stop();
         }
     }
 
     @Test
     void aPciIndexOverANamePredicateIsRefusedBecauseDropColumnWouldTakeItSilently() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
-        try (Connection su = pg.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        try (Connection su = stores().copy()) {
             assertThat(PgCatalogProbes.indexesIn(ctx(su), List.of("nexus")).stream().filter(i -> i.indexname().startsWith("pci_")))
                 .as("a store the harness reaches has no PCI index (it runs no reconciler): the guard is for a store that has one").isEmpty();
             int before = columnsPresent(su).size();
@@ -248,8 +245,6 @@ class Rdr229PostDropSchemaFixtureTest {
             assertThatThrownBy(() -> Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("pci_p41_probe").hasMessageContaining("silently");
             assertThat(columnsPresent(su)).as("nothing was dropped").hasSize(before);
-        } finally {
-            pg.stop();
         }
     }
 

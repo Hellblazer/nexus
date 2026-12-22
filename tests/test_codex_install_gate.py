@@ -145,7 +145,7 @@ def _plugin(tmp_path: Path) -> tuple[Path, dict, dict]:
     (tmp_path / "hooks").mkdir()
     (tmp_path / "hooks/hooks.json").write_text("{}")
     manifest = {"extensions": {"com.openai": {"hooks": "./hooks/hooks.json"}}}
-    hooks_file = {"hooks": {e: [{"hooks": [{}]}] for e in ("SessionStart", "UserPromptSubmit", "PreCompact", "Stop", "SessionEnd")}}
+    hooks_file = {"hooks": {e: [{"hooks": [{}]}] for e in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact", "Stop", "SessionEnd")}}
     return tmp_path, manifest, hooks_file
 
 
@@ -376,7 +376,7 @@ def test_the_install_gate_passes_on_a_real_codex(tmp_path: Path, required_codex:
     print(report.counts)  # noqa: T201 — release evidence under pytest -s
     # a gate that examined nothing passes on nothing: every count below is what a full run looks at
     assert report.counts["plugins installed"] == 3
-    assert report.counts["hooks listed"] == 5 and report.counts["hook scripts run"] == 4
+    assert report.counts["hooks listed"] == 6 and report.counts["hook scripts run"] == 5
     assert report.counts["skills listed"] >= 50 and report.counts["user-only skills checked"] == 11
     assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
     assert report.counts["tools measured"] >= 100
@@ -534,7 +534,7 @@ from pathlib import Path
 here = Path(__file__).parent
 home = Path(os.environ["CODEX_HOME"])
 args = sys.argv[1:]
-EVENTS = ("sessionStart", "userPromptSubmit", "preCompact", "stop", "sessionEnd")
+EVENTS = ("sessionStart", "userPromptSubmit", "preToolUse", "preCompact", "stop", "sessionEnd")
 if args[:1] == ["app-server"]:
     config = (home / "config.toml").read_text() if (home / "config.toml").exists() else ""
     for line in sys.stdin:

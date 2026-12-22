@@ -14,6 +14,10 @@ def build(Step: Any, _routes: Any) -> dict[str, Any]:
         "POST /v1/identity/{id}/gone": Step("route-identity-gone", "py", ["-c", _routes.IDENTITY_GONE_PROBE], identity=True,
                                              needs=["identity"], expect_stdout='"unknown_identity"',
                                              expect_route="/v1/identity/{id}/gone"),
+        # nexus-gs54o: the data credential's own-seat rename, probed on a name no seat holds (nothing is renamed).
+        "POST /v1/identity/rename": Step("route-identity-rename", "py", ["-c", _routes.IDENTITY_RENAME_PROBE], identity=True,
+                                         needs=["identity"], expect_stdout='"unknown_name"',
+                                         expect_route="/v1/identity/rename"),
         # RDR-229 P4.1 A8 (nexus-p2m1x.35): `nx collection list` reads the stats rows, which now carry collection_id and superseded_by_id.
         "GET /v1/vectors/stats": Step("route-vectors-stats", "nx", ["collection", "list"], expect_route="/v1/vectors/stats"),
         "GET /v1/catalog/docs/by-scheme": Step("route-docs-by-scheme", "nx", ["doctor", "--check-references"],

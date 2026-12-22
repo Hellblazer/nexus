@@ -5,6 +5,7 @@
 // class: A
 package dev.nexus.service.db;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -45,7 +46,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@link #PRODUCT_SQL} counts references to a product {@code *_SQL} constant. The drain is done when EXECUTED is
  * empty and every EXEMPT, JDBC_ENTRY and PRODUCT_SQL entry left is one Sam has accepted. Lowercase SQL is outside the
  * grammar; the tree has none executed today.
+ *
+ * <p>Class-A report mode (RDR-258 Phase 1 step 7, batch 5, Sam 2026-12-20): {@code @Tag("class_a")} takes this gate out of
+ * the blocking surefire run. Service CI's "Report the class-A Java gates" step runs it behind
+ * {@code scripts/class_a_report.py --surefire}, lists a failure there and fails nothing.
  */
+@Tag("class_a")
 class SqlStringLiteralGateTest {
 
     /** An identifier part: plain, or quoted as {@code "x"} in a text block or {@code \\"x\\"} in a string. */

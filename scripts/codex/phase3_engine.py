@@ -194,7 +194,8 @@ class StubIdentityEngine:
     took, held, handed back or consumed a message is kept on the message (:attr:`Mail.touches`).
 
     Not modelled: a parked read or claim (``timeout_s``); lease expiry (a claim's lease never runs out, so a lapsed claim is never
-    re-taken and nothing checks ``lease_s`` for required, positive or above the mailbox's 900 s maximum); an ``ack`` reply; the
+    re-taken and nothing checks ``lease_s`` for required, positive or above the mailbox's 900 s maximum); an ``ack`` reply's row (only its
+    refusal for an identity with no record is modelled, as a send's is: 404 ``unknown_identity``, nothing written); the
     ``unleased`` seat; ``nack`` with ``retry_after_s`` or ``dead``; the 409 refusals ``generation_superseded`` and
     ``identity_not_held``; ``bind`` and ``renew`` of an identity ignoring ``expected_generation`` and ``generation``; subspaces
     that no template registers (a send to any subspace is held as mail for the tail of its subspace); the session id of a minted
@@ -202,7 +203,7 @@ class StubIdentityEngine:
     """
 
     def __init__(self, *, life_s: float, clock: Callable[[], float] = time.monotonic, identity: str = "i101",
-                 hold_s: float = 30.0, slow_s: float = 2.5) -> None:
+                 hold_s: float = 30.0, slow_s: float = 2.5, peers: tuple[str, ...] = ("i999",)) -> None:
         self.life_s = life_s
         self.clock = clock
         self.identity = identity
@@ -231,6 +232,8 @@ class StubIdentityEngine:
         #: identity -> its generation and holder (the process key that minted or last took it): the acquire rule of
         #: ``IdentityRepository.acquire``, so a supersede is another holder taking the identity over.
         self._holders: dict[str, dict[str, Any]] = {}  # identity -> {"generation", "holder" (process key), "state"}
+        #: identities the engine has a record of and nobody holds (seats): mail to one is accepted. The live runs send to i999.
+        self._seats: set[str] = set(peers)
 
     @property
     def mode(self) -> str:
@@ -304,7 +307,7 @@ class StubIdentityEngine:
                     return 200, {"ok": True}
                 return self._bind(now, bound[1], body or {})
             if method == "POST" and route == "/v1/tuples/out":
-                return 200, self._store(now, owner, body)
+                return self._unknown_target(body) or (200, self._store(now, owner, body))
             if method == "POST" and READ_ROUTE.fullmatch(route):
                 if self._pause_left and owner is not None:  # held after its token check, for the final check (finish_read)
                     self._pause_left -= 1
@@ -489,6 +492,25 @@ class StubIdentityEngine:
         """Let a read held by the socket handler continue to its final check."""
         self._release_auth.set()
 
+    def know(self, identity: str) -> None:
+        """An identity the engine has a record of and nobody holds (a seat nobody has bound): mail to it is accepted."""
+        with self._lock:
+            self._seats.add(identity)
+
+    def _unknown_target(self, body: Mapping[str, Any] | None) -> tuple[int, dict[str, Any]] | None:
+        """``IdentityFence.mailboxTarget``: a write to ``mailbox/i<digits>`` for an identity this engine never minted is 404
+        ``unknown_identity`` and stores nothing; by absence only (an ended or unbound identity is a record), and any other
+        subspace or address passes. The same check serves a send, a send with ``mode`` and an ``ack`` reply."""
+        subspace = (body or {}).get("subspace")
+        match = MAILBOX_SUBSPACE.fullmatch(subspace) if isinstance(subspace, str) else None
+        if match is None:
+            return None
+        identity = match.group(1)
+        if identity in self._seats or identity in self._holders or any(i.identity == identity for i in self.issued):
+            return None
+        return 404, {"error": "unknown_identity", "message": f"no identity {identity}: nothing was written to its mailbox",
+                     "identity": identity}
+
     def _store(self, now: float, owner: str | None, body: Mapping[str, Any] | None) -> dict[str, Any]:
         to = recipient_of(body)
         ident = tuple_id(len(self.mail) + 1, to)
@@ -638,6 +660,9 @@ class StubIdentityEngine:
             return refused  # a claim that is no longer live has no subspace to fence; only an identity's mailbox is fenced
         if refused := self._required(body, "claimant"):
             return refused
+        if route == "/v1/tuples/ack" and isinstance(body.get("reply"), Mapping):
+            if refused := self._unknown_target(body["reply"]):  # ``IdentityFence.mailboxTarget``, before the ack consumes anything
+                return refused
         if route.endswith("/renew") and body.get("lease_s") is None:
             return 400, {"error": "lease_s required"}
         if live is None:

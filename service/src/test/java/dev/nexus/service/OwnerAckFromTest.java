@@ -128,6 +128,53 @@ class OwnerAckFromTest extends IdentityFenceHarness {
         assertThat(rows("board/ci/" + topic).get(0).get("dims").get("from").asText()).isEqualTo(alpha.id());
     }
 
+    /** nexus-gpuil: the {@code via} dim of a wake ack is declared on the template, so the write is accepted and the row keeps it. */
+    @Test
+    void aWakeAcksViaDimRoundTripsAndTheSameNonceIsOneRow() {
+        Seat alpha = bindSeat("ackfrom-via", 920);
+        String topic = topic();
+        Map<String, String> d = dims(alpha.id(), "ack", "S1");
+        d.put("via", "wake");
+        Map<String, Object> out = ackOut(topic, d);
+
+        Resp first = post(alpha.token(), "/v1/tuples/out", out);
+        Resp again = post(alpha.token(), "/v1/tuples/out", out);
+
+        assertThat(first.status()).as(first.raw()).isEqualTo(200);
+        assertThat(again.status()).as(again.raw()).isEqualTo(200);
+        JsonNode rows = rows("board/ci/" + topic);
+        assertThat(rows.size()).as("a second write of the same nonce is the same row").isEqualTo(1);
+        assertThat(rows.get(0).get("dims").get("via").asText()).isEqualTo("wake");
+        assertThat(rows.get(0).get("sender_session").asText()).isEqualTo(alpha.sessionId());
+    }
+
+    @Test
+    void aHandAckAfterAWakeAckWithAFreshNonceIsAnotherRowWithNoVia() {
+        Seat alpha = bindSeat("ackfrom-via2", 921);
+        String topic = topic();
+        Map<String, String> wake = dims(alpha.id(), "ack", "S1");
+        wake.put("via", "wake");
+        assertThat(post(alpha.token(), "/v1/tuples/out", ackOut(topic, wake)).status()).isEqualTo(200);
+
+        Resp hand = post(alpha.token(), "/v1/tuples/out", ackOut(topic, dims(alpha.id(), "ack", "S1")));
+
+        assertThat(hand.status()).as(hand.raw()).isEqualTo(200);
+        JsonNode rows = rows("board/ci/" + topic);
+        assertThat(rows.size()).isEqualTo(2);
+        long withVia = 0;
+        for (JsonNode r : rows) {
+            withVia += r.get("dims").has("via") ? 1 : 0;
+        }
+        assertThat(withVia).as("only the wake ack carries via").isEqualTo(1);
+    }
+
+    @Test
+    void theVersionBodyAdvertisesWakeAcks() {
+        Resp v = call(TENANT_TOKEN, null, null, "GET", "/version", null);
+        assertThat(v.status()).isEqualTo(200);
+        assertThat(v.json().path("ci_wake_ack_supported").asBoolean(false)).isTrue();
+    }
+
     private String mintSession(String sessionId) {
         Resp r = call(TENANT_TOKEN, null, null, "POST", "/v1/sessions/start", Map.of("session_id", sessionId));
         assertThat(r.status()).as(r.raw()).isEqualTo(200);

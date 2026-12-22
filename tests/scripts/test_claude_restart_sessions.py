@@ -175,6 +175,19 @@ def test_sessions_skips_a_gone_pid_and_keeps_the_newest_of_a_duplicated_id(crs, 
     assert "is also live as new_pane; resuming it twice would fork it" in (tmp_path / "restart.log").read_text()
 
 
+def test_sessions_leaves_out_one_whose_arguments_cannot_be_read(crs, monkeypatch, tmp_path) -> None:
+    """Left out of the list, so no handoff ask is typed into a session that is then not restarted."""
+    monkeypatch.setattr(crs, "SESSIONS", tmp_path)
+    monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
+    me, parent = os.getpid(), os.getppid()
+    _session_file(tmp_path, "readable", "sid-1", me, 1000.0)
+    _session_file(tmp_path, "unreadable", "sid-2", parent, 1000.0)
+    monkeypatch.setattr(crs, "_process_argv", lambda pid: ["claude"] if pid == me else None)
+    assert [s["name"] for s in crs.sessions()] == ["readable"]
+    said = (tmp_path / "restart.log").read_text()
+    assert said.count("SKIP") == 1 and "SKIP unreadable" in said and "could not read the arguments" in said
+
+
 def test_pane_has_draft_reads_the_pane_with_its_escapes(crs, monkeypatch) -> None:
     """The fix is the -e: without it the dim suggestion arrives as plain text (nexus-nuyju)."""
     seen: list[list[str]] = []
@@ -275,6 +288,76 @@ def test_a_dev_channel_session_relaunches_on_the_dialog_free_form_when_the_plugi
         assert args[args.index("--model") + 1] == "sonnet" and args[args.index("--permission-mode") + 1] == "auto"
         assert crs.has_channel({"argv": " ".join(args)})  # still a mail-capable session
     assert crs.dev_channel_swapped(s) is True
+
+
+def _relaunch_args(crs, argv: str) -> list[str]:
+    cmd = crs.relaunch_command({"argv": argv, "name": "t", "sessionId": "sid-1", "cwd": "/w"})
+    return shlex.split(cmd.split(" && ", 1)[1])[1:]
+
+
+def test_a_relaunch_gives_each_allowed_tool_once_however_often_the_old_line_repeats_it(crs) -> None:
+    """2026-12-20: a line with 416 flags, 40 distinct, 19,937 characters; its relaunch fell back to the shell."""
+    tools = [f"mcp__computer-use__tool_{n}" for n in range(40)]
+    flags = [f"--allowed-tools {tools[n % 40]}" for n in range(416)]
+    argv = ("claude --resume sid-1 --channels plugin:conexus@nexus-plugins --model m --permission-mode auto "
+            + " ".join(flags) + " -n t")
+    args = _relaunch_args(crs, argv)
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--allowed-tools"] == tools  # each once, first order
+    assert len(shlex.join(args)) < len(argv) / 5
+    assert args[args.index("--model") + 1] == "m" and args[args.index("--permission-mode") + 1] == "auto"
+    assert args[args.index("--channels") + 1] == "plugin:conexus@nexus-plugins"
+    assert args.count("--resume") == 1 and args[args.index("--resume") + 1] == "sid-1"
+    assert _relaunch_args(crs, "claude " + shlex.join(args)) == args  # relaunching the new line changes nothing
+
+
+@pytest.mark.parametrize(("flags", "want"), [
+    ("--allowedTools A --allowed-tools A --allowed-tools=A", "--allowedTools A"),
+    ("--disallowed-tools A --disallowedTools A", "--disallowed-tools A"),
+    ("--allowed-tools A --allowed-tools B --allowed-tools A", "--allowed-tools A --allowed-tools B"),
+    ("--allowed-tools A --disallowed-tools A", "--allowed-tools A --disallowed-tools A"),
+    ("--allowed-tools A B --allowed-tools A", "--allowed-tools A B --allowed-tools A"),
+    ("--allowed-tools A B C --allowed-tools A B C", "--allowed-tools A B C"),
+    ("--allowed-tools=A B --allowed-tools=A B", "--allowed-tools=A B B"),  # after `=` the next word is not a tool
+    ("--allowed-tools 'Bash(git *)' --allowed-tools 'Bash(git log *)'",
+     "--allowed-tools 'Bash(git *)' --allowed-tools 'Bash(git log *)'"),
+])
+def test_only_an_exact_repeat_of_a_tool_list_flag_goes(crs, flags: str, want: str) -> None:
+    args = _relaunch_args(crs, f"claude {flags} --model m")
+    assert args[:args.index("--model")] == shlex.split(want)
+
+
+def test_a_relaunch_keeps_a_tool_rule_with_spaces_whole(crs) -> None:
+    """`ps` joins arguments with spaces, so `Bash(git *)` used to come back as `Bash(git` and `*)`."""
+    flags = ["--allowed-tools", "Bash(git *)", "Edit", "--disallowed-tools", "Bash(rm -rf *)",
+             "--append-system-prompt", "it's two\nlines", "--model", "opus[1m]", "--settings", ""]
+    child = subprocess.Popen([sys.executable, "-c", "import sys; print('up', flush=True); sys.stdin.read()", *flags],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        child.stdout.readline()
+        read = shlex.split(crs._launch_line(child.pid))
+    finally:
+        child.communicate()
+    assert read[-len(flags):] == flags
+    args = _relaunch_args(crs, shlex.join(["claude", *read[-len(flags):]]))
+    assert args[:len(flags)] == flags
+
+
+def test_a_session_whose_arguments_cannot_be_read_is_skipped_and_left_running(crs, monkeypatch) -> None:
+    """Not relaunched from `ps` text, which has lost the quoting, nor from nothing, which would drop every flag."""
+    monkeypatch.setattr(crs, "_process_argv", lambda _pid: None)
+    said: list[str] = []
+    monkeypatch.setattr(crs, "log", said.append)
+    for touch in ("save_draft", "ensure_seat", "slash_restart", "relaunch_command", "tmux"):
+        monkeypatch.setattr(crs, touch, lambda *_a, _t=touch, **_k: pytest.fail(f"{_t} ran on a session it must leave alone"))
+    s = {"argv": crs._launch_line(os.getpid()), "name": "t", "sessionId": "sid-1", "cwd": "/w", "pane": "%1", "pid": 1}
+    assert crs.restart(s) is False
+    assert len(said) == 1 and said[0].startswith("SKIP") and "could not read the arguments" in said[0]
+
+
+def test_a_process_that_is_gone_has_no_argument_list(crs) -> None:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    assert crs._process_argv(child.pid) is None and crs._launch_line(child.pid) == ""
 
 
 def test_other_values_of_the_dev_channel_flag_stay_under_it(crs, monkeypatch, tmp_path) -> None:

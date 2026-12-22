@@ -64,6 +64,14 @@ final class StamperEnv implements AutoCloseable {
             "{\"base\":\"" + prev + "\",\"n\":1}", UUID.randomUUID().toString(), null, stamp);
     }
 
+    /** A push row with a body of the caller's, stamped with the session {@code stamp} (null: unstamped), under its own nonce. */
+    void pushRaw(String tenant, String base, String sha, String stamp, String body) {
+        String topic = base + "--push";
+        tuples.out(tenant, "board/ci/" + topic, Map.of("topic", topic),
+            Map.of("from", stamp == null ? "unknown" : stamp, "kind", "push", "sha", sha),
+            body, UUID.randomUUID().toString(), null, stamp);
+    }
+
     /** A {@code --done} write and the hook after it, as the handler runs them. */
     void done(String tenant, String base, String sha, String outcome) {
         String topic = base + "--done";

@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,7 +20,9 @@ import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_SESSIONS;
  * Two figures for the push records of the tips a {@code board/ci/<base>--done} row carries a verdict for (RDR-252
  * post-close audit S3). The push script writes the record after the push and reports a failed write on stderr only; a
  * tip without a record has no pusher, so as the earliest suspect of a red it hands the red to the leader as
- * {@code no_record}, and inside a red it joins the suspects with nobody behind it.
+ * {@code no_record}, and inside a red it joins the suspects with nobody behind it. A tip the Codex script committed
+ * a claim code for and no thread claimed is a tip with no pusher too (it hands the red over as
+ * {@code codex_push_unclaimed}), and a valid claim row gives the tip its pusher.
  * <ul>
  *   <li><b>unrecorded</b>: no {@code --push} row names the tip ({@code PushChain.Node#recorded()} false);</li>
  *   <li><b>unattributed</b>: a row names it, but its {@code sender_session} is null or maps to no identity (the
@@ -70,21 +71,18 @@ public final class UnrecordedTips {
     }
 
     /**
-     * The distinct tips, among those in the window, whose first push record has a null or blank sender session or one
-     * not in {@code mappedStamps} (the sessions the session index maps to an identity).
+     * The distinct tips, among those in the window, that have a push record and no pusher: the first record's sender
+     * session is null, blank or not in {@code mappedStamps} (the sessions the session index maps to an identity), and
+     * no later row of the tip is a valid claim ({@link PushChain#pusherOf}, the rule the owner decision uses).
      */
     static List<String> unattributed(List<BoardRow> pushes, List<BoardRow> dones, Instant now, Set<String> mappedStamps) {
-        Map<String, BoardRow> first = new HashMap<>();
-        for (BoardRow p : pushes.stream().sorted(java.util.Comparator.comparing(BoardRow::createdAt)
-            .thenComparing(BoardRow::id)).toList()) {
-            if (p.sha() != null && !p.sha().isBlank()) {
-                first.putIfAbsent(p.sha(), p);
-            }
-        }
+        Map<String, PushChain.Node> nodes = PushChain.nodesBySha(pushes);
+        java.util.function.Function<String, String> identityOf =
+            stamp -> stamp != null && !stamp.isBlank() && mappedStamps.contains(stamp) ? stamp : null;
         List<String> out = new ArrayList<>();
         for (String sha : tips(dones, now)) {
-            BoardRow p = first.get(sha);
-            if (p != null && (p.senderSession() == null || p.senderSession().isBlank() || !mappedStamps.contains(p.senderSession()))) {
+            PushChain.Node n = nodes.get(sha);
+            if (n != null && PushChain.pusherOf(n, identityOf) == null) {
                 out.add(sha);
             }
         }

@@ -127,6 +127,9 @@ def _live_write_tools() -> set[str]:
             hints = codex_profile.codex_annotations(tool.name, tool.annotations)
             if not (hints and hints.read_only_hint):
                 out.add("mcp__" + server.name.replace("-", "_") + "__" + tool.name)
+    # A tool only a Codex host registers (ci_push_claim, nexus-o5x5r) is not on this process's server, which runs as the Claude host;
+    # it writes one row and is not read-only (tests/test_mcp_codex_profile.py holds its annotations).
+    out.update("mcp__nexus__" + name for name in codex_profile.CODEX_ONLY_TOOLS)
     return out
 
 

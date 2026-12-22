@@ -5,6 +5,7 @@
 // class: A
 package dev.nexus.service;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -52,7 +53,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * and a reason is free text of at least 25 characters. Neither is checked against what the class does, so a row
  * can be mislabelled and the gate stays green; the table forces a decision and a place to review it, not
  * a proof that the decision is right.
+ *
+ * <p>Class-A report mode (RDR-258 Phase 1 step 7, batch 5, Sam 2026-12-20): {@code @Tag("class_a")} takes this gate out of
+ * the blocking surefire run. Service CI's "Report the class-A Java gates" step runs it behind
+ * {@code scripts/class_a_report.py --surefire}, lists a failure there and fails nothing.
  */
+@Tag("class_a")
 class DbStartClassificationGateTest {
 
     private static final Path TEST_ROOT = Path.of("src", "test", "java");

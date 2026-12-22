@@ -9,14 +9,13 @@ plus beads' own memories). nexus disables the plugin per project to take its
 ``session_context`` renders ``bd prime`` itself, but only when the plugin is
 effectively disabled: a user who keeps the plugin must not get PRIME twice.
 
-Since the SessionStart progressive-disclosure change the ready list is on demand (the ``beads`` topic of ``nx brief``,
-:func:`nexus.hooks.session_context._render_beads`), but the primer stays at session start where the plugin is off: it is that
-project's only primer (marginalia's gate, S2b), printed by ``session_context.run`` through ``_render_bd_prime``.
+The ready list is not printed at session start (the ``beads`` topic of ``nx brief`` was removed, nexus-hczdo), but the primer
+stays at session start where the plugin is off: it is that project's only primer (marginalia's gate, S2b), printed by
+``session_context.run`` through ``_render_bd_prime``.
 """
 from __future__ import annotations
 
 import json
-import types
 from pathlib import Path
 
 import pytest
@@ -91,7 +90,7 @@ class TestSessionContextPrime:
     PRIME = "# beads usage\nVerbs: `bd ready` — ✓"
 
     def _run(self, monkeypatch, tmp_path: Path, *, beads_dir: bool, plugin_on: bool,
-             prime: str | None = PRIME, ready: str | None = "") -> tuple[str, list]:
+             prime: str | None = PRIME) -> tuple[str, list]:
         proj = tmp_path / "project"
         proj.mkdir()
         if beads_dir:
@@ -107,16 +106,8 @@ class TestSessionContextPrime:
             calls.append(args)
             return prime
 
-        def _fake_spawn(args, timeout, cwd=None):
-            # `bd ready` goes through _spawn (it needs the exit code and stderr, GH #1689): None is a failed bd, "" a clean empty list
-            calls.append(args)
-            if ready is None:
-                return types.SimpleNamespace(returncode=1, stdout="", stderr="Error: dolt server unreachable"), ""
-            return types.SimpleNamespace(returncode=0, stdout=ready, stderr=""), ""
-
         monkeypatch.setattr(session_context, "run_command", _fake)
-        monkeypatch.setattr(session_context, "_spawn", _fake_spawn)
-        return "\n".join(session_context._render_beads(proj)), calls
+        return "\n".join(session_context._render_bd_prime(proj)), calls
 
     def test_prints_prime_when_plugin_is_off(self, monkeypatch, tmp_path: Path) -> None:
         out, calls = self._run(monkeypatch, tmp_path, beads_dir=True, plugin_on=False)
@@ -133,17 +124,10 @@ class TestSessionContextPrime:
         assert ["bd", "prime"] not in calls
         assert self.PRIME not in out
 
-    def test_failed_prime_is_silent_and_keeps_the_ready_beads(self, monkeypatch, tmp_path: Path) -> None:
-        out, calls = self._run(monkeypatch, tmp_path, beads_dir=True, plugin_on=False, prime=None,
-                               ready="○ nexus-abc123 ● P1 [bug] a ready bead")
+    def test_failed_prime_is_silent(self, monkeypatch, tmp_path: Path) -> None:
+        out, calls = self._run(monkeypatch, tmp_path, beads_dir=True, plugin_on=False, prime=None)
         assert ["bd", "prime"] in calls
-        assert "## Ready Beads" in out and "a ready bead" in out
-
-    def test_prime_skipped_when_bd_ready_failed(self, monkeypatch, tmp_path: Path) -> None:
-        out, calls = self._run(monkeypatch, tmp_path, beads_dir=True, plugin_on=False, ready=None)
-        assert ["bd", "prime"] not in calls
-        assert self.PRIME not in out
-        assert "exit 1" in out and "dolt server unreachable" in out, "a failed bd ready is said, not silent (GH #1689)"
+        assert out == ""
 
     def test_session_start_prints_the_primer_where_the_plugin_is_off_but_never_runs_bd_ready(self, monkeypatch, tmp_path: Path) -> None:
         """marginalia's gate (S2b): ``bd prime`` is that project's only primer, so it stays at session start; the ready list

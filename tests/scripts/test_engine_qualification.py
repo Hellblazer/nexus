@@ -1,0 +1,178 @@
+"""Rehearse the tag promotion step offline with exactly the sparse checkout."""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.scripts.test_promote_engine_release_sh import SCRIPT, _all_assets, _stub_gh
+
+TAG = "engine-service-v0.1.999"
+SHA = "a" * 40
+DIGEST = "sha256:" + "1" * 64
+WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
+
+
+@pytest.mark.parametrize("failure", [
+    "missing", "failed", "incomplete", "wrong_bytes", "wrong_commit", "no_review",
+    "no_decision", "wrong_decision", "stale_decision", "replaced",
+    "missing_evidence", "blank_evidence", "failed_trials", "dispatch", "published", "ok", "other_id",
+    "wrong_draft", "wrong_live_id", "tag_moved", "blank_record", "uploading", "no_matrix",
+    *(f"omit_{key}" for key in ("database", "modules", "recovery", "service", "search", "indexes")),
+])
+def test_held_draft(tmp_path: Path, failure: str) -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    checkout, promote = jobs["promote-release"]["steps"]
+    files = checkout["with"]["sparse-checkout"].splitlines()
+    release_id = 107 if failure == "other_id" else 42
+    should_publish = failure in ("ok", "other_id")
+    work, sha = tmp_path, SHA
+    if should_publish:
+        work, sha = _checkout(tmp_path, [*files, ".github/workflows/engine-service-release.yml"])
+    for path in files:
+        target = tmp_path / path
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy2(SCRIPT.parents[1] / path, target)
+    (tmp_path / "scripts/engine_qualification_tags.txt").write_text(TAG + "\n")
+    bindir, log = _stub_gh(tmp_path, _all_assets())
+    gh = bindir / "gh"
+    gh.write_text(gh.read_text().replace('case "$1 $2" in', """
+case "$*" in
+    "api repos/owner/repo/commits/develop "*) echo "$REVIEW_SHA"; exit;;
+    "api repos/owner/repo/commits/"*) echo "$TAG_SHA"; exit;;
+    "api repos/owner/repo/releases/$DRAFT_ID -X PATCH -F draft=false --silent") exit 0;;
+    "api repos/owner/repo/releases/$DRAFT_ID") cat "$FIXTURE/draft.json"; exit;;
+    *manifest.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/manifest.json"; exit;;
+    *approval.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/approval.json"; exit;;
+    *databaseId*) echo "$DRAFT_ID"; exit;;
+esac
+case "$1 $2" in"""))
+    assets = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in _all_assets()}
+    assets["nexus-service-linux-arm64"] = DIGEST
+    rows = {p: {"engine": DIGEST, "result": "pass"} for p in ["17/0.8.7", "17/1.0.0", "19/1.0.0"]}
+    for pair, row in rows.items():
+        row["evidence"] = {key: f"nexus/reviewed-{pair}-{key}" for key in
+                           ("database", "modules", "recovery", "service", "search", "indexes")}
+    if failure == "missing_evidence":
+        del rows["17/0.8.7"]["evidence"]
+    if failure == "blank_evidence":
+        rows["17/1.0.0"]["evidence"]["modules"] = "   "
+    if failure.startswith("omit_"):
+        del rows["19/1.0.0"]["evidence"][failure.removeprefix("omit_")]
+    if failure == "failed_trials":
+        rows["19/1.0.0"]["evidence"] = {}
+    manifest = {"tag": TAG, "commit": sha, "draft": release_id, "assets": assets, "linux-arm64": rows,
+                "nexus-qouqu.1.1": "pass", "nexus-qouqu.1.9": "pass"}
+    if failure == "failed":
+        rows["19/1.0.0"]["result"] = "fail"
+    if failure == "wrong_bytes":
+        rows["17/0.8.7"]["engine"] = "sha256:" + "2" * 64
+    if failure == "incomplete":
+        del rows["17/1.0.0"]
+    if failure == "no_review":
+        del manifest["nexus-qouqu.1.9"]
+    if failure == "wrong_commit":
+        manifest["commit"] = "b" * 40
+    if failure == "wrong_draft":
+        manifest["draft"] = 43
+    if failure == "no_matrix":
+        del manifest["nexus-qouqu.1.1"]
+    raw = json.dumps(manifest)
+    if failure != "missing":
+        (tmp_path / "manifest.json").write_text(raw)
+    approval = {"tag": TAG, "manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                "decision": "hold" if failure == "wrong_decision" else "release", "record": "cut-123"}
+    if failure == "blank_record":
+        approval["record"] = "  "
+    if failure == "stale_decision":
+        approval["manifest_sha256"] = "e" * 64
+    if failure != "no_decision":
+        (tmp_path / "approval.json").write_text(json.dumps(approval))
+    if failure == "replaced":
+        assets["nexus-pg-linux-arm64.txz"] = "sha256:" + "3" * 64
+    draft = {"tag_name": TAG, "draft": failure != "published", "id": 43 if failure == "wrong_live_id" else release_id,
+             "assets": [{"name": k, "digest": v, "state": "uploaded"} for k, v in assets.items()]}
+    if failure == "uploading":
+        draft["assets"][0]["state"] = "starter"
+    (tmp_path / "draft.json").write_text(json.dumps(draft))
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"ref": f"refs/tags/{TAG}", "after": sha}))
+    env = dict(os.environ, DRAFT_ID=str(release_id), TAG_SHA="f" * 40 if failure == "tag_moved" else sha,
+               FIXTURE=str(tmp_path), REVIEW_SHA="c" * 40, GITHUB_EVENT_PATH=str(event),
+               GITHUB_ACTIONS="true", GITHUB_REF=f"refs/tags/{TAG}", PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_REF_NAME=TAG,
+               GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=sha, WINDOWS_LEGS="off",
+               GITHUB_EVENT_NAME="workflow_dispatch" if failure == "dispatch" else "push")
+    result = subprocess.run(["bash", "-c", promote["run"]], cwd=work, env=env,
+                            capture_output=True, text=True, timeout=20, check=False)
+    calls = log.read_text().splitlines()
+    assert not any(line.startswith("release edit") for line in calls)
+    edits = [line for line in calls if "PATCH" in line]
+    if should_publish:
+        assert edits == [f"api repos/owner/repo/releases/{release_id} -X PATCH -F draft=false --silent"]
+    assert len(edits) == int(should_publish), result
+    assert (result.returncode == 0) == should_publish, result.stderr
+
+
+@pytest.mark.parametrize(("listed", "event", "mode"), [
+    (True, "push", "held"), (False, "push", "ordinary"), (False, "workflow_dispatch", None),
+])
+def test_tag_policy(tmp_path: Path, listed: bool, event: str, mode: str | None) -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    step = next(s for s in jobs["create-release"]["steps"] if s.get("id") == "policy")
+    root = tmp_path / "scripts"
+    root.mkdir()
+    shutil.copy2(SCRIPT.with_name("engine_qualification.py"), root)
+    (root / "engine_qualification_tags.txt").write_text(TAG if listed else "# reserved\n")
+    output = tmp_path / "output"
+    env = dict(os.environ, GITHUB_REF_NAME=TAG, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME=event)
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=20, check=False)
+    if mode is None:
+        assert result.returncode != 0
+        return
+    assert result.returncode == 0 and output.read_text().strip() == f"mode={mode}"
+    uploads = [line for job in jobs.values() for s in job.get("steps", [])
+               for line in s.get("run", "").splitlines() if line.strip().startswith("gh release upload")]
+    assert len(uploads) == 4
+    for line in uploads:
+        assert line.count("--clobber") == 1
+        assert "needs.create-release.outputs.mode == 'ordinary' && '--clobber' || ''" in line
+
+
+def _checkout(tmp_path: Path, files: list[str]) -> tuple[Path, str]:
+    """Commit the changed machinery to a disposable repo and mimic tag checkout."""
+    source = tmp_path / "source"
+    source.mkdir()
+    for path in files:
+        target = source / path
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(SCRIPT.parents[1] / path, target)
+    (source / "scripts/engine_qualification_tags.txt").write_text(TAG + "\n")
+
+    def git(directory: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+             "-c", "tag.gpgSign=false", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+             *args], cwd=directory, text=True, timeout=20,
+        ).strip()
+
+    git(source, "init", "-q", "-b", "develop")
+    git(source, "commit", "-q", "--allow-empty", "-m", "parent")
+    git(source, "add", "--", *files)
+    git(source, "commit", "-qm", "candidate")
+    git(source, "tag", TAG)
+    git(tmp_path, "clone", "-q", "--bare", str(source), "origin.git")
+    work = tmp_path / "checkout"
+    work.mkdir()
+    git(work, "init", "-q")
+    git(work, "remote", "add", "origin", (tmp_path / "origin.git").as_uri())
+    git(work, "fetch", "--depth=1", "--no-tags", "origin", f"refs/tags/{TAG}:refs/tags/{TAG}")
+    git(work, "sparse-checkout", "set", "--no-cone", *(f"/{p}" for p in files if p.startswith("scripts/")))
+    git(work, "checkout", "-q", "--detach", TAG)
+    assert git(work, "rev-list", "--count", "HEAD") == "1"
+    assert not (work / ".github").exists()
+    return work, git(work, "rev-parse", "HEAD")

@@ -188,6 +188,7 @@ Usage:
   claude-restart-sessions --skip conexus-b8 --no-update --wait 900
 """
 import argparse
+import ctypes
 import glob
 import hashlib
 import json
@@ -316,6 +317,10 @@ def read(path: Path) -> dict | None:
         return None
 
 
+UNREADABLE_ARGV = ("could not read the arguments it was started with, so a relaunch could change its permissions; "
+                   "left running, not restarted")
+
+
 def sessions() -> list[dict]:
     found = []
     for path in sorted(SESSIONS.glob("*.json")):
@@ -328,8 +333,7 @@ def sessions() -> list[dict]:
         pane = d["tmux"].rsplit(".", 1)[-1]  # "vibes:@5.%5" -> "%5"
         if not pane.startswith("%"):
             continue
-        argv = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-        found.append({**d, "pid": pid, "pane": pane, "argv": argv, "file": path})
+        found.append({**d, "pid": pid, "pane": pane, "argv": _launch_line(pid), "file": path})
     # One restart per session id: a live stale entry (a session resumed in another pane
     # leaves its old pid and file behind) would otherwise be resumed a second time.
     newest: dict[str, dict] = {}
@@ -341,7 +345,11 @@ def sessions() -> list[dict]:
         if newest.get(s.get("sessionId")) is not s:
             log(f"SKIP {s.get('name') or '?'} (pid {s['pid']}, pane {s['pane']}): session {str(s.get('sessionId'))[:8]} "
                 f"is also live as {newest[s.get('sessionId')].get('name')}; resuming it twice would fork it")
-    return [s for s in found if newest.get(s.get("sessionId")) is s]
+    # Left out here, so nothing types an ask into a session that restart() would then refuse.
+    for s in found:
+        if newest.get(s.get("sessionId")) is s and not s["argv"]:
+            log(f"SKIP {s.get('name') or '?'} (pid {s['pid']}, pane {s['pane']}): {UNREADABLE_ARGV}")
+    return [s for s in found if newest.get(s.get("sessionId")) is s and s["argv"]]
 
 
 def last_permission_mode(sid: str) -> str:
@@ -594,6 +602,45 @@ def _dedupe_channel_flags(args: list[str]) -> list[str]:
     return out
 
 
+#: The permission-list flags, both spellings of each, and the one name each pair is compared under.
+TOOL_LIST_FLAGS = {"--allowed-tools": "allow", "--allowedTools": "allow",
+                   "--disallowed-tools": "deny", "--disallowedTools": "deny"}
+
+
+def _dedupe_tool_flags(args: list[str]) -> list[str]:
+    """`args` with every exact repeat of an allowed-tools or disallowed-tools flag dropped: the first stays, in its place.
+
+    Observed 2026-12-20: a running session's line carried 416 of them, 40 distinct; its relaunch (19,937 characters)
+    fell back to the shell, and the same line with each given once came up. That length was the cause is not proven,
+    nor is what adds the repeats: sessions restarted in place by Claude Code's own `/restart` carry several full sets,
+    one relaunched from a line of 40 still has 40. This shortens the line a relaunch is given; it does not stop the
+    growth. Repeated flags add up (a session given 40 single flags has all 40 tools), so a repeat anywhere changes
+    nothing, unlike a channel flag's (`_dedupe_channel_flags`). Only a whole flag whose values all match goes.
+    """
+    out: list[str] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    i = 0
+    while i < len(args):
+        flag, eq, inline = args[i].partition("=")
+        kind = TOOL_LIST_FLAGS.get(flag)
+        if kind is None:
+            out.append(args[i])
+            i += 1
+            continue
+        start = i
+        values = [inline] if eq else []
+        i += 1
+        while not eq and i < len(args) and not args[i].startswith("-"):
+            values.append(args[i])
+            i += 1
+        key = (kind, tuple(values))
+        if key in seen:
+            continue
+        seen.add(key)
+        out += args[start:i]
+    return out
+
+
 def _launch_args(s: dict) -> list[str]:
     """The session's own flags up to a bare `--` (after it: the previous restart's first prompt)."""
     args = shlex.split(s["argv"])[1:] if s.get("argv") else []
@@ -655,7 +702,7 @@ def relaunch_command(s: dict, fresh: bool = False, first_prompt: str = "") -> st
     """
     # Everything after a bare `--` is the previous restart's first prompt (`-- cat <handoff>`):
     # carried over, it would push -n and --resume past the `--`, where claude reads them as prompt.
-    args = _dedupe_channel_flags(_launch_args(s))
+    args = _dedupe_tool_flags(_dedupe_channel_flags(_launch_args(s)))
     args = _dev_channel_swap(args, s.get("cwd") or "") or args
     out, skip = [], False
     for i, a in enumerate(args):
@@ -1244,6 +1291,9 @@ def _transcript_has(session_id: str, text: str, since: dict[Path, int]) -> bool:
     return False
 
 
+# Observed 2026-12-20: sessions restarted in place carried 80 to 496 --allowed-tools flags for 40 distinct tools, and one
+# relaunched from 40 had 40. So Claude Code's own /restart probably adds the repeats; that is not proven. A session with
+# 496 came back this way, so the long line is left alone here; relaunch_command drops the repeats.
 def slash_restart(s: dict) -> tuple[bool, str]:
     """Resume a session in place with Claude Code's own /restart (2.1.288+); (True, "") when it came back,
     (False, why) when it did not take, and the caller exits and resumes it as before.
@@ -1335,6 +1385,9 @@ def slash_restart(s: dict) -> tuple[bool, str]:
 def restart(s: dict, handoff: str = "") -> bool:
     """Exit an idle session and resume it in its pane (or, with a handoff path, start it fresh on that handoff)."""
     name = label(s)
+    if not s.get("argv"):
+        log(f"SKIP {name}: {UNREADABLE_ARGV}")
+        return False
     if handoff:
         try:
             ok_file = Path(handoff).stat().st_size > 0
@@ -2189,14 +2242,104 @@ def wake_resumed() -> None:
             log(f"WARN typed wake file {note} kept: its session is still mid-turn after {WAKE_FILE_WAIT}s")
 
 
-def _ps_args(pid: int) -> str:
-    return subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+def _checked_argv(args: list[bytes]) -> list[str] | None:
+    """*args* as text, or None when they cannot be what the process was started with.
+
+    None for an empty argv[0], and for a process that rewrote its own title (perl `$0 = ...`, setproctitle): that
+    overwrites the argument area, so the system then reports the new title as argv[0] followed by padding, empty on
+    Linux and spaces on macOS. Those show as an argv[0] with whitespace in it that is no file (a program path with a
+    space, such as one under "Application Support", is a file and stays), or a blank argument right after argv[0]. A
+    real trailing empty argument (`--settings ''`) is neither and stays. Not caught: on Linux a one-word title reads
+    as that word alone, the same as a process started with no arguments.
+    """
+    argv = [os.fsdecode(a) for a in args]
+    if not argv or not argv[0]:
+        return None
+    if any(c.isspace() for c in argv[0]) and not os.path.exists(argv[0]):
+        return None
+    if len(argv) > 1 and not argv[1].strip():
+        return None
+    return argv
+
+
+def _parse_cmdline(raw: bytes) -> list[str] | None:
+    """The argument list in a Linux /proc/<pid>/cmdline: NUL-ended arguments. One final NUL ends the last argument
+    and is dropped (a second one is a real empty argument); a title the process set itself may leave it off."""
+    return _checked_argv(raw.removesuffix(b"\0").split(b"\0")) if raw else None
+
+
+def _parse_procargs2(raw: bytes) -> list[str] | None:
+    """The argument list in a macOS KERN_PROCARGS2 buffer, or None when the parse cannot be sure of it.
+
+    Layout: an int argc, the executable's path and its NUL, NULs up to an 8-byte boundary counted from the byte after
+    argc, then argc NUL-ended arguments, the environment, and the kernel's own strings. The padding is what tells an
+    empty argv[0] apart from more padding, so it must be exactly what that alignment gives (measured on macOS 27 for
+    every path length mod 8); anything else, an argv[0] that would start on a NUL included, is None and the session
+    is skipped. So is a buffer that does not end in a NUL, or holds fewer than argc arguments: it was cut short.
+    """
+    if len(raw) < 8 or raw[-1] != 0:
+        return None
+    count = int.from_bytes(raw[:4], sys.byteorder)
+    path_end = raw.find(b"\0", 4)
+    if count < 1 or path_end < 0:
+        return None
+    first = path_end + 1 + (3 - path_end) % 8
+    if first >= len(raw) or raw[first] == 0 or raw[path_end:first].strip(b"\0"):
+        return None
+    parts = raw[first:].split(b"\0")
+    return _checked_argv(parts[:count]) if len(parts) > count else None
+
+
+def _sysctl_procargs2(pid: int) -> bytes | None:
+    """The KERN_PROCARGS2 buffer of *pid*, or None. A buffer the process outgrew between the size query and the read
+    is cut short without an error, so it is read into one with headroom, and a read that fills it is made again once
+    into a larger one, then given up."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    libc.sysctl.restype = ctypes.c_int
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+        return None
+    cap = size.value + 4096
+    for _ in range(2):
+        buf = ctypes.create_string_buffer(cap)
+        got = ctypes.c_size_t(cap)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(got), None, 0) != 0:
+            return None
+        if got.value < cap:
+            return buf.raw[:got.value]
+        cap *= 2
+    return None
+
+
+def _process_argv(pid: int) -> list[str] | None:
+    """The argument list process *pid* was started with, or None when the system does not give it.
+
+    `ps` prints the arguments joined by spaces, so a tool rule such as `Bash(git *)` read back as two words.
+    """
+    try:
+        if sys.platform == "darwin":
+            raw = _sysctl_procargs2(pid)
+            return None if raw is None else _parse_procargs2(raw)
+        return _parse_cmdline(Path(f"/proc/{pid}/cmdline").read_bytes())
+    except (OSError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def _launch_line(pid: int) -> str:
+    """Process *pid*'s command line, quoted so that `shlex.split` gives back its arguments; "" when it cannot be read.
+
+    Never `ps` text in its place: that has lost the quoting, and a relaunch from it could change the permissions.
+    """
+    return shlex.join(_process_argv(pid) or [])
 
 
 def _resumed(d: dict, path: Path, pane: str) -> dict:
     """The resumed session as wake() reads it: its registry entry, file, pane and live launch line."""
     sid = str(d.get("sessionId", ""))
-    return {**d, "file": path, "pane": pane, "argv": _ps_args(int(d.get("pid", 0) or 0)),
+    return {**d, "file": path, "pane": pane, "argv": _launch_line(int(d.get("pid", 0) or 0)),
             "prompts_at_resume": prompt_count(sid) if sid else 0}
 
 

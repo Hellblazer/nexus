@@ -22,7 +22,7 @@ Only this repo's own test Postgres containers are touched: those carrying both
 Testcontainers container on the same daemon (a reusable one, a dev-time
 database; reuse is enabled in the same properties file) has no such label and
 is never removed. Nothing in ``service/src`` uses ``withReuse``, and a surefire
-fork is bounded at 45 min (``forkedProcessTimeoutInSeconds=2700``), so one of
+fork is bounded at 75 min (``nexus.test.fork.timeout``, 4500 s), so one of
 ours older than ``NX_TC_SWEEP_MAX_AGE_HOURS`` (default 6) is an orphan, and a
 peer's live run on a shared box (chas) is left alone.
 

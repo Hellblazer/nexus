@@ -815,10 +815,14 @@ public final class PciReconciler {
         if (PciRequiredSetStore.publishPass(pass, tally.required, clock.instant())) {
             refreshSweep("publish", false);
         } else if (tally.required.isEmpty()) {
-            String reason = tally.processedLeaves == 0 ? "no_leaf_processed"
+            // A skipped leaf (a count that timed out or failed) was not empty, it could not be counted, so after gate 2 it is named before
+            // the reasons that say the set is empty for a good reason. Before gate 2 no leaf has an id half to require, so an empty set is
+            // expected skip or not, and gate2_not_held wins.
+            String reason = tally.skippedLeaves > 0 && tally.gate2 ? "leaf_skipped"
+                : tally.processedLeaves == 0 ? "no_leaf_processed"
                 : !tally.gate2 ? "gate2_not_held" : "no_qualifying_collection";
-            log.info("event=pci_required_set_not_published reason={} leaves={} processed_leaves={}", reason, tally.leaves,
-                tally.processedLeaves);
+            log.info("event=pci_required_set_not_published reason={} leaves={} processed_leaves={}{}", reason, tally.leaves,
+                tally.processedLeaves, tally.skippedLeaves > 0 ? " skipped_leaves=" + tally.skippedLeaves : "");
         }
     }
 
@@ -902,6 +906,9 @@ public final class PciReconciler {
         int builds;
         int failedBuilds;
         int skippedLeaves;
+        /** The collection (label and registry id) whose count is running in the leaf's counting transaction, or null between counts. */
+        String counting;
+        Long countingId;
         /** REINDEXes this pass finished. */
         int reindexes;
         /** What each processed leaf's counting transaction read, for the REINDEX rules (RDR-230 Technical Design 3). */
@@ -963,13 +970,17 @@ public final class PciReconciler {
             return false;
         }
         Planned planned;
+        tally.counting = null;   // nothing is counting yet: a cancel in the registry read names no collection
+        tally.countingId = null;
         try {
             planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally));
         } catch (DataAccessException e) {
             tally.skippedLeaves++;
             noteLeaf(leaf, tally, 0);
             if (QUERY_CANCELED.equals(e.sqlState())) {
-                log.warn("event=pci_count_timeout leaf={} timeout_ms={}", leafId(leaf), countTimeout.toMillis());
+                log.warn("event=pci_count_timeout leaf={} timeout_ms={} collection={} collection_id={}", leafId(leaf),
+                    countTimeout.toMillis(), tally.counting == null ? "none" : tally.counting,
+                    tally.countingId == null ? "none" : tally.countingId);
             } else {
                 log.warn("event=pci_count_failed leaf={} sqlstate={} cause=\"{}\"", leafId(leaf), e.sqlState(),
                     e.getMessage());
@@ -1027,10 +1038,13 @@ public final class PciReconciler {
             }
         }
         Set<String> toCount = PciIdBuilds.countTargets(leaf, indexed, registry);
+        tally.counting = null;
+        tally.countingId = null;
 
         int b = settings.buildMinRows();
         Map<String, Integer> counts = new HashMap<>();
         for (String collection : toCount) {
+            noteCounting(tally, registry, collection);
             counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, b, readGate));
         }
 
@@ -1054,9 +1068,12 @@ public final class PciReconciler {
         int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
         if (recounted) {
             for (String collection : candidates) {
+                noteCounting(tally, registry, collection);
                 counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, rankCap, readGate));
             }
         }
+        tally.counting = null;
+        tally.countingId = null;
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
         var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, tally.gate2, tally.gate3,
             tally.stopNames, rankCap, readGate);
@@ -1076,6 +1093,19 @@ public final class PciReconciler {
         }
         return new Planned(actions, dimension, tookMs, anchors, labels, required);
     }
+
+    /** Names the collection about to be counted, so a cancelled count says which one ({@code pci_count_timeout}); runs the test seam. */
+    private void noteCounting(Tally tally, List<RegistryRow> registry, String collection) {
+        tally.counting = collection;
+        tally.countingId = PciIdBuilds.idOfLabel(registry, collection);
+        java.util.function.Consumer<String> hook = countHookForTests;
+        if (hook != null) {
+            hook.accept(collection);
+        }
+    }
+
+    /** TEST SEAM: runs with the label of each collection about to be counted, in the counting transaction, so a test can cancel it. */
+    volatile java.util.function.Consumer<String> countHookForTests;
 
     /** The anchor reads of {@link PciAnchorLedger#read} for the valid parsed indexes the plan does not drop. */
     private PciAnchorLedger.Reads readAnchors(DSLContext tx, Leaf leaf, int dim, List<Action> actions, Instant now) {

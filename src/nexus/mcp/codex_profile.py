@@ -30,6 +30,10 @@ CLAUDE_ONLY_TOOLS: frozenset[str] = frozenset({
 #: The deprecated ``plan_*`` aliases of the ``answer_plan_*`` tools (nexus-sby49.4). No Codex skill names them.
 DEPRECATED_ALIASES: frozenset[str] = frozenset({"plan_save", "plan_search", "plan_delete"})
 DROPPED_TOOLS: frozenset[str] = CLAUDE_ONLY_TOOLS | DEPRECATED_ALIASES
+#: Tools only a Codex host serves (registered ahead of the profile, in ``nexus.mcp.core``): ``ci_push_claim`` has no Claude counterpart,
+#: because a Claude session's own push is stamped by its identity without one (nexus-o5x5r); ``ci_owner_ack`` is the one board write a
+#: mail-woken Codex turn may make, because a Claude session acks with ``nx ci ack`` in its shell (nexus-gpuil).
+CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim", "ci_owner_ack"})
 
 #: What Codex allows a tool spec and all agent-plugin specs together, in bytes of the compact ``tools/list`` entry.
 MAX_TOOL_SPEC_BYTES: int = 8_000
@@ -84,7 +88,7 @@ def is_codex_host() -> bool:
 #: command that starts setup (Codex runs the skill) and the hook the brief tool stands in for (the Codex package has none).
 CODEX_TEXT_RULES: tuple[tuple[str, str], ...] = (
     ("/conexus:setup", "the conexus:setup skill"),
-    ("SessionStart no longer injects", "the session does not load for you"),
+    ("SessionStart does not inject", "the session does not load for you"),
 )
 
 

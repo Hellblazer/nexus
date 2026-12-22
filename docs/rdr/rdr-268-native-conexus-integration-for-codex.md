@@ -43,7 +43,9 @@ need scoped briefs, a known Git revision and linked checkout, and a way for
 the parent to collect and triage both verdicts. Repository safeguards must
 still apply when work is delegated. In the tested build the hook-delivered
 guards failed open, and under a full-access parent nothing else stopped the
-writes (268-research-20).
+writes (268-research-20). The safeguard this record delivers is the one Claude
+subagents have: a delegated agent's destructive Git commands are denied, and its
+plain commits and pushes are not (Sam, 2026-12-20, nexus-e7rm4).
 
 #### Gap 3: An addressable mailbox still needs someone to check it
 
@@ -642,7 +644,10 @@ rejects, and the command ran (268-research-20). The Step 11 adapter passes that
 test against the real parser (a policy deny stops the command; a policy `ask`
 becomes a deny that says confirmation is needed, because Codex refuses `ask`: `output_parser.rs:461-462` reports "unsupported
 permissionDecision:ask", and a failed hook lets the call run), but
-the Codex package registers no repository-write guard yet, so the sandbox is the only
+the Codex package first shipped without a Git guard. It now registers one
+(`nx-hook codex-git-guard`, nexus-e7rm4): it denies a delegated agent's
+destructive Git commands in every parent mode and lets a plain commit and a plain
+push through. For those and for file edits the sandbox is the only
 enforcement of repository writes in read-only and workspace-write parents. A full-access parent has only the repository commands that a
 command actually invokes, and a plain `git push` bypasses
 `git-push-develop.sh`. No guard covers a plain file edit in the primary
@@ -836,9 +841,9 @@ rebind fails under the managed data credential.
 - A hung engine costs a prompt at most its 1.5 s read plus 0.5 s of sender
   lookups, inside the hook's 3 s timeout, and three failures in a row stop the
   engine being asked for 60 s (Session context and mail; Open Question 8).
-- The adapter passes its test, but no repository-write guard is registered in the
-  Codex package yet, so the sandbox is the only enforcement of repository writes in
-  read-only and workspace-write parents (Agents and enforcement).
+- The Codex package registers a guard for a delegated agent's destructive Git
+  commands. For plain commits, plain pushes and file edits the sandbox is the only
+  enforcement, in read-only and workspace-write parents (Agents and enforcement).
 - The skills and MCP package stays a supported mode where hooks are
   unavailable, under the conditions in Tool budget (Alternative 1).
 
@@ -1265,8 +1270,8 @@ hook latency. The timeout check is pinned by the stalled-transport tests of
 `tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex was run on nexus-c6t9v.1.18 (closed).
 The [write checks](../mcp-hosts.md#codex-acceptance-runs) ran on 2026-12-19.
 The sandbox refused the primary writes. The adapter passed the real parser
-with the guards registered separately. The 8.10.6 Codex plugin registers
-no Git guard. Parent mode for the rejected write: read-only or workspace-write,
+with the guards registered separately. The 8.10.6 Codex plugin registered
+no Git guard; nexus-e7rm4 added one on 2026-12-20. Parent mode for the rejected write: read-only or workspace-write,
 never full access. Under full access a child's edit, commit and plain push
 landed. Under the other two modes only the sandbox stopped the writes
 (268-research-20).
@@ -1495,8 +1500,24 @@ wrong-target check, and it is advisory, not enforced.
   read (Alternative 5; Open Question 4) and a named seat per thread against
   resuming the thread's identity (Alternative 6; Open Question 3). Source:
   nexus-c6t9v.4.
-- Undecided: how does a push from a Codex thread get attributed to the thread's
-  identity? A push made from a Codex shell is recorded unstamped, because the shell
+- Decided and built: how does a push from a Codex thread get attributed to the
+  thread's identity? Sam, 2026-12-20 (nexus-o5x5r): the Codex-side Nexus MCP server
+  writes the push record with the thread's in-memory token, no credential goes to
+  disk, and the engine changes so that the thread can own a CI failure it pushed.
+  As built: the push script writes the sha256 of a one-time code into the push
+  record and prints the code last. The thread calls the Codex-only tool
+  `ci_push_claim` with it, which writes a second push row stamped by the thread. The
+  engine takes the claimer as the pusher when the code matches the hash, and mails
+  the thread a notice when it owns a red. A delegated agent's claim is refused; its
+  parent claims from the lines the agent hands back. An unclaimed push goes to the
+  board leader with reason `codex_push_unclaimed`. The code grants no access, and
+  it does stay in Codex's own session files, because the thread's tool output holds
+  it. A recorded run with Codex 0.178.0, a real engine and a scripted model covered
+  push, claim, red, notice, acknowledgment, fix and green, and the refusals
+  (`tests/test_codex_push_claim_live.py`). It did not cover a live model, or the
+  wake of an idle thread before its acknowledgment deadline. The engine half needs
+  an engine release.
+  The state before that work: A push made from a Codex shell is recorded unstamped, because the shell
   holds no Nexus session or token. `nx-mcp-codex` removes `NX_SESSION_ID`,
   `NX_T1_SESSION` and `NX_T1_SESSION_ID` from its environment
   (`src/nexus/codex_mcp.py:19-25`), the thread lease keeps its token in memory with
@@ -1518,7 +1539,7 @@ wrong-target check, and it is advisory, not enforced.
   without it the client prints `PUSH_RECORD_OK` while the engine stamps null. It
   writes a credential to disk and changes what the engine is sent, so colophon
   held it for a design of record (nexus-o5x5r, 2026-12-18, folded in here under
-  nexus-c6t9v.4). No ruling exists.
+  nexus-c6t9v.4). The 2026-12-20 ruling does not take this design.
 
 ## Test Plan
 
@@ -1737,9 +1758,13 @@ exception is open, carried by the bead named, and does not block the close:
   still apply when Codex delegates work. The Codex package registers no Git
   guard (no `PreToolUse` hook), and under a full-access parent nothing stops
   primary writes or pushes (docs/mcp-hosts.md, Codex acceptance runs, Adapter).
-  This part of Gap 2 is unmet.
+  This part of Gap 2 is unmet. Update 2026-12-20: the package now registers a
+  guard that denies a delegated agent's destructive Git commands. Sam accepted
+  that its plain commits and pushes pass, as for a Claude subagent.
 - nexus-o5x5r, push attribution when the shell has no Nexus session stamp.
-  Blocked; the supported route is a design held for a decision.
+  Blocked; the supported route is a design held for a decision. Update
+  2026-12-20: decided and built (Open Questions); it takes effect with the next
+  engine and client releases.
 - nexus-u7020, eval on the Desktop app's own model.
 - nexus-6n1kh, eval against the real Java engine.
 - nexus-wifcx, the peer-messaging case with relayed consent.
@@ -1789,3 +1814,5 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-19 | The reviewer part of Step 13 passed in a read-only Desktop project. Step 18 records the filesystem denial separately from the advisory Nexus rule. |
 | 2026-12-19 | Step 8's live-holder bound (a holder whose pid lives while its renewals stopped keeps the thread until it exits) is accepted by Sam as a recorded limit (board ask `rdr268-live-holder-bound`, "2. accept"); no code change. |
 | 2026-12-19 | Closed as Implemented, with named exceptions (see Close Record). The sentences that said the Step 17 lapsed-lease run, the Step 2 measurements and the cold start and guard runs were owed now cite the closed beads that record them (nexus-c6t9v.3.10, .1.6, .1.18, .3.11). The Codex Git guard (nexus-e7rm4) is the unmet part of Gap 2. |
+| 2026-12-20 | Amended after the close (status stays closed): the Codex Git guard is built and denies a delegated agent's destructive Git commands only (Sam, nexus-e7rm4), so Gap 2, Agents and enforcement, Consequences, Step 17 and the Close Record say so; the push-attribution question is decided (Sam, nexus-o5x5r), not built. |
+| 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |

@@ -66,9 +66,11 @@ substrates, and the `NX_GATE_SERVICE_EXPECTED` pin that turns
 `test_mcp_server_round_trip`'s no-service skip into a failure. On a release PR
 whose `service/` is byte-identical to the pinned engine tag, service-ci skips the
 Java suite (cut 6), but only when it finds a green `Java tests + jOOQ codegen drift
-guard` run on a commit with that tree; otherwise the suite runs. A change to
-`service-ci.yml` on the release branch also runs it, so the first release after
-this change still runs Java once.
+guard` run on a commit with that tree. A change to `service-ci.yml` on the release
+branch turned that skip off, and the suite then ran for over an hour on #1719 and
+#1722. Since nexus-m6m69 (Sam, 2026-12-20) a pull request into main also skips when
+develop's newest Java verdict on the same `service/`, `service-ci.yml` and
+maven-cache action is green; #1722 had such a run. Otherwise the suite runs.
 
 ## Step 1: the mvv leg's history
 

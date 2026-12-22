@@ -60,6 +60,15 @@ OWNER_WAIT_SECONDS = 20.0
 _SAFE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
+def _b36(n: int) -> str:
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while n:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+    return out or "0"
+
+
 def _sha(n: int) -> str:
     return f"{n:x}".rjust(40, "0")
 
@@ -89,14 +98,16 @@ class Scene:
                            nonce=f"push-{sha}")
 
     def verdict(self, sha: str, outcome: str) -> None:
-        """The CI adapter's ``--done`` row for *sha*: no identity token, ``from=github``, the result as dims and runs in the body.
+        """The CI adapter's ``--done`` row for *sha*: no identity token, ``from=github``, the result as dims, and the body the adapter
+        writes (``state``, ``n``, ``runs``, ``sha``, ``url``; ``nx ci wait`` reads the sha from the body).
         Every call is a new row (a rerun of the same tip is one)."""
         self._nonce += 1
         conclusion = "success" if outcome == "success" else "failure"
         with _as_actor(self.world.tmp / "no-such-token"):
             self.store.out(f"board/ci/{self.topic}--done", {"topic": f"{self.topic}--done"},
                            {"from": "github", "kind": "sha", "sha": sha, "outcome": outcome},
-                           json.dumps({"state": "completed", "n": 1, "runs": [[1, 1, "CI", conclusion]]}),
+                           json.dumps({"state": "completed", "n": 1, "runs": [[1, 1, "CI", conclusion]], "sha": sha,
+                                       "url": f"https://github.com/acme/nexus/commit/{sha}"}),
                            nonce=f"done-{sha}-{self._nonce}")
 
     def state_rows(self) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
@@ -105,17 +116,30 @@ class Scene:
         return [(r.dims["kind"], json.loads(r.body or "{}"), r.dims) for r in rows
                 if r.dims.get("from") == "engine" and r.sender_session is None]
 
-    def wait_for_rows(self, count: int) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
-        """Poll, bounded, until the engine has written *count* state rows; fail naming what is there instead."""
+    @staticmethod
+    def _poll(read: Any, enough: Any, expected: str, found: Any) -> Any:
+        """Read until *enough* holds of what it returns, for at most :data:`OWNER_WAIT_SECONDS`; fail naming what is there instead."""
         stop = time.monotonic() + OWNER_WAIT_SECONDS
         while True:
-            rows = self.state_rows()
-            if len(rows) >= count:
-                return rows
+            got = read()
+            if enough(got):
+                return got
             if time.monotonic() > stop:
-                raise AssertionError(f"expected {count} engine rows on {self.owner_subspace} within {OWNER_WAIT_SECONDS}s, "
-                                     f"found {[(k, b.get('reason'), b.get('owner')) for k, b, _ in rows]}")
+                raise AssertionError(f"expected {expected} within {OWNER_WAIT_SECONDS}s, found {found(got)}")
             time.sleep(0.2)
+
+    def wait_for_rows(self, count: int) -> list[tuple[str, dict[str, Any], dict[str, str]]]:
+        """Poll, bounded, until the engine has written *count* state rows; fail naming what is there instead."""
+        return self._poll(self.state_rows, lambda rows: len(rows) >= count,
+                          f"{count} engine rows on {self.owner_subspace}",
+                          lambda rows: [(k, b.get("reason"), b.get("owner")) for k, b, _ in rows])
+
+    def mail_for(self, identity: str) -> list[Any]:
+        """The engine's notices in *identity*'s mailbox, polled for one (the notice goes out after the owner row's transaction commits)."""
+        def read() -> list[Any]:
+            rows = self.store.rd(f"mailbox/{identity}", {"to": identity}, n=20)
+            return [r for r in rows if r.dims.get("from") == "engine"]
+        return self._poll(read, bool, f"an engine notice in mailbox/{identity}", lambda rows: [r.dims for r in rows])
 
     def expect_row(self, row: tuple[str, dict[str, Any], dict[str, str]], *, sha: str, reason: str, owner: str,
                    next_up: str | None, suspects: list[str], handoffs: int = 0) -> None:
@@ -429,6 +453,181 @@ def row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_recor
         assert len(written) == 1 and written[0].dims["from"] == eph.identity, written
 
 
+CODE = "0123456789abcdef0123456789abcdef"  # the shared vector (tests/test_ci_push_claim.py, OwnerDecisionCodexClaimTest)
+
+
+def _script_record(s: Scene, sha: str, base: str, commitment: str | None) -> None:
+    """The push record a Codex shell's script writes: no identity token (so no stamp the engine maps), ``from=unknown``, and the
+    claim commitment in the body, as ``nx ci record-push --claim-sha256`` writes it."""
+    body: dict[str, Any] = {"base": base, "n": 1}
+    if commitment is not None:
+        body["claim_sha256"] = commitment
+    with _as_actor(s.world.tmp / "no-such-token"):
+        s.store.out(f"board/ci/{s.topic}--push", {"topic": f"{s.topic}--push"}, {"from": "unknown", "kind": "push", "sha": sha},
+                    json.dumps(body), nonce=f"push-{sha}")
+
+
+def _claim(s: Scene, who: Actor, sha: str, code: str) -> str:
+    """The real ``ci_push_claim`` tool function as *who*'s thread calls it: its own identity token stamps the row it writes, the
+    store and the session index are the world's engine."""
+    from nexus import ci_push_gate  # noqa: PLC0415
+    from nexus.mcp import ci_push_claim  # noqa: PLC0415
+
+    deps = ci_push_claim.Deps(thread=lambda: "journey-thread", identity=lambda: who.identity, is_child=lambda: False,
+                              held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver)
+    assert who.token_file is not None
+    with _as_actor(who.token_file):
+        return ci_push_claim.claim(s.topic, sha, code, deps)
+
+
+def _real_script_push(world: World) -> tuple[str, str, str, str]:
+    """Runs the real ``scripts/git-push-develop.sh`` as a Codex shell does (``CODEX_THREAD_ID`` set) against a throwaway bare origin,
+    with an ``nx`` stand-in that answers ``ci record-push`` as an unstamped record. Returns (tip, base, commitment, code): the tip
+    and base the script pushed, the sha256 it passed as ``--claim-sha256``, and the code it printed in its ``ci_push_claim`` line,
+    read from its stderr as the thread reads it. Nothing here is chosen by the test."""
+    import importlib.util  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    name = "_git_push_develop_record_helpers"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().parents[1] / "scripts" / "test_git_push_develop_sh_record.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    rec = sys.modules[name]
+    root = world.tmp / "script-push"
+    origin, work, nx_dir = root / "origin", root / "work", root / "installed-nx"
+    for d in (origin, work, nx_dir):
+        d.mkdir(parents=True)
+    rec._git("init", "-q", "--bare", "--initial-branch=develop", cwd=origin)  # noqa: SLF001
+    rec._git("init", "-q", "--initial-branch=develop", cwd=work)  # noqa: SLF001
+    rec._git("remote", "add", "origin", str(origin), cwd=work)  # noqa: SLF001
+    base = rec._commit(work, "base")  # noqa: SLF001
+    rec._git("push", "-q", "-u", "origin", "develop", cwd=work)  # noqa: SLF001
+    (nx_dir / "nx").write_text(rec.FAKE_NX)
+    (nx_dir / "nx").chmod(0o755)
+    tip = rec._commit(work, "claimed")  # noqa: SLF001
+    log = root / "nx-calls.log"
+    proc: subprocess.CompletedProcess[str] = rec._run(  # noqa: SLF001
+        work, tip, nx_dir=nx_dir, log=log,
+        env={"CODEX_THREAD_ID": "019b0000-0000-7000-8000-0000000000aa", "FAKE_NX_RECORD_STATUS": "PUSH_RECORD_UNSTAMPED no session"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (record,) = rec._records(log)  # noqa: SLF001
+    (commitment,) = rec._opt(record, "--claim-sha256")  # noqa: SLF001
+    (call,) = [line for line in proc.stderr.splitlines() if "ci_push_claim(base=" in line]
+    code = re.search(r'code="([0-9a-f]{32})"', call)
+    assert code is not None and f'sha="{tip}"' in call, call
+    return tip, base, commitment, code.group(1)
+
+
+def row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_clears_on_green(world: World) -> None:
+    """nexus-o5x5r end to end: the real script's push (no stamp, a commitment, a code on its stderr), the claim the Python tool
+    writes and the Java engine parses, a red on the tip, the thread (an ephemeral identity on no roster) named the owner with the
+    leader next up, the engine's one notice in its mailbox, and the two answers the notice names: the mail's own ``tuple_ack``, and
+    the board ``ack`` posted through ``tuple_out`` with the notice's own nonce, under the thread's in-memory token (the calls a Codex
+    thread makes, not ``nx ci ack``); then the clear on green."""
+    import hashlib  # noqa: PLC0415
+
+    with _scene(world, members=("beta",), ephemerals=("eph",), uuid_sessions=True) as s:
+        eph = s.actors["eph"]
+        p0, base, commitment, code = _real_script_push(world)
+        assert hashlib.sha256(code.encode()).hexdigest() == commitment, "the printed code is the one the record committed to"
+        _script_record(s, p0, base, commitment)
+        said = _claim(s, eph, p0, code)
+        assert said.startswith("CLAIM RECORDED") and "stamped by " + eph.identity in said and code not in said, said
+        s.verdict(p0, "failure")
+        (first,) = s.wait_for_rows(1)
+        kind, body, dims = first
+        assert (kind, dims["sha"], body["reason"], body["owner"], body["next"]) == ("owner", p0, "earliest_suspect", eph.identity, _alpha(s)), first
+        assert eph.identity not in _roster(s), "the owner is on no roster: a claimed ephemeral owns without joining"
+        (notice,) = s.mail_for(eph.identity)
+        text = notice.body or ""
+        assert notice.dims["from"] == "engine" and p0 in text and "earliest suspect" in text
+        found = re.search(r'nonce="(ack-' + p0[:12] + r'-[0-9a-z]+)"', text), re.search(r'nonce="(disclaim-' + p0[:12] + r'-[0-9a-z]+)"', text)
+        assert all(found), f"the notice names a concrete ack and disclaim nonce, the episode in each: {text}"
+        ack_nonce, disclaim_nonce = found[0].group(1), found[1].group(1)
+        assert ack_nonce != disclaim_nonce
+        assert eph.token_file is not None
+        with _as_actor(eph.token_file):
+            mail = s.store.in_(f"mailbox/{eph.identity}", {"to": eph.identity}, claimant="journey-thread", lease_s=60)
+            assert mail is not None, "the notice is claimable from the thread's own mailbox"
+            s.store.ack(mail[1], "journey-thread")   # the mail's own tuple_ack: it does not answer the board
+            assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+            # nexus-gpuil: the real ci_owner_ack tool, as the mail-woken turn calls it, with the notice's own base, sha and nonce. The nonce the
+            # engine's notice names is the one the tool computes from the owner row's episode, or it would refuse here.
+            from nexus import ci_push_gate  # noqa: PLC0415
+            from nexus.mcp import ci_owner_ack  # noqa: PLC0415
+
+            import httpx  # noqa: PLC0415
+
+            supported = httpx.get(f"{s.world.base_url}/version", timeout=10).json().get("ci_wake_ack_supported") is True
+            deps = ci_owner_ack.Deps(thread=lambda: "journey-thread", identity=lambda: eph.identity, is_child=lambda: False,
+                                     held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver,
+                                     wake_ack_supported=lambda: supported)
+            assert ci_owner_ack.episode_nonce(p0, body["episode_at"]) == ack_nonce, "the tool computes the nonce the engine's notice names"
+            stale = ack_nonce.rsplit("-", 1)[0] + "-" + _b36(int(ack_nonce.rsplit("-", 1)[1], 36) - 1000)
+            # each control is isolated: the stale nonce is the only wrong thing in the first, the sha (its nonce built from itself) in the second
+            refusals = [ci_owner_ack.ack(s.topic, p0, stale, deps), ci_owner_ack.ack(s.topic, _sha(0xDEAD), "ack-" + _sha(0xDEAD)[:12] + "-"
+                                                                                       + ack_nonce.rsplit("-", 1)[1], deps)]
+            assert "episode" in refusals[0] and "not a tip" in refusals[1] and all(x.startswith("ci_owner_ack refused") for x in refusals), refusals
+            assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"], \
+                "a refusal writes nothing"
+            said_ack = ci_owner_ack.ack(s.topic, p0, ack_nonce, deps)
+            if supported:
+                assert said_ack.startswith("ACKED ") and eph.identity in said_ack, said_ack
+                assert ci_owner_ack.ack(s.topic, p0, ack_nonce, deps).startswith("ACKED "), "the same nonce again"
+                # the hand ack with the notice's own nonce, after the wake ack: the wake ack is under nonce + -wake, so no NonceReuseConflict
+                s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
+            else:   # this engine predates wake acks: the tool writes nothing, and the owner acks by hand with the notice's own nonce
+                assert said_ack == "ci_owner_ack refused: engine predates wake acks", said_ack
+                assert not [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+                s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "ack", "sha": p0}, nonce=ack_nonce)
+        acks = [r for r in s.store.rd(s.owner_subspace, {"topic": f"{s.topic}--owner"}, n=50) if r.dims.get("kind") == "ack"]
+        assert len(acks) == (2 if supported else 1) and all(a.dims["sha"] == p0 and a.dims["from"] == eph.identity for a in acks), acks
+        assert sorted(str(a.dims.get("via")) for a in acks) == (["None", "wake"] if supported else ["None"]), acks
+        # nexus-gpuil: no client can write the engine's own mark on the owner subspace, the row the tool trusts: a peer under its own token,
+        # and a tenant token with no identity at all.
+        for n, token in enumerate((s.actors["beta"].token_file, s.world.tmp / "no-such-token")):   # a peer; a tenant token with no identity
+            assert token is not None
+            refused_by = ""
+            with _as_actor(token):
+                try:
+                    s.store.out(s.owner_subspace, {"topic": f"{s.topic}--owner"}, {"kind": "owner", "from": "engine", "sha": p0},
+                                json.dumps({"owner": s.actors["beta"].identity, "episode_at": "2026-12-21T00:00:00Z", "reason": "earliest_suspect"}),
+                                nonce=f"forged-{n}")
+                except Exception as exc:  # noqa: BLE001 -- the engine's refusal is what is asserted
+                    refused_by = str(exc)
+            assert "reserved_dim" in refused_by or "engine alone" in refused_by, f"a client wrote from=engine on the owner subspace: {refused_by!r}"
+        s.verdict(p0, "success")
+        rows = s.wait_for_rows(2)
+        assert [k for k, _, _ in rows] == ["owner", "clear"], [(k, b.get("reason")) for k, b, _ in rows]
+        left = [r for r in s.store.rd(f"mailbox/{eph.identity}", {"to": eph.identity}, n=20) if r.dims.get("from") == "engine"]
+        assert left == [], "the one notice was acked, and the clear sent none"
+
+
+def row_a_codex_push_with_a_commitment_nobody_claimed_goes_to_the_leader_as_unclaimed(world: World) -> None:
+    """The unclaimed Codex push: a commitment in the record, no claim row. The leader owns the red with ``codex_push_unclaimed``
+    and no mail goes anywhere. A push with no commitment (a record from an older script) is still ``no_record``."""
+    import hashlib  # noqa: PLC0415
+
+    with _scene(world, members=("beta",), uuid_sessions=True) as s:
+        p0, p1 = _sha(0xC11), _sha(0xC12)
+        _script_record(s, p0, _sha(0x1), hashlib.sha256(CODE.encode()).hexdigest())
+        s.verdict(p0, "failure")
+        (first,) = s.wait_for_rows(1)
+        assert (first[1]["reason"], first[1]["owner"]) == ("codex_push_unclaimed", _alpha(s)), first
+        s.verdict(p0, "success")
+        s.wait_for_rows(2)
+        _script_record(s, p1, p0, None)
+        s.verdict(p1, "failure")
+        rows = s.wait_for_rows(3)
+        assert (rows[2][1]["reason"], rows[2][1]["owner"]) == ("no_record", _alpha(s)), rows[2]
+
+
 ROWS = (
     row_no_record_a_red_tip_with_no_push_record_hands_the_red_to_the_leader_not_the_earliest_suspect,
     row_chain_gap_a_break_in_the_push_chain_gives_the_red_to_the_leader,
@@ -440,4 +639,6 @@ ROWS = (
     row_check_hold_and_record_push_commands_run_against_the_engine_with_an_open_red,
     row_record_push_joins_an_outsider_seat_so_its_red_is_its_own_not_the_leaders,
     row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_record,
+    row_a_claimed_codex_push_makes_its_thread_the_owner_who_is_mailed_acks_and_clears_on_green,
+    row_a_codex_push_with_a_commitment_nobody_claimed_goes_to_the_leader_as_unclaimed,
 )

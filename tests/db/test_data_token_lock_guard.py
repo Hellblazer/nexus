@@ -81,14 +81,14 @@ class _FakePoster:
         self._calls_lock = threading.Lock()
         self._responses = list(responses or [])
         self._default = (200, {"data_token": "tok-default", "expires_in_seconds": 300}, {})
-        self.delay: float = 0.0
+        self.before_return: Callable[[], None] | None = None
 
     def __call__(self, url: str, headers: dict, body: dict) -> tuple[int, dict, dict]:
         with self._calls_lock:
             self.calls.append((url, dict(headers), dict(body)))
             resp = self._responses.pop(0) if self._responses else self._default
-        if self.delay:
-            time.sleep(self.delay)
+        if self.before_return is not None:
+            self.before_return()
         return resp
 
     def queue(self, status: int, body: dict, headers: dict | None = None) -> None:
@@ -301,7 +301,6 @@ def test_concurrent_cold_start_racers_across_separate_managers_converge_to_one_m
     published lease instead of independently minting a competing token."""
     wall = _FakeWallClock()
     poster = _FakePoster()
-    poster.delay = 0.02  # widen the race window (mirrors test_data_token.py)
     poster.queue(200, {"data_token": "tok-winner", "expires_in_seconds": 300})
     # Extra queued responses in case of a regression that mints more than
     # once — the count assertion below is the real guard, this just keeps
@@ -310,25 +309,41 @@ def test_concurrent_cold_start_racers_across_separate_managers_converge_to_one_m
         poster.queue(200, {"data_token": f"tok-extra-{i}", "expires_in_seconds": 300})
 
     n = 8
-    barrier = threading.Barrier(n)
+    barrier = threading.Barrier(n, timeout=10)
+    contention = threading.Barrier(n, timeout=10)
+    published = threading.Event()
     results: list[str | None] = [None] * n
     errors: list[BaseException] = []
     errors_lock = threading.Lock()
 
+    def wait_for_losers() -> None:
+        if not published.is_set():
+            contention.wait()
+
+    poster.before_return = wait_for_losers
+
+    def wait_for_publish(_seconds: float) -> None:
+        assert not published.is_set(), "the mint lock remained busy after the winner returned"
+        contention.wait()
+        assert published.wait(10), "the mint winner did not publish"
+
     def _worker(i: int) -> None:
-        mgr = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=wall)
-        barrier.wait()
+        mgr = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=wall, sleep=wait_for_publish)
         try:
+            barrier.wait()
             results[i] = mgr.bearer_for(BASE_URL, TENANT)
         except BaseException as exc:  # noqa: BLE001 — surfaced explicitly below
             with errors_lock:
                 errors.append(exc)
+        finally:
+            published.set()
 
     threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n)]
     for th in threads:
         th.start()
     for th in threads:
-        th.join()
+        th.join(timeout=15)
+    assert not any(th.is_alive() for th in threads), "a cold-start racer did not finish"
 
     if errors:
         raise errors[0]
@@ -341,32 +356,60 @@ def test_concurrent_cold_start_racers_across_separate_managers_converge_to_one_m
 
 def test_losers_borrow_the_published_lease_not_mint(tmp_path: Path) -> None:
     """Direct 2-actor check of the borrow path: manager B starts racing
-    while manager A is mid-mint (delayed poster); B must end up returning
+    while manager A is mid-mint; B must end up returning
     A's minted token, never invoking the poster itself."""
     wall = _FakeWallClock()
     poster = _FakePoster()
-    poster.delay = 0.05
     poster.queue(200, {"data_token": "tok-a", "expires_in_seconds": 300})
+    mint_started = threading.Event()
+    b_contending = threading.Event()
+    a_finished = threading.Event()
+
+    def hold_a() -> None:
+        mint_started.set()
+        assert b_contending.wait(10), "B never encountered A's held mint lock"
+
+    def wait_for_a(_seconds: float) -> None:
+        assert not a_finished.is_set(), "A returned but B still has to wait for the mint lock"
+        b_contending.set()
+        assert a_finished.wait(10), "A did not finish publishing"
+
+    poster.before_return = hold_a
 
     mgr_a = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=wall)
-    mgr_b = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=wall)
+    mgr_b = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=wall, sleep=wait_for_a)
 
     results: dict[str, str | None] = {}
+    errors: dict[str, BaseException] = {}
+
+    def call(name: str, mgr: DataTokenManager) -> None:
+        try:
+            results[name] = mgr.bearer_for(BASE_URL, TENANT)
+        except BaseException as exc:  # noqa: BLE001 — surfaced on the test thread
+            errors[name] = exc
 
     def _run_a() -> None:
-        results["a"] = mgr_a.bearer_for(BASE_URL, TENANT)
-
-    def _run_b() -> None:
-        results["b"] = mgr_b.bearer_for(BASE_URL, TENANT)
+        try:
+            call("a", mgr_a)
+        finally:
+            a_finished.set()
 
     t_a = threading.Thread(target=_run_a)
-    t_b = threading.Thread(target=_run_b)
+    t_b = threading.Thread(target=call, args=("b", mgr_b))
     t_a.start()
-    time.sleep(0.01)  # let A win the flock race deterministically
+    if not mint_started.wait(10):
+        t_a.join(timeout=15)
+        if "a" in errors:
+            raise errors["a"]
+        pytest.fail("A did not enter the mint")
     t_b.start()
-    t_a.join()
-    t_b.join()
+    t_a.join(timeout=15)
+    t_b.join(timeout=15)
+    assert not t_a.is_alive() and not t_b.is_alive()
 
+    for name in ("a", "b"):
+        if name in errors:
+            raise errors[name]
     assert results["a"] == "tok-a"
     assert results["b"] == "tok-a"
     assert len(poster.calls) == 1
@@ -500,36 +543,38 @@ def test_waiting_racer_falls_through_to_its_own_mint_after_holders_failure(
     lock_path = _data_token_mint_lock_path(BASE_URL, TENANT, tmp_path)
     tmp_path.mkdir(parents=True, exist_ok=True)
 
-    held = threading.Event()
-    release = threading.Event()
+    holder_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+    lock_fd(holder_fd, blocking=True)
+    contended = threading.Event()
+    released = threading.Event()
 
-    def _sibling_holds_then_releases_without_publishing() -> None:
-        fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
-        try:
-            lock_fd(fd, blocking=True)
-            held.set()
-            release.wait(timeout=5)
-            unlock_fd(fd)
-        finally:
-            os.close(fd)
+    def release_holder() -> None:
+        # A blocking acquisition bypasses the wait callback. Close the lock
+        # independently so that regression reaches the contention assertion.
+        contended.wait(5)
+        os.close(holder_fd)
+        released.set()
 
-    sibling = threading.Thread(target=_sibling_holds_then_releases_without_publishing)
-    sibling.start()
-    assert held.wait(timeout=5), "sibling never acquired the lock"
+    def wait_for_release(_seconds: float) -> None:
+        assert not released.is_set(), "the racer kept waiting after the holder released the lock"
+        contended.set()
+        assert released.wait(5), "the sibling did not release the mint lock"
 
     poster = _FakePoster()
     poster.queue(200, {"data_token": "tok-fallthrough", "expires_in_seconds": 300})
-    mgr = _manager(poster, _FakeClock(), config_dir=tmp_path, wall_clock=_FakeWallClock())
+    mgr = _manager(
+        poster, _FakeClock(), config_dir=tmp_path, wall_clock=_FakeWallClock(),
+        sleep=wait_for_release,
+    )
+    releaser = threading.Thread(target=release_holder)
+    releaser.start()
+    try:
+        token = mgr.bearer_for(BASE_URL, TENANT)
+    finally:
+        releaser.join(timeout=10)
 
-    def _release_soon() -> None:
-        time.sleep(0.05)
-        release.set()
-
-    threading.Thread(target=_release_soon).start()
-
-    token = mgr.bearer_for(BASE_URL, TENANT)
-    sibling.join(timeout=5)
-
+    assert released.is_set(), "the sibling did not release the mint lock"
+    assert contended.is_set(), "the racer never polled the held mint lock"
     assert token == "tok-fallthrough"
     assert len(poster.calls) == 1
 

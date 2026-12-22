@@ -64,4 +64,35 @@ class UnrecordedTipsTest {
             .as("a tip with no record at all is the other figure, not this one")
             .containsExactly("NULL", "BLANK", "UNMAPPED");
     }
+
+    private static BoardRow committedPush(String sha) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", "unknown");
+        dims.put("kind", "push");
+        dims.put("sha", sha);
+        return new BoardRow("p1-" + sha, NOW.minus(Duration.ofHours(21)), dims,
+            "{\"base\":\"G0\",\"n\":1,\"claim_sha256\":\"" + OwnerFixture.CODE_SHA256 + "\"}", null, null);
+    }
+
+    private static BoardRow claimRow(String sha, String code, String session) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", "x");
+        dims.put("kind", "push");
+        dims.put("sha", sha);
+        return new BoardRow("p2-" + sha, NOW.minus(Duration.ofHours(20)), dims,
+            "{\"base\":\"G0\",\"sha\":\"" + sha + "\",\"claim\":\"" + code + "\"}", session, null);
+    }
+
+    @Test
+    void aTipWithAValidClaimLeavesTheUnattributedCountAndAnUnclaimedOrWronglyClaimedOneStays() {
+        List<BoardRow> dones = List.of(done("CLAIMED", null), done("UNCLAIMED", null), done("WRONG", null), done("GHOST", null));
+        List<BoardRow> pushes = List.of(
+            committedPush("CLAIMED"), claimRow("CLAIMED", OwnerFixture.CODE, "s-ok"),
+            committedPush("UNCLAIMED"),
+            committedPush("WRONG"), claimRow("WRONG", "ffffffffffffffffffffffffffffffff", "s-ok"),
+            committedPush("GHOST"), claimRow("GHOST", OwnerFixture.CODE, "s-gone"));
+
+        assertThat(UnrecordedTips.unattributed(pushes, dones, NOW, Set.of("s-ok")))
+            .containsExactly("UNCLAIMED", "WRONG", "GHOST");
+    }
 }

@@ -717,11 +717,26 @@ def decide(command: str, cwd: "str | None") -> "Hit | None":
     return _scan(command, cwd, 0)
 
 
+#: The two steps offered for a refused file restore, in order. ``cat-file --filters`` and not ``git show``: ``show``
+#: skips the repository's filters, so it would write an LFS pointer over the file. The write runs only after the copy
+#: worked: the shell empties the file before git runs, so nothing may write to it until the copy exists. Two steps, not
+#: one ``&&`` line: no user-facing text chains commands (tests/test_user_surface_verb_rot.py).
+RESTORE_COPY = "cp <file> <copy>"
+RESTORE_WRITE = "git cat-file --filters HEAD:./<file> > <file>"
+_RESTORE_ROUTE = (
+    f"To put one file back to its committed version, first keep a copy outside the repository: {RESTORE_COPY}. "
+    f"Only if that worked, write the committed version: {RESTORE_WRITE}. If that fails, put the copy back. "
+    "Say in your report where the copy is. For anything else, ask the user to run it. "
+)
+_RESTORE_LABELS = frozenset({"checkout of a path", "restore"})
+
+
 def deny_text(hit: Hit) -> str:
-    """The short deny: what was stopped, why, and what stays allowed."""
+    """The short deny: what was stopped, why, the safe route where there is one, and what stays allowed."""
+    route = _RESTORE_ROUTE if hit.label in _RESTORE_LABELS else "If you mean it, ask the user to run it. "
     return (
         f"git {hit.label} was stopped: it can destroy history or uncommitted work that "
-        "cannot be recovered. If you mean it, ask the user to run it. Commit, add, push, "
+        f"cannot be recovered. {route}Commit, add, push, "
         "pull, fetch, rebase, merge, branch and tag operations, reset --soft and --mixed "
         "and read-only commands are not blocked."
     )

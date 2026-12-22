@@ -46,9 +46,8 @@ MARKETPLACE = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 #: A corpus below this size is a vacuous corpus; a copy that examines fewer rows than this is a vacuous pass. A row a
 #: platform cannot run (posix_only on Windows, git absent) is reported as skipped, never counted.
 MIN_ROWS = 90
-#: The previous release's helper knows only the retired markers and no project file, so it examines only the rows where it
-#: and this release agree: no project file that says anything, no HEAD, no user file, no account-home change and no
-#: CLAUDE_PROJECT_DIR.
+#: The previous release's helper is driven over the rows not flagged ``prev_release: false``: no project file that says
+#: anything, no HEAD, no user file, no account-home change and no CLAUDE_PROJECT_DIR.
 MIN_PREVIOUS_ROWS = 12
 
 #: The fields the readers are compared on, in the order the corpus states them.
@@ -297,17 +296,8 @@ def _drive(
         expect["user"] = _drop_empty_lists(expect["user"])
         expect["problems"] = sorted(expect["problems"])
         expect["advice_blocked"] = sorted(expect["advice_blocked"])
-        if previous:
-            # Releases before 8.5.9 carry nexus_repo(); from 8.5.9 the helper answers through guard_mode() (RDR-259). The
-            # previous release is asked only what it can know: is the guard strict for this payload. The corpus has no row
-            # where a file says strict any more (the value was removed in nexus-h0krx.3), and every row the previous
-            # release would answer differently on is flagged prev_release false, so on the rows it examines the answer is no.
-            strict = mod.nexus_repo(payload) if hasattr(mod, "nexus_repo") else mod.guard_mode(payload) == "strict"
-            got = {"strict": strict}
-            want = {"strict": False}
-        else:
-            got = _answers(mod, payload, bool(row.get("head")))
-            want = {key: expect[key] for key in COMPARED}
+        got = _answers(mod, payload, bool(row.get("head")))
+        want = {key: expect[key] for key in COMPARED}
         if got != want:
             wrong.append(f"{row['id']}: got {got}, corpus says {want}")
         examined += 1

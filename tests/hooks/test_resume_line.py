@@ -309,7 +309,6 @@ def test_the_tag_constant_is_the_writers() -> None:
 
 
 def test_the_t1_block_says_where_notes_you_want_after_clear_go(monkeypatch) -> None:
-    monkeypatch.setattr(session_context, "which", lambda _c: False)
     monkeypatch.setattr(session_context, "run_command", lambda *_a, **_k: None)
     out = session_context.run(None).stdout or ""
     assert "Working notes you want after `/clear` go to `scratch` with `scope=identity` and tag `working`" in out

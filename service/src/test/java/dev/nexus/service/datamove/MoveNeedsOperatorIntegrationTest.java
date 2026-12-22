@@ -121,7 +121,7 @@ class MoveNeedsOperatorIntegrationTest extends DataMoveIntegrationBase {
     private DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
 
     private DataMoveWorker workerOn(MoveFinisher finisher) throws Exception {
-        return worker(installed(), null,
+        return worker(resetInstaller(), null,
             new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)), finisher, true, clock);
     }
 

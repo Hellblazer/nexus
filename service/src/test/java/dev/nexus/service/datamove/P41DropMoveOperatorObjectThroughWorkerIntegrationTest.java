@@ -15,10 +15,12 @@ import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.junit.jupiter.api.TestInstance;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -41,23 +43,28 @@ import java.util.TreeMap;
  * control) the same on_complete waits on the holder and ends 55P03. (A {@code pg_locks} read of the refused session after the failure shows nothing: the
  * failed transaction is not readable that way here, so the property is measured by what the move can and cannot wait on.)
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class P41DropMoveOperatorObjectThroughWorkerIntegrationTest {
 
     private static final String VERSION = "9.9.9-p41-operator-object";
     private static final String WORKER = "p41-operator-object-test";
     private static final String VIEW = "p41_operator_view";
 
-    private final DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
-    private PostgreSQLContainer<?> pg;
+    private DataMoveFailureIntegrationTest.MutableClock clock;   // a new one per test: the class's instance outlives a test
+    private StoreClones stores;
     private Connection su;
     private DSLContext ctx;
     private DataMoveWorker worker;
 
+    @BeforeAll
+    void bootTemplate() throws Exception {
+        stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore);
+    }
+
     @BeforeEach
-    void boot() throws Exception {
-        pg = BootedSchema.startContainer();
-        su = pg.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+    void copy() throws Exception {
+        clock = new DataMoveFailureIntegrationTest.MutableClock();
+        su = stores.copy();
         ctx = DSL.using(su, SQLDialect.POSTGRES);
         ctx.createView(DSL.name("nexus", VIEW)).as(DSL.select(DSL.field(DSL.name("collection"))).from(DSL.table(DSL.name("nexus", "chunks")))).execute();
         assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("non-vacuity: the store is pre-drop").isTrue();
@@ -69,12 +76,17 @@ class P41DropMoveOperatorObjectThroughWorkerIntegrationTest {
     void stop() throws Exception {
         if (worker != null) {
             worker.close();
+            worker = null;
         }
-        if (su != null) {
-            su.close();
+        if (stores != null) {
+            stores.dropCopies();
         }
-        if (pg != null) {
-            pg.stop();
+    }
+
+    @AfterAll
+    void stopTemplate() throws Exception {
+        if (stores != null) {
+            stores.close();
         }
     }
 
@@ -126,7 +138,7 @@ class P41DropMoveOperatorObjectThroughWorkerIntegrationTest {
         // The move's own session gives up a wait after 300 ms (lock_timeout), so a move that asked for a table lock before refusing ends with 55P03 and
         // a move that refused first ends with 2BP01.
         PgContainerHelper.installTestObjectsAfterProductSchema(su);   // the nexus_test.lock_table helper the holder takes its locks through
-        try (Connection holder = pg.createConnection("")) {
+        try (Connection holder = stores.sessionOf(su)) {
             holder.setAutoCommit(false);
             for (var table : List.of(Tables.CHUNKS, Tables.CATALOG_DOCUMENT_CHUNKS, Tables.CHUNK_ORPHANED_AT, Tables.TOPIC_ASSIGNMENTS)) {
                 PgContainerHelper.lockTable(holder, table, PgContainerHelper.LockMode.ACCESS_SHARE);

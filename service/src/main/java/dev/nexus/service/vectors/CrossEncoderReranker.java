@@ -254,7 +254,7 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
     /** A fresh deadline for one search's rerank: {@code deadlineBudgetMs} and the request deadline, started on first use. */
     @Override
     public RerankDeadline newDeadline() {
-        return new RerankDeadline(clock, deadlineBudgetMs, requestDeadline);
+        return new RerankDeadline(clock, deadlineBudgetMs, requestDeadline, subBatchSize);
     }
 
     @Override

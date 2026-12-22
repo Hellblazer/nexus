@@ -395,6 +395,15 @@ codex_registrations:
   evidence: 'RDR-268: the mail notice at each prompt, from the mailbox_peek tool'
   target_state: as is
   phase: '-'
+- key: PreToolUse nx-hook codex-git-guard --codex
+  event: PreToolUse
+  modules:
+  - nexus.hooks.codex_git_guard
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Gap 2, nexus-e7rm4: runs the Claude plugin''s subagent Git guard unchanged for a delegated Codex child''s shell call (rule U1a/U1b: the project''s or user''s subagent_git setting decides, the seatbelt is the default); the parent thread has no agent_id and passes'
+  target_state: as is
+  phase: '-'
 - key: PreCompact nx-hook codex-compact --codex
   event: PreCompact
   modules:
@@ -600,6 +609,11 @@ modules:
     predicates: []
     not_injected:
       _PASSTHROUGH: a rollout field name the hook reads; never injected
+  nexus.hooks.codex_git_guard:
+    wrapper: none
+    predicates: []
+    not_injected:
+      RULE_SCRIPT: the path of the rule script inside the Codex package's hooks/scripts directory; never injected
   nexus.hooks.codex_binding:
     wrapper: none
     predicates: []
@@ -796,38 +810,8 @@ constants:
   phase: '2'
 - id: nexus.hooks.session_context:BRIEF_INDEX_LINE
   audience: EVERY-USER
-  gate: data
-  evidence: 'I2: the whole index line; brief_index_line() names beads and rdr only where the project has them'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_HEAD
-  audience: EVERY-USER
   gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_CORE
-  audience: EVERY-USER
-  gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_ME
-  audience: EVERY-USER
-  gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_BEADS
-  audience: EVERY-USER
-  gate: data
-  evidence: 'I2: named only where the project has .beads/ and bd is on PATH'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_RDR
-  audience: EVERY-USER
-  gate: data
-  evidence: 'I2: named only where the project has an RDR directory'
+  evidence: 'one static line naming only the me topic (nexus-hczdo); the data gates for beads and rdr went with those topics'
   target_state: as is
   phase: '2'
 - id: nexus.hooks.subagent_stop_t1_nudge:NUDGE
@@ -944,6 +928,24 @@ constants:
   evidence: 'S2-8: the cron note after a compaction'
   target_state: as is
   phase: '-'
+- id: hooks/scripts/routing/_user_git_seatbelt.py:RESTORE_COPY
+  audience: EVERY-USER
+  gate: none
+  evidence: 'U1b: the first step a refused file restore offers, a copy outside the repository; any user can lose uncommitted work this way'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/routing/_user_git_seatbelt.py:RESTORE_WRITE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'U1b: the second step, the git command that writes the committed version back'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/routing/_user_git_seatbelt.py:_RESTORE_ROUTE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'U1b: the sentence that offers it: one file, a copy kept outside the repository, anything else to the user'
+  target_state: as is
+  phase: '-'
 - id: hooks/scripts/routing/destructive_action_advice.py:ROWS
   audience: EVERY-USER
   gate: none
@@ -961,6 +963,12 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: The credential guard refuses for everyone; a project adds its own helper text with credential_helper
+  target_state: as is
+  phase: '3'
+- id: nexus.hooks.codex_git_guard:NOT_RUN
+  audience: EVERY-USER
+  gate: none
+  evidence: 'nexus-e7rm4: the system message a Codex user reads when the Git guard could not run, so the guard is not silently absent; neutral text, no project vocabulary'
   target_state: as is
   phase: '3'
 - id: nexus.hooks.codex_session_start:_FIXED_LINES

@@ -76,7 +76,8 @@ def _kit(root: Path, *, stub: bool) -> Path:
     shutil.copytree(REPO_ROOT / "scripts" / "lib", kit / "scripts" / "lib")
     (kit / "tests" / "e2e" / "lib").mkdir(parents=True)
     shutil.copy(REPO_ROOT / "tests" / "e2e" / "lib" / "commit_scope_audit.sh", kit / "tests" / "e2e" / "lib")
-    for name in ("push_check_gate.py", "_push_proof_recipe.py", "stage0_handover.py", "stage0_meta_bg.py", "ledger_mode.py"):      # the check gate runs after stage 0 and imports these
+    for name in ("push_check_gate.py", "_push_proof_recipe.py", "stage0_handover.py", "stage0_meta_bg.py", "ledger_mode.py",
+                 "_check_review_java.py"):      # the check gate runs after stage 0 and imports these; stage 0 reads a Java walker's class_a tag through the last
         shutil.copy(REPO_ROOT / "scripts" / name, kit / "scripts")
     if stub:
         (kit / "scripts" / "stage0_checks.py").write_text(STUB)

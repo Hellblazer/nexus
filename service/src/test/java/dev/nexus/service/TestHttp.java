@@ -2,13 +2,18 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
- * HTTP client and request builders for engine tests, with timeouts that a
- * caller cannot forget to set.
+ * HTTP client, request, and response helpers for engine tests.
  *
  * <p>nexus-9meyc. A {@code java.net.http} request with NO timeout sits on a
  * socket read forever. Three engine-suite runs wedged that way on 2026-09-07
@@ -44,7 +49,7 @@ import java.time.Duration;
 public final class TestHttp {
 
     /**
-     * Per-request read timeout: a bound on a HANG, not on performance.
+     * Default request deadline: a bound on a HANG, not on performance.
      *
      * <p>Sized deliberately far above any legitimate call. The slowest real
      * handler in this suite is comfortably under a second against a warm
@@ -94,5 +99,30 @@ public final class TestHttp {
      */
     public static HttpRequest.Builder request(String uri) {
         return HttpRequest.newBuilder(java.net.URI.create(uri)).timeout(REQUEST_TIMEOUT);
+    }
+
+    /** Reads the complete response under the request deadline, including a body that stalls after headers. */
+    public static HttpResponse<String> sendString(HttpClient client, HttpRequest request)
+            throws IOException, InterruptedException {
+        Duration timeout = request.timeout().orElse(REQUEST_TIMEOUT);
+        var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return response.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            response.cancel(true);
+            var failure = new HttpTimeoutException("HTTP response did not complete within " + timeout);
+            failure.initCause(e);
+            throw failure;
+        } catch (InterruptedException e) {
+            response.cancel(true);
+            throw e;
+        } catch (ExecutionException e) {
+            switch (e.getCause()) {
+                case IOException cause -> throw cause;
+                case RuntimeException cause -> throw cause;
+                case Error cause -> throw cause;
+                case null, default -> throw new IOException("HTTP request failed", e.getCause());
+            }
+        }
     }
 }

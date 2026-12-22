@@ -51,6 +51,13 @@ final class OwnerFixture {
         return this;
     }
 
+    /** A live, leased ephemeral identity that a session {@code s<id>} maps to; it is not in the group. */
+    OwnerFixture ephemeral(String id) {
+        stamps.put("s" + id, id);
+        presence.put(id, new Identities.Presence("live", "leased", "ephemeral"));
+        return this;
+    }
+
     OwnerFixture state(String id, String state, String lease) {
         presence.put(id, new Identities.Presence(state, lease, "seat"));
         return this;
@@ -102,6 +109,35 @@ final class OwnerFixture {
         dims.put("sha", sha);
         pushes.add(new BoardRow("p" + (++seq), tick(), dims, "{\"base\":\"" + base + "\",\"n\":1}", session));
         return this;
+    }
+
+    /** The code the Codex push script prints, and the sha256 of it that the script writes into its record (nexus-o5x5r). */
+    static final String CODE = "0123456789abcdef0123456789abcdef";
+    static final String CODE_SHA256 = "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9";
+
+    /**
+     * A push record as the Codex push script writes it: the base, the commitment to {@link #CODE}, and the stamp of
+     * {@code pusherSeat} ({@code null}: unstamped, as a Codex shell's is).
+     */
+    OwnerFixture pushCommitted(String sha, String base, String pusherSeat) {
+        return pushBody(sha, pusherSeat == null ? null : "s" + pusherSeat,
+            "{\"base\":\"" + base + "\",\"n\":1,\"claim_sha256\":\"" + CODE_SHA256 + "\"}");
+    }
+
+    /** A push row with a body of the caller's, stamped with the session {@code stamp} (null: unstamped). */
+    OwnerFixture pushBody(String sha, String stamp, String body) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", stamp == null ? "unknown" : stamp);
+        dims.put("kind", "push");
+        dims.put("sha", sha);
+        pushes.add(new BoardRow("p" + (++seq), tick(), dims, body, stamp));
+        return this;
+    }
+
+    /** The claim row the {@code ci_push_claim} tool writes: the earliest row's base and sha, and the code, stamped by {@code seat}. */
+    OwnerFixture claim(String sha, String base, String code, String seat) {
+        return pushBody(sha, "s" + seat,
+            "{\"base\":\"" + base + "\",\"sha\":\"" + sha + "\",\"claim\":\"" + code + "\"}");
     }
 
     /** A done row with {@code dims.outcome}. */
@@ -229,6 +265,17 @@ final class OwnerFixture {
         dims.put("from", from);
         dims.put("kind", "ack");
         dims.put("sha", sha);
+        owners.add(new BoardRow("a" + (++seq), tick(), dims, "{}", senderSession));
+        return this;
+    }
+
+    /** An ack row with the given sender session and an extra {@code via} dim (nexus-gpuil: {@code wake} is seen, not taken). */
+    OwnerFixture ackVia(String from, String sha, String senderSession, String via) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", from);
+        dims.put("kind", "ack");
+        dims.put("sha", sha);
+        dims.put("via", via);
         owners.add(new BoardRow("a" + (++seq), tick(), dims, "{}", senderSession));
         return this;
     }

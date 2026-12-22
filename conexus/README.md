@@ -65,7 +65,7 @@ story.
 - **10 agents** matched to task complexity: opus for reasoning, sonnet for implementation, haiku for utility. The three MCP-tool redirect stubs (`knowledge-tidier`, `plan-auditor`, `plan-enricher`) were deleted (nexus-cnzei.4) — call `nx_tidy` / `nx_plan_audit` / `nx_enrich_beads` directly
 - **41 skills** — infrastructure standalone, RDR-078 verb skills, MCP-tool pointer skills (RDR-080), agent-dispatcher skills, and RDR workflow skills
 - **5 standard pipelines** — feature, bug, research, onboarding, architecture (`plan-auditor` / `plan-enricher` / `knowledge-tidier` steps now direct MCP tool invocations per RDR-080)
-- **Session hooks** — print the T1 contract, due threads and an `nx brief` index at session start (T2 notes, ready beads, the Knowledge Map and tool notes load on demand), prime beads where the beads plugin is off, warn when T2 is unreachable, health-check dependencies
+- **Session hooks** — print the T1 contract, due threads and one `nx brief me` index line at session start (T2 notes and ready beads are read with `memory_search` and `bd ready`), prime beads where the beads plugin is off, warn when T2 is unreachable, health-check dependencies
 - **Permission auto-approval** — the nexus and nexus-catalog MCP tools (and `sequentialthinking`) skip the confirmation prompt, except `daemon_uninstall`, `setup` and `setup_status`; the plugin never auto-approves a Bash command
 - **Two bundled MCP servers** — `nexus` (50 tools: search, query, store, memory, scratch, plans, traverse, scoped/graph-hop search, and orchestration tools including `nx_answer` for plan-centric retrieval, whose plans run the 10 LLM-backed operators) and `nexus-catalog` (10 catalog tools) — plus `sequential-thinking`, a standard-library Python server started through uv
 
@@ -360,7 +360,7 @@ names each handler by its program and verb.
 | `SessionStart` | `nx-hook self-gc` | Reap superseded install generations no live process is holding. Spawns `nx self gc` and prints nothing; gc's own record goes to `<config>/logs/install-gc.log` (1 MB, one previous file kept; it names this sweep as the caller and keeps parent commands redacted) (`nexus.hooks.self_gc`) |
 | `SessionStart` | `nx-hook preflight` | Silent health check of skill-routed tool reachability; emits a `## nx Preflight: FAILED` marker on gaps (nexus-hwbj) |
 | `SessionStart` | `nx-hook session-start` | Resolve/propagate session id; bind the session to its identity and spawn a detached work-row reap that closes rows whose work ended unrecorded (`NX_WORK_REAP_DISABLED` turns it off); emit the routing guidance imperative (nexus-h33x8.4 — moved here from a pinned `cat` of a skill file so guidance edits ship at PyPI-release/reinstall cadence instead of plugin-release cadence; see `nexus.session_start_guidance`) |
-| `SessionStart` | `nx-hook session-context` | Print the T1 contract, the threads due, the identity-notes line and one index line naming `nx brief <topic>` (the T2 memory scan, ready beads, the capabilities block and the Knowledge Map moved behind `nx brief` and the `brief` MCP tool) |
+| `SessionStart` | `nx-hook session-context` | Print the T1 contract, the threads due, the identity-notes line and one index line naming `nx brief me` (the T2 memory scan, ready beads, the capabilities block and the Knowledge Map are not printed at start) |
 | `SessionStart` | `nx-hook rdr` | Read-only RDR report: the document count, the T2 status breakdown and whether the tree is indexed. It reconciles nothing (the reconcile was deleted, nexus-e19sa) |
 | `SessionStart` (matcher `startup`) | `hooks/scripts/version_lockstep_hook.py` | Detect plugin↔CLI version skew (RDR-143); nudge and dispatch a detached, extras-preserving upgrade that takes effect next session |
 | `SessionStart` (matcher `startup`) | `hooks/scripts/nx_hook_shim.py mcp-connect-wait` | Wait, bounded (15s, inside a 50 s timeout that also covers uv's cold start) and fail-open, for this session's `nx-mcp` to publish its connect marker before turn 1 can outrun the connection; on timeout, says tool-tier hooks will be skipped (RDR-215, nexus-veh77) |
@@ -465,7 +465,7 @@ The plugin ships `.mcp.json` which Claude Code picks up automatically on install
 | Orchestration (RDR-080) | `nx_answer`, `nx_answer_report`, `nx_tidy`, `nx_enrich_beads`, `nx_plan_audit` |
 | Admin | `daemon_uninstall` |
 | Setup (RDR-228) | `setup`, `setup_status` |
-| Session context | `brief` (the reference context SessionStart no longer injects, one topic at a time; the same text as `nx brief <topic>`) |
+| Session context | `brief` (your startup note; the same text as `nx brief me`) |
 
 **`nx_answer`** is the retrieval entry point for multi-step questions.
 It matches a saved plan from the library, runs it, and falls through to an

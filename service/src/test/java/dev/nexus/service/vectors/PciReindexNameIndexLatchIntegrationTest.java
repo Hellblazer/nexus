@@ -185,7 +185,7 @@ class PciReindexNameIndexLatchIntegrationTest {
                 return false;
             }
 
-            @Override public void noteBuild(PciCatalog.Leaf l, String index, PciCatalog.BuildParams params) {
+            @Override public void noteBuild(PciCatalog.Leaf l, String index, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) {
                 noted.add(params);
             }
 

@@ -108,7 +108,7 @@ def test_every_hook_trusted_is_one_ok_row(home: tuple[Path, Path], tmp_path: Pat
     codex_home, installed = home
     _config(codex_home, installed)
     rows = _check(codex_home, tmp_path)
-    assert "5 conexus hooks trusted" in _texts(rows, "ok")
+    assert "6 conexus hooks trusted" in _texts(rows, "ok")
     assert not [r for r in rows if r.level == "warn"]
 
 
@@ -117,7 +117,7 @@ def test_a_fresh_home_leaves_every_hook_untrusted_and_says_what_that_costs(home:
     _config(codex_home, installed, trust=set())
     rows = _check(codex_home, tmp_path)
     warned = _texts(rows, "warn")
-    assert "5 untrusted" in warned and "SessionStart" in warned and "Stop" in warned and "without a message" in warned
+    assert "6 untrusted" in warned and "SessionStart" in warned and "Stop" in warned and "without a message" in warned
     assert "/hooks" in warned
     assert not [r for r in rows[1:] if r.level == "ok" and "hooks trusted" in r.text], "an all-untrusted listing reports no ok hook row"
 
@@ -127,7 +127,7 @@ def test_some_untrusted_names_them_and_counts_the_trusted(home: tuple[Path, Path
     _config(codex_home, installed, skip={"Stop", "SessionEnd"})
     rows = _check(codex_home, tmp_path)
     assert "2 untrusted (SessionEnd, Stop)" in _texts(rows, "warn")
-    assert "3 of 5 conexus hooks trusted" in _texts(rows, "ok")
+    assert "4 of 6 conexus hooks trusted" in _texts(rows, "ok")
 
 
 def _assert_review(text: str, reason: str) -> None:
@@ -201,7 +201,7 @@ def test_pending_review_keeps_the_setup_result_and_never_runs_codex(
     assert config.read_bytes() == before
 
 
-def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_them(
+def test_version_only_refresh_invalidates_all_six_approvals_without_rewriting_them(
         home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     codex_home, installed = home
     root = codex_home / "plugins/cache/nexus-plugins/conexus"
@@ -220,7 +220,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     monkeypatch.setattr(plugin_lockstep, "wheel_version", lambda: "8.10.1")
     monkeypatch.setattr(cd, "find_codex", lambda: Path("/bin/codex"))
     monkeypatch.setattr(cd, "_run", _run())
-    assert "5 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
+    assert "6 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
     new = root / "8.10.1"
 
     def run(argv, **kwargs):
@@ -243,7 +243,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     assert (new / "hooks/hooks.json").read_bytes() == hooks
     answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
     for text in (first, upgrade(), answer, cd.render(cd.check(codex=cd.find_codex()))):
-        _assert_review(text or "", "5 changed since trusted")
+        _assert_review(text or "", "6 changed since trusted")
     assert "service unavailable" in _first_run.codex_status_answer("service unavailable")
     assert config.read_bytes() == before
 
@@ -253,7 +253,7 @@ def test_a_changed_plugin_file_distrusts_every_hook(home: tuple[Path, Path], tmp
     _config(codex_home, installed)
     (installed / "hooks" / "guidance.md").write_text("changed\n", encoding="utf-8")
     rows = _check(codex_home, tmp_path)
-    assert "5 changed since trusted" in _texts(rows, "warn")
+    assert "6 changed since trusted" in _texts(rows, "warn")
     assert "hooks trusted" not in _texts(rows, "ok")
 
 
@@ -270,7 +270,7 @@ def test_a_changed_declaration_distrusts_that_hook_only(home: tuple[Path, Path],
     (codex_home / "config.toml").write_text(re.sub(r'trusted_content_hash = "[^"]+"', f'trusted_content_hash = "{current}"', text),
                                             encoding="utf-8")
     rows = _check(codex_home, tmp_path)
-    assert "1 changed since trusted (Stop)" in _texts(rows, "warn") and "4 of 5" in _texts(rows, "ok")
+    assert "1 changed since trusted (Stop)" in _texts(rows, "warn") and "5 of 6" in _texts(rows, "ok")
 
 
 def test_an_approval_without_a_content_hash_is_not_claimed_trusted(home: tuple[Path, Path], tmp_path: Path) -> None:
@@ -331,7 +331,7 @@ def test_an_event_codex_did_not_ship_is_never_reported_trusted(home: tuple[Path,
     rows = _check(codex_home, tmp_path)
     assert "1 for an event this check does not know (FutureEvent)" in _texts(rows, "warn")
     assert "/hooks" in _texts(rows, "warn")
-    assert "5 of 6 conexus hooks trusted" in _texts(rows, "ok"), "the unknown event is not among the trusted"
+    assert "6 of 7 conexus hooks trusted" in _texts(rows, "ok"), "the unknown event is not among the trusted"
 
 
 def test_the_known_events_are_the_ones_the_schema_fixtures_cover() -> None:
@@ -522,7 +522,7 @@ def test_the_declaration_hash_is_what_a_real_codex_reported() -> None:
     (``hooks/list`` ``currentHash``, the part before the slash), so the doctor's re-implementation is checked against a value it did
     not compute. The install gate repeats the comparison live, with the content hash, on every run."""
     golden = json.loads((ROOT / "tests" / "fixtures" / "codex_hooks" / "trust_golden.json").read_text(encoding="utf-8"))["hooks"]
-    assert len(golden) == 5
+    assert len(golden) == 6
     for event, entry in golden.items():
         assert cd.declaration_hash(event, entry["group"], entry["group"]["hooks"][0]) == entry["hash"], event
 
@@ -538,3 +538,110 @@ def test_doctor_and_setup_refuse_ambiguous_hook_trust(home: tuple[Path, Path], t
     assert "multiple" in _texts(rows, "warn")
     assert "hooks trusted" not in _texts(rows, "ok")
     assert "multiple" in (cd.review_notice(codex_home) or "")
+
+
+# -- the guard's scripts in the installed package (nexus-e7rm4) -----------------------------------------------------------------------------
+
+
+def _scripts_texts(rows: list[cd.Row]) -> str:
+    return "\n".join(r.text for r in rows if r.text.startswith("Codex Git guard"))
+
+
+def test_an_unchanged_package_has_no_finding_about_its_scripts(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    manifest = json.loads((installed / "hooks/scripts-manifest.json").read_text(encoding="utf-8"))
+    assert len(manifest) > 1 and (installed / "hooks/scripts/routing/subagent_git_write_requires_orchestrator.py").is_file(), "non-vacuity"
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+    (installed / "hooks/scripts/__pycache__").mkdir(exist_ok=True)
+    (installed / "hooks/scripts/__pycache__/x.cpython-313.pyc").write_bytes(b"\0")
+    assert _scripts_texts(_check(codex_home, tmp_path)) == "", "bytecode the guard itself writes is not a change (Codex ignores it too)"
+
+
+def test_an_edited_script_is_named_with_what_to_do(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "changed since it was installed: _exec_path.py" in text and "missing" not in text and "not part of the package" not in text
+    assert "Reinstall the conexus plugin" in text and "approve its hooks again" in text and "does not run" in text
+
+
+def test_a_removed_script_is_named(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/routing/_lib.py").unlink()
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "missing: routing/_lib.py" in text and "changed since" not in text
+
+
+def test_an_extra_file_under_the_scripts_is_named(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/routing/planted.py").write_text("", encoding="utf-8")
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "not part of the package: routing/planted.py" in text and "missing" not in text
+
+
+def test_each_kind_of_change_is_named_in_one_row(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_interpreter.py").write_text("x", encoding="utf-8")
+    (installed / "hooks/scripts/_audience.py").unlink()
+    (installed / "hooks/scripts/new.py").write_text("", encoding="utf-8")
+    rows = [r for r in _check(codex_home, tmp_path) if r.text.startswith("Codex Git guard")]
+    assert len(rows) == 1 and rows[0].level == "warn" and rows[0].review_pending
+    assert all(x in rows[0].text for x in ("_interpreter.py", "_audience.py", "new.py"))
+
+
+def test_a_script_with_windows_line_ends_is_not_a_change(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """A Windows install may hold the package with ``\\r\\n``; the manifest is over ``\\n``."""
+    codex_home, installed = home
+    _config(codex_home, installed)
+    script = installed / "hooks/scripts/_exec_path.py"
+    script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+
+
+def test_no_codex_package_gives_no_script_finding(tmp_path: Path) -> None:
+    empty = tmp_path / "empty-home"
+    empty.mkdir()
+    assert _scripts_texts(_check(empty, tmp_path)) == ""
+    (empty / "config.toml").write_text(f'[plugins."{PLUGIN_ID}"]\nenabled = true\n', encoding="utf-8")
+    assert _scripts_texts(_check(empty, tmp_path)) == "", "enabled but not cached: the hooks row says so, this one has nothing to compare"
+
+
+def test_a_package_without_a_manifest_gives_no_script_finding(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """An older package has neither the scripts nor the manifest."""
+    codex_home, installed = home
+    (installed / "hooks/scripts-manifest.json").unlink()
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+
+
+def test_several_cached_versions_give_no_script_finding_but_the_hooks_row_says_why(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """The newest cached copy need not be the active one, so a script row for either could name the wrong package. The hooks row
+    already tells the user to keep one cached version (the same refusal the hook trust check makes), and it does so here."""
+    codex_home, installed = home
+    _install(codex_home, version="8.7.0")
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    rows = _check(codex_home, tmp_path)
+    assert _scripts_texts(rows) == ""
+    assert "multiple" in _texts(rows, "warn") and "one cached version" in _texts(rows, "warn")
+
+
+def test_setup_status_shows_the_script_finding_without_a_codex_launcher(home: tuple[Path, Path]) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    rows = cd.check(codex=None, home=codex_home)
+    assert "_exec_path.py" in _scripts_texts(rows)
+
+
+def test_the_manifest_lists_exactly_what_the_build_copies() -> None:
+    manifest = json.loads((ROOT / "codex/conexus/hooks/scripts-manifest.json").read_text(encoding="utf-8"))
+    on_disk = {p.relative_to(ROOT / "codex/conexus/hooks/scripts").as_posix() for p in (ROOT / "codex/conexus/hooks/scripts").rglob("*.py")
+               if "__pycache__" not in p.parts}
+    assert set(manifest) == on_disk and len(on_disk) > 1

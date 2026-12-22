@@ -15,7 +15,7 @@ import json
 import socket
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,20 @@ THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
 FORK = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d02"
 NOW = datetime(2026, 12, 15, 13, 0, 0, tzinfo=timezone.utc)
 ENTRY = "identity: i7\n\n## Codex parity hooks\nref: nexus-c6t9v.2.11\nstate: in review\nwaiting_on: colophon\n"
+
+
+class _RestoreClock(datetime):
+    """The restore reads this clock: one minute after NOW, so a checkpoint written at NOW is never older than MAX_AGE."""
+
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+        return NOW + timedelta(minutes=1)
+
+
+@pytest.fixture(autouse=True)
+def _fixed_restore_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The checkpoints are written at the fixed NOW; with the wall clock at restore they expired 7 days later (2026-12-22).
+    monkeypatch.setattr(cp, "datetime", _RestoreClock)
 
 
 class Engine:

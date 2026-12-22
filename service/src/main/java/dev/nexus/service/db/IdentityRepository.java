@@ -467,19 +467,20 @@ public final class IdentityRepository {
     /**
      * Binds the identity: the compare-and-set on {@code expectedGeneration}, then the policy of {@code event}.
      * Returns the identity as it stands, plus {@code event}, {@code generation_changed} and {@code noop}.
+     *
+     * <p>{@code dataCaller} is the session whose live identity token the data credential carried (null for the tenant
+     * credential, which adds nothing). Only {@code release} reads it: RDR-268 Step 8, see {@link #releaseEphemeral}.
+     *
+     * <p>{@code dataCredential} is true when the request came in on the data credential, false for the tenant credential
+     * (nexus-j1zen). There is no default: every caller says which. The data credential never {@code start}s, {@code resume}s
+     * or takes over a delegated identity, in any state: the bind needs no token and returns one, and the holder's host, pid
+     * and {@code started_at} it would name are readable on the board, so a live child would hand its token to anyone with
+     * that credential, and a lapsed one the same after a {@code renew}. A delegated identity is created by
+     * {@code POST /v1/identity/delegated}, kept by {@code renew} and {@code refresh} and closed by {@code end}; no client
+     * starts or resumes one. The tenant credential and every other kind keep their rules.
      */
     public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
-                                    IdentityEvidence ev) {
-        return bind(tenant, id, event, expectedGeneration, ev, null);
-    }
-
-    /**
-     * As {@link #bind(String, String, String, Integer, IdentityEvidence)}, for a bind from the data credential:
-     * {@code dataCaller} is the session whose live identity token the request carried (null for the tenant credential,
-     * which adds nothing). Only {@code release} reads it: RDR-268 Step 8, see {@link #releaseEphemeral}.
-     */
-    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
-                                    IdentityEvidence ev, DataCaller dataCaller) {
+                                    IdentityEvidence ev, DataCaller dataCaller, boolean dataCredential) {
         requireId(id);
         if (event == null || !BIND_EVENTS.contains(event)) {
             throw new IdentityException(400, "bad_event", "event must be one of " + new java.util.TreeSet<>(BIND_EVENTS));
@@ -499,7 +500,14 @@ public final class IdentityRepository {
             int before = rec.getGeneration();
             boolean noop = false;
             switch (event) {
-                case "start", "resume", "takeover" -> acquire(ctx, rec, event, evidence, now);
+                case "start", "resume", "takeover" -> {
+                    if (dataCredential && "delegated".equals(rec.getKind())) {
+                        throw new IdentityException(403, "delegated_not_restartable", "the data credential does not " + event
+                            + " a delegated identity (it is " + rec.getState() + "): its dispatcher renews and ends it",
+                            Map.of("state", rec.getState(), "generation", rec.getGeneration()));
+                    }
+                    acquire(ctx, rec, event, evidence, now);
+                }
                 case "clear", "fork" -> keep(ctx, rec, event, evidence, now);
                 case "refresh" -> {
                     if (isHeld(rec)) {
@@ -796,10 +804,7 @@ public final class IdentityRepository {
         }
         AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
         Map<String, Object> renamed = scope.withTenant(tenant, ctx -> {
-            String id = ID.matcher(from).matches() ? from
-                : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
-                    .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
-                    .and(IDENTITY_ALIASES.STATE.eq("live")).fetchOne(IDENTITY_ALIASES.IDENTITY_ID);
+            String id = resolveLiveName(ctx, tenant, from);
             if (id == null) {
                 throw new IdentityException(404, "unknown_name", "no live alias " + from);
             }
@@ -837,6 +842,28 @@ public final class IdentityRepository {
         });
         notices.signal(tenant, wake.get());
         return renamed;
+    }
+
+    /**
+     * The id {@code from} names, a plain read for the fence of a data-credential rename: {@code from} itself when it is
+     * an id, else the seat holding it as a live alias. 404 {@code unknown_name} when no live alias is that name.
+     */
+    public String renameTargetId(String tenant, String from) {
+        if (from == null || from.isBlank()) {
+            throw new IdentityException(400, "bad_name", "the old name is required");
+        }
+        String id = scope.withTenant(tenant, ctx -> resolveLiveName(ctx, tenant, from));
+        if (id == null) {
+            throw new IdentityException(404, "unknown_name", "no live alias " + from);
+        }
+        return id;
+    }
+
+    private static String resolveLiveName(DSLContext ctx, String tenant, String from) {
+        return ID.matcher(from).matches() ? from
+            : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
+                .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
+                .and(IDENTITY_ALIASES.STATE.eq("live")).fetchOne(IDENTITY_ALIASES.IDENTITY_ID);
     }
 
     private static java.time.LocalDate utcDate(OffsetDateTime t) {

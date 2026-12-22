@@ -145,6 +145,8 @@ jobs:
   # verified before this change either.
   create-release:
     name: Create GitHub Release (engine-service-v* tag only)
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/engine-service-v')
     timeout-minutes: 10
@@ -157,6 +159,11 @@ jobs:
           # The pairing check below names its range from the engine tags and scans the history between them.
           # Tags outside a shallow history never materialise, and a shallow boundary reads as a root commit.
           fetch-depth: 0
+      - name: Select the policy frozen in this tag
+        id: policy
+        run: |
+          mode=$(python3 scripts/engine_qualification.py mode "$GITHUB_REF_NAME")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - name: Refuse a tag that carries a held changeset
         run: python3 scripts/check_release_holds.py
       # RDR-258 Phase 2 (nexus-2jomg.3): a both-halves wire change (engine tree and client wire surface in one commit)
@@ -861,7 +868,7 @@ jobs:
           # provisioned, do NOT re-run an already-published tag's job to
           # "backfill" signing — --clobber would silently change the asset
           # bytes + sha256 under the same download URL. Cut a fresh tag.
-          gh release upload "$tag" --clobber \
+          gh release upload "$tag" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} \
             "dist/$ASSET" "dist/$ASSET.sha256" \
             "dist/$ASSET.cosign.bundle" "dist/$ASSET.sigstore.json" \
             "dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json"
@@ -1314,8 +1321,8 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           # The release already exists (this job `needs` create-release). Attach
-          # the PG-bundle assets; --clobber makes re-runs idempotent.
-          gh release upload "$tag" --clobber \
+          # the PG-bundle assets. Only ordinary tags may replace assets.
+          gh release upload "$tag" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} \
             "dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json"
 
   # nexus-f9bgu.14 (RDR-224 P2.2): the windows-x64 PG bundle. A job of its own,
@@ -1489,9 +1496,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The release already exists (this job `needs` create-release); --clobber
-          # makes re-runs idempotent.
-          gh release upload "$env:GITHUB_REF_NAME" --clobber `
+          # Only ordinary tags may replace assets.
+          gh release upload "$env:GITHUB_REF_NAME" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} `
             "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json"
       - name: Stop stray engine and Postgres processes (always)
         if: always()
@@ -1608,8 +1614,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The release exists (this job needs create-release); --clobber makes re-runs idempotent.
-          gh release upload "$env:GITHUB_REF_NAME" --clobber `
+          # Only ordinary tags may replace assets.
+          gh release upload "$env:GITHUB_REF_NAME" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} `
             "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json"
       - name: Stop stray engine and Postgres processes (always)
         if: always()
@@ -1624,7 +1630,8 @@ jobs:
   # SUCCEEDED (fail-fast: false means a single leg's failure still fails the
   # matrix result), asserts the complete asset set by name, and only then
   # flips the draft flag. Any upstream failure leaves the draft in place: a
-  # rerun of the failed jobs re-uploads (--clobber) and this job promotes.
+  # rerun of failed jobs can replace ordinary assets. Registered RDR-272 tags
+  # never overwrite uploads. Rerun only promotion after qualification.
   promote-release:
     name: Promote GitHub Release (all assets present, engine-service-v* tag only)
     runs-on: ubuntu-latest
@@ -1649,6 +1656,8 @@ jobs:
           # (stdlib python), the one place they are defined (nexus-ujbz8).
           sparse-checkout: |
             scripts/promote_engine_release.sh
+            scripts/engine_qualification.py
+            scripts/engine_qualification_tags.txt
             scripts/check_engine_cut_riders.py
           sparse-checkout-cone-mode: false
       - name: Assert the complete asset set, then publish

@@ -166,6 +166,16 @@
 # body as "red_fix", so the board shows every escape. A push to any other branch writes
 # no record.
 #
+# Codex push claim (nexus-o5x5r). A Codex shell holds no identity, so its record has no pusher and a red it causes goes to the
+# leader. When CODEX_THREAD_ID is set (a Codex shell tool sets it) the record also carries `--claim-sha256 <hex>`: the sha256 of a
+# 32-hex-digit one-time code generated here, hashed from stdin, never written to a file, a record or a command line. After the
+# last line of the script, PUSH_CLAIM lines on stderr print the code once, as a `ci_push_claim(base, sha, code)` call the
+# thread makes to be named the pusher (the engine counts a later row that carries the code as the pusher; RDR-252). They print
+# only when the record has no mapped owner (PUSH_RECORD_UNSTAMPED, PUSH_RECORD_FALLBACK, or OK with from=unknown) and carries the
+# commitment. With the marker and no claim to make (no installed nx, a failed record, the legacy write, an nx without
+# `--claim-sha256`, no sha256 tool or random source) one PUSH_CLAIM_UNAVAILABLE line says the push cannot be claimed. Without the
+# marker the record and the output are what they were.
+#
 # Stage 0 (nexus-zzbtl.1). The first step after the vouch checks, before the scope audit, the scrub gate, the develop-red hold, the
 # check gate and the lock: scripts/stage0_checks.py runs the seconds-scale checks together (the five RDR-229 census --check scripts, the
 # check gate's light legs, scripts/meta_tests.py, and the Java source walkers when service/ is in the range) and prints every red in one
@@ -1446,6 +1456,60 @@ _record_report() {
   echo "$1" >&2
 }
 
+# nexus-o5x5r: the one-time claim code of a push made from a Codex shell, and its sha256. _claim_code is set only with a valid
+# commitment (_claim_hash, 64 lower-case hex) in hand; the code stays in these shell variables and is never in a command line (the
+# builtins printf and echo take it, and the hash tool reads it on stdin), a file, or a record. Any failure leaves both empty.
+_claim_code=""
+_claim_hash=""
+_claim_status=""   # the push record's status line, for _claim_print
+_claim_prepare() {
+  _claim_code=""
+  _claim_hash=""
+  [[ -n "${CODEX_THREAD_ID:-}" ]] || return 0
+  local code out hash
+  code="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')" || return 0
+  [[ "$code" =~ ^[0-9a-f]{32}$ ]] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    out="$(printf '%s' "$code" | sha256sum 2>/dev/null)" || return 0
+  elif command -v shasum >/dev/null 2>&1; then
+    out="$(printf '%s' "$code" | shasum -a 256 2>/dev/null)" || return 0
+  else
+    return 0
+  fi
+  hash="${out:0:64}"
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 0
+  _claim_code="$code"
+  _claim_hash="$hash"
+}
+
+# The last lines the script prints (stderr), for a push made from a Codex shell (CODEX_THREAD_ID set) whose record names no pusher: the
+# claim call when the record carries the commitment, else one line saying the push cannot be claimed (no installed nx, a record that
+# failed, the legacy write, an nx that cannot write the commitment, no one-time code). A record that names its pusher prints nothing.
+# The wait line agrees with the PUSH_WAIT lines above it: a Codex thread has the shell tool, not a background-command tool, so it
+# runs the command in the shell tool and polls it (write_stdin) until it exits.
+_claim_print() {
+  [[ -n "${CODEX_THREAD_ID:-}" && "$branch" == "develop" ]] || return 0
+  case "$_claim_status" in
+    PUSH_RECORD_OK*" from=i"[0-9]*) return 0 ;;
+  esac
+  local ready=0
+  if [[ -n "$_claim_code" ]]; then
+    case "$_claim_status" in
+      PUSH_RECORD_UNSTAMPED*|PUSH_RECORD_FALLBACK*|PUSH_RECORD_OK*" from=unknown"*) ready=1 ;;
+    esac
+  fi
+  if (( ! ready )); then
+    echo "PUSH_CLAIM_UNAVAILABLE this push cannot be claimed (no record that can carry a claim was written: see the PUSH_RECORD lines above), so a CI failure it causes goes to the leader. Do not call ci_push_claim." >&2
+    return 0
+  fi
+  {
+    echo "PUSH_CLAIM this push has no pusher of record (a Codex shell holds no identity), so a CI failure it causes goes to the leader."
+    echo "PUSH_CLAIM If you are a delegated agent (a child of another thread), do not call the tool: hand these lines back in your report. If ci_push_claim is not in your tool list, skip this too."
+    echo "PUSH_CLAIM Otherwise, to be named the owner if CI goes red, call it once, now: ci_push_claim(base=\"nexus-$branch\", sha=\"$tip\", code=\"$_claim_code\")"
+    echo "PUSH_CLAIM Then wait for CI: run \`nx ci wait $tip --branch $branch\` in your shell tool (the PUSH_WAIT background-command line above is for a session that has one) and poll it with write_stdin until it exits; it prints one line when CI ends. Do not end your turn before then."
+  } >&2
+}
+
 # A mixed fleet: an installed nx that predates `nx ci record-push` answers "No such command" (exit 2). The record is then
 # written the way this script wrote it before the command existed, with `nx tuple out` (from=unknown, body base and n), so
 # the chain keeps its link. It is one bounded attempt, reported as PUSH_RECORD_LEGACY (written) or PUSH_RECORD_FAILED. An nx
@@ -1505,18 +1569,35 @@ _write_push_record() {
   # The command joins after it writes the record and prints PUSH_GROUP_JOINED, _JOIN_FAILED, _JOIN_SKIPPED or _NOT_JOINED (relayed below).
   local join_args=() join_group="${NX_PUSH_GROUP-push-train}" group_lines="" gl
   [[ -z "$join_group" ]] || join_args=(--join-group "$join_group")
-  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
-  # An installed nx that has the other options but predates `--join-group`: write the record with them, without the join.
-  if (( code == 2 && ${#join_args[@]} > 0 )) && grep -q "No such option" "$outfile" && grep -q -- "--join-group" "$outfile"; then
-    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --join-group': this push joined no group (upgrade nx: scripts/reinstall-tool.sh)" >&2
+  # A push from a Codex shell commits to a one-time claim code (see the header): only its hash goes in the record.
+  local claim_args=() pass
+  _claim_prepare
+  [[ -z "$_claim_code" ]] || claim_args=(--claim-sha256 "$_claim_hash")
+  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${claim_args[@]+"${claim_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
+  # An installed nx that has the other options but predates `--join-group` or `--claim-sha256` (click names the first it meets):
+  # write the record again without that one only, once for each.
+  for pass in 1 2; do
+    (( code == 2 )) && grep -q "No such option" "$outfile" || break
+    if (( ${#join_args[@]} > 0 )) && grep -q -- "--join-group" "$outfile"; then
+      echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --join-group': this push joined no group (upgrade nx: scripts/reinstall-tool.sh)" >&2
+      join_args=()
+    elif (( ${#claim_args[@]} > 0 )) && grep -q -- "--claim-sha256" "$outfile"; then
+      echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --claim-sha256': this push cannot be claimed, so a CI failure it causes goes to the leader (upgrade nx: scripts/reinstall-tool.sh)" >&2
+      claim_args=()
+      _claim_code=""
+    else
+      break
+    fi
     code=0
-    _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
-  fi
+    _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${claim_args[@]+"${claim_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
+  done
   # An installed nx that predates `--skip`, `--proof-info` and `--release-ci` answers "No such option" (exit 2): write the record without them
   # rather than lose it, and say so, since the board then lacks them (the push summary above still names them).
   if (( code == 2 && ${#extra_args[@]} > 0 )) && grep -q "No such option" "$outfile"; then
     echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip', '--proof-info' or '--release-ci': the record was written without the check overrides, proofs and release-PR CI count (upgrade nx: scripts/reinstall-tool.sh)" >&2
     skips_dropped=1
+    [[ -z "$_claim_code" ]] || echo "PUSH_RECORD_NOTE that record has no claim commitment either: this push cannot be claimed, so a CI failure it causes goes to the leader" >&2
+    _claim_code=""
     code=0
     _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" || code=$?
   fi
@@ -1528,7 +1609,10 @@ _write_push_record() {
   if (( code == 2 )) && grep -q "No such command" "$outfile"; then legacy=1; fi
   rm -f "$outfile"
   _record_tmp=""
+  _claim_status="$status"
+  (( code == 0 )) || _claim_code=""
   if (( legacy )); then
+    _claim_code=""   # the legacy record carries no commitment
     _write_legacy_record "$nxbin" "$limit"
   elif (( code == 124 )); then
     _record_report "PUSH_RECORD_FAILED the write ran past ${limit}s and was stopped (the push stands)"
@@ -1639,3 +1723,7 @@ if [[ -n "$_batch_gitdir" && $_batch_window_s -gt 0 && -f "$_batch_stamp" ]]; th
   fi
 fi
 [[ -n "$_batch_gitdir" ]] && { printf '%s\n' "$_batch_now" > "$_batch_stamp"; } 2>/dev/null || true
+
+# nexus-o5x5r: the claim call goes last, so it is the final thing a Codex thread reads from this script. Prints nothing without
+# CODEX_THREAD_ID, a commitment in the record, and a record that names no pusher.
+_claim_print || true

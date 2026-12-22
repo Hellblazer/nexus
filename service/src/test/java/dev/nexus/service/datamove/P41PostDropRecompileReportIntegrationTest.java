@@ -31,7 +31,6 @@ import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -123,32 +122,27 @@ class P41PostDropRecompileReportIntegrationTest {
         // store A: the real drop's on_complete on the stamped pre-drop store, as ImportTestEnv.startPostDrop builds it, before step 4's changesets
         Result afterDrop;
         Callers callersA;
-        PostgreSQLContainer<?> pgA = BootedSchema.startContainer();
-        try (Connection su = pgA.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            P41RealDrop.apply(su);
-            afterDrop = measure(su);
-            callersA = callersOfAllowanced(su, allowedNames);
-        } finally {
-            pgA.stop();
-        }
-        // store B: the drop move completed through the production worker, then the engine's next boot (the real changelog walk), so the bodies step 4 rewrites are the ones
-        // checked. Step 5 is NOT whole here: the name-key drop move is never completed on this store, so the registry changeset (vectors-095-...-registry, which needs both
-        // moves) skips, and what the boot adds after step 4 is the name-lookup functions changeset (it needs the drop move only). assertStep5HasNotApplied says so.
         Result afterStep4;
         Callers callersB;
-        PostgreSQLContainer<?> pgB = BootedSchema.startContainer();
-        try (Connection su = pgB.createConnection("")) {
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            PgContainerHelper.setCompleteOnEmpty(su, true);
-            completeTheDrop(su);
-            migrateRealTree(su);
-            assertStep4Applied(su);
-            assertStep5HasNotApplied(su);
-            afterStep4 = measure(su);
-            callersB = callersOfAllowanced(su, allowedNames);
-        } finally {
-            pgB.stop();
+        // both stores start as the same booted pre-drop store: one container, copied for each
+        try (StoreClones stores = StoreClones.boot(Rdr229PostDropSchemaFixture::bootPreDropStore)) {
+            try (Connection su = stores.copy()) {
+                P41RealDrop.apply(su);
+                afterDrop = measure(su);
+                callersA = callersOfAllowanced(su, allowedNames);
+            }
+            // store B: the drop move completed through the production worker, then the engine's next boot (the real changelog walk), so the bodies step 4 rewrites are the ones
+            // checked. Step 5 is NOT whole here: the name-key drop move is never completed on this store, so the registry changeset (vectors-095-...-registry, which needs both
+            // moves) skips, and what the boot adds after step 4 is the name-lookup functions changeset (it needs the drop move only). assertStep5HasNotApplied says so.
+            try (Connection su = stores.copy()) {
+                PgContainerHelper.setCompleteOnEmpty(su, true);
+                completeTheDrop(su);
+                migrateRealTree(su);
+                assertStep4Applied(su);
+                assertStep5HasNotApplied(su);
+                afterStep4 = measure(su);
+                callersB = callersOfAllowanced(su, allowedNames);
+            }
         }
         // a function is a failure once, whichever store showed it first; the report says which showed it
         Map<String, Failure> merged = new LinkedHashMap<>();

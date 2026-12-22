@@ -36,7 +36,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -102,7 +101,6 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
     /** One store: its container, the superuser connection, the service-role pool and what was seeded. */
     private static final class Store {
         final String label;
-        PostgreSQLContainer<?> pg;
         Connection su;
         DSLContext ctx;
         HikariDataSource svc;
@@ -127,15 +125,22 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
         void close() throws Exception {
             if (svc != null) svc.close();
             if (su != null) su.close();
-            if (pg != null) pg.stop();
         }
     }
 
     private Store r;   // step 4 applied
     private Store c;   // control: the same store before step 4
+    /** The one booted store both are copied from, past the real drop: the two were built by the same steps up to the shape. */
+    private StoreClones stores;
+    private Map<String, FunctionDefinition> functionsAfterRealDrop;
 
     @BeforeAll
     void bootBothStoresSeedThemAndApplyStep4ToOne() throws Exception {
+        stores = StoreClones.boot(su -> {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            P41RealDrop.apply(su);   // the drop move's real on_complete: it writes the id-only bodies of the functions under test
+            functionsAfterRealDrop = PgCatalogProbes.functionDefinitionsIn(DSL.using(su, SQLDialect.POSTGRES), SCHEMA);
+        });
         r = boot("R");
         c = boot("C");
         // R only: the drop move is complete (as the step-4 walk plants it) and the real migration applies the eleven changesets over the seeded rows
@@ -144,7 +149,7 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
         r.functionsAfterMigrate = PgCatalogProbes.functionDefinitionsIn(r.ctx, SCHEMA);
         for (Store s : List.of(r, c)) {
             var cfg = new HikariConfig();
-            cfg.setJdbcUrl(s.pg.getJdbcUrl());
+            cfg.setJdbcUrl(s.su.getMetaData().getURL());
             cfg.setUsername(PgContainerHelper.SVC_USERNAME);
             cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
             cfg.setMaximumPoolSize(4);
@@ -158,16 +163,14 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
     void stop() throws Exception {
         if (r != null) r.close();
         if (c != null) c.close();
+        if (stores != null) stores.close();
     }
 
     private Store boot(String label) throws Exception {
         Store s = new Store(label);
-        s.pg = BootedSchema.startContainer();
-        s.su = s.pg.createConnection("");
-        Rdr229PostDropSchemaFixture.bootPreDropStore(s.su);
-        P41RealDrop.apply(s.su);   // the drop move's real on_complete: it writes the id-only bodies of the functions under test
+        s.su = stores.copy();
         s.ctx = DSL.using(s.su, SQLDialect.POSTGRES);
-        s.functionsAfterRealDrop = PgCatalogProbes.functionDefinitionsIn(s.ctx, SCHEMA);
+        s.functionsAfterRealDrop = functionsAfterRealDrop;
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, s.su);
         s.functionsAfterShape = PgCatalogProbes.functionDefinitionsIn(s.ctx, SCHEMA);
         seed(s);

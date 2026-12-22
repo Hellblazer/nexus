@@ -8,6 +8,7 @@ a virtual environment, an installed plugin or an untracked local skill.
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import hashlib
 import json
@@ -28,6 +29,57 @@ DESCRIPTIONS: dict[str, str] = {
 }
 #: The packages that declare hooks (RDR-268 Steps 4 and 7); the hooks live in scripts/codex/hooks.json.
 HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
+#: nexus-e7rm4: the Codex Git guard (``nx-hook codex-git-guard``) runs the Claude plugin's subagent Git rule script from the installed
+#: Codex package, so the package carries that script and every hook script it imports under ``hooks/scripts/``, same layout. The
+#: client's wheel carries none of the nine as a file of its own, but six of them have a counterpart in the client that a fix must keep
+#: in step (``BYTE_PAIRED`` and ``BEHAVIOUR_PAIRED``); only the rule script, ``routing/_user_git_seatbelt.py`` and ``_interpreter.py``
+#: can change alone in a plugin-only release.
+GUARD_SCRIPT: str = "routing/subagent_git_write_requires_orchestrator.py"
+#: Package scripts whose bytes are also a file in the wheel, held equal by ``tests/hooks/test_audience_parity.py``.
+BYTE_PAIRED: dict[str, str] = {
+    "_audience.py": "src/nexus/hooks/_audience.py",
+    "_audience_profile.py": "src/nexus/hooks/_audience_profile.py",
+}
+#: Package scripts held to a client module's answers by a parity test, with no shared bytes: script -> (client module, the test).
+BEHAVIOUR_PAIRED: dict[str, tuple[str, str]] = {
+    "_exec_path.py": ("nexus.util.nx_argv", "tests/test_off_cwd_resolver_parity.py"),
+    "_append_atomic.py": ("nexus._append_atomic", "tests/test_append_atomic.py"),
+    "_endpoint_resolve.py": ("nexus.hooks.telemetry_endpoint", "tests/hooks/test_pinned_endpoint_parity.py"),
+    "routing/_lib.py": ("nexus.dropped_writes", "tests/test_routing_hooks.py"),
+}
+HOOK_SCRIPTS_SOURCE: str = "hooks/scripts"
+SCRIPTS_MANIFEST: str = "hooks/scripts-manifest.json"
+
+
+def guard_script_files(scripts: Path) -> list[str]:
+    """The rule script and every hook script under *scripts* it imports, directly or through another, relative to *scripts*.
+
+    The one list of what the Codex package carries: the walk follows ``import x``, ``from x import y`` and ``from . import y`` in the
+    whole file, function bodies included (a deferred import still runs), and matches a name against the files under *scripts* by
+    stem. A stem two scripts share is an error, because the match could not tell them apart."""
+    by_stem: dict[str, str] = {}
+    for path in sorted(scripts.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        stem = path.stem
+        if stem in by_stem:
+            raise ValueError(f"two hook scripts share the name {stem}: {by_stem[stem]} and {path.relative_to(scripts).as_posix()}")
+        by_stem[stem] = path.relative_to(scripts).as_posix()
+    found: set[str] = set()
+    todo = [GUARD_SCRIPT]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(ast.parse((scripts / name).read_text(encoding="utf-8"))):
+            parts: list[str] = []
+            if isinstance(node, ast.Import):
+                parts = [x for a in node.names for x in a.name.split(".")]
+            elif isinstance(node, ast.ImportFrom):
+                parts = [*(node.module or "").split("."), *(a.name for a in node.names)]
+            todo += [by_stem[x] for x in parts if x in by_stem]
+    return sorted(found)
 
 
 def _json(value: object) -> str:
@@ -278,9 +330,9 @@ RULES: list[tuple[str, str, object]] = [
     # -- Claude hooks that Codex does not run for these packages
     ("hook-relay", r"The SubagentStart hook lists its fields and ", "This package registers no hook at the start of a dispatched agent to list the fields; "),
     ("hook-context",
-     r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index "
-     r"\(read the rest on demand with",
-     "this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested): read it on demand with"),
+     r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart does not print T2 notes "
+     r"\(read them with",
+     "this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested); session start does not print T2 notes (read them with"),
     ("hook-not-injected", r"\(not injected by SubagentStart hook\)", "(not injected in Codex)"),
     ("hook-checklist-injection",
      r" \(the SubagentStart hook injects the first five of these questions into every implementer dispatch\)", ""),
@@ -896,6 +948,16 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             write(package / "hooks/hooks.json", _json(json.loads((ADAPTERS / "hooks.json").read_text(encoding="utf-8"))))
             write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
             write(package / "hooks/mail-wake.md", (ADAPTERS / "mail-wake.md").read_text(encoding="utf-8"))
+            scripts = root / source["path"] / HOOK_SCRIPTS_SOURCE
+            listed = {}
+            for rel in guard_script_files(scripts):
+                text = (scripts / rel).read_text(encoding="utf-8")
+                write(package / HOOK_SCRIPTS_SOURCE / rel, text, bool((scripts / rel).stat().st_mode & 0o111))
+                listed[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            # What the package ships under hooks/scripts, for ``nx doctor``: the plugin's contents hash covers these files, so an edited,
+            # removed or extra one makes Codex ask for approval again and skip the hooks. It travels with the package, so a plugin-only
+            # release that changes a script changes it too (nexus-e7rm4).
+            write(package / SCRIPTS_MANIFEST, _json(listed))
         write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({

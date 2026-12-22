@@ -34,7 +34,7 @@ from typing import Any
 from nexus.identity import token_contract
 from nexus.identity.bind_client import (
     FILE_TOKEN_401_ADVICE, NO_TOKEN_ADVICE, OWN_TOKEN, OWN_TOKEN_401_ADVICE, SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body, gone_kwargs,
-    seat_refusal_message,
+    RENAME_NEEDS_ENGINE, is_old_engine_seat_refusal, seat_refusal_message,
 )
 from nexus.identity.delegated import check_dispatcher, sweep_delegated
 from nexus.identity.holder import (
@@ -273,9 +273,24 @@ def promote(env: IdentityEnv, identity: str, name: str, token_file: Path | None 
     return lines
 
 
-def rename(env: IdentityEnv, old: str, new: str) -> list[str]:
+#: What an engine's ``identity_token_required`` means for a rename: a data credential renames only the seat its own token names.
+RENAME_NO_TOKEN = ("no identity token was sent, and in cloud mode a session renames only its own seat, with its own live identity "
+                   "token: run it inside the session that holds the seat, or name that session's token file with --token-file")
+
+
+def rename(env: IdentityEnv, old: str, new: str, token_file: Path | None = None) -> list[str]:
     _reserved(new)
-    view = _call(env.client.rename, old, new)
+    token = _seat_token(env, token_file)
+    try:
+        view = _seat_call(env, lambda: env.client.rename(old, new, token=token), old, no_token=RENAME_NO_TOKEN,
+                          token_source=_token_source(token_file),
+                          unauthorized=OWN_TOKEN_401_ADVICE if token_file is None else FILE_TOKEN_401_ADVICE)
+    except IdentityCommandError as exc:
+        cause = exc.__cause__
+        if (getattr(env.client, "scope", None) == SCOPE_DATA and isinstance(cause, IdentityApiError)
+                and is_old_engine_seat_refusal(cause)):
+            raise IdentityCommandError(RENAME_NEEDS_ENGINE) from cause
+        raise
     retitled = view.get("board_entries_retitled")
     return [f"renamed {view.get('renamed_from', old)} to {new} ({view['id']}); the old name keeps resolving for 7 days"
             + (f", {retitled} board entry retitled" if retitled else "")]

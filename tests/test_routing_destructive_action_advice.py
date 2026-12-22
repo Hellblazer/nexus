@@ -432,7 +432,7 @@ def test_the_advice_names_the_rule_and_the_safe_alternative() -> None:
         "pattern_kill ": "parent pid",
         "pattern_kill  ": "-d cwd",
         "branch_bulk_delete": "one `git branch -D <name>` at a time",
-        "stash_with_worktrees": "git show HEAD:f > f",
+        "stash_with_worktrees": "git cat-file --filters HEAD:./f > f",
         "bg_pipe_masks_exit": "ec=$?",
         "whole_disk_scan": "-maxdepth",
         "shared_glob_delete": "exact name",

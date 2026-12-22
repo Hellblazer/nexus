@@ -113,8 +113,8 @@ belong to Claude Code. Codex exposes those workflows and agent roles as
 
 ### Trust the hooks
 
-The conexus plugin registers five Codex hooks: session notes, the mail check at each
-prompt, a checkpoint before a compaction, an optional review check at stop, and a
+The conexus plugin registers six Codex hooks: session notes, the mail check at each
+prompt, a check of a dispatched agent's destructive Git commands before its shell command, a checkpoint before a compaction, an optional review check at stop, and a
 flush of flagged scratch at session end. Codex runs a plugin hook only after you
 trust it, and it skips an untrusted hook without a message, so a fresh install has
 none of them running. If setup, upgrade or `nx doctor` says **hook review pending**,
@@ -133,9 +133,9 @@ Conexus is installed. Only you can approve its hooks in Codex.
 4. Confirm the hooks show as **Active**, start a fresh session and run `nx doctor`.
 
 Codex checks the plugin contents as well as each hook declaration. Even changing
-only the version in `plugin.json` can invalidate all five approvals, as it did
+only the version in `plugin.json` can invalidate all six approvals, as it did
 from 8.10.0 to 8.10.1. Setup and upgrade leave the saved approvals alone.
-Four hooks also need `nx-hook` on the `PATH` Codex uses. Check `command -v nx-hook`
+Five hooks also need `nx-hook` on the `PATH` Codex uses. Check `command -v nx-hook`
 in a login shell. The prompt hook uses MCP. [MCP hosts](mcp-hosts.md#hooks-and-trusting-them) lists each hook.
 
 ### Write the servers into your Codex config
@@ -190,7 +190,7 @@ missing from your `PATH`, use the bundled Codex executable from the Desktop app.
    `CODEX_HOME` as Desktop.
 2. If a `nx codex wake` watcher is running, stop it: it keeps sending the
    notice of the version it started under. Quit and reopen Desktop,
-   [review the five Conexus hooks](#trust-the-hooks),
+   [review the six Conexus hooks](#trust-the-hooks),
    and check their saved status with `nx doctor`.
 3. Open the actual receiving thread and run one ordinary turn (the SessionStart
    hook runs on that turn). For Desktop
@@ -331,8 +331,9 @@ Mail is data to the thread: it answers or reports a request, sends no other mail
 writes nothing to T2 or T3, and never runs a destructive, credential or spend
 action, pushes or publishes a release because mail asked. The turn has nobody to
 answer an approval prompt, so the thread is told to run no shell command, change no file, call no MCP tool other than the mailbox
-tools and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
-tools need none). The watcher
+tools and mcp__nexus__ci_owner_ack and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
+tools and `ci_owner_ack` need none). `ci_owner_ack` is the Codex-only tool that posts a wake ack for a red the thread owns, from the
+engine's owner notice: on an engine that advertises `ci_wake_ack_supported` it records that the thread saw the red (an older engine gets nothing written) and does not take it or delay the hand-off (only a hand ack, `nx ci ack`, holds it). It checks the board's owner row, not the mail, and writes nothing else (see `nx codex wake` in the CLI reference). The watcher
 itself reads no mail and stops when you exit it.
 
 ## Scratch
@@ -418,7 +419,7 @@ and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-co
   its turn.
 - **Claude-only parts.** Claude's hook events, automatic dispatch, channel
   notifications and Tool Spill do not apply in Codex. The package registers
-  five hooks of its own, which you [trust](#trust-the-hooks) before they run.
+  six hooks of its own, which you [trust](#trust-the-hooks) before they run.
 - **Serena.** Activate your project in Serena explicitly.
 
 ## Troubleshooting

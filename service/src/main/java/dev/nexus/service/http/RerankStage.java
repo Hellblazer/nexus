@@ -271,6 +271,7 @@ public final class RerankStage {
             scored = deadline == null
                     ? reranker.rerank(query, documents, topK)
                     : reranker.rerank(query, documents, topK, deadline);
+            if (deadline != null) deadline.checkCompletedCall(documents.size());
         } catch (UpstreamRateLimitedException e) {
             // nexus-1vpal: Voyage is rate limiting and the reranker's bounded
             // budget could not absorb it. Rate-limited reranking is a DEGRADED
@@ -367,6 +368,10 @@ public final class RerankStage {
      * every scored row by {@code rerank_score} descending (ties keep the input order), then every unscored
      * row in its input order, then {@code topK}. A degrade in any call degrades the whole result, with the
      * first error and the largest retry-after.
+     *
+     * <p>When a local union has both candidate caps and a deadline, the first scoring batch estimates how
+     * much of each leg will fit in the shared budget. Rows omitted by this estimate remain in the fused tail.
+     * A scoring failure or actual deadline expiration returns the original fused order with no scores.
      */
     public Map<String, Object> applyUnion(String query, List<Map<String, Object>> primary,
                                    List<Map<String, Object>> extras, Integer topK, Integer maxCandidates,
@@ -384,9 +389,12 @@ public final class RerankStage {
         if (maxLexicalExtras > 0 && reranker != null && !reranker.sendsTextOffMachine()) {
             scoredExtras = scorableCutoff(extras, maxLexicalExtras);
         }
-        List<Map<String, Object>> overflow = extras.subList(scoredExtras, extras.size());
         // GH #1716: one time limit for the whole stage, so the vector call and the extras calls spend one budget.
         RerankDeadline deadline = reranker == null ? null : reranker.newDeadline();
+        if (deadline != null && !reranker.sendsTextOffMachine() && maxCandidates != null && maxCandidates > 0
+                && maxLexicalExtras > 0 && deadline.enforceCompletionIfBounded()) {
+            return applyBoundedUnion(query, primary, extras, topK, maxCandidates, maxDocsPerCall, scoredExtras, deadline);
+        }
         envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit, deadline, null, 0));
         for (int from = 0; from < scoredExtras && !deadlineHit[0]; from += maxDocsPerCall) {
             envelopes.add(apply(query, extras.subList(from, Math.min(scoredExtras, from + maxDocsPerCall)),
@@ -396,12 +404,149 @@ public final class RerankStage {
             // GH #1716: one call ran out of time, so no call's scores are used (rows scored in an earlier call
             // would otherwise rank above rows that were never scored) and no later call starts: every row
             // returns in its input order, the vector rows then the lexical extras.
-            List<Map<String, Object>> input = new ArrayList<>(primary.size() + extras.size());
-            input.addAll(primary);
-            input.addAll(extras);
-            Map<String, Object> last = envelopes.get(envelopes.size() - 1);
-            return envelope(truncate(input, topK), true, null, (String) last.get("rerank_error"));
+            Map<String, Object> last = envelopes.getLast();
+            return boundedUnionFallback(primary, extras, topK, (String) last.get("rerank_error"), null);
         }
+        return mergeUnion(primary, extras, topK, scoredExtras, envelopes);
+    }
+
+    private Map<String, Object> applyBoundedUnion(String query, List<Map<String, Object>> primary,
+                                                  List<Map<String, Object>> extras, Integer topK, int maxCandidates,
+                                                  int maxDocsPerCall, int lexicalEnd, RerankDeadline deadline) {
+        if (maxDocsPerCall < 1) {
+            throw new IllegalArgumentException("maxDocsPerCall must be positive");
+        }
+        List<Map<String, Object>> envelopes = new ArrayList<>();
+        int batchSize = Math.min(deadline.subBatchSize(), maxDocsPerCall);
+        int vectorCount = Math.min(maxCandidates, scorableCount(primary));
+        int lexicalCount = scorableCount(extras.subList(0, lexicalEnd));
+        // When a vector call must be split, use full native batches at its boundaries.
+        int vectorCallSize = (maxDocsPerCall / batchSize) * batchSize;
+        int vectorStart = 0;
+        int probe = 0;
+        int vectorLimit = vectorCount;
+        try {
+            // Only a full vector batch can size both legs. Short pools use the lexical probe below. Both legs keep their input prefixes.
+            if (vectorCount >= batchSize && lexicalCount > 0) {
+                probe = batchSize;
+                vectorStart = scorableCutoff(primary, probe);
+                scoreUnionCall(query, primary.subList(0, vectorStart), deadline, envelopes);
+                int vectorTail = vectorCount - probe;
+                int vectorBatches = Math.ceilDiv(vectorTail, batchSize);
+                int lexicalBatches = lexicalBatchCount(extras, lexicalEnd, maxDocsPerCall, batchSize);
+                int affordable = deadline.affordableBatches(vectorBatches + lexicalBatches, 0L);
+                if (affordable < vectorBatches + lexicalBatches) {
+                    // Divide the available native batches proportionally and use capacity the other leg cannot fill.
+                    int vectorShare = (int) Math.round((double) affordable * vectorBatches / (vectorBatches + lexicalBatches));
+                    int retainedVectorBatches = Math.clamp(vectorShare, Math.max(0, affordable - lexicalBatches),
+                            // The probe already represents the vector pool. Reserve the next batch for lexical hits.
+                            Math.min(Math.max(0, affordable - 1), vectorBatches));
+                    vectorLimit = probe + Math.min(vectorTail, retainedVectorBatches * batchSize);
+                    int lexicalLimit = lexicalCutoff(extras, lexicalEnd, maxDocsPerCall, batchSize,
+                            affordable - retainedVectorBatches);
+                    log.info("event=rerank_local_union_budget_capped vector_candidates={} vector_selected={} "
+                                    + "lexical_candidates={} lexical_selected={}", vectorCount, vectorLimit,
+                            lexicalCount, scorableCount(extras.subList(0, lexicalLimit)));
+                    lexicalEnd = lexicalLimit;
+                }
+            }
+
+            // Keep the primary tail in place before processing extras, including rows without text.
+            int remainingVector = vectorLimit - probe;
+            int consumed = vectorStart;
+            while (remainingVector > 0) {
+                int limit = remainingVector <= maxDocsPerCall ? remainingVector : vectorCallSize;
+                var remainingRows = primary.subList(consumed, primary.size());
+                int to = consumed + scorableCutoff(remainingRows, limit);
+                scoreUnionCall(query, primary.subList(consumed, to), deadline, envelopes);
+                consumed = to;
+                remainingVector -= limit;
+            }
+            if (vectorCount == 0 && !primary.isEmpty()) {
+                scoreUnionCall(query, primary, deadline, envelopes);
+                consumed = primary.size();
+            }
+            envelopes.add(envelope(primary.subList(consumed, primary.size()), false, null, null));
+            // A short or absent vector pool cannot predict a full lexical batch. Measure one in place.
+            int lexicalStart = 0;
+            if (vectorCount < batchSize && scorableCount(extras.subList(0, lexicalEnd)) > batchSize) {
+                lexicalStart = lexicalCutoff(extras, lexicalEnd, maxDocsPerCall, batchSize, 1);
+                long before = deadline.scoringElapsedNanos();
+                for (int from = 0; from < lexicalStart; from += maxDocsPerCall) {
+                    int to = from + Math.min(lexicalStart - from, maxDocsPerCall);
+                    scoreUnionCall(query, extras.subList(from, to), deadline, envelopes);
+                }
+                var tail = extras.subList(lexicalStart, lexicalEnd);
+                int remaining = lexicalBatchCount(tail, tail.size(), maxDocsPerCall, batchSize);
+                int fit = deadline.affordableBatches(remaining, before);
+                if (fit < remaining) {
+                    lexicalEnd = lexicalStart + lexicalCutoff(tail, tail.size(), maxDocsPerCall, batchSize, fit);
+                }
+            }
+            for (int from = lexicalStart; from < lexicalEnd; from += maxDocsPerCall) {
+                int to = from + Math.min(lexicalEnd - from, maxDocsPerCall);
+                scoreUnionCall(query, extras.subList(from, to), deadline, envelopes);
+            }
+        } catch (CappedUnionFailure e) {
+            return boundedUnionFallback(primary, extras, topK, e.getMessage(), e.retryAfter);
+        }
+        return mergeUnion(primary, extras, topK, lexicalEnd, envelopes);
+    }
+
+    private void scoreUnionCall(String query, List<Map<String, Object>> rows,
+                                RerankDeadline deadline, List<Map<String, Object>> envelopes) {
+        var result = apply(query, rows, null, null, null, deadline, null, 0);
+        // A reference-only call has a warning but no failed inference. Keep the other leg eligible.
+        if (Boolean.TRUE.equals(result.get("rerank_degraded")) && scorableCount(rows) > 0) {
+            throw new CappedUnionFailure((String) result.get("rerank_error"),
+                    (Long) result.get("rerank_retry_after_seconds"));
+        }
+        envelopes.add(result);
+    }
+
+    private static final class CappedUnionFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final Long retryAfter;
+
+        CappedUnionFailure(String reason, Long retryAfter) {
+            super(reason, null, false, false);
+            this.retryAfter = retryAfter;
+        }
+    }
+
+    private static Map<String, Object> boundedUnionFallback(List<Map<String, Object>> primary,
+            List<Map<String, Object>> extras, Integer topK, String reason, Long retryAfter) {
+        List<Map<String, Object>> input = new ArrayList<>(primary.size() + extras.size());
+        input.addAll(primary);
+        input.addAll(extras);
+        return envelope(truncate(input, topK), true, null, reason, retryAfter);
+    }
+
+    private static int lexicalBatchCount(List<Map<String, Object>> extras, int end, int callSize, int batchSize) {
+        int batches = 0;
+        for (int from = 0; from < end; from += callSize) {
+            int to = from + Math.min(end - from, callSize);
+            batches += Math.ceilDiv(scorableCount(extras.subList(from, to)), batchSize);
+        }
+        return batches;
+    }
+
+    private static int lexicalCutoff(List<Map<String, Object>> extras, int end, int callSize, int batchSize, int batches) {
+        int from = 0;
+        while (from < end && batches > 0) {
+            int to = from + Math.min(end - from, callSize);
+            var rows = extras.subList(from, to);
+            int needed = Math.ceilDiv(scorableCount(rows), batchSize);
+            if (needed > batches) return from + scorableCutoff(rows, batches * batchSize);
+            batches -= needed;
+            from = to;
+        }
+        return from;
+    }
+
+    private Map<String, Object> mergeUnion(List<Map<String, Object>> primary, List<Map<String, Object>> extras,
+            Integer topK, int scoredExtras, List<Map<String, Object>> envelopes) {
+        List<Map<String, Object>> overflow = extras.subList(scoredExtras, extras.size());
         List<Map<String, Object>> scored = new ArrayList<>();
         List<Map<String, Object>> unscored = new ArrayList<>();
         boolean degraded = false;

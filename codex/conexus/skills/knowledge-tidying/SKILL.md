@@ -40,14 +40,15 @@ arrives as the user's next message. Do not go on as if you had an answer.
 
 Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names, Claude
-hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+hook events and channels do not apply here. This package registers six Codex hooks of its own: at the start of a thread
 (the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a shell command (a check of a dispatched agent's destructive Git commands),
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
 and skips an untrusted one without a message. When `nx doctor` reports pending review,
 point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
-In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all six hooks.
 This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.

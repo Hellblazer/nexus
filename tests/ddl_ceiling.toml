@@ -341,7 +341,10 @@ migration_wal_bytes_per_worker = 13999204
 # engine-service-v0.1.214 (conexus 8.10.5): the bundle-canary job of release run 50412542876 (job 155576281498) measured
 # ddl: migration=3172 on both the pinned v0.1.213 bundle and the new v0.1.214 bundle, so the +6 comes from changesets
 # (0.1.214 adds vectors-098-1/-2 and vectors-099-1/-2/-3), not a bundle change. Carried per the release skill's Step 0.
-migration_ddl_per_worker = 3172
+# engine-service-v0.1.217 (conexus 8.10.11): the bundle-canary job of release run 50948542663 (job 157315805371) measured
+# ddl: migration=3174 on both the pinned v0.1.216 bundle and the new v0.1.217 bundle (PostgreSQL 17.5, pgvector 0.8.7), so the
+# +2 comes from changesets, not a bundle change. Carried per the release skill's Step 0.
+migration_ddl_per_worker = 3174
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above

@@ -154,23 +154,50 @@ def test_concurrent_provisioners_download_once_and_share_the_result(monkeypatch,
     every caller gets the bundle. Threads open the lock file separately, so
     the flock they contend on is the cross-process one."""
     import threading  # noqa: PLC0415 — deferred import, function-local by this file's convention
-    import time  # noqa: PLC0415 — deferred import, function-local by this file's convention
 
+    from nexus import _locking  # noqa: PLC0415 — deferred import, function-local by this file's convention
+    from nexus.daemon.binary_install import PINNED_SERVICE_TAG  # noqa: PLC0415 — deferred import, function-local by this file's convention
     from tests.db import _service_fixture as sf  # noqa: PLC0415 — deferred import, function-local by this file's convention
 
     _cold_cache(monkeypatch, tmp_path)
-    state, bin_dir = _wire_fake_bundle(monkeypatch, tmp_path, lambda st: time.sleep(0.3))
+    callers = 8
+    lock_attempts = threading.Barrier(callers, timeout=10)
+    reached_lock: list[int] = []
+    held_at_install: list[bool] = []
+    real_lock = _locking.lock_file
+    lock_path = sf.substrate_cache_root() / f"{PINNED_SERVICE_TAG}.provision.lock"
+
+    def _lock_together(fh, *, blocking):
+        # Every caller has seen a cold cache before any can enter the lock.
+        reached_lock.append(lock_attempts.wait())
+        real_lock(fh, blocking=blocking)
+
+    monkeypatch.setattr(_locking, "lock_file", _lock_together)
+    def _probe_installer_lock(_state) -> None:
+        with lock_path.open("r+") as contender:
+            try:
+                real_lock(contender, blocking=False)
+            except BlockingIOError:
+                held_at_install.append(True)
+                return
+            _locking.unlock_file(contender)
+        held_at_install.append(False)
+
+    state, bin_dir = _wire_fake_bundle(monkeypatch, tmp_path, _probe_installer_lock)
 
     results: list[object] = []
     def _go():
         results.append(sf._self_provision_pg_bundle())
-    threads = [threading.Thread(target=_go) for _ in range(8)]
+    threads = [threading.Thread(target=_go) for _ in range(callers)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads), "a provisioner did not finish"
+    assert held_at_install and all(held_at_install), "the installer did not hold the provision lock"
     assert state["calls"] == 1, f"{state['calls']} downloads for one cold cache"
-    assert results == [bin_dir] * 8
+    assert sorted(reached_lock) == list(range(callers)), "every caller must encounter the same cold cache"
+    assert results == [bin_dir] * callers
 
 
 def test_tuf_refresh_failure_is_retried_then_succeeds(monkeypatch, tmp_path):
@@ -209,22 +236,30 @@ def test_a_real_verification_failure_is_not_retried(monkeypatch, tmp_path):
 
 def test_kill_control_without_the_lock_every_caller_downloads(monkeypatch, tmp_path):
     """Falsifiability: with the lock a no-op, the same eight callers race the
-    cold cache and several download — the shape nexus-9rnfr observed."""
+    cold cache and all download — the shape nexus-9rnfr observed."""
     import threading  # noqa: PLC0415 — deferred import, function-local by this file's convention
-    import time  # noqa: PLC0415 — deferred import, function-local by this file's convention
 
     from tests.db import _service_fixture as sf  # noqa: PLC0415 — deferred import, function-local by this file's convention
 
     _cold_cache(monkeypatch, tmp_path)
     monkeypatch.setattr("nexus._locking.lock_file", lambda fh, *, blocking: None)
     monkeypatch.setattr("nexus._locking.unlock_file", lambda fh: None)
-    state, _ = _wire_fake_bundle(monkeypatch, tmp_path, lambda st: time.sleep(0.3))
-    threads = [threading.Thread(target=sf._self_provision_pg_bundle) for _ in range(8)]
+    callers = 8
+    downloads = threading.Barrier(callers, timeout=10)
+    state, bin_dir = _wire_fake_bundle(monkeypatch, tmp_path, lambda st: downloads.wait())
+    results: list[object] = []
+
+    def _go():
+        results.append(sf._self_provision_pg_bundle())
+
+    threads = [threading.Thread(target=_go) for _ in range(callers)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=30)
-    assert state["calls"] > 1, "the lock is what serialises provisioning; without it the race is back"
+    assert not any(t.is_alive() for t in threads), "a provisioner did not finish"
+    assert state["calls"] == callers, "the lock is what serialises provisioning; without it the race is back"
+    assert results == [bin_dir] * callers
 
 
 # nexus-wvyvn: the substrate cache honours XDG_CACHE_HOME.

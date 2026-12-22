@@ -61,7 +61,7 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
      * @param remedy {@code rebuild}, {@code exact_route} or {@code unknown} (never {@code none}: that is a plain red): what ran (see
      *               {@link PciCatalog.RedUnfixed#remedyRan})
      * @param recall the canary's mean recall of the re-measure that held it, or null when the hold did not record one
-     * @param reason why no remedy cured it ({@code rebuild_exhausted m=16 ef_construction=200}), or null when the hold records none
+     * @param reason why no remedy cured it ({@code rebuild_exhausted m=16 ef_construction=400}), or null when the hold records none
      */
     public record Held(Instant at, String remedy, Double recall, String reason) {
         /**

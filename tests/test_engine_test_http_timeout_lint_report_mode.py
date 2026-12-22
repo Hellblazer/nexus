@@ -12,6 +12,7 @@ and the surefire backstop tests stay failing.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -43,6 +44,39 @@ def test_the_lines_are_sams_and_the_live_tree_sits_under_them() -> None:
     assert lint.BARE_CLIENTS_BASELINE <= 44 and lint.TIMEOUTLESS_BASELINE <= 119
     bare, timeoutless, _ = lint._counts()
     assert bare <= lint.BARE_CLIENTS_ALARM_LINE and timeoutless <= lint.TIMEOUTLESS_ALARM_LINE and lint._java_files()  # within the lines; the scan walked files
+
+
+@pytest.mark.parametrize(
+    ("java_source", "timeoutless"),
+    [
+        pytest.param("var request = HttpRequest.newBuilder(uri).build(); request.timeout();", 1, id="getter"),
+        pytest.param("var request = HttpRequest.newBuilder(uri).build(); request.timeout( \n );", 1, id="spaced-getter"),
+        pytest.param(
+            "var request = HttpRequest.newBuilder(uri).build(); request.timeout(/* existing deadline */);",
+            1,
+            id="block-comment-getter",
+        ),
+        pytest.param(
+            "var request = HttpRequest.newBuilder(uri).build(); request.timeout(// existing deadline\n);",
+            1,
+            id="line-comment-getter",
+        ),
+        pytest.param("HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(1)).build();", 0, id="setter"),
+        pytest.param("HttpRequest.newBuilder(uri).timeout (\n duration).build();", 0, id="spaced-setter"),
+        pytest.param(
+            "HttpRequest.newBuilder(uri).timeout(/* Duration (ms) */ // request deadline\n duration).build();",
+            0,
+            id="commented-setter",
+        ),
+    ],
+)
+def test_only_timeout_setters_count_as_configured_deadlines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, java_source: str, timeoutless: int,
+) -> None:
+    """nexus-qvgjh: reading a deadline cannot cover a timeout-less builder."""
+    (tmp_path / "Example.java").write_text(java_source, encoding="utf-8")
+    monkeypatch.setattr(lint, "_TEST_TREE", tmp_path)
+    assert lint._counts() == (0, timeoutless, {})
 
 
 def test_a_count_at_its_baseline_is_ok(counted) -> None:

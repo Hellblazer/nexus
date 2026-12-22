@@ -39,6 +39,8 @@ for _p in (str(ROUTING), str(SCRIPTS)):
         sys.path.insert(0, _p)
 import _user_git_seatbelt as sb  # noqa: E402
 
+from tests import _git_bash  # noqa: E402
+
 #: Words a user must never meet in a deny: the plan's lexicon (section 5).
 LEXICON = re.compile(
     r"\bnexus-[a-z0-9]{4,}\b|RDR-\d+|\bbd\b|\bSam\b|\bHal\b|orchestrator|develop/main|"
@@ -423,6 +425,56 @@ def test_deny_text_is_short_and_free_of_the_lexicon():
         assert not LEXICON.search(text), LEXICON.search(text)
 
 
+def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
+    for label in ("checkout of a path", "restore"):
+        text = sb.deny_text(sb.Hit(label, "state"))
+        assert "keep a copy outside the repository" in text
+        assert sb.RESTORE_COPY in text and sb.RESTORE_WRITE in text
+        assert text.index(sb.RESTORE_COPY) < text.index("Only if that worked") < text.index(sb.RESTORE_WRITE)
+        assert "&&" not in text
+        assert "If that fails, put the copy back." in text
+        assert "For anything else, ask the user to run it." in text
+        assert len(text) < 600, len(text)
+        assert not LEXICON.search(text), LEXICON.search(text)
+    for label in ("checkout -f", "reset --hard", "branch -D/-M", "worktree remove --force"):
+        assert sb.deny_text(sb.Hit(label, "state")) == (
+            f"git {label} was stopped: it can destroy history or uncommitted work that cannot be recovered. "
+            "If you mean it, ask the user to run it. Commit, add, push, pull, fetch, rebase, merge, branch and tag "
+            "operations, reset --soft and --mixed and read-only commands are not blocked."
+        )
+
+
+def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters(dirty_repo):
+    """``git show`` would write the stored bytes; here those are lower case and the checked-out file is upper case."""
+    _git(dirty_repo, "config", "core.autocrlf", "false")  # Git for Windows turns it on, and the route honours it
+    _git(dirty_repo, "config", "filter.up.clean", "tr A-Z a-z")
+    _git(dirty_repo, "config", "filter.up.smudge", "tr a-z A-Z")
+    (dirty_repo / ".gitattributes").write_text("*.up filter=up\n", encoding="utf-8")
+    (dirty_repo / "sub").mkdir()
+    target = dirty_repo / "sub" / "a.up"
+    target.write_bytes(b"HELLO\n")
+    _git(dirty_repo, "add", ".gitattributes", "sub/a.up")
+    _git(dirty_repo, "commit", "-qm", "filtered")
+    target.write_bytes(b"CHANGED\n")
+
+    sub = str(target.parent)
+    assert sb.decide("git checkout -- a.up", sub).label == "checkout of a path"
+    copy = dirty_repo.parent / "a.up.copy"
+    step_copy = sb.RESTORE_COPY.replace("<copy>", copy.as_posix()).replace("<file>", "a.up")
+    step_write = sb.RESTORE_WRITE.replace("<file>", "a.up")
+    assert "<" not in step_copy and "<" not in step_write.replace("> a.up", "")
+    assert sb.decide(step_copy, sub) is None and sb.decide(step_write, sub) is None
+    subprocess.run([_git_bash.bash(), "-c", step_copy], cwd=sub, check=True)
+    subprocess.run([_git_bash.bash(), "-c", step_write], cwd=sub, check=True)
+    assert target.read_bytes() == b"HELLO\n"
+    assert copy.read_bytes() == b"CHANGED\n"
+
+    target.write_bytes(b"CHANGED\n")
+    no_copy = sb.RESTORE_COPY.replace("<copy>", (copy.parent / "missing" / "a").as_posix()).replace("<file>", "a.up")
+    assert subprocess.run([_git_bash.bash(), "-c", no_copy], cwd=sub, capture_output=True).returncode != 0
+    assert target.read_bytes() == b"CHANGED\n", "a failed copy leaves the file alone, and the route stops there"
+
+
 # ---------------------------------------------------------------------------
 # The real hook argv, no flag on the account
 # ---------------------------------------------------------------------------
@@ -468,7 +520,8 @@ def test_a_dirty_user_checkout_gets_the_short_deny(dirty_repo, no_flag_home):
     out = _hook("git checkout -- f", dirty_repo, no_flag_home)
     assert out["permissionDecision"] == "deny"
     reason = out["permissionDecisionReason"]
-    assert len(reason) < 420 and not LEXICON.search(reason)
+    assert "git cat-file --filters" in reason
+    assert len(reason) < 600 and not LEXICON.search(reason)
 
 
 def test_a_user_branch_delete_gets_the_short_deny(clean_repo, no_flag_home):
@@ -498,7 +551,7 @@ def test_an_account_that_still_says_strict_gets_the_seatbelt_in_any_repo(dirty_r
     settings.write_text('{"subagent_git": "strict"}', encoding="utf-8")
     assert _hook("git commit -am x", dirty_repo, home) == {}
     out = _hook("git checkout -- f", dirty_repo, home)
-    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 600
 
 
 def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(dirty_repo, tmp_path):
@@ -507,7 +560,7 @@ def test_a_project_that_still_says_target_gets_the_seatbelt_on_a_plain_account(d
     home = tmp_path / "plain-account"
     assert _hook("git commit -am x", dirty_repo, home) == {}
     out = _hook("git checkout -- f", dirty_repo, home)
-    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 420
+    assert out["permissionDecision"] == "deny" and len(out["permissionDecisionReason"]) < 600
 
 
 # ---------------------------------------------------------------------------

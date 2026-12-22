@@ -17,6 +17,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from nexus.db.data_token import (
     _data_token_mint_lock_path,
     _open_reap_lock,
 )
+from tests._module_seam import setattr_in
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock semantics")
 
@@ -67,13 +69,14 @@ class _LockProbe:
     file is held by someone else (the publisher), and how many publishers are
     inside at once."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, config_dir: Path, hold_s: float = 0.0) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, config_dir: Path, before_write: Callable[[], None] | None = None,
+    ) -> None:
         self.lock_path = _data_token_mint_lock_path(BASE_URL, TENANT, config_dir)
         self.held_at_publish: list[bool] = []
         self.inside = 0
         self.max_inside = 0
         self._mu = threading.Lock()
-        self._hold_s = hold_s
         real = DataTokenManager._write_lease
         probe = self
 
@@ -83,8 +86,8 @@ class _LockProbe:
                 probe.max_inside = max(probe.max_inside, probe.inside)
             try:
                 probe.held_at_publish.append(probe._lock_is_held())
-                if probe._hold_s:
-                    time.sleep(probe._hold_s)
+                if before_write is not None:
+                    before_write()
                 real(mgr, base_url, tenant, cached)
             finally:
                 with probe._mu:
@@ -164,37 +167,46 @@ def test_mint_unguarded_still_publishes_when_the_lock_cannot_be_opened(
 def test_a_held_lock_delays_the_refresh_publish_and_does_not_lose_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A holder (a reaper, a cold minter) has the lock for 0.3s: the refresh
-    publishes after it lets go, never alongside it."""
-    mgr = _manager(tmp_path)
-    _refresh_due(mgr)
+    """A reaper holds the lock until the refresher first tries to acquire it."""
+    setattr_in(monkeypatch, data_token, "time.monotonic", lambda: 1000.0)
     lock_path = _data_token_mint_lock_path(BASE_URL, TENANT, tmp_path)
     lock_path.write_text("{}\n")
     holder = os.open(str(lock_path), os.O_WRONLY)
     _locking.lock_fd(holder, blocking=False)  # lifecycle-gate-allow: test holder standing in for a reaper (nexus-fcwbd)
-    released_at: list[float] = []
+    events: list[str] = []
+    contended = threading.Event()
+    released = threading.Event()
 
-    def release() -> None:
-        time.sleep(0.3)
-        released_at.append(time.monotonic())
-        _locking.unlock_fd(holder)  # lifecycle-gate-allow: test holder release
+    def release_holder() -> None:
+        # Even a blocking acquisition must get past the holder and fail the
+        # assertion that the refresher observed contention.
+        contended.wait(5)
+        os.close(holder)
+        events.append("released")
+        released.set()
 
-    t = threading.Thread(target=release)
-    published_at: list[float] = []
+    def wait_for_release(_seconds: float) -> None:
+        assert not released.is_set(), "the refresher kept waiting after the lock was released"
+        contended.set()
+        assert released.wait(5), "the reaper did not release the lock"
+
+    mgr = _manager(tmp_path, sleep=wait_for_release)
+    _refresh_due(mgr)
     real = DataTokenManager._write_lease
 
     def spy(m: DataTokenManager, *a: Any) -> None:
-        published_at.append(time.monotonic())
+        events.append("published")
         real(m, *a)
 
     monkeypatch.setattr(DataTokenManager, "_write_lease", spy)
-    t.start()
+    releaser = threading.Thread(target=release_holder)
+    releaser.start()
     try:
         mgr.bearer_for(BASE_URL, TENANT)
     finally:
-        t.join()
-        os.close(holder)
-    assert published_at and published_at[0] >= released_at[0]
+        releaser.join(timeout=10)
+    assert contended.is_set(), "the refresher never polled the held lock"
+    assert events == ["released", "published"]
     assert any(p.name.startswith(_DATA_TOKEN_LEASE_PREFIX) for p in tmp_path.iterdir())
 
 
@@ -426,11 +438,24 @@ def test_two_refreshers_on_one_key_are_never_inside_the_publish_together(
     refresh the same key at once. The mint lock admits one at a time and the
     second adopts the first's lease instead of minting (nexus-dncjg): exactly
     one publish, and publishers inside at one instant never reach two."""
-    probe = _LockProbe(monkeypatch, tmp_path, hold_s=0.15)
-    managers = [_manager(tmp_path), _manager(tmp_path)]
+    setattr_in(monkeypatch, data_token, "time.monotonic", lambda: 1000.0)
+    contention = threading.Barrier(2, timeout=10)
+    published = threading.Event()
+
+    def hold_publish() -> None:
+        if not published.is_set():
+            contention.wait()
+
+    def wait_for_publisher(_seconds: float) -> None:
+        assert not published.is_set(), "the mint lock remained busy after the refresher returned"
+        contention.wait()
+        assert published.wait(10), "the first refresher did not finish publishing"
+
+    probe = _LockProbe(monkeypatch, tmp_path, before_write=hold_publish)
+    managers = [_manager(tmp_path, sleep=wait_for_publisher) for _ in range(2)]
     for m in managers:
         _refresh_due(m)
-    barrier = threading.Barrier(len(managers))
+    barrier = threading.Barrier(len(managers), timeout=10)
     errors: list[BaseException] = []
     tokens: list[str | None] = []
 
@@ -440,12 +465,15 @@ def test_two_refreshers_on_one_key_are_never_inside_the_publish_together(
             tokens.append(m.bearer_for(BASE_URL, TENANT))
         except BaseException as exc:  # noqa: BLE001 -- surfaced below
             errors.append(exc)
+        finally:
+            published.set()
 
     threads = [threading.Thread(target=run, args=(m,)) for m in managers]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=15)
+    assert not any(t.is_alive() for t in threads), "a refresher did not finish"
     assert not errors, errors
     assert tokens == ["tok-minted", "tok-minted"]
     assert len(probe.held_at_publish) == 1, "one refresher mints and publishes; the other adopts its lease"

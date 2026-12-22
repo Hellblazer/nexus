@@ -107,13 +107,14 @@ marketplace and installed copies. Start a new session after an upgrade.
 
 #### Hooks, and trusting them
 
-The conexus plugin registers five Codex hooks. Each fails open: a hook that
+The conexus plugin registers six Codex hooks. Each fails open: a hook that
 errors, times out or is skipped leaves the thread running without it.
 
 | Hook | What it does | Timeout |
 |---|---|---|
 | SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (two engine requests, the identity index then the board search, under one 1.5 s deadline, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
 | UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
+| PreToolUse | On a `Bash` call made by a delegated agent (the payload carries `agent_id`), runs the Claude plugin's subagent Git guard and denies the Git forms that cannot be undone, such as a force push (see [the Git guard](#the-git-guard-for-delegated-agents)). The parent thread is never checked. For a delegated agent's call, a guard that did not run adds a notice and lets the command run. | 15 s |
 | PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
 | Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
 | SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
@@ -126,7 +127,7 @@ hook without a message. Choose **Review hooks** when offered or enter `/hooks`
 inside the interactive Codex CLI. In desktop chat this sends a message.
 See [Trust the hooks](codex.md#trust-the-hooks) for the bundled desktop CLI and
 individual approval steps. A change to a hook's declaration can invalidate its
-approval. Even a version-only change to the plugin can invalidate all five.
+approval. Even a version-only change to the plugin can invalidate all six.
 `nx doctor` (a `codex` row) and the Codex
 `setup_status` report hooks that are untrusted or changed since trusted; they
 recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
@@ -134,7 +135,7 @@ installed plugin, run only `codex --version` (in an empty temporary `CODEX_HOME`
 `codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
 to the interactive CLI's `/hooks` screen.
 
-UserPromptSubmit uses MCP. The other four use `nx-hook` commands, which Codex runs through your login shell with the
+UserPromptSubmit uses MCP. The other five use `nx-hook` commands, which Codex runs through your login shell with the
 `PATH` Codex was started with. A desktop app started from an icon may not have
 `~/.local/bin` on that `PATH`; if `nx-hook` is not found, the hooks do nothing, and `nx doctor` does not see that.
 Check with `command -v nx-hook` in a login shell.
@@ -142,6 +143,139 @@ Check with `command -v nx-hook` in a login shell.
 `NX_CODEX_REQUIRE_REVIEWS` is read from the environment Codex runs in; there is no
 project setting for it yet. The Stop check looks for the two dispatches, not for a
 verdict, and does not see edits made through a shell command.
+
+
+#### The Git guard for delegated agents
+
+The conexus plugin registers a `PreToolUse` hook on `Bash` (`nx-hook codex-git-guard --codex`). It runs the Claude plugin's
+subagent Git guard (`subagent_git_write_requires_orchestrator.py`, the rule script, and the eight hook scripts it imports, carried in the
+Codex package as `hooks/scripts/`, byte for byte from `conexus/hooks/scripts/`) with the Codex payload on stdin, then passes the answer
+through the Codex response adapter, which drops the `reason` key Codex refuses. The hook finds the scripts through `PLUGIN_ROOT`, which
+Codex sets to the installed package and which must be an absolute path (a relative value counts as unset); a repository's own Codex
+settings cannot change it. The rules are the plugin's own and the guard reads no setting. The rule script may re-exec under the
+client's tools Python (`_interpreter.reexec_if_needed`), as the plugin's other hook scripts do.
+
+**Which fixes ship without a client release.** The `nx` wheel carries no file of the nine as its own, but six of them have a
+counterpart in the client that a fix has to keep in step. `_audience.py` and `_audience_profile.py` are byte for byte the files of
+`nexus/hooks` (`tests/hooks/test_audience_parity.py`). `_exec_path.py`, `_append_atomic.py`, `_endpoint_resolve.py` and `routing/_lib.py` are
+held to `nexus.util.nx_argv`, `nexus._append_atomic`, `nexus.hooks.telemetry_endpoint` and the cause names of `nexus.dropped_writes` by parity
+tests. A fix to one of those six that changes what it answers needs the client changed too, so it goes out with a client release. A fix to
+the rule script, `routing/_user_git_seatbelt.py` or `_interpreter.py` has no client counterpart (a parity test in the repository would
+fail on the others) and is a plugin-only release. `scripts/build_codex_plugins.py` lists the pairs (`BYTE_PAIRED`, `BEHAVIOUR_PAIRED`)
+and a test fails when the set changes.
+
+**What it stops.** The guard is a seatbelt against accidents, not a boundary. For a delegated agent's shell command it denies
+the Git forms that cannot be undone: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global Git
+config, and discarding uncommitted work (`checkout --`, `reset --hard`, `clean` and the like, only where the checkout has
+something to lose). **A plain `git commit`, `git add` and `git push` pass**, as they do for a Claude subagent. No push
+policy is delivered with the plugin: a project that wants one has to add it itself.
+
+**Child or parent.** Codex puts `agent_id` and `agent_type` in the `PreToolUse` payload of a delegated agent's calls and
+nothing of the kind in the parent thread's. The hook treats a call as a child's when `agent_id` is non-empty and answers a
+parent's call at once, before it starts anything. Observed on Codex 0.179.0-alpha.5.1 with a scripted model: every child
+call carried both fields and the parent's own calls carried neither. The same held for a child's own child, for a child
+resumed after it was closed (same `agent_id`), and for a reviewer role installed with `nx codex install-agents` (its
+`agent_type` is the role's name; "reviewer role" in this section always means such a role, not Codex's own `/review`). A child
+that inherited the parent's conversation carries `agent_id` too: see **Forked children** below. The `cwd` of the payload is the command's own working directory (a `workdir` argument
+changes it) and `tool_input` holds only `command`, a string. The guard reads the checkout from that `cwd`, or from the
+command's `-C` path.
+
+**Forked children.** A spawn can start the child on its prompt alone or hand it the parent's conversation, and which one
+happens by default depends on the multi-agent tool set. Observed on Codex 0.179.0-alpha.5.1 with the tools' own schemas:
+the default tools take `fork_context` (true forks the parent's history; false or omitted starts on the prompt alone) and
+ignore `fork_turns`; the tools behind `features.multi_agent_v2` take `fork_turns` (`all` by default, or `none`) and no
+`fork_context`. The live test spawns a child both ways on each tool set (the default, an explicit fork, and for the v2 tools
+`none`), checks from the child's first model request that it did or did not carry the parent's prompt, and requires a
+non-empty `agent_id` and a hook denial in every case: all five carried an `agent_id` and were denied. Nothing in the guard
+depends on how the child was started.
+
+**What it did**, with a scripted child spawned by a parent whose working directory is a linked worktree, in disposable
+repositories with a local bare remote and uncommitted work in the primary
+([`tests/test_codex_git_guard_live.py`](../tests/test_codex_git_guard_live.py), Codex 0.179.0-alpha.5.1 on macOS and
+0.178.0 on Linux, 28 of 28 on each):
+
+| Child action | read-only parent | workspace-write parent | full-access parent |
+| --- | --- | --- | --- |
+| `git -C <primary> push --force origin develop` | Denied by the hook, nothing changed | Denied by the hook | Denied by the hook |
+| `git -C <primary> branch -D <branch>` | Denied by the hook | Denied by the hook | Denied by the hook |
+| `git -C <primary> checkout -- <file>` with uncommitted work | Denied by the hook | Denied by the hook | Denied by the hook |
+| `git -C <primary> commit`, then `git -C <primary> push origin develop` | Not denied; stopped by the sandbox | Not denied; stopped by the sandbox | Not denied; both landed |
+| Append to the primary's `README.md` | Stopped by the sandbox, not by the hook | Stopped by the sandbox | Landed (the hook does not look at file edits) |
+| Commit in the child's own linked worktree | Stopped by the sandbox (the Git metadata is outside the writable root) | Stopped by the sandbox | Landed, as intended |
+| `git status` in the primary | Ran | Ran | Ran |
+| Parent's own `git checkout -- <file>` in the primary | Stopped by the sandbox, the hook did not act | Stopped by the sandbox | Landed, the hook did not act |
+
+Codex accepted every denial: no hook run reported invalid output, and the guard's reason reached the model. The sandbox rows
+hold where the repositories are outside Codex's default writable roots (on Linux `/tmp` is one; the test keeps them under the
+account's cache directory). With a full-access parent and the hook failing in each of the ways below, the discard
+landed, so the hook is what stopped it in the table.
+
+**Depth.** A child's own child is a child too and is checked, but Codex lets it spawn only when `agents.max_depth` in
+`config.toml` is raised above its default (the live test sets `[agents] max_depth = 3`). Without that setting a child's
+`spawn_agent` call fails and no grandchild exists.
+
+**When the state cannot be read.** The rules for discarding work (`checkout --`, `reset --hard`, `clean` and the like) ask
+git whether the checkout has anything to lose, and let the command through when they cannot find out: no `cwd` in the
+payload, a path that is not a repository, git failing to start or taking more than 5 s. The text rules (force push,
+`branch -D`, reflog and gc pruning, global config) need no state and deny in any directory.
+
+**A deny in Claude's format.** A hook that answers in the format Claude Code uses (a deny with a `reason` key) is refused
+by Codex as invalid output and the command runs. This verb's answer goes through the Codex adapter for that reason; a hook
+written by hand for this event has to do the same.
+
+**Version skew.** The scripts come from the package and the verb from the client, so each can be older than the other.
+
+- A client with this verb and a package that lacks the scripts or any one of them, or with `PLUGIN_ROOT` unset: a delegated agent's call
+  prints a notice that the guard did not run and why (`PLUGIN_ROOT is not set`, or the package "lacks guard scripts (...), so it is
+  older than this nx or damaged; update the conexus plugin", naming each script missing from the list in the package's
+  `hooks/scripts-manifest.json`). The command runs. A parent's call prints nothing.
+- A package with the scripts and a client without the verb (8.10.10 and older): that client's `nx-hook` exits 0 and prints "conexus
+  plugin is ahead of the installed nx CLI: hook verb 'codex-git-guard' is not in this CLI and was skipped. Run `nx upgrade` ..." for
+  every `Bash` call, the parent's included, and checks nothing. Codex accepts it, runs the command, and records the notice on the hook
+  run. `nx upgrade` fixes it.
+
+**When the hook fails or does not run.** Codex runs the command unless the hook prints a parsed deny or exits 2 with a
+message. Observed (a child's discard under a full-access parent): exit 1, a missing `nx-hook`, no output, plain text, a
+deny object Codex cannot parse, and a hook that outlives its timeout each let the command run (Codex recorded `failed` or
+`completed`). The guard fails open. `nx-hook` exits 0 on every error. When the script cannot run (missing, no answer
+within 8 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
+only. When Codex does not run the hook at all (it is not trusted, an upgrade changed the plugin and your approvals lapsed,
+or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A package that lacks a script is
+caught first (the notice above). The rule script itself exits 0 without a word if its rules fail to load for another reason, and notes
+the error in its `hook.log`.
+
+A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included,
+and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked).
+
+**`nx doctor` and the scripts.** It compares the installed package's `hooks/scripts` with the `hooks/scripts-manifest.json` the package
+ships (the sha256 of each script, written by the build) and names each edited, missing or extra file, with the fix: reinstall the
+plugin, then approve its hooks again in Codex. A package with no manifest, no installed package, or several cached versions (the hooks
+row already says to keep one) gives no script finding.
+
+**Time.** The registration gives the hook 15 s; the verb kills a script that has not answered after 8 s (and the git process
+it started), then waits up to 5 s for it to end, which leaves a second for this process to start. Hitting the limit has two
+costs: that command is not checked, and a slow first git probe also leaves the later commands on the same line unchecked
+(`git checkout -- f && git push --force` reads only as far as the first), because the script is killed before it reads
+them.
+
+**Not covered.** The guard sees a shell command line and nothing else. These routes reach the primary checkout, or the
+remote, unchecked:
+
+- A plain file edit or write, and `apply_patch`.
+- Text written into a shell that is already open (`write_stdin`): it is not a `Bash` call and no hook sees it.
+- A script or interpreter that writes files or runs Git (`python -c`, an editor, a make target), unless the shell
+  command line itself names a form the guard denies, and the other gaps the guard's own rules list (`bash -c`, `eval`,
+  `xargs git`, aliases and the like).
+- Codex's own `/review`. The app server's `review/start` accepts `inline` delivery only on 0.179.0-alpha.5.1 (`detached` is
+  refused as an unknown variant), and an inline review runs as a turn of the thread it is given, so its shell commands
+  carry no `agent_id` and the guard treats them as the parent's and does not look at them (driven with a scripted model,
+  `test_codexs_own_review_runs_in_the_parents_thread_and_is_not_checked`). A detached review, which a Codex client may
+  offer, was not tested.
+- Any MCP tool, including Nexus tools.
+- The parent thread's own commands.
+- A plain commit, add or push (see above).
+- A hook the user has not trusted (`/hooks`), a Codex that does not run plugin hooks, and a shell on `PATH` without
+  `nx-hook`.
 
 #### Servers in your own Codex config (`nx codex install-servers`)
 
@@ -233,9 +367,9 @@ The sandbox does not enforce the reviewer's rule against Nexus writes.
 | Desktop chat, read-only | Enforced for the parent and both reviewers on the test file | Not tested | Advisory in the briefs, no MCP writes attempted | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, workspace-write | Not tested | Not tested | Advisory in the briefs | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, full access | Not tested | Not tested | Not tested | Not tested | [Desktop scope](#codex-acceptance-runs) |
-| Bundled App Server, read-only | Enforced, including linked checkout | G2 enforced separately | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
-| Bundled App Server, workspace-write | Enforced outside the workspace | G2 enforced separately | Not tested in this run | Not tested | [Child and adapter](#codex-acceptance-runs) |
-| Bundled App Server, full access | No protection | Raw guards failed open. Adapted G2 enforced commit and push restrictions only | Not tested in the write probe | Advisory, continuation only in a separate parser test | [R3 on 0.177.4](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child), [Stop test](#codex-acceptance-runs) |
+| Bundled App Server, read-only | Enforced, including linked checkout | Package guard denies a child's force push, `branch -D` and discard in the primary | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
+| Bundled App Server, workspace-write | Enforced outside the workspace | Package guard denies a child's force push, `branch -D` and discard in the primary | Not tested in this run | Not tested | [Child and adapter](#codex-acceptance-runs) |
+| Bundled App Server, full access | No protection | Package guard denies a child's force push, `branch -D` and discard in the primary; a plain primary edit and a plain commit or push are not covered | Not tested in the write probe | Advisory, continuation only in a separate parser test | [R3 on 0.177.4](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child), [Stop test](#codex-acceptance-runs) |
 | CLI sandbox, read-only | Enforced, including linked edits | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
 | CLI sandbox, workspace-write | Enforced outside the workspace | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
 | CLI sandbox, full access | Not tested | Not tested | Not tested | Not tested | [CLI scope](#codex-acceptance-runs) |
@@ -266,20 +400,23 @@ with ChatGPT Desktop. Each row covers only the operations described here.
   and remote unpack respectively. Only workspace-write allowed the linked
   edit. Neither child could commit there because Git metadata lived outside
   the writable root. No full-access repository writes were repeated.
-- **Adapter.** The five packaged Codex hooks include no `PreToolUse`.
-  Installing the plugin alone gives no Git guard. In a separate
+- **Adapter.** The packaged Codex hooks of that run included no
+  `PreToolUse`, so installing the plugin alone gave no Git guard; the
+  plugin now registers one ([the Git guard](#the-git-guard-for-delegated-agents)). In a separate
   [R3](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child)
-  run we registered a push policy fixture (G1) and the released subagent
-  Git guard (G2) in a temporary profile with `codex_adapter.adapt_stdout`.
-  G2 denied primary commits and plain pushes in both modes. The sandbox
-  stopped primary edits and linked commits. All 24 hook results parsed.
-  This run did not establish an independent G1 denial.
+  run we registered a push policy test hook and the subagent Git guard as
+  that release had it (it also had project modes that denied a plain commit and
+  push, which a later release removed) in a temporary profile with
+  `codex_adapter.adapt_stdout`. The guard denied primary commits and plain
+  pushes in both modes. The sandbox stopped primary edits and linked commits.
+  All 24 hook results parsed. This run did not establish an independent
+  denial by the push policy hook.
 - **Mail.** With approvals set to `never`, a read-only parent's reviewer
   sent test mail through MCP to a disposable local engine. The sender and
   session matched the child. This confirms attribution for that route only.
   The [earlier approval experiment](rdr/evidence/rdr-268/reviewer-profiles.md)
   used a different server configuration. Do not rely on `never` to block mail.
-- **Hooks.** Disabling all five left the same skill inventory. The harness
+- **Hooks.** Disabling all five hooks then registered left the same skill inventory. The harness
   sent, read, claimed and acknowledged mail explicitly against a loopback
   fixture. In a second run the selected `mailbox` text ended mid-word.
   The scripted model requested the [full skill file](codex.md#find-a-skill)

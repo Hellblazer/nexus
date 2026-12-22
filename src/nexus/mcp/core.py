@@ -128,12 +128,15 @@ from nexus.metadata_schema import ttl_listing_label
 from nexus.ttl import parse_ttl
 from nexus.tuple_directory import (
     DirectoryResolutionError,
+    RECORD_LOOKUP_TIMEOUT_S,
     check_from_address_is_own,
+    check_reply_target,
     default_reply_from,
     no_session_id_message,
     resolve_default_sender,
     resolve_env_session_id,
     identity_alias_lookup,
+    identity_record_lookup,
     identity_session_lookup,
     resolve_send,
 )
@@ -3443,8 +3446,9 @@ def _search_render(
             threshold-drop on dense-prose collections.
     """
     try:
-        from nexus.config import get_tuning_config, load_config  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
+        from nexus.config import get_tuning_config, is_local_mode, load_config  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
         from nexus.filters import sanitize_query  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
+        from nexus.rerank_budget import RerankBudget  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
         from nexus.search_engine import (  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
             apply_file_diversity_cap,
             apply_ranking_boosts,
@@ -3536,6 +3540,8 @@ def _search_render(
         # collapse leaves fewer rows than the page needs and the engine was not exhausted, fetch
         # again, deeper (critique of 0f2e04cae).
         raw_n = 0
+        # nexus-nnhwh: the refetch rounds below are one client search, so they spend one rerank budget.
+        rerank_budget = RerankBudget.for_search(cfg, local_mode=is_local_mode())
         for _round in range(_COLLAPSE_REFETCH_ROUNDS + 1):
             cached = _page_cache_get(cache_key, need) if (use_page_cache and _round == 0) else None
             #: nexus-ml9vu: the row-preferred model resolver the retrieval builds,
@@ -3582,6 +3588,7 @@ def _search_render(
                     per_collection_k_cap=None if lexical_rerank else _MCP_PER_COLLECTION_K,
                     model_of_out=model_of_out,
                     sensitivity=sensitivity,
+                    rerank_budget=rerank_budget,
                 )
                 # hybrid scoring + RDR-055 E2 quality boost — parity
                 # with the CLI (search_cmd.py), which has applied both since
@@ -3635,12 +3642,15 @@ def _search_render(
                             "back from the reranker"
                         )
                     if degraded:
+                        # nexus-nnhwh: rerank stopped for this search (budget, engine deadline or ONNX queue); the whole page is unscored.
+                        budget_spent = any(rerank_meta[c].get("rerank_budget_spent") for c in degraded)
                         rerank_note = (
-                            f"lexical rerank degraded in {len(degraded)} collection(s) "
+                            ("rerank stopped for this search (see search.rerank_budget_seconds), so " if budget_spent else "")
+                            + f"lexical rerank degraded in {len(degraded)} collection(s) "
                             f"({', '.join(degraded[:3])}{', ...' if len(degraded) > 3 else ''}); "
                             + (
                                 "all rows are in calibrated distance order"
-                                if partial_rerank
+                                if partial_rerank or budget_spent
                                 else "their lexical rows are in vector-distance order and may be cut"
                             )
                         )
@@ -9434,6 +9444,9 @@ def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
         raise ValueError("reply.subspace is required")
     if not reply.get("keys"):
         raise ValueError("reply.keys is required and must be non-empty")
+    for field in ("keys", "dims"):
+        if reply.get(field) is not None and not isinstance(reply[field], dict):
+            raise ValueError(f"reply.{field} must be an object, got {type(reply[field]).__name__}")
     return ReplySpec(**reply)
 
 
@@ -9468,7 +9481,10 @@ def tuple_ack(
     keys+nonce template (e.g. a mailbox address); a keys-only target (e.g.
     `lock/<resource>`) is refused. A reply that fails validation leaves
     the request still claimed and still ackable — nothing is written on
-    either side.
+    either side. A reply to `mailbox/<identity id>` for an identity the
+    engine has no record of, or to `mailbox/<session id>` (which nothing
+    reads), is refused before the ack; the message says this call did not
+    ack the request, so ack it again with a corrected reply or with none.
 
     The reply's `body` has the same size limit as `tuple_out`: at most
     4096 bytes UTF-8 (a template may set lower), `subspace` at most 256
@@ -9478,6 +9494,11 @@ def tuple_ack(
     """
     try:
         spec = _reply_spec_from_tool_arg(_default_reply_from(reply))
+        if spec is not None:  # nexus-6n1kh: refuse a reply mail cannot reach (unknown identity, session id), before the ack
+            check_reply_target(
+                spec.subspace, spec.keys, claim_id, identity_record_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+                identity_session_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+            )
         reply_id = _t2_index_write(
             lambda db: db.tuples.ack(claim_id, claimant, reply=spec), op="tuple_ack",
         )
@@ -9720,8 +9741,8 @@ def mailbox_send(
 
     Use this instead of a raw `tuple_out` to `mailbox/<address>` whenever
     `to` might be a name rather than an address already known to be an
-    identity or agent id -- `tuple_out` writes wherever it is told, with
-    no resolution, while this tool resolves a name through `alias/<name>`
+    identity or agent id -- `tuple_out` does no resolution and writes to the
+    address it is given, while this tool resolves a name through `alias/<name>`
     first. Returns
     `{"tuple_id": "...", "to": "...", "address_kind": "...", "from": "...", "notice": "..."}`; `notice` is
     present only when `to` was a renamed seat's old name, still delivering in its 7-day grace.
@@ -9731,16 +9752,18 @@ def mailbox_send(
     seat's identity, whose mailbox holds the mail until the seat binds. A session id is
     refused, naming the identity the session is bound to when the engine
     knows it: a session id changes at every `/clear`, so mail is addressed to
-    the identity, which does not. A name no seat holds is
-    refused; an ephemeral identity is reached by its id, never its display
-    name. A retired alias past its 7-day grace is refused with "renamed to
+    the identity, which does not. A name no seat holds, and an identity id
+    the engine has no record of, are refused (nothing is written); an
+    ephemeral identity is reached by its id, never its display name. A retired alias past its 7-day grace is refused with "renamed to
     <new> on <date>". `from_address`, when given, must be an
     agent id, this server's own session id or its own identity (any other session id or identity is
     refused; `from` is a claim). With no `from_address`, the sender
     defaults to this server's own identity when it is bound (so a reply to
     the message reaches it), else its own current session, and is refused
     when neither can be resolved. A missing or blank `body` is refused too.
-    Each refusal writes nothing.
+    Each refusal writes nothing. An engine that has the identity check also
+    refuses a raw `tuple_out` to an identity id it has no record of; an older
+    engine accepts it.
     """
     if body is None or not body.strip():
         # nexus-eva4x: the MCP server drops an unknown argument, so text sent as `message`
@@ -9755,7 +9778,9 @@ def mailbox_send(
             else resolve_default_sender()
         )
 
-        target = resolve_send(to, identity_alias_lookup(), identity_session_lookup())
+        target = resolve_send(
+            to, identity_alias_lookup(), identity_session_lookup(), identity_record_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+        )
 
         def _send(db: Any) -> tuple[str, str, str, str]:
             address, address_kind = target.address, target.address_kind
@@ -16978,9 +17003,9 @@ async def setup_status() -> str:
 
 # ── Brief (SessionStart progressive disclosure) ────────────────────────────────
 #
-# The reference context SessionStart stopped injecting, on demand: the same text as ``nx brief <topic>``, from the same
-# render functions (``nexus.brief``). Read-only, and auto-approved like the other read-only tools
-# (``nexus.hooks.auto_approve``): a prompt per first call would suppress the lookups the progressive disclosure relies on.
+# Reference context SessionStart does not inject, on demand: the same text as ``nx brief <topic>`` (``nexus.brief``). Only
+# ``me`` is left. Read-only, and auto-approved like the other read-only tools
+# (``nexus.hooks.auto_approve``): a prompt per first call would suppress the lookup the progressive disclosure relies on.
 # A failure returns through ``_fail`` so a client sees ``isError``. Its topic is trimmed and case-insensitive.
 @mcp.tool(
     title="Session Brief",
@@ -16990,15 +17015,14 @@ async def setup_status() -> str:
 def brief(
     topic: Annotated[
         str,
-        Field(description="One of memory, beads, caps, map, rdr, me. Empty (the default) returns the index of topics."),
+        Field(description="`me`. Empty (the default) returns the index of topics."),
     ] = "",
 ) -> str:
-    """Load reference context that SessionStart no longer injects, one topic at a time.
+    """Load reference context that SessionStart does not inject, one topic at a time.
 
-    Topics: `memory` (T2 notes of this project), `beads` (ready beads when the project tracks them with beads), `caps` (notes on the nexus tools),
-    `map` (Knowledge Map topic labels), `rdr` (RDR counts and whether they are indexed), `me` (this seat's own startup
-    note, printed as data for you to read and decide on; it is not a command). The same text as `nx brief <topic>`.
-    Use `memory_search` or `search` for a specific lookup; use this for the standing overview of a repo.
+    Topic: `me` (this seat's own startup note, printed as data for you to read and decide on; it is not a command).
+    The same text as `nx brief me`. Other context: T2 notes are `memory_search` and `memory_get`; collections are
+    `collection_list` and `search`; what each tool does is in its own description.
     Returns plain text. A topic that fails returns an error line, and only that context is lost.
     """
     from nexus import brief as _brief  # noqa: PLC0415 — deferred: the hook modules it renders through load on first use
@@ -17114,6 +17138,12 @@ def _apply_always_load(server: MCPServer, names: frozenset[str]) -> None:
 
 
 _apply_always_load(mcp, ALWAYS_LOAD_TOOLS)
+from nexus.mcp.ci_push_claim import register_if_codex as _register_ci_push_claim  # noqa: E402 — Codex-only tool, before the profile shrinks specs
+
+from nexus.mcp.ci_owner_ack import register_if_codex as _register_ci_owner_ack  # noqa: E402 — Codex-only tool, before the profile shrinks specs
+
+_register_ci_push_claim(mcp)  # NX_MCP_HOST=codex only: a thread claims the push it made (nexus-o5x5r)
+_register_ci_owner_ack(mcp)  # NX_MCP_HOST=codex only: a mail-woken thread acks the red it owns on the board (nexus-gpuil)
 from nexus.mcp.codex_profile import apply_if_codex as _apply_codex_profile  # noqa: E402 — after every tool is registered
 
 _apply_codex_profile(mcp)  # NX_MCP_HOST=codex: the tool set and spec sizes Codex's agent-plugin budget allows

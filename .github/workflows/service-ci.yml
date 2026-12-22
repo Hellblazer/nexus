@@ -84,6 +84,13 @@ jobs:
     # is what closes that fail-open path; do not require one without the other.
     name: service change detection
     runs-on: ubuntu-latest
+    # A job's block replaces the workflow's, so the three above are repeated. actions: read is for the develop-pass step, which
+    # lists Service CI runs and their jobs; no other job needs it.
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
     outputs:
       # nexus-hak6p: sourced from the VALIDATED `decide` step, never
       # `steps.filter` directly -- see that step's comment. Consumers
@@ -134,7 +141,7 @@ jobs:
       # service/ tree is byte-identical to the engine tag the release pins
       # (REQUIRED_ENGINE_VERSION), and a green "Java tests + jOOQ codegen drift guard" check-run
       # exists on a commit with that same service/ tree, the suite is not run again: 20 release
-      # PRs re-ran it with 0 failures, holding a lab-16c16g slot the release's pytest shards
+      # PRs re-ran it with 0 failures, holding a lab-16c24g slot the release's pytest shards
       # need. The evidence is looked up, not assumed (review r1): engine-service-release.yml
       # builds with -DskipTests, and a develop run can be cancelled. Any service/ difference, a
       # change to this workflow, a pinned tag missing from the checkout, or no green run on the
@@ -179,6 +186,71 @@ jobs:
           fi
           echo "same=$same" >> "$GITHUB_OUTPUT"
 
+      # nexus-m6m69 (Sam 2026-12-20, "yes, allow the java test skip"; extends cut 6 above): when the step above does not skip, a
+      # pull request into main also skips if develop has already passed the suite on the same inputs: the same service/ tree,
+      # the same service-ci.yml, and the same maven-cache action (the third path the filter above treats as an input). #1722
+      # ran the suite for 68 minutes after run 50577397940 had passed it on those inputs.
+      #   What counts: a push run on develop that concluded success and whose Java job concluded success. A skipped or cancelled
+      #   job is no verdict and the walk goes on. The newest run with a verdict decides, so a red one runs the suite even if an
+      #   older one is green.
+      #   What is compared: HEAD, the merge of the pull request into main, which is the tree the suite would test here.
+      #   Every doubt (a failed API call, a commit not in this checkout, no match) runs the suite.
+      # Not compared: the other files the Java job reads (scripts/gate_equivalence.py, the engine-java list). CHANGELOG.md is one
+      # and changes in every release, so comparing them would end the skip. The paths filter above ignores them too.
+      # A pull request that changes service-ci.yml skips only after develop has passed with that same file.
+      - name: Did the Java suite already pass on develop with these inputs? (pull requests into main, nexus-m6m69)
+        id: develop_pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JAVA_CHECK: "Java tests + jOOQ codegen drift guard"
+        run: |
+          set -euo pipefail
+          passed=false
+          inputs() {
+            local path
+            for path in service .github/workflows/service-ci.yml .github/actions/maven-cache; do
+              git rev-parse -q --verify "$1:$path" || return 1
+            done
+          }
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "main" ] \
+              && [ "${{ steps.filter.outputs.service }}" = "true" ] && [ "${{ steps.release_tag.outputs.same }}" = "false" ]; then
+            if ! want="$(inputs HEAD)"; then
+              echo "::warning::cannot read this checkout's service/ inputs; the Java suite runs"
+            elif ! runs="$(gh api -X GET "repos/${{ github.repository }}/actions/workflows/service-ci.yml/runs" \
+                -f branch=develop -f event=push -f status=completed -f per_page=100 \
+                --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "develop") | [.id, .head_sha, .conclusion] | @tsv')"; then
+              echo "::warning::cannot list develop's Service CI runs; the Java suite runs"
+            else
+              why="no completed develop run has these inputs"
+              while IFS=$'\t' read -r run sha conclusion; do
+                [ -n "$run" ] || continue
+                have="$(inputs "$sha" 2>/dev/null)" || continue
+                [ "$have" = "$want" ] || continue
+                if ! java="$(gh api -X GET "repos/${{ github.repository }}/actions/runs/${run}/jobs" -f filter=latest -f per_page=100 \
+                    --jq "[.jobs[] | select(.name == \"${JAVA_CHECK}\") | .conclusion] | join(\",\")" </dev/null)"; then
+                  why="cannot read the jobs of develop run ${run}"
+                  break
+                fi
+                case "${conclusion}/${java}" in
+                  success/success)
+                    passed=true
+                    echo "'${JAVA_CHECK}' passed on develop at ${sha} (run ${run}: https://github.com/${{ github.repository }}/actions/runs/${run}), with the same service/ tree, service-ci.yml and maven-cache action as this pull request."
+                    break
+                    ;;
+                  cancelled/success|*/cancelled|*/skipped|*/)
+                    why="develop run ${run} has these inputs but no Java verdict (${conclusion}/${java:-no job})"
+                    ;;
+                  *)
+                    why="develop run ${run} at ${sha} has these inputs and is not green (${conclusion}/${java})"
+                    break
+                    ;;
+                esac
+              done <<< "$runs"
+              [ "$passed" = true ] || echo "${why}; the Java suite runs."
+            fi
+          fi
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
       - name: Report the decision (fail loud, never default-skip)
         # State the skip out loud. A gate that silently declines to run reads
         # identically to one that ran and passed.
@@ -211,6 +283,7 @@ jobs:
           set -euo pipefail
           service="${{ steps.filter.outputs.service }}"
           same="${{ steps.release_tag.outputs.same }}"
+          passed="${{ steps.develop_pass.outputs.passed }}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             # nexus-zzbtl.4: a dispatched run is the cut's gate on the whole tree; the paths filter did not run.
             echo "workflow_dispatch: the whole tree is tested, the paths filter is not consulted."
@@ -223,8 +296,18 @@ jobs:
               exit 1
               ;;
           esac
+          case "$passed" in
+            true|false) ;;
+            *)
+              echo "::error::the develop-pass step produced no usable answer ('$passed') — refusing to guess whether the Java suite may skip"
+              exit 1
+              ;;
+          esac
           if [ "$service" = true ] && [ "$same" = true ]; then
             echo "service/ equals the pinned engine tag — the Java suite is SKIPPED (reports success); the tag's tree was tested."
+            service=false_tag
+          elif [ "$service" = true ] && [ "$passed" = true ]; then
+            echo "the Java suite already passed on develop with these inputs — it is SKIPPED (reports success); the step above names the run."
             service=false_tag
           fi
           case "$service" in
@@ -250,8 +333,10 @@ jobs:
     name: Java tests + jOOQ codegen drift guard
     needs: changes
     if: needs.changes.outputs.service == 'true'
-    # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-16c16g` is the owned lab pool
-    # (16 cores, 16 GB hard cap, see docs/agents/self-hosted-runners.md). The job peaked at 10.3 GB with 4 surefire forks (measured
+    # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-16c24g` is the owned lab pool
+    # (16 cores, 24 GB hard cap, chas only, see docs/agents/self-hosted-runners.md). 6 forks and 24 GB
+    # since 2026-12-21 (Sam, ask java-ci-six-forks): a 6-fork main suite on chas took 35.4 min and peaked
+    # at 19.1 GB in the grant (T2 nexus/java-main-suite-6-forks-chas-2026-12-20), where `lab-16c16g`'s 16 GB held 4. The job peaked at 10.3 GB with 4 surefire forks (measured
     # 2026-10-11 on `lab-l`), and at 14.1 GB p50 / 16.0 GB max in 2026-12-06..12 before
     # service/pom.xml bounded each fork's heap at 2 GB; the smaller grant leaves chas room for five
     # pytest shards beside it. The Testcontainers Postgres containers run
@@ -263,7 +348,7 @@ jobs:
     # (~/.m2, the model caches) outlives the job, so the steps below skip the
     # Actions cache for $HOME paths there. The earlier self-hosted routes
     # (hellmini-ci, qwen-linux) were deleted on 2026-10-03 (cleanup step 7).
-    runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || 'lab-16c16g' }}
+    runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || 'lab-16c24g' }}
     permissions:
       contents: read
     # nexus-rjk2a, measured 2026-09-29/30 (14 runs in 30 hours): the job took
@@ -274,19 +359,19 @@ jobs:
     # only in non-test files differed by 5.5 min in the suite step.
     #
     # How the three bounds interact (the job bound is not a sum of the others):
-    #   - suite step: surefire kills a wedged fork at 60 min
+    #   - suite step: surefire kills a wedged fork at 75 min
     #     (forkedProcessTimeoutInSeconds, service/pom.xml) and the step fails.
     #     The integration step is then skipped, so a killed suite never adds
     #     the integration time to the job. Setup before the suite is a few
-    #     minutes, so a wedged suite ends at about 63 min with surefire's own
-    #     timeout message, before the 75-minute job line below.
-    #   - integration step: it starts after a normal suite (about 40 to 45 min
-    #     since 2026-12) and has its own 60-minute fork bound. The 75-minute
-    #     job line fires first, about 25 to 30 min into that step, so an
-    #     integration-step hang is caught by THIS line, not by the fork bound.
-    #   - 75 sits above the longest job measured (51 min, de7da03690, plus the
-    #     suite growth that ran 934aa3cf2e past the old 2700 s fork bound)
-    #     and above 60 min + setup, so a wedged suite fork gets surefire's message.
+    #     minutes, so a wedged suite ends at about 78 min with surefire's own
+    #     timeout message, before the 95-minute job line below.
+    #   - integration step: it starts after a normal suite (52 to 59 min in
+    #     December 2026), takes 11 to 14 min, and has its own 75-minute fork
+    #     bound. The 95-minute job line fires first, about 30 min into that
+    #     step, so an integration-step hang is caught by THIS line.
+    #   - 95 sits above the longest green job measured (about 72 min: run
+    #     50655633181 attempt 2, suite 55m41s plus integration 14m16s) and
+    #     above 75 min + setup, so a wedged suite fork gets surefire's message.
     # It is a STOPGAP sized from one afternoon of data, not a derived
     # steady-state bound: the per-class timing step at the end of this job
     # exists to replace it with one once a few runs of per-class data are in.
@@ -297,9 +382,16 @@ jobs:
     # both. On develop 934aa3cf2e (run 47727904843) all 14873 tests ran and
     # the longest fork passed 2700 s by ~30 s; the job had taken 51 min on
     # de7da03690 and develop's suite step was at 92% of the fork bound on
-    # 2026-12-06. A chas run of the fixed tip took 2575 s. Stopgap until
-    # per-fork container reuse (nexus-yhmav) shrinks the suite.
-    timeout-minutes: 75
+    # 2026-12-06. A chas run of the fixed tip took 2575 s.
+    #
+    # Raised 75 -> 95 with the fork bound 3600 -> 4500 s (Sam 2026-12-20, ask
+    # java-suite-limits-75-95): green suite steps took 52 to 59 min of the 60;
+    # develop f39662c459 (run 50655633181) hit the fork bound at 61 min under
+    # host load with no failed test, as 660c06ea8e had on 2026-12-19. Its rerun
+    # was green with about 70 of the 75 job minutes in the two test steps. The
+    # suite's growth is the cause (T2 nexus/java-main-suite-duration-2026-12-20);
+    # shortening it is nexus-2tlol and a 6-fork trial.
+    timeout-minutes: 95
     env:
       # nexus-fkhd3: off for every step by default, so no step restores a tree from a cache
       # in .git on a runner that keeps its checkout. The two Maven suite steps override it on
@@ -318,7 +410,7 @@ jobs:
     steps:
       # labrun-owz: fail at once, naming the binary, when the pool host lacks one this job
       # needs, instead of a red deep in the run (a missing uuidgen reached the tests first).
-      # Linux pool (lab-16c16g). Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
+      # Linux pool (lab-16c24g). Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
       # matrix leg) provisions its own tools. The list is kept here, next to the step;
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
       #   bash git curl tar: checkout and the Maven wrapper; python3: scripts/quarantine_report.py before each
@@ -496,8 +588,8 @@ jobs:
       # lever. forks=1 is pinned for CI because RAM, not core count, is the
       # limit: each fork boots its own Testcontainers Postgres, and neither CI
       # target was sized for N of them. GH-hosted ubuntu-latest is 4-core/16GB,
-      # so the serial shape is right there. The `lab-16c16g` pool runner (16 cores,
-      # 16 GB) runs the local default of 4 forks (nexus-480wm).
+      # so the serial shape is right there. The `lab-16c24g` pool runner (16 cores,
+      # 24 GB) runs 6 forks (Sam 2026-12-21; the local default stays 4).
       - name: Run Java test suite
         working-directory: service
         env:
@@ -507,7 +599,7 @@ jobs:
           # the integration-group step below (both mvnw test steps); only the quarantine nightly runs them. Empty
           # registry: no -Dtest, the run is unchanged.
           excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
-          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '4' }}
+          ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dnexus.ddl.suite=main "-Dnexus.ddl.run=${NX_TEST_RUN_ID}-main" -Dnexus.test.forks=${{ runner.environment == 'github-hosted' && '1' || '6' }}
 
       # nexus-ekp7w: the bytes-written and DDL ratchet for this suite. ADVISORY until the Java
       # ceilings in tests/ddl_ceiling.toml are numbers: they are still "measure", pending the
@@ -623,6 +715,8 @@ jobs:
           python3 ../scripts/class_a_report.py \
             --name "class-A Java gates" \
             --min-tests 1 \
+            --require dev.nexus.service.db.SqlStringLiteralGateTest=4 \
+            --require dev.nexus.service.DbStartClassificationGateTest=9 \
             --surefire target/surefire-reports-class-a \
             --items-out target/class-a-items-java.json \
             -- ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dtest.excluded.groups=integration,measurement -Dgroups=class_a -Dnexus.surefire.reports.dir=target/surefire-reports-class-a -Dnexus.test.forks=1 -Dnexus.test.fork.timeout=900

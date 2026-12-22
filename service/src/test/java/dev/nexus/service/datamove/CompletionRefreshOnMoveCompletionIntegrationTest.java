@@ -22,7 +22,7 @@ class CompletionRefreshOnMoveCompletionIntegrationTest extends DataMoveIntegrati
     }
 
     private DataMoveWorker productionWorker() {
-        return worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()), new VerifyingFinisher());
     }
 
     @Test
@@ -57,7 +57,7 @@ class CompletionRefreshOnMoveCompletionIntegrationTest extends DataMoveIntegrati
     void aMoveLeftOpenIsNotACompletion() throws Exception {
         registerMove("m-refresh-open");
         var completions = new AtomicInteger();
-        var worker = worker(installed(), 0);   // RUNS_ONLY: the runs finish, no completed_at is recorded
+        var worker = worker(resetInstaller(), 0);   // RUNS_ONLY: the runs finish, no completed_at is recorded
         worker.onMoveCompleted(completions::incrementAndGet);
 
         assertThat(worker.runCycle()).isEqualTo(1);

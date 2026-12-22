@@ -219,6 +219,8 @@ VERB_TABLE: dict[str, str] = {
     "codex-compact": "nexus.hooks.codex_compact_verb",
     "codex-session-end": "nexus.hooks.codex_session_end",
     "codex-stop-review": "nexus.hooks.codex_stop_review",
+    # PreToolUse (nexus-e7rm4): the subagent Git guard of the Claude plugin, run unchanged for a Codex child's shell call.
+    "codex-git-guard": "nexus.hooks.codex_git_guard",
 }
 
 #: Test-only dispatch override, read solely by

@@ -41,8 +41,12 @@ import java.util.regex.Pattern;
  * holds no token): that is accepted, labelled with the response header {@link #UNATTESTED_HEADER}, and logged.
  * The exception is keyed on the target and is for a write with no token; a token that names another identity is
  * still refused, since a caller that can prove who it is has no claim on a fence it cannot satisfy. A send to a
- * mailbox is not a fenced operation at all. Reads are never checked, with one exception: the owner-only mailbox peek
- * ({@link #requireMailboxReader}, RDR-268 Step 3), whose result only the owner may read.
+ * mailbox is not a fenced operation: it is open to any caller, token or none, and no state of the target refuses it
+ * (an ended or unheld identity keeps its waiting mail). It has one check, of the target alone
+ * ({@link #mailboxTarget}, nexus-7zu1h): a send to {@code mailbox/i<digits>} when the engine has no record of that
+ * identity is {@code 404 unknown_identity}, since nobody could ever claim the row. Reads are never checked, with one
+ * exception: the owner-only mailbox peek ({@link #requireMailboxReader}, RDR-268 Step 3), whose result only the
+ * owner may read.
  *
  * <p>The checks read the identity with {@link IdentityFenceReads} (no lock, no write) in their own statement
  * before the write: a process that takes the seat between the check and the write is refused on its next one,
@@ -203,6 +207,21 @@ public final class IdentityFence {
         }
         owner(ex, tenant, caller, new HashSet<>());
         return caller;
+    }
+
+    /**
+     * nexus-7zu1h, a write of mail ({@code out}, {@code out} with {@code mode=replace}, the {@code reply} of an
+     * {@code ack}): refuses {@code 404 unknown_identity} when {@code subspace} is {@code mailbox/i<digits>} and the
+     * tenant has no record of that identity, the same refusal a claim on it gets. It refuses by absence only: the
+     * identity's state is never read, so an ended, released or unbound identity still accepts mail, which waits
+     * for it. Every other address (an agent id, a seat name, a session id) passes.
+     */
+    public void mailboxTarget(String tenant, String subspace) {
+        String id = mailboxOwner(subspace);
+        if (id != null && reads.state(tenant, id).isEmpty()) {
+            throw new IdentityException(404, "unknown_identity",
+                "no identity " + id + ": nothing was written to its mailbox", Map.of("identity", id));
+        }
     }
 
     /** {@code in} and {@code inp}: the owner's claim of mail in {@code subspace}. */

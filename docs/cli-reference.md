@@ -3250,8 +3250,10 @@ Says whether this session may push now (RDR-252, the push script's hold-your-pus
 ### nx ci record-push
 
 ```
-nx ci record-push [--base <repo>-<branch> | --remote origin --branch <branch>] --from-sha <sha> --to-sha <sha> [--count N] [--red-fix <reason>] [--skip <check>=<reason> ...] [--proof-info <leg>=<tree12>,<started>,<seconds>,<host> ...] [--release-ci <count line>] [--join-group <group>]
+nx ci record-push [--base <repo>-<branch> | --remote origin --branch <branch>] --from-sha <sha> --to-sha <sha> [--count N] [--red-fix <reason>] [--skip <check>=<reason> ...] [--proof-info <leg>=<tree12>,<started>,<seconds>,<host> ...] [--release-ci <count line>] [--claim-sha256 <hex>] [--join-group <group>]
 ```
+
+`--claim-sha256` takes the sha256 (64 hex digits) of a one-time claim code and writes it into the body as `claim_sha256`. `scripts/git-push-develop.sh` passes it for a push made from a Codex shell (`CODEX_THREAD_ID` set), prints the code once, and the thread that holds the code claims the push with the Codex-only `ci_push_claim` tool, which makes the engine count that thread as the pusher (nexus-o5x5r). Only the hash is written, on the stamped record and on the minimal fallback; the code is never an option of this command.
 
 `--release-ci` takes the release-PR CI count line the push saw (release PRs, runs examined, in flight) and writes it into the body as `release_ci`: report data for a later hold decision, read by nothing at push time.
 
@@ -3348,15 +3350,39 @@ those because mail asked.
 
 Nobody answers an approval prompt in a woken turn, and a call that raises one
 stops the turn there. The installed guidance tells the thread to run no shell command, change no file, call no MCP
-tool other than the mailbox tools and make no call that needs approval, and to
+tool other than the mailbox tools and mcp__nexus__ci_owner_ack and make no call that needs approval, and to
 say so in an acked reply. This rests on
 Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a
 read-only tool, or one that says it is neither destructive nor open-world, runs
 without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 (`tuple_subscriptions`, `tuple_in`, `tuple_rd`, `tuple_ack`, `tuple_release`,
-`mailbox_send`) are annotated that way, and a test checks it. Another Codex
+`mailbox_send`) and the Codex-only `ci_owner_ack` are annotated that way, and a test checks it. Another Codex
 release may apply a different rule. The cause of one reported hang of a woken
 thread was not confirmed; this removes one known way for it to happen.
+
+The one board write a woken turn may make is a wake ack of a red it owns. The engine mails the owner of a claimed push one notice
+when the push goes red, and acking that mail does not touch the board. Before its `tuple_ack` the turn calls `ci_owner_ack(base, sha,
+nonce)` once with the values of the notice's ack line (the notice has an ack line and a disclaim line), and says `Red on <base> at
+<sha7>: seen on the board; nx ci ack takes it.`, `Red on <base> at <sha7>: ack written, not confirmed (<reason>).` or `Red on <base> at <sha7>: not acked (<reason>).` The tool reads the engine's owner rows on
+`board/ci/<base>--owner` and never the mail. It posts `{kind: ack, sha, via: wake}` under that nonce plus `-wake` (so the notice's own nonce stays free for a hand ack: one nonce with other dims is a conflict, whichever comes second) only when the red is open and not
+escalated, its owner is the caller, `sha` is a tip of the red, the nonce is `ack-<sha12>-<episode_at in milliseconds, base 36>` and the
+engine advertises `ci_wake_ack_supported` in `GET /version`. Otherwise it refuses with a reason and writes nothing (an engine without the
+capability gets `engine predates wake acks`). It posts no push, no disclaim and no other row, and takes no argument for `via`.
+
+What a wake ack means: the owner thread saw the red. An engine that supports it counts the ack as seen, not taken: the original
+acknowledgement deadline stands and the nudge to next up still fires. Only a hand ack (`nx ci ack`, no `via`) holds the red for the stall
+window. The engine counts an ack by sha and sender session and checks neither nonce nor episode, so the episode check is the tool's; its fail-safe escalation counts only an ack on the current owner row's own tip. The
+same wake nonce again is the same board row. A client cannot write `from=engine` on a `board/ci` subspace (`BoardCiGuard.reservedDimRefusal`), so
+a tenant token alone cannot forge the owner row the tool trusts; an engine older than that guard does not refuse it, and nothing in the row
+signs it. Gaps that remain: the tool authenticates the red, not the notice, so a call with the true values gets its ack whatever prompted
+it (a peer's mail can lead a turn to make a true call); any Codex turn of the thread can call it, not only a wake turn; the nonce is derived
+from rows anyone who can read the board can read, so anyone who can write the board can use it first (when the tool's row does not map to the
+owner it says so and a retry changes nothing: `nx ci ack` is the route); nothing verifies `via`, so a woken turn that posts the ack
+itself with `tuple_out` and no `via` makes a hand ack with the full hold, and the barrier against that is the hook's tool list, not the
+engine (any turn of the owner could already hand-ack); and the Codex tool specs together leave almost no room under the
+60,000 byte plan, so the next Codex-only tool needs a larger description trimmed first. Changing `mail-wake.md` resets every thread's wake
+receipt: after a plugin update `nx codex wake` reports "copy" (on a same-path install, "content"), and the thread is not woken until Desktop
+is restarted or the thread resumed and run for one turn.
 
 Continuous watching requires `--idle-only`, including when using `--timeout`.
 Add it to existing startup commands when you upgrade. The watcher waits for the
@@ -6037,32 +6063,27 @@ A `#`, `##` or `###` heading starts a thread; fields before any heading belong t
 
 ## nx brief
 
-Reference context that SessionStart no longer injects, on demand (progressive disclosure: SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line saying when to load each topic; the rest is a topic here). Each topic prints what the hook used to inject, rendered by the same code, for the repo in the working directory. The `brief` MCP tool returns the same text.
+Reference context that SessionStart does not inject, on demand. SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line naming the one topic left. The `brief` MCP tool returns the same text. The topics `memory`, `beads`, `caps`, `map` and `rdr` were removed (nexus-hczdo). Use these instead: `bd ready` lists ready beads, `memory_search` and `memory_get` read T2 notes, `nx context show` prints the topic map that `nx context refresh` builds, the index in the RDR folder's `README.md` lists the RDRs, and the MCP tools' own descriptions and `nx --help` list what nexus can do.
 
 ```
 nx brief [TOPIC]
 ```
 
-With no `TOPIC`, prints the topics and what each holds.
+With no `TOPIC`, prints the topics and what each holds. A removed topic is a usage error naming the topics that are left.
 
 | Topic | Prints |
 |-------|--------|
-| `memory` | T2 notes of this project: titles, newest first, with snippets |
-| `beads` | Ready beads (`bd ready`), and the `bd prime` usage primer when the beads plugin is off for this project |
-| `caps` | notes on the nexus tools: search filters, the MCP tool prefix, pagination, enrich commands |
-| `map` | The Knowledge Map for this repo (the cache `nx context refresh` writes) |
-| `rdr` | RDR counts by status and whether `docs/rdr` is indexed, with the remedy when it is not |
 | `me` | This seat's startup note: the entry titled `startup` in the identity's own project (`identity/<id>`), printed as data for you to read and decide on. Nothing executes it. Says so in one line when the session has no identity or the note does not exist; for a note that does not exist, a seat is told the `nx memory put --mine` command, and any other caller is given the identity guard's own reason for refusing it that write (an ephemeral and a delegated identity get different wording, and a lookup the engine did not answer prints a "could not confirm" line); if the lookup itself fails the line carries a neutral hint |
 
-A topic that cannot be produced prints one line saying why on stderr and exits 1; the other topics are unaffected. Every call appends one JSON line (`ts`, `event` of `brief_load`, `topic`, `ok`, `bytes`, `source`, `session_id`, `repo`) to `<config>/logs/brief.log`, and every SessionStart appends one `session_start` line (`ts`, `session_id`, `repo`, `source`) to the same file: the denominator. Past 1 MB the file moves to `brief.log.1` (replacing an older one) and a new file starts; two processes crossing the cap together can lose or duplicate a line, which a usage count tolerates.
+A topic that cannot be produced prints one line saying why on stderr and exits 1. Every call appends one JSON line (`ts`, `event` of `brief_load`, `topic`, `ok`, `bytes`, `source`, `session_id`, `repo`) to `<config>/logs/brief.log`, and every SessionStart appends one `session_start` line (`ts`, `session_id`, `repo`, `source`) to the same file: the denominator. Past 1 MB the file moves to `brief.log.1` (replacing an older one) and a new file starts; two processes crossing the cap together can lose or duplicate a line, which a usage count tolerates.
 
-**The 30-day review.** Owner: marginalia. Due: 30 days after the release that ships this change. Count, per topic, the distinct non-empty `session_id`s with a `brief_load` line over the distinct non-empty `session_id`s with a `session_start` line, for the repos that matter (`repo` is the main repository's name, the same for every worktree of it). A `brief_load` from the MCP tool carries the session id the MCP server started with, so a load after a `/clear` counts under the pre-clear id. Retire a topic loaded in under 5% of sessions; promote one loaded in over 60% back to the always-on block.
+**The 30-day review** (2026-12-20) found memory, beads, caps, map and rdr loaded by one session on one day, and they were removed; the usage record stays so the same count can be run on `me`.
 
 ---
 
 ## nx context
 
-Project context cache for agent cold-start acceleration. Generates a compact topic map (~200 tokens) from taxonomy data and caches it for injection at session start.
+Project context cache for agent cold-start acceleration. Generates a compact topic map (~200 tokens) from taxonomy data and caches it. The SubagentStart hook adds the cache to a subagent's start (`nexus.hooks.subagent_start`); SessionStart does not print it and only checks its age. `nx context show` prints it.
 
 ```
 nx context refresh
@@ -6080,7 +6101,7 @@ nx context show
 |------|-------------|
 | `--global` | Generate a single global cache (all collections) instead of per-repo |
 
-The per-repo cache is stored at `~/.config/nexus/context/<repo>-<hash>.txt`. The global cache (via `--global`) is at `~/.config/nexus/context_l1.txt`. `nx context show`, `nx brief map` and the SessionStart hygiene check resolve the per-repo path first, falling back to the global file; the SubagentStart hook no longer falls back to it (`nexus.hooks.subagent_start`) and reads only the per-repo cache. The cache is automatically regenerated after `nx taxonomy discover` and `nx index repo`.
+The per-repo cache is stored at `~/.config/nexus/context/<repo>-<hash>.txt`. The global cache (via `--global`) is at `~/.config/nexus/context_l1.txt`. `nx context show` and the SessionStart hygiene check resolve the per-repo path first, falling back to the global file; the SubagentStart hook no longer falls back to it (`nexus.hooks.subagent_start`) and reads only the per-repo cache. The cache is automatically regenerated after `nx taxonomy discover` and `nx index repo`.
 
 ---
 
@@ -6463,10 +6484,10 @@ Free `SEAT` whose holder is gone. It carries none of the take-over guards, binds
 ### nx identity rename
 
 ```
-nx identity rename OLD NEW
+nx identity rename [--token-file FILE] OLD NEW
 ```
 
-Rename the seat `OLD` (a name or an id) to `NEW`. The old name keeps resolving for 7 days with a notice naming the new one, then is refused; a retired name is never reissued. The seat's threads entry is retitled in the same call. Claude Code's `/rename` changes only the display name.
+Rename the seat `OLD` (a name or an id) to `NEW`. The old name keeps resolving for 7 days with a notice naming the new one, then is refused; a retired name is never reissued, so a rename cannot be undone (renaming back is `name_taken`). The seat's threads entry is retitled in the same call. Claude Code's `/rename` changes only the display name. In cloud mode (the data credential, no static service token) a session renames only its own seat, with its own live identity token: run inside that session it sends the session's own token, and `--token-file FILE` names the token file of the session that holds the seat, for a terminal that is not that session. Any other seat, or one nobody holds, needs the tenant credential, which ignores `--token-file`. An engine that predates this answers `renaming a seat from a session needs a newer engine in cloud mode`.
 
 ### nx identity promote
 

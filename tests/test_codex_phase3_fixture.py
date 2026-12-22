@@ -273,6 +273,7 @@ class TestFixtureServer:
 
     def test_the_explicit_tools_send_read_claim_and_ack_as_the_thread(self, tmp_path: Path) -> None:
         with _engine_socket() as engine, _server(engine, tmp_path) as server:
+            engine.know("i555")  # a seat nobody holds: the engine refuses mail to an id it has no record of
             call = lambda name, **a: mcp_mod.tool_text(server.reply(server.call_async(name, a, meta={"threadId": THREAD}), 10))  # noqa: E731
             sent = json.loads(call("mailbox_send", to="i555", body="hello"))
             me = sent["from"]

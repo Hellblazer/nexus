@@ -5,7 +5,7 @@
 # class: U
 """Every ``nx brief <topic>`` the SessionStart index names renders, and every rendered topic is named.
 
-The index line is the only pointer SessionStart leaves for the blocks that moved behind ``nx brief`` (nexus-h33x8.5). A pointer
+The index line is the only pointer SessionStart leaves for the topics of ``nx brief`` (nexus-h33x8.5; only ``me`` is left, nexus-hczdo). A pointer
 to a topic nothing renders is a dead instruction a user receives at every session start. Split out of
 ``test_session_start_combined_budget.py``, whose remaining tests are a byte ceiling.
 """
@@ -17,15 +17,15 @@ from nexus import brief
 from nexus.hooks import session_context
 
 
-@pytest.mark.parametrize("topic", ["memory", "beads", "caps", "map", "rdr", "me"])
-def test_every_moved_block_is_reachable_through_a_brief_topic_the_index_names(topic: str) -> None:
+@pytest.mark.parametrize("topic", ["me"])
+def test_every_topic_the_index_names_is_reachable_through_a_brief_topic_the_index_names(topic: str) -> None:
     """The index line is the only pointer SessionStart leaves. The topic names are spelled out here, not read back from the same
-    tuple the code uses (an alias of itself cannot fail): each must be a rendered topic of ``nexus.brief`` AND named, with a gloss,
+    tuple the code uses (an alias of itself cannot fail): each must be a rendered topic of ``nexus.brief`` AND named
     in the index line."""
     assert topic in brief._RENDERERS, f"{topic} is named at session start but nothing renders it"
-    assert f"{topic} (" in session_context.BRIEF_INDEX_LINE, f"{topic} is rendered but the index line does not name it"
+    assert f"nx brief {topic}" in session_context.BRIEF_INDEX_LINE, f"{topic} is rendered but the index line does not name it"
 
 
 def test_no_topic_is_rendered_that_the_index_does_not_name() -> None:
-    named = {t for t in brief._RENDERERS if f"{t} (" in session_context.BRIEF_INDEX_LINE}
-    assert named == set(brief._RENDERERS) == {"memory", "beads", "caps", "map", "rdr", "me"}
+    named = {t for t in brief._RENDERERS if f"nx brief {t}" in session_context.BRIEF_INDEX_LINE}
+    assert named == set(brief._RENDERERS) == {"me"}

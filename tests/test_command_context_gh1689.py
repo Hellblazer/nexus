@@ -143,14 +143,3 @@ def test_real_bd_with_no_database_through_the_preamble_blocks(bd_without_databas
         text = "\n".join(lines)
         assert "no beads database" in text, text
         assert "unavailable" not in text and "no results" not in text, text
-
-
-@_POSIX_ONLY
-def test_real_bd_with_no_database_through_the_brief_and_the_hook_render(bd_without_database: Path) -> None:
-    from nexus import brief
-    from nexus.hooks import session_context
-
-    rendered = "\n".join(session_context._render_beads(bd_without_database))
-    assert "no beads database" in rendered, rendered
-    text = brief.render("beads", cwd=str(bd_without_database)).text
-    assert "no beads database" in text and "printed nothing" not in text, text

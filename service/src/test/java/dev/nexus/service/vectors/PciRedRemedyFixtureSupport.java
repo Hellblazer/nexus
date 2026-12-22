@@ -73,9 +73,10 @@ abstract class PciRedRemedyFixtureSupport extends PciIdIndexSupport {
      * The rebuild tests' target, set through the policy seam. Probed at this fixture's size (8000 rows, 384 dimensions, 10
      * off-manifold queries) at ef 40, the floor before nexus-p2m1x.35: (16,100) reads green; (16,64) is pgvector's default, which the
      * anchor records as no build; and (20,80), (24,100) and (32,200) read {@code unmeasured index_not_used}, the planner pricing
-     * those graphs above a scan at this size.
+     * those graphs above a scan at this size. STRONG is (16,150): green here, and weaker than a build's (16,200), which {@code Choice}'s
+     * constructor lets a test pin because only {@code Choice.of}, the shipped choice, is held to the build's strength.
      */
-    static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 100);
+    static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 150);
 
     /** The no-remedy choice. The shipped default is REBUILD (nexus-enew7), so a test of the unremedied path says so. */
     static final Choice NO_REMEDY = Choice.of(Remedy.NONE);
@@ -399,6 +400,21 @@ abstract class PciRedRemedyFixtureSupport extends PciIdIndexSupport {
      * varies, 2 queries of 10 read red in one run of several; that run was at ef 40, in 22bd67a7de before the ef 120 pin of 30f3f98dfb). Either way the planner uses it, so it is measured, and a red read is
      * held with the rollback's reason; what a test must not see is {@code unmeasured}, the planner still skipping it.
      */
+    /**
+     * The rollback ran and left the index held unless it read green: for a pair the planner skips on this fixture even after the rollback
+     * (24/100 and up, 32/200), where the re-measure reads {@code unmeasured index_not_used} and the hold names the pair the rebuild tried.
+     */
+    static void assertRolledBack(Fixture fx) {
+        var latest = fx.latest();
+        var hold = fx.anchor().redUnfixed();
+        if (latest.state() == State.GREEN) {
+            assertThat(hold).as("green: cured, nothing held").isNull();
+        } else {
+            assertThat(hold).as("not green (" + PciCanary.line(latest) + "): held").isNotNull();
+            assertThat(hold.reason()).startsWith(PciRedRemedy.ROLLED_BACK);
+        }
+    }
+
     static void assertRolledBackAndMeasured(Fixture fx) {
         var latest = fx.latest();
         assertThat(latest.state()).as(PciCanary.line(latest)).isIn(State.GREEN, State.RED);

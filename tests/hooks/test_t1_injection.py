@@ -216,7 +216,6 @@ def test_a_stale_substrate_still_warns(monkeypatch) -> None:
 
 
 def test_the_session_start_context_states_survival_and_the_claude_p_caveat(monkeypatch) -> None:
-    monkeypatch.setattr(session_context, "which", lambda _c: False)
     monkeypatch.setattr(session_context, "run_command", lambda *_a, **_k: None)
     out = session_context.run(None).stdout or ""
     assert "T1 survives compaction; a `/clear`, `/resume` or fresh restart starts a new scope" in out
@@ -230,7 +229,6 @@ def test_the_session_start_context_states_survival_and_the_claude_p_caveat(monke
 
 def test_the_session_start_context_leads_with_the_t1_contract(monkeypatch, src_user_strict) -> None:
     """The maintainer's start: the heading, then the dispatch protocol sentence (I1b, D10), then what T1 survives."""
-    monkeypatch.setattr(session_context, "which", lambda _c: False)
     monkeypatch.setattr(session_context, "run_command", lambda *_a, **_k: None)
     out = session_context.run(None).stdout or ""
     assert out.startswith("## T1: the working layer this session shares with its subagents")
@@ -238,7 +236,6 @@ def test_the_session_start_context_leads_with_the_t1_contract(monkeypatch, src_u
 
 
 def test_a_session_start_leads_with_the_t1_contract_and_carries_the_dispatch_protocol(monkeypatch) -> None:
-    monkeypatch.setattr(session_context, "which", lambda _c: False)
     monkeypatch.setattr(session_context, "run_command", lambda *_a, **_k: None)
     out = session_context.run(None).stdout or ""
     assert out.startswith("## T1: the working layer this session shares with its subagents")

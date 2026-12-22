@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Undoes the role half of db.changelog-test-p41-builds-defaults.xml: a role's settings belong to the cluster, not to the database copy the test ran on, so
+    P41DropMoveBuildsThroughWorkerIntegrationTest resets it before its copy is dropped and the next test starts with the role as the cluster left it. The
+    database half goes with the copy. Run through PgContainerHelper.runSuperuserTestChangelog; jOOQ OSS has no ALTER ROLE.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-builds-defaults-reset" author="nexus-2tlol" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+ALTER ROLE nexus_admin_dmlutils RESET nexus.p41_drop_builds;
+        </sql>
+    </changeSet>
+</databaseChangeLog>

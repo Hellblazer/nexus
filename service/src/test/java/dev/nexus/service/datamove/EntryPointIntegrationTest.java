@@ -74,7 +74,7 @@ class EntryPointIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void theRunTheWorkerSeedsCarriesNoRetries_soTheEnginesOwnRetryPolicyClassifiesEveryFailure() {
         register("m-ep", "plain_rows", 500, 0);
-        assertThat(worker(installed(), null).runCycle()).isEqualTo(1);
+        assertThat(worker(resetInstaller(), null).runCycle()).isEqualTo(1);
         var end = progress("m-ep");
         assertThat(end.total()).isPositive();
         assertThat(end.done()).isEqualTo(end.total());

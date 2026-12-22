@@ -1,0 +1,6 @@
+{
+ "about": "What nx-hook of tag v8.10.10 (c73cb69ba7f009771c577c3617e87eb0a1a99cc5, no codex-git-guard verb) printed for `nx-hook codex-git-guard --codex` on the child payload of pre_tool_use_child_bash.captured.json, with HOME and PYTHONPATH pointed at that tree's src; nexus-e7rm4.",
+ "exit": 0,
+ "stdout": "{\"systemMessage\": \"conexus plugin is ahead of the installed nx CLI: hook verb 'codex-git-guard' is not in this CLI and was skipped. Run `nx upgrade` (or restart after the background upgrade finishes).\"}\n",
+ "stderr": "nx-hook: unknown verb 'codex-git-guard' -- no hook is registered under that name in this installed nx CLI. The conexus plugin may be ahead of the installed nx CLI; it upgrades via the version-lockstep hook.\n"
+}

@@ -18,7 +18,7 @@ These agents **MUST proactively search** for context before starting:
 
 **Search Sources in Order**:
 1. **Bead**: where the project has a `.beads/` directory, `bd show <id>` for task context, design field, dependencies
-2. **Project Infrastructure**: this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested): read it on demand with `nx brief <topic>` or the `brief` tool)
+2. **Project Infrastructure**: this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested); session start does not print T2 notes (read them with `memory_get` or `memory_search`, and ready beads, where the project tracks work in beads, with `bd ready`)
 3. **T3 store**: mcp__nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 4. **Catalog link graph**: `mcp__nexus__query( question="[topic]", follow_links="implements" )` — the `query` tool automatically boosts results from documents with precise `implements` links
 5. **T2 memory**: mcp__nexus__memory_get( `project="{project}", title="ACTIVE_INDEX.md"`
@@ -161,9 +161,10 @@ and never take this lock.
   `/tmp/layout.sh.orig`). Measured on the same RG-E run: an agent that DID hold
   the lock still restored a SIBLING's backup from the shared unnamespaced path,
   leaving its own mutation in place after a "successful" restore. For a
-  tracked file, write the committed text back with `git show HEAD:<path> > <path>`
-  (read-only git; the shared-tree git guard denies checkout and restore to
-  subagents) — there is nothing to namespace.
+  tracked file that had no uncommitted edits before the mutation, write the
+  committed version back with `git cat-file --filters HEAD:./<path> > <path>`
+  (the git guard denies checkout and restore to subagents on a dirty tree, and
+  `git show` skips the repository's filters, so it can write an LFS pointer).
 - **Verify the restore against the repo, not against your own copy.** Diffing
   against the backup you just restored from is a tautology. `git status --short`
   is the check; that is how the above was caught.

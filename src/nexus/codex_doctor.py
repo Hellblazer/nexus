@@ -16,6 +16,11 @@ Read-only, and it never runs Codex against the user's Codex home: the one proces
   module cannot judge (a legacy one with no content hash, a Codex newer than the floor whose hash changed) is a row that says so
   and points at ``/hooks`` in the interactive Codex CLI. This check never starts ``codex app-server``. At 0.177.4 it syncs
   the curated plugins, reinstalls marketplace caches and creates its state databases in the home it runs against;
+* the scripts of the Git guard (``hooks/scripts`` in the installed package). The package ships ``hooks/scripts-manifest.json``, the
+  sha256 of each script, written by the build from the same list it copies. Codex hashes the whole plugin, so an edited, removed or extra
+  file under ``hooks/scripts`` makes it ask for approval again and skip the hooks, the guard included, without a word; a ``trust`` row
+  above says the hooks changed, and this row names the files and what to do. The manifest travels with the package, so it stays right
+  across a plugin-only release that changes a script. A package with no manifest (an older one) or no installed package gives no row;
 * context7's login, which this report does not read: ``codex mcp list`` loads the plugin manager and the auth store, and nothing
   shows it leaves the home alone. The row names the command.
 
@@ -326,6 +331,64 @@ def _hook_rows(home: Path, deadline: float) -> list[Row]:
     return rows
 
 
+SCRIPTS_DIR = "hooks/scripts"
+SCRIPTS_MANIFEST = "hooks/scripts-manifest.json"
+
+
+def _script_digest(path: Path) -> str:
+    """sha256 of a script's text with line ends read as ``\\n``: a Windows install may hold the package with ``\\r\\n``."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def script_changes(root: Path, deadline: float) -> tuple[list[str], list[str], list[str]]:
+    """``(edited, removed, extra)`` file names under the package's ``hooks/scripts`` against its manifest; all empty when it has none."""
+    manifest_file = root / SCRIPTS_MANIFEST
+    if not manifest_file.is_file():
+        return [], [], []
+    listed = json.loads(manifest_file.read_text(encoding="utf-8"))
+    if not isinstance(listed, dict):
+        raise ValueError("the scripts manifest is not an object")
+    scripts = root / SCRIPTS_DIR
+    present: dict[str, Path] = {}
+    for dirpath, dirs, files in os.walk(scripts):
+        dirs[:] = [d for d in dirs if d not in _SKIPPED_NAMES and not d.endswith(_SKIPPED_SUFFIXES)]
+        for name in files:
+            if not name.endswith(_SKIPPED_SUFFIXES):
+                present[(Path(dirpath) / name).relative_to(scripts).as_posix()] = Path(dirpath) / name
+    edited, removed, extra = [], [], []
+    for rel, digest in sorted(listed.items()):
+        if time.monotonic() > deadline:
+            raise TimeoutError("scripts check over its deadline")
+        if rel not in present:
+            removed.append(rel)
+        elif present[rel].is_symlink() or _script_digest(present[rel]) != digest:
+            edited.append(rel)
+    extra = sorted(set(present) - set(listed))
+    return edited, removed, extra
+
+
+def _script_rows(home: Path, deadline: float) -> list[Row]:
+    """One warning naming each changed script of the installed conexus package; nothing when it is unchanged or not installed."""
+    config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")) if (home / "config.toml").is_file() else {}
+    from nexus.codex_installation import enabled_packages  # noqa: PLC0415
+
+    ids = [key for key in enabled_packages(config) if key.startswith(PLUGIN + "@")]
+    if len(ids) != 1:
+        return []
+    root = _installed_root(home, ids[0], require_unique=True)
+    if root is None:
+        return []
+    edited, removed, extra = script_changes(root, deadline)
+    parts = [f"{label}: {', '.join(names)}" for label, names in (
+        ("changed since it was installed", edited), ("missing", removed), ("not part of the package", extra)) if names]
+    if not parts:
+        return []
+    return [Row("warn", f"Codex Git guard: the installed {ids[0]} package's hooks/scripts differ from what it shipped ({'; '.join(parts)}). "
+                "Codex treats the plugin as changed, skips its hooks without a message, and the guard that stops a delegated agent's "
+                "destructive Git commands does not run. Reinstall the conexus plugin, then approve its hooks again in Codex "
+                "(/hooks in the interactive Codex CLI; Choose Review hooks if offered).", review_pending=True)]
+
+
 def review_notice(home: Path) -> str | None:
     """Installation problems first, then actionable hook approvals. Never launch Codex or change trust."""
     return render(check(codex=None, home=home)) or None
@@ -351,7 +414,7 @@ def check(*, codex: Path | None, run: Run | None = None, home: Path | None = Non
     run, home = run or _run, home or codex_home()
     deadline = time.monotonic() + TOTAL_DEADLINE_S
     rows: list[Row] = []
-    steps: list[Callable[[], list[Row]]] = [lambda: _hook_rows(home, deadline)]
+    steps: list[Callable[[], list[Row]]] = [lambda: _hook_rows(home, deadline), lambda: _script_rows(home, deadline)]
     if codex is not None:
         steps.insert(0, lambda: [_version_row(codex, run, max(0.5, deadline - time.monotonic()))])
         steps.append(lambda: [CONTEXT7_ROW])

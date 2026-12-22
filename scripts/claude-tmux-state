@@ -350,6 +350,9 @@ BOARD_FLOOR=10
 BOARD_TOOL_EVERY=30
 BOARD_EXTRA_PATH=
 BOARD_HOME=
+# ID_DIR_OVERRIDE is empty in production (post_state reads <passwd home>/.config/nexus/identity) and is assigned, never read
+# from the environment: the test rig's copy names a directory it can write.
+ID_DIR_OVERRIDE=
 sweep() {
     sw_ids=$(reg_ids)
     [ -n "$sw_ids" ] || return 0
@@ -413,6 +416,45 @@ sweep_start() {
     return 0
 }
 
+# session_identity <claude pid> <identity dir>: sets si_id and si_gen from the process's identity token file, the one
+# SessionStart's bind left at <identity dir>/<pid>.<startedAt>.token (src/nexus/identity/token_file.py). No engine call: one
+# jq for the registry's startedAt (the file's own name) and one for the file. The startedAt comes from the live registry file
+# <CLAUDE_CONFIG_DIR, else ~/.claude>/sessions/<pid>.json, the file session_lookup reads, so a leftover file of an earlier
+# process with the same pid (another startedAt) is never read; a live registry file with no usable startedAt gives nothing.
+# Only when the registry file is gone (the clear post, sent after SessionEnd removed it) is the pid's file with the highest
+# startedAt read. Only the identity and the generation leave the file, never the token. Both are set or both are empty:
+# si_id only for "i" and digits (the id the engine mints), si_gen only for a non-negative integer. The pair names what this
+# process's file says, not that the process still holds the identity: a take-over rewrites only the taker's file.
+session_identity() {
+    si_id='' si_gen='' si_best='' si_at=-1
+    case $1 in '' | *[!0-9]*) return 0 ;; esac
+    si_reg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$1.json
+    if [ -f "$si_reg" ]; then
+        si_at=$(jq -r '.startedAt | if type == "number" and . >= 0 and . == floor and . < 1e17 then tostring else "" end' "$si_reg" 2>/dev/null) || return 0
+        case $si_at in '' | *[!0-9]*) return 0 ;; esac
+        si_best=$2/$1.$si_at.token
+    else
+        for si_f in "$2/$1".*.token; do
+            [ -f "$si_f" ] || continue
+            si_n=${si_f##*/}
+            si_n=${si_n%.token}
+            si_n=${si_n#*.}
+            case $si_n in '' | *[!0-9]* | ???????????????????*) continue ;; esac  # digits only, at most 18: a longer name overflows -gt
+            if [ "$si_n" -gt "$si_at" ] 2>/dev/null; then si_at=$si_n si_best=$si_f; fi
+        done
+    fi
+    [ -n "$si_best" ] && [ -f "$si_best" ] || return 0
+    si_out=$(jq -r 'def str: if type == "string" then . else "" end; def line: explode | map(if . < 32 or . == 127 then 32 else . end) | implode; def count: if type == "number" and . >= 0 and . == floor and . < 1e17 then tostring else "" end; if type == "object" then ((.identity | str | line), (.generation | count)) else empty end' "$si_best" 2>/dev/null) || return 0
+    si_nl='
+'
+    si_id=${si_out%%"$si_nl"*}
+    case $si_out in *"$si_nl"*) si_gen=${si_out#*"$si_nl"} ;; esac
+    case $si_id in i[0-9]*) case ${si_id#i} in *[!0-9]*) si_id='' ;; esac ;; *) si_id='' ;; esac
+    case $si_gen in '' | *[!0-9]*) si_gen='' ;; esac
+    [ -n "$si_id" ] && [ -n "$si_gen" ] || { si_id='' si_gen=''; }
+    return 0
+}
+
 # post_state <state> <since> <seen 0|1> [ttl]: start the post helper detached, in
 # its own session with stdio on /dev/null so it holds no pipe the harness reads
 # and survives a group kill (nohup does not; macOS has no setsid binary; perl
@@ -429,7 +471,9 @@ sweep_start() {
 # Everything else is dropped, so no repository variable can name the endpoint, the credential, the interpreter or the
 # loader (NX_*, PYTHON*, PERL*, LD_*, DYLD_*, SSL_*, OPENSSL_*, GCONV_PATH, and any name not listed). TMUX_PANE is not
 # passed: the helper takes the pane as an argument. No passwd home means no spawn; no python3 means no spawn and, for a
-# user who opted in, one line in the helper's log. Spawns nothing without the helper file or a session name; @cc_post
+# user who opted in, one line in the helper's log. The session's identity id and generation come after the ttl as identity=<id> and
+# generation=<n> words (session_identity: its token file under <passwd home>/.config/nexus/identity, never the environment's
+# config directory). Spawns nothing without the helper file or a session name; @cc_post
 # counts the spawns, and @cc_name and @cc_pid keep the name it resolved and its Claude pid for the clear post.
 post_state() {
     helper=$(helper_path)
@@ -483,18 +527,21 @@ post_state() {
         tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
         tmux set -p -t "$p" @cc_pid "$ps_pid" 2>/dev/null
     fi
+    # A sweep posts a dead session's clear under its old pid, which may now be a live process's: never read that one's file.
+    si_id='' si_gen=''
+    [ -n "${post_sweep:-}" ] || session_identity "$ps_pid" "${ID_DIR_OVERRIDE:-$ps_home/.config/nexus/identity}"
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
     tmux set -p -t "$p" @cc_post "$ps_n" 2>/dev/null
     if [ -n "$ps_perl" ]; then
         /usr/bin/env -i HOME="$ps_home" PATH="$ps_path" ${TMUX:+"TMUX=$TMUX"} ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} ${TERM:+"TERM=$TERM"} \
-            "$ps_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+            "$ps_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} ${si_id:+"identity=$si_id"} ${si_gen:+"generation=$si_gen"} </dev/null >/dev/null 2>&1 &
         post_spawned=1
     else
         # No perl (a minimal image): the same detach from python3, os.setsid then exec.
         /usr/bin/env -i HOME="$ps_home" PATH="$ps_path" ${TMUX:+"TMUX=$TMUX"} ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} ${TERM:+"TERM=$TERM"} \
-            "$ps_py" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+            "$ps_py" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} ${si_id:+"identity=$si_id"} ${si_gen:+"generation=$si_gen"} </dev/null >/dev/null 2>&1 &
         post_spawned=1
     fi
 }

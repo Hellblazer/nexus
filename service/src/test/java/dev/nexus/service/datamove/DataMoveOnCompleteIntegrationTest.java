@@ -155,7 +155,7 @@ class DataMoveOnCompleteIntegrationTest extends DataMoveIntegrationBase {
         registerValidating("oc-worker");
         DataMoveTestFixtures.addNewShapeCheck(su);
         var seen = new CopyOnWriteArrayList<FailureHandler.Failure>();
-        var w = worker(installed(), null, f -> {
+        var w = worker(resetInstaller(), null, f -> {
             seen.add(f);
             return FailureHandler.Disposition.blocked(f.detail());
         }, new VerifyingFinisher());

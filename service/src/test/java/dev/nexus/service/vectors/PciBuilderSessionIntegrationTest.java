@@ -224,18 +224,20 @@ class PciBuilderSessionIntegrationTest {
         assertThat(leaf(M1024, T2).indexes()).as("the other tenant's leaf is untouched")
             .extracting(PciCatalog.Index::name).doesNotContain(name);
 
-        // vectors-030 / vectors-004:321-327: the per-collection index must match the leaf's own index in
-        // access method, operator class (schema included) and options.
+        // vectors-030 / vectors-004:321-327: the per-collection index matches the leaf's own index in access method and operator
+        // class (schema included). Its options are no longer the leaf's: a new build is made at ef_construction 200 (nexus-w47y6.1),
+        // the leaf's own index stays at 16/64, and no runtime code compares the two.
         IndexShape reference = shapeOf(leaf, "embedding_1024", false);
         IndexShape built = shapeOf(leaf, "embedding_1024", true);
         assertThat(reference.accessMethod()).isEqualTo("hnsw");
         assertThat(built.accessMethod()).isEqualTo(reference.accessMethod());
         assertThat(built.opclass()).as("opclass text").isEqualTo(reference.opclass());
-        assertThat(built.options()).isEqualTo(reference.options());
-        assertThat(built.options()).contains("m=" + PciBuilderSession.BUILD_M)
-            .contains("ef_construction=" + PciBuilderSession.BUILD_EF_CONSTRUCTION);
-        assertThat(PciBuilderSession.BUILD_M).isEqualTo(16);
-        assertThat(PciBuilderSession.BUILD_EF_CONSTRUCTION).isEqualTo(64);
+        assertThat(built.options()).contains("m=" + PciBuilderSession.NEW_BUILD_M)
+            .contains("ef_construction=" + PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION);
+        assertThat(PciBuilderSession.NEW_BUILD_M).as("Sam, 2026-12-21: the leaf index's m, a higher ef_construction").isEqualTo(16);
+        assertThat(PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION).isEqualTo(200);
+        assertThat(built.options()).as("the built index's own reloptions, read back from pg_class").contains("m=16").contains("ef_construction=200");
+        assertThat(reference.options()).as("the leaf's own index is not touched").contains("ef_construction=64");
     }
 
     record IndexShape(String accessMethod, String opclass, String options) { }

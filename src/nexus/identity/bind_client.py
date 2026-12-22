@@ -16,8 +16,9 @@ server's pending bind and renewal make (alias, session, bindings by host and its
 bind with start/resume/fork/refresh/end, renew) are all admitted to the data credential, and so is ``release`` of an
 ephemeral identity by the process that holds it (an engine that carries nexus-c6t9v.2.16, RDR-268 Step 8: a data credential with
 the identity's own token, the tenant credential with the holder's process alone; a data credential's release of a seat is
-refused); ``clear`` and ``takeover`` are the tenant credential's; so are ``rename`` and ``purge``, and ``gone`` is too unless a data credential
-sends a live identity token (:meth:`IdentityClient.gone`).
+refused); ``clear`` and ``takeover`` are the tenant credential's; so is ``purge``; ``gone`` is too unless a data credential
+sends a live identity token (:meth:`IdentityClient.gone`), and so is ``rename`` unless a data credential sends the live identity
+token of the seat it renames, its own (:meth:`IdentityClient.rename`; RDR-253 amendment, Sam 2026-12-21).
 """
 from __future__ import annotations
 
@@ -43,6 +44,10 @@ SCOPE_DATA: str = "data"
 OLD_ENGINE_SEAT_REFUSAL: str = "a 'data' credential may not call"
 #: The one line every seat caller says for it.
 SEATS_NEED_ENGINE: str = "seats need engine 0.1.197 in cloud mode"
+#: The same refusal of a data credential's ``rename`` (RDR-253 amendment, Sam 2026-12-21): an engine that predates the
+#: amendment answers it as it answers a seat route, so the 0.1.197 line would name the wrong engine.
+RENAME_NEEDS_ENGINE: str = ("renaming a seat from a session needs a newer engine in cloud mode (this one admits rename only to the "
+                            "tenant credential)")
 
 #: The bind events a data credential sends only with the identity's own live token (engine 0.1.198, RDR-253: a refresh
 #: or fork mints or re-keys a token, so the fence's check applies; RDR-268 Step 8: a release of an ephemeral identity
@@ -145,7 +150,7 @@ SEAT_LIMIT_ADVICE = ("reuse one of them, or make a new one from a local-mode or 
 _SEAT_REFUSALS = {
     "identity_not_held": "no process holds this identity now, so its token cannot act for it",
     "not_ephemeral": "that identity is not an ephemeral one: only an ephemeral identity is promoted to a seat",
-    "forbidden": "this credential may not make, promote or delegate seats",
+    "forbidden": "this credential may not make, promote, rename or delegate seats",
 }
 
 
@@ -388,9 +393,18 @@ class IdentityClient:
         which must name *identity*)."""
         return self._request("POST", f"/{identity}/promote", json={"name": name}, token=token)
 
-    def rename(self, old: str, new: str) -> dict[str, Any]:
-        """Retire seat *old*'s alias (a name or an id) and give it *new*, retitling its board entry (tenant credential only)."""
-        return self._request("POST", "/rename", json={"old": old, "new": new})
+    def rename(self, old: str, new: str, *, token: str | TokenFile | None = None) -> dict[str, Any]:
+        """Retire seat *old*'s alias (a name or an id) and give it *new*, retitling its board entry.
+
+        The tenant credential renames any seat. A data credential renames only the seat its own live identity token names
+        (RDR-253 amendment, Sam 2026-12-21: own seat only, fenced as :meth:`promote`): with no *token* the engine answers
+        ``403 identity_token_required``, with another identity's ``403 not_owner``, with a superseded one
+        ``409 generation_superseded``, with the token of a seat that no longer holds it ``409 identity_not_held``. An engine
+        that predates the amendment answers a data credential ``403 forbidden`` whatever it sends. The tenant credential never sends an identity token: it is dropped
+        here, as in :meth:`gone`."""
+        if self._scope != SCOPE_DATA:
+            token = None
+        return self._request("POST", "/rename", json={"old": old, "new": new}, token=token)
 
     def purge(self, identity: str) -> dict[str, Any]:
         """The operator purge of an identity's fenced state (tenant credential only); the engine refuses a live,

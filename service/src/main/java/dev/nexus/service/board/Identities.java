@@ -61,6 +61,15 @@ public record Identities(Map<String, String> identityOfStamp, Map<String, Presen
         return live(identity) && "seat".equals(p.kind());
     }
 
+    /**
+     * A live, leased ephemeral identity (a launch that named no seat): the only non-member a valid push claim may
+     * make the owner of a red (nexus-o5x5r).
+     */
+    public boolean liveEphemeral(String identity) {
+        Presence p = identity == null ? null : presence.get(identity);
+        return live(identity) && "ephemeral".equals(p.kind());
+    }
+
     public boolean unleased(String identity) {
         Presence p = identity == null ? null : presence.get(identity);
         return p != null && LIVE.equals(p.state()) && UNLEASED.equals(p.lease());

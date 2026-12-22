@@ -94,7 +94,7 @@ def test_session_context_with_an_unreachable_endpoint_keeps_logs_out_of_both_str
     # The intended output is all there: the T1 section, the reachability warning, and the on-demand line.
     assert "## T1: the working layer" in proc.stdout, proc.stdout
     assert "WARNING: T2 memory unreachable" in proc.stdout, proc.stdout
-    assert "More on demand" in proc.stdout, proc.stdout
+    assert "`nx brief me`" in proc.stdout, proc.stdout
 
     for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
         leaked = _STRUCTLOG_INFO_LINE.findall(stream)

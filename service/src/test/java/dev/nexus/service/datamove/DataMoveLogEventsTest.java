@@ -109,7 +109,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
     }
 
     private DataMoveWorker realWorker(MoveFinisher finisher) {
-        return worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(),
+        return worker(resetInstaller(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(),
             Duration.ofSeconds(3)), finisher, true, Clock.systemUTC());
     }
 
@@ -363,7 +363,8 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
     /** {@code stage=FINISH} is reachable only from a finisher that answers FAILED or BLOCKED; {@link VerifyingFinisher} never does. */
     @Test
     void aFinisherThatSaysFailed_orBlocked_isOneEventEach_noneIsSilent() {
-        register("le-seam-failed", "plain_rows", 50, 0);
+        // 5 chunks of 20,000 rows a move: the verdict comes after the chunks and does not depend on their count
+        register("le-seam-failed", "plain_rows", 20_000, 0);
         var failing = realWorker(c -> MoveFinisher.Result.failed("the finisher's verdict"));
         List<Event> failedEvents = capture(() -> failing.runCycle());
         assertThat(of(failedEvents, "data_move_failed", "le-seam-failed")).hasSize(1);
@@ -372,7 +373,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         assertThat(of(failedEvents, "data_move_failed", "le-seam-failed").get(0).get("stage")).isEqualTo("FINISH");
 
         ctx().deleteFrom(table("nexus", "data_moves")).execute();
-        register("le-seam-blocked", "plain_rows", 50, 0);
+        register("le-seam-blocked", "plain_rows", 20_000, 0);
         var blocking = realWorker(c -> MoveFinisher.Result.blocked("the finisher waits"));
         List<Event> blockedEvents = capture(() -> blocking.runCycle());
         assertThat(of(blockedEvents, "data_move_blocked", "le-seam-blocked")).hasSize(1);
@@ -461,7 +462,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         // the handler reads the run's recorded errors and writes the retry count on the pass's connection: here it is down
         FailureHandler poisoned = f -> real.onFailure(new FailureHandler.Failure(f.move(), f.stage(), f.runLabel(),
             f.drivingSchema(), f.drivingTable(), f.tenant(), f.errorMark(), f.raised(), f.detail(), unreachableRegistry()));
-        var w = worker(installed(), null, poisoned, new VerifyingFinisher(), true, Clock.systemUTC());
+        var w = worker(resetInstaller(), null, poisoned, new VerifyingFinisher(), true, Clock.systemUTC());
 
         Logged logged = logged(() -> assertThat(w.runCycle()).isEqualTo(1));
 
@@ -564,7 +565,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         var clock = new DataMoveFailureIntegrationTest.MutableClock();
         DataMoveTestFixtures.register(ctx(), "le-twice", "tenant_plain", 50, 0, null, "fault-template.sql");
         fault("40001", 1);
-        var w = worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock,
+        var w = worker(resetInstaller(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock,
             Duration.ofSeconds(3)), new VerifyingFinisher(), true, clock);
 
         List<Event> events = capture(() -> {
