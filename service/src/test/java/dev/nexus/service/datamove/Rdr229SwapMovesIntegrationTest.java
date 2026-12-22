@@ -294,7 +294,8 @@ class Rdr229SwapMovesIntegrationTest extends Rdr229SwapMovesFixtures {
         }
         String chunksVerification = ((String) moves(LABEL_F.eq(CHUNKS_SWAP)).get(0).get("verification")).toLowerCase(java.util.Locale.ROOT);
         assertThat(chunksVerification).as("the chunks swap's verification reads the catalogs only: no heap scan, no registry anti-join")
-            .contains("pg_partition_tree").contains("indisvalid").doesNotContain("catalog_collections").doesNotContain("chunk_text")
+            .contains("pg_inherits", "pg_class", "pg_index", "indisvalid").doesNotContain("pg_partition_tree")
+            .doesNotContain("catalog_collections").doesNotContain("chunk_text")
             .doesNotContain("transaction_read_only");
 
         runUntilComposite(finisher);
