@@ -10,6 +10,51 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RunReconciliationIntegrationTest extends DataMoveIntegrationBase {
     @Test
+    void priorCoordinatorAloneDefersAdmissionUntilItExits() throws Exception {
+        String label = "m-prior-coordinator";
+        register(label, "plain_rows", 100_000, 0);
+        var replacement = worker(resetInstaller(), 0);
+        var calls = new AtomicInteger();
+        replacement.beforeCallHook = calls::incrementAndGet;
+        int free = MovePreflight.freeWorkerSlots(ctx());
+        var key = DSL.val(6721902L);
+        String name = DataMoveWorker.APPLICATION_NAME_PREFIX + "previous-call";
+        try (var connection = adminPool.getConnection()) {
+            var prior = DSL.using(connection, org.jooq.SQLDialect.POSTGRES);
+            connection.setAutoCommit(false);
+            prior.select(DSL.function("set_config", String.class, DSL.val("application_name"),
+                DSL.val(name), DSL.val(true))).fetch();
+            ctx().select(DSL.function("pg_advisory_lock", Object.class, key)).fetch();
+            try {
+                var blocked = prior.select(DSL.function("pg_advisory_xact_lock", Object.class, key)).fetchAsync();
+                try {
+                    var active = ctx().selectOne().from(table("pg_catalog", "pg_stat_activity"))
+                        .where(DSL.field(DSL.name("application_name"), String.class).eq(name))
+                        .and(DSL.field(DSL.name("state"), String.class).eq("active"))
+                        .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"));
+                    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                    while (!ctx().fetchExists(active) && System.nanoTime() < deadline) {
+                        Thread.sleep(25);
+                    }
+                    assertThat(ctx().fetchExists(active)).isTrue();
+                    assertThat(MovePreflight.freeWorkerSlots(ctx())).isEqualTo(free);
+                    replacement.runCycle();
+                    assertThat(calls.get()).as("the old coordinator can still launch work").isZero();
+                    assertThat(DataMoveRuns.activeRun(ctx(), label)).isNull();
+                } finally {
+                    ctx().select(DSL.function("pg_advisory_unlock", Boolean.class, key)).fetch();
+                    blocked.toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS);
+                }
+            } finally {
+                connection.rollback();
+            }
+        }
+        replacement.runCycle();
+        assertThat(calls.get()).isOne();
+        assertEveryRowMovedOnce("plain_rows", 100_000);
+    }
+
+    @Test
     void noRunVisibleWhileAnAutonomousWorkerIsStillActive() throws Exception {
         String label = "m-creating";
         register(label, "plain_rows", 50_000, 0);
