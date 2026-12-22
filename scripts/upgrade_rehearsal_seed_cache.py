@@ -1339,7 +1339,7 @@ class SeedCache:
     def _drop_stale_tmp(self) -> None:
         now = time.time()
         for d in self.root.iterdir():
-            if d.is_dir() and d.name.startswith((".tmp-", ".evict-")):
+            if d.is_dir() and d.name.startswith((".tmp-", ".evict-", ".old-")):  # .old-: a replace that was killed
                 with contextlib.suppress(OSError):
                     if now - d.stat().st_mtime > STALE_TMP_S:
                         shutil.rmtree(d, ignore_errors=True)

@@ -258,3 +258,14 @@ def test_a_restore_does_not_write_its_manifest_over_an_entry_replaced_under_it(t
     assert (entry / "manifest.json").read_text() == want, "the new entry's manifest was overwritten"
     again = cache(tmp_path).restore(k, new_run(tmp_path / "again"), floor=FLOOR)
     assert again.ok, again.reason
+
+
+def test_a_renamed_aside_entry_left_by_a_killed_fetch_is_swept_like_a_temp_dir(tmp_path: Path) -> None:
+    c = cache(tmp_path)
+    stale, fresh = tmp_path / "cache" / ".old-8.0.0-real-x.41", tmp_path / "cache" / ".old-8.0.0-real-y.42"
+    stale.mkdir(parents=True)
+    fresh.mkdir()
+    old = stale.stat().st_mtime - 2 * sc.STALE_TMP_S
+    os.utime(stale, (old, old))
+    assert c.save(key(), make_run(tmp_path, "seed-a"), floor=FLOOR).saved
+    assert not stale.exists() and fresh.exists()
