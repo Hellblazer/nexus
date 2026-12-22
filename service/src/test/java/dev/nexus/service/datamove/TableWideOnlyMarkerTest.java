@@ -82,7 +82,8 @@ class TableWideOnlyMarkerTest {
     private static boolean readsOnlyTheCatalog(String text) {
         List<String> from = readFrom(text);
         // Only the local recursive CTE may be unqualified. Still inspect every relation inside it.
-        boolean tree = text.startsWith(DataMove.TABLE_WIDE_ONLY_MARKER + "\nWITH RECURSIVE tree(relid) AS (");
+        boolean tree = Pattern.compile(Pattern.quote(DataMove.TABLE_WIDE_ONLY_MARKER)
+            + "\\s+WITH\\s+RECURSIVE\\s+tree\\(relid\\)\\s+AS\\s*\\(").matcher(text).lookingAt();
         return from.stream().anyMatch(r -> r.startsWith("pg_catalog."))
             && from.stream().allMatch(r -> r.startsWith("pg_catalog.") || (tree && r.equals("tree")));
     }

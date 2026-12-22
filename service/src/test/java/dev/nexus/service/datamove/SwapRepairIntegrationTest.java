@@ -33,7 +33,8 @@ class SwapRepairIntegrationTest extends DataMoveIntegrationBase {
         String centroids = stage("taxonomy_centroids", "");
         ctx().update(DATA_MOVES).set(DATA_MOVES.PAUSED_AT, DSL.currentOffsetDateTime())
             .set(DATA_MOVES.PAUSED_BY, "operator").where(paused ? DATA_MOVES.LABEL.in(chunks, centroids) : DATA_MOVES.LABEL.eq(centroids)).execute();
-        register("unrelated", "plain_rows", 50000, 0);
+        // Completed dml_utils runs survive registry resets between parameter values.
+        register(paused ? "unrelated-paused" : "unrelated-active", "plain_rows", 50000, 0);
         var worker = worker(resetInstaller(), null);
         su.setAutoCommit(false);
         try {
