@@ -20,14 +20,18 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 @pytest.mark.parametrize("failure", [
     "missing", "failed", "incomplete", "wrong_bytes", "wrong_commit", "no_review",
     "no_decision", "wrong_decision", "stale_decision", "replaced",
-    "missing_evidence", "blank_evidence", "missing_recovery", "failed_trials", "dispatch", "published", "ok",
+    "missing_evidence", "blank_evidence", "failed_trials", "dispatch", "published", "ok", "other_id",
+    "wrong_draft", "wrong_live_id", "tag_moved", "blank_record", "uploading", "no_matrix",
+    *(f"omit_{key}" for key in ("database", "modules", "recovery", "service", "search", "indexes")),
 ])
 def test_held_draft(tmp_path: Path, failure: str) -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     checkout, promote = jobs["promote-release"]["steps"]
     files = checkout["with"]["sparse-checkout"].splitlines()
+    release_id = 107 if failure == "other_id" else 42
+    should_publish = failure in ("ok", "other_id")
     work, sha = tmp_path, SHA
-    if failure == "ok":
+    if should_publish:
         work, sha = _checkout(tmp_path, [*files, ".github/workflows/engine-service-release.yml"])
     for path in files:
         target = tmp_path / path
@@ -39,12 +43,12 @@ def test_held_draft(tmp_path: Path, failure: str) -> None:
     gh.write_text(gh.read_text().replace('case "$1 $2" in', """
 case "$*" in
     "api repos/owner/repo/commits/develop "*) echo "$REVIEW_SHA"; exit;;
-    "api repos/owner/repo/commits/"*) echo "$GITHUB_SHA"; exit;;
-    "api repos/owner/repo/releases/42 -X PATCH -F draft=false --silent") exit 0;;
-    "api repos/owner/repo/releases/42") cat "$FIXTURE/draft.json"; exit;;
+    "api repos/owner/repo/commits/"*) echo "$TAG_SHA"; exit;;
+    "api repos/owner/repo/releases/$DRAFT_ID -X PATCH -F draft=false --silent") exit 0;;
+    "api repos/owner/repo/releases/$DRAFT_ID") cat "$FIXTURE/draft.json"; exit;;
     *manifest.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/manifest.json"; exit;;
     *approval.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/approval.json"; exit;;
-    *databaseId*) echo 42; exit;;
+    *databaseId*) echo "$DRAFT_ID"; exit;;
 esac
 case "$1 $2" in"""))
     assets = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in _all_assets()}
@@ -57,11 +61,11 @@ case "$1 $2" in"""))
         del rows["17/0.8.7"]["evidence"]
     if failure == "blank_evidence":
         rows["17/1.0.0"]["evidence"]["modules"] = "   "
-    if failure == "missing_recovery":
-        del rows["19/1.0.0"]["evidence"]["recovery"]
+    if failure.startswith("omit_"):
+        del rows["19/1.0.0"]["evidence"][failure.removeprefix("omit_")]
     if failure == "failed_trials":
         rows["19/1.0.0"]["evidence"] = {}
-    manifest = {"tag": TAG, "commit": sha, "draft": 42, "assets": assets, "linux-arm64": rows,
+    manifest = {"tag": TAG, "commit": sha, "draft": release_id, "assets": assets, "linux-arm64": rows,
                 "nexus-qouqu.1.1": "pass", "nexus-qouqu.1.9": "pass"}
     if failure == "failed":
         rows["19/1.0.0"]["result"] = "fail"
@@ -73,23 +77,32 @@ case "$1 $2" in"""))
         del manifest["nexus-qouqu.1.9"]
     if failure == "wrong_commit":
         manifest["commit"] = "b" * 40
+    if failure == "wrong_draft":
+        manifest["draft"] = 43
+    if failure == "no_matrix":
+        del manifest["nexus-qouqu.1.1"]
     raw = json.dumps(manifest)
     if failure != "missing":
         (tmp_path / "manifest.json").write_text(raw)
     approval = {"tag": TAG, "manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
                 "decision": "hold" if failure == "wrong_decision" else "release", "record": "cut-123"}
+    if failure == "blank_record":
+        approval["record"] = "  "
     if failure == "stale_decision":
         approval["manifest_sha256"] = "e" * 64
     if failure != "no_decision":
         (tmp_path / "approval.json").write_text(json.dumps(approval))
     if failure == "replaced":
         assets["nexus-pg-linux-arm64.txz"] = "sha256:" + "3" * 64
-    draft = {"tag_name": TAG, "draft": failure != "published", "id": 42,
+    draft = {"tag_name": TAG, "draft": failure != "published", "id": 43 if failure == "wrong_live_id" else release_id,
              "assets": [{"name": k, "digest": v, "state": "uploaded"} for k, v in assets.items()]}
+    if failure == "uploading":
+        draft["assets"][0]["state"] = "starter"
     (tmp_path / "draft.json").write_text(json.dumps(draft))
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"ref": f"refs/tags/{TAG}", "after": sha}))
-    env = dict(os.environ, FIXTURE=str(tmp_path), REVIEW_SHA="c" * 40, GITHUB_EVENT_PATH=str(event),
+    env = dict(os.environ, DRAFT_ID=str(release_id), TAG_SHA="f" * 40 if failure == "tag_moved" else sha,
+               FIXTURE=str(tmp_path), REVIEW_SHA="c" * 40, GITHUB_EVENT_PATH=str(event),
                GITHUB_ACTIONS="true", GITHUB_REF=f"refs/tags/{TAG}", PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_REF_NAME=TAG,
                GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=sha, WINDOWS_LEGS="off",
                GITHUB_EVENT_NAME="workflow_dispatch" if failure == "dispatch" else "push")
@@ -98,10 +111,10 @@ case "$1 $2" in"""))
     calls = log.read_text().splitlines()
     assert not any(line.startswith("release edit") for line in calls)
     edits = [line for line in calls if "PATCH" in line]
-    if failure == "ok":
-        assert edits == ["api repos/owner/repo/releases/42 -X PATCH -F draft=false --silent"]
-    assert len(edits) == int(failure == "ok"), result
-    assert (result.returncode == 0) == (failure == "ok"), result.stderr
+    if should_publish:
+        assert edits == [f"api repos/owner/repo/releases/{release_id} -X PATCH -F draft=false --silent"]
+    assert len(edits) == int(should_publish), result
+    assert (result.returncode == 0) == should_publish, result.stderr
 
 
 @pytest.mark.parametrize(("listed", "event", "mode"), [
