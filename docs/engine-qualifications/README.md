@@ -10,10 +10,32 @@ separate decisions.
 The original tag run stamps and signs the native binaries. The four
 upload paths refuse to overwrite a held asset. Once all builds and
 smokes pass, expect the promotion job to fail closed until the evidence
-exists. Keep the draft private. Fetch its assets with
-`scripts/fetch_draft_engine.py` and retain their verification evidence.
-Use the raw `nexus-service-linux-arm64` digest for the three engine runs.
-Check the executable in the local archive against the raw binary too.
+exists. Keep the draft private. Fetch the local archives and sidecars with
+`uv run python scripts/fetch_draft_engine.py "$tag" --platform linux-arm64`.
+Fetch the separate raw executable into a fresh directory. Set `tag` to
+the reviewed tag and run from the repository root.
+
+```bash
+set -euo pipefail
+raw=$(mktemp -d)
+asset=nexus-service-linux-arm64
+gh release download "$tag" --dir "$raw" --pattern "$asset" --pattern "$asset.sha256" \
+  --pattern "$asset.sigstore.json" --pattern "$asset.cosign.bundle"
+identity="https://github.com/Hellblazer/nexus/.github/workflows/engine-service-release.yml@refs/tags/$tag"
+issuer=https://token.actions.githubusercontent.com
+archive=".engine-draft/$tag/$asset.txz"
+for file in "$raw/$asset" "$archive"; do
+  cosign verify-blob "$file" --new-bundle-format --bundle "$file.sigstore.json" \
+    --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+done
+shasum -a 256 "$raw/$asset" "$archive"
+test "$(tar -tf "$archive")" = nexus-service
+tar -xOf "$archive" nexus-service > "$raw/from-archive"
+cmp "$raw/$asset" "$raw/from-archive"
+```
+
+Check both hashes against the draft and sidecars before using the raw
+binary digest for all three pairs. Stop on any mismatch.
 
 On develop, review and record two files under
 `docs/engine-qualifications/<tag>/`. Neither belongs on the tag itself.
@@ -25,8 +47,9 @@ On develop, review and record two files under
    The `linux-arm64` object has exactly three keys, `17/0.8.7`,
    `17/1.0.0` and `19/1.0.0`. Each value records `engine` (the same
    prefixed binary digest) and `result` (`pass` only on full success).
-   Attach the supporting database, module and recovery evidence to
-   each row. The top-level keys `nexus-qouqu.1.1` and
+   Each row needs an `evidence` object with nonempty references for
+   `database`, `modules`, `recovery`, `service`, `indexes` and `search`.
+   Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
    `nexus-qouqu.1.9` must both record `pass` after matrix and phase
    validation. The startup diagnostics alone never qualify.
 2. After the operator explicitly authorizes **publication** of those

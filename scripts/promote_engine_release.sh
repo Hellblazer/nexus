@@ -88,6 +88,14 @@ if ! python3 "$HERE/check_engine_cut_riders.py" sizes "$tag" --assets-json "$ass
   exit 1
 fi
 # Check the immutable tag policy here too, including on a promotion-only rerun.
-python3 "$HERE/engine_qualification.py" "$tag" "$repo" "${names[@]}"
-gh release edit "$tag" --repo "$repo" --draft=false
+target="$(python3 "$HERE/engine_qualification.py" "$tag" "$repo" "${names[@]}")"
+if [[ "$target" == ordinary ]]; then
+  gh release edit "$tag" --repo "$repo" --draft=false
+elif [[ "$target" =~ ^[1-9][0-9]*$ ]]; then
+  # A replacement draft with the same tag must never inherit the original approval.
+  gh api "repos/$repo/releases/$target" -X PATCH -F draft=false --silent
+else
+  echo "::error::no verified promotion target" >&2
+  exit 1
+fi
 echo "published $tag"

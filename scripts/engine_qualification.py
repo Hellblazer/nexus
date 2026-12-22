@@ -33,9 +33,9 @@ def gh(*args: str) -> bytes:
     return subprocess.check_output(["gh", *args], timeout=45)
 
 
-def check(tag: str, repo: str, expected: set[str]) -> None:
+def check(tag: str, repo: str, expected: set[str]) -> str:
     if not candidate(tag):
-        return
+        return "ordinary"
     require(os.environ["GITHUB_EVENT_NAME"] == "push" and tag == os.environ["GITHUB_REF_NAME"],
             "only the original tag run can publish")
     sha = os.environ["GITHUB_SHA"]
@@ -66,6 +66,11 @@ def check(tag: str, repo: str, expected: set[str]) -> None:
         row = pairs[pair]
         require(row["result"] == "pass" and row["engine"] == assets["nexus-service-linux-arm64"],
                 f"{pair} failed or used different bytes")
+        evidence = row.get("evidence")
+        require(isinstance(evidence, dict), f"{pair} has no supporting evidence")
+        for area in ("database", "modules", "recovery", "service", "indexes", "search"):
+            ref = evidence.get(area)
+            require(isinstance(ref, str) and bool(ref.strip()), f"{pair} missing {area} evidence")
     approval = json.loads(record("approval"))
     require(approval["tag"] == tag and approval["decision"] == "release"
             and isinstance(approval["record"], str) and bool(approval["record"].strip())
@@ -79,6 +84,7 @@ def check(tag: str, repo: str, expected: set[str]) -> None:
     require(len(actual) == len(expected) and all(a["state"] == "uploaded" for a in actual)
             and {a["name"]: a["digest"] for a in actual} == assets, "draft bytes changed")
     sys.stderr.write(f"Qualification and release decision verified at {revision}\n")
+    return str(release)
 
 
 if __name__ == "__main__":
@@ -86,4 +92,4 @@ if __name__ == "__main__":
         require(os.environ["GITHUB_EVENT_NAME"] == "push", "dispatch cannot target a release tag")
         sys.stdout.write("held\n" if candidate(sys.argv[2]) else "ordinary\n")
     else:
-        check(sys.argv[1], sys.argv[2], set(sys.argv[3:]))
+        sys.stdout.write(check(sys.argv[1], sys.argv[2], set(sys.argv[3:])) + "\n")

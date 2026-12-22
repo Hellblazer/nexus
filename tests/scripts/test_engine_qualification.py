@@ -19,7 +19,8 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 
 @pytest.mark.parametrize("failure", [
     "missing", "failed", "incomplete", "wrong_bytes", "wrong_commit", "no_review",
-    "no_decision", "wrong_decision", "replaced", "dispatch", "published", "ok",
+    "no_decision", "wrong_decision", "stale_decision", "replaced",
+    "missing_evidence", "blank_evidence", "missing_recovery", "failed_trials", "dispatch", "published", "ok",
 ])
 def test_held_draft(tmp_path: Path, failure: str) -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
@@ -37,15 +38,29 @@ def test_held_draft(tmp_path: Path, failure: str) -> None:
     gh = bindir / "gh"
     gh.write_text(gh.read_text().replace('case "$1 $2" in', """
 case "$*" in
+    "api repos/owner/repo/commits/develop "*) echo "$REVIEW_SHA"; exit;;
     "api repos/owner/repo/commits/"*) echo "$GITHUB_SHA"; exit;;
-    "api repos/owner/repo/releases/42"*) cat "$FIXTURE/draft.json"; exit;;
-    *manifest.json*) cat "$FIXTURE/manifest.json"; exit;;
-    *approval.json*) cat "$FIXTURE/approval.json"; exit;;
+    "api repos/owner/repo/releases/42 -X PATCH -F draft=false --silent") exit 0;;
+    "api repos/owner/repo/releases/42") cat "$FIXTURE/draft.json"; exit;;
+    *manifest.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/manifest.json"; exit;;
+    *approval.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/approval.json"; exit;;
     *databaseId*) echo 42; exit;;
 esac
 case "$1 $2" in"""))
-    assets = dict.fromkeys(_all_assets(), DIGEST)
+    assets = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name in _all_assets()}
+    assets["nexus-service-linux-arm64"] = DIGEST
     rows = {p: {"engine": DIGEST, "result": "pass"} for p in ["17/0.8.7", "17/1.0.0", "19/1.0.0"]}
+    for pair, row in rows.items():
+        row["evidence"] = {key: f"nexus/reviewed-{pair}-{key}" for key in
+                           ("database", "modules", "recovery", "service", "search", "indexes")}
+    if failure == "missing_evidence":
+        del rows["17/0.8.7"]["evidence"]
+    if failure == "blank_evidence":
+        rows["17/1.0.0"]["evidence"]["modules"] = "   "
+    if failure == "missing_recovery":
+        del rows["19/1.0.0"]["evidence"]["recovery"]
+    if failure == "failed_trials":
+        rows["19/1.0.0"]["evidence"] = {}
     manifest = {"tag": TAG, "commit": sha, "draft": 42, "assets": assets, "linux-arm64": rows,
                 "nexus-qouqu.1.1": "pass", "nexus-qouqu.1.9": "pass"}
     if failure == "failed":
@@ -63,6 +78,8 @@ case "$1 $2" in"""))
         (tmp_path / "manifest.json").write_text(raw)
     approval = {"tag": TAG, "manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
                 "decision": "hold" if failure == "wrong_decision" else "release", "record": "cut-123"}
+    if failure == "stale_decision":
+        approval["manifest_sha256"] = "e" * 64
     if failure != "no_decision":
         (tmp_path / "approval.json").write_text(json.dumps(approval))
     if failure == "replaced":
@@ -72,13 +89,17 @@ case "$1 $2" in"""))
     (tmp_path / "draft.json").write_text(json.dumps(draft))
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"ref": f"refs/tags/{TAG}", "after": sha}))
-    env = dict(os.environ, FIXTURE=str(tmp_path), GITHUB_EVENT_PATH=str(event),
+    env = dict(os.environ, FIXTURE=str(tmp_path), REVIEW_SHA="c" * 40, GITHUB_EVENT_PATH=str(event),
                GITHUB_ACTIONS="true", GITHUB_REF=f"refs/tags/{TAG}", PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_REF_NAME=TAG,
                GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=sha, WINDOWS_LEGS="off",
                GITHUB_EVENT_NAME="workflow_dispatch" if failure == "dispatch" else "push")
     result = subprocess.run(["bash", "-c", promote["run"]], cwd=work, env=env,
                             capture_output=True, text=True, timeout=20, check=False)
-    edits = [line for line in log.read_text().splitlines() if line.startswith("release edit")]
+    calls = log.read_text().splitlines()
+    assert not any(line.startswith("release edit") for line in calls)
+    edits = [line for line in calls if "PATCH" in line]
+    if failure == "ok":
+        assert edits == ["api repos/owner/repo/releases/42 -X PATCH -F draft=false --silent"]
     assert len(edits) == int(failure == "ok"), result
     assert (result.returncode == 0) == (failure == "ok"), result.stderr
 
