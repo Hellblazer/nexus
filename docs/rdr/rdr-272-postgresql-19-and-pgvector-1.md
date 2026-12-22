@@ -61,7 +61,7 @@ See the [rehearsal record](evidence/rdr-272/README.md) for inputs, checks and li
 
 - **✅ Verified** (spike, 272-research-14). On PostgreSQL 17.12 and 19.0 a worker could commit after the coordinator returned an error. A concurrent retry skipped the locked row and returned success with a notice. Even after the last row committed, the run remained incomplete until another call finalized it. The [four trials](evidence/rdr-272/README.md#late-worker-commits) used a candidate build.
 
-- **⚠️ Documented** (source search, 272-research-15 through -17). Conexus RDR-009 requires an accepted design and a qualified engine release for rehearsal. Local bundle refresh can remove the previous binaries. RDR-270 records partition search as off by default.
+- **⚠️ Documented** (source search, 272-research-15 through -17). Conexus RDR-009 requires an accepted design and a qualified engine release for rehearsal. Local bundle refresh can remove the previous binaries. RDR-270 recorded partition search as off by default on 2026-12-21 (it is on by default again from 2026-12-22).
 
 ### Critical Assumptions
 

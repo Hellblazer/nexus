@@ -411,7 +411,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   requests, and named the pool and arm-permit defaults as the lever (RDR-247:732-734). Arms also share
   `withTenant` admission and
   connections with the re-queries of about 40 parked tuple waits (Technical Environment, T2 57703).
-  The fixtures ran at the defaults, pool 10 and 5 permits, which are the cloud's values (A6). Fixture 2
+  The fixtures ran at the defaults of 2026-12-15, pool 10 and 5 permits, which were the cloud's values then (A6). Fixture 2
   ran with no parked-wait load; fixture 1 ran with about 40 parked waits and its figures moved under 10%. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
   logged. Step 4 records cold K = 8, 10 and 12 beside it, as figures, not pass criteria.
 - **Risk**: Pages differ from today's (per-collection walks against one filtered walk).
@@ -444,11 +444,11 @@ them.
 
 ### Prerequisites
 
-- [x] A6 read (research-11 E11): cloud pool 10, 5 arm permits. Open: the running container's environment.
+- [x] A6 read on 2026-12-15 (research-11 E11): cloud pool 10, 5 arm permits (both have been the engine defaults 12 and 10 since 2026-12-22). Open: the running container's environment.
 - [x] A2 measured (research-11 E6, E8). A1 and A7 verified on fixture 2 at 3,000 read IOPS.
 - [ ] A3: read the three production exact log lines (open).
 - [ ] Snapshot write and read (Leaf gate): the pass publishes the required set per leaf, and the sweep's read half serves it on every engine. A build requirement.
-- [ ] Client release that adds `search_fanout_exhausted` to `ENGINE_BUSY_REASONS` and exempts it from the per-collection refan (Step 5); the engine deploy waits on it.
+- [x] Client release that adds `search_fanout_exhausted` to `ENGINE_BUSY_REASONS` and exempts it from the per-collection refan (Step 5); the engine deploy waits on it. Shipped in conexus v8.10.5 (the resend pacing in v8.10.8).
 - [x] `NX_POOL_SIZE` of at least 12 before the 10-permit form is deployed: the engine's default pool is 12 since 2026-12-22 (nexus-w47y6.19).
 - [ ] Built on the search-503 engine branch, or after it merges (D1 needs its typed 503).
 - [ ] Harness: the Phase 1 harness (`scripts/bench/rdr270/`) is on the local spike branch and not pushed; its size files carry production collection names.

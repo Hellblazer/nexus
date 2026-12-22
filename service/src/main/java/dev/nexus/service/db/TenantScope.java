@@ -103,7 +103,7 @@ public final class TenantScope {
     /**
      * The pool size an engine runs with when {@code NX_POOL_SIZE} is unset ({@code Main} reads it from here). 12, up from 10 on
      * 2026-12-22 (nexus-w47y6.19): the partitioned search's default 10 arm permits need a pool of at least 12 to leave two
-     * connections for everything that is not an arm.
+     * connections for everything that is not an arm (before export and import sessions, which hold connections too).
      */
     public static final int DEFAULT_POOL_SIZE = 12;
     /** HikariCP's own default connection timeout, the wait used when the DataSource is not a Hikari pool. */

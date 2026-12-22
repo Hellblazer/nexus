@@ -71,6 +71,8 @@ class PgVectorSearchPerCollectionIntegrationTest {
     PgVectorRepository repo;
 
     ArmProbeDataSource probe;
+    /** The engine's default arm permit count (PgVectorRepository.DEFAULT_FANOUT_ARM_PERMITS, nexus-w47y6.19). */
+    static final int DEFAULT_ARM_PERMITS = 10;
     TenantScope probeScope;
     PgVectorRepository probeRepo;
 
@@ -427,6 +429,7 @@ class PgVectorSearchPerCollectionIntegrationTest {
     void concurrency_theDefaultIsHalfThePool() throws Exception {
         String tenant = "tu8wp-cc";
         List<String> cols = tinyCollections(tenant, 12);
+        probeScope.replaceFanoutArmGateForTests(DEFAULT_ARM_PERMITS);   // its own gate state, not the previous test's
         probe.reset();
         probe.holdMs = 60;
         // A non-Hikari DataSource is sized at the TenantScope default pool (12 since nexus-w47y6.19): default is 6.
@@ -452,7 +455,7 @@ class PgVectorSearchPerCollectionIntegrationTest {
                 .as("clamped to the pool size (12); a clamp to the admission limit (24) would reach the 16 the pool holds")
                 .isEqualTo(TenantScope.DEFAULT_POOL_SIZE);
         } finally {
-            probeScope.replaceFanoutArmGateForTests(5);
+            probeScope.replaceFanoutArmGateForTests(DEFAULT_ARM_PERMITS);
         }
     }
 
@@ -486,7 +489,7 @@ class PgVectorSearchPerCollectionIntegrationTest {
                 .isLessThanOrEqualTo(3);
             assertThat(probe.peak.get()).as("non-vacuity: the gate was actually saturated").isEqualTo(3);
         } finally {
-            probeScope.replaceFanoutArmGateForTests(5);
+            probeScope.replaceFanoutArmGateForTests(DEFAULT_ARM_PERMITS);
         }
     }
 

@@ -90,6 +90,33 @@ class PgVectorFanoutBoundsTest {
         assertThat(PgVectorRepository.fanoutBudgetMs(null)).isEqualTo(25_000L);
     }
 
+    /** Boot-time log lines of the arm permit count, captured from the repository's logger. */
+    private static java.util.List<String> armPermitLog(String raw, int pool) {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(PgVectorRepository.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            PgVectorRepository.logFanoutArmPermits(raw, pool);
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().map(e -> e.getLevel() + " " + e.getFormattedMessage()).toList();
+    }
+
+    /** nexus-w47y6.19: only an operator-set value above the ceiling warns; the unset default of 10 clamping on a small pool does not. */
+    @Test
+    void aClampedArmPermitCount_warnsOnlyWhenTheOperatorSetIt() {
+        var unsetSmallPool = armPermitLog(null, 8);
+        assertThat(unsetSmallPool).anyMatch(l -> l.startsWith("INFO") && l.contains("event=search_fanout_arm_permits effective=6 pool_size=8"));
+        assertThat(unsetSmallPool).noneMatch(l -> l.startsWith("WARN") || l.contains("clamped"));
+
+        assertThat(armPermitLog(null, 12)).noneMatch(l -> l.startsWith("WARN"));
+
+        var setAbove = armPermitLog("30", 12);
+        assertThat(setAbove).anyMatch(l -> l.startsWith("WARN") && l.contains("event=search_fanout_arm_permits_clamped configured=30 effective=10"));
+    }
+
     @Test
     void fanoutBudgetDefaultsToTwentyFiveSeconds_andTakesAValidOverride() {
         assertThat(PgVectorRepository.fanoutBudgetMs(null)).isEqualTo(25_000L);
