@@ -1,3 +1,0 @@
-### Removed
-
-- **The `nx brief` topics `memory`, `beads`, `caps`, `map` and `rdr` are removed; `me` stays (nexus-hczdo).** Usage records showed one session loading them on one day. Asking for a removed topic is now an error that names the topic that is left, in `nx brief` and in the `brief` MCP tool. Use these instead: `bd ready` for ready beads; `memory_search` and `memory_get` for T2 notes; `nx context show` for the topic map that `nx context refresh` builds; the index in the RDR folder's `README.md` for RDRs; the MCP tools' own descriptions and `nx --help` for what nexus can do. The one line SessionStart prints about this now reads "Your startup note, if you have one: `nx brief me` or the `brief` MCP tool", 73 bytes where it was up to 227.

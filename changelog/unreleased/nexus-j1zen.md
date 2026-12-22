@@ -1,3 +1,0 @@
-### Fixed
-
-- **The data credential no longer starts or resumes a delegated identity (nexus-j1zen).** A delegated identity is the one a `claude -p` child holds while its dispatcher runs it. The engine accepted a `start` or `resume` of such an identity from the data credential, which only its dispatcher should control. It now answers 403 `delegated_not_restartable` to a data-credential `start` or `resume` of a delegated identity in any state. Creating a child through `POST /v1/identity/delegated`, renewing it (a renewal extends liveness and returns no token), refreshing it with its own token and ending it work as before, and so do the tenant credential and every seat. No shipped client starts or resumes a delegated identity.

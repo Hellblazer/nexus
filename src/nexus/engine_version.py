@@ -793,7 +793,11 @@ from __future__ import annotations
 #: 0.1.215 (conexus 8.10.8): the GH #1716 local-rerank deadline and lexical-extras cap.
 #: 0.1.216 (conexus 8.10.10): the chosen-read count on T2 memory rows (RDR-271) and tags on the
 #: T1 scratch search (nexus-k5dzn). Its bundle canary measured 3174 migration DDL statements, as on 0.1.215.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 216)
+#: 0.1.217 (conexus 8.10.11, unpaired cut, live in cloud since 2026-12-22): the own-seat rename for a
+#: data credential (nexus-gs54o), refused mail to unknown identities (nexus-7zu1h), Codex push claims
+#: (nexus-o5x5r), owner-ack episodes (nexus-gpuil), lexical sizing (nexus-beikx) and the per-collection
+#: HNSW build shape (nexus-w47y6.1). Its bundle canary measured 3174 on both bundles.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 217)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed
