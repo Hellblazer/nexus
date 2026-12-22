@@ -534,14 +534,23 @@ def _release_floor_leg(name: str, flag: str, tag: str, extra: tuple[str, ...] = 
     return Leg(name, CHEAP, run, needs=("scripts/check_engine_release_floor.py",), pure=False, reproduce=reproduce)
 
 
+def installed_tool_which(name: str, repo: Path) -> str | None:
+    """``shutil.which`` without this project's virtualenv on PATH. Under ``uv run`` the venv's bin comes first, so a plain ``which("nx")``
+    finds the worktree's editable ``nx``, which already carries the new version, and not the tool the user has installed (nexus-wdst1)."""
+    venvs = [repo / ".venv", os.environ.get("VIRTUAL_ENV"), sys.prefix if sys.prefix != sys.base_prefix else None]
+    bins = {os.path.realpath(os.path.join(venv, "Scripts" if os.name == "nt" else "bin")) for venv in venvs if venv}
+    path = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return shutil.which(name, path=os.pathsep.join(d for d in path if os.path.realpath(d or os.curdir) not in bins))
+
+
 def _step8_greps_leg() -> Leg:
     reproduce = "uv run python scripts/stage0_checks.py --release --only release-step8-greps   (the leg is described in Step 8 of .claude/skills/release/SKILL.md)"
 
     def run(ctx: Ctx) -> LegResult:
         problems = step8_version_problems(ctx.repo)
-        nx = shutil.which("nx")
+        nx = installed_tool_which("nx", ctx.repo)
         if nx is None:
-            problems.append("UNVERIFIED: nx is not on PATH, so Step 8's `nx --version must not yet print X.Y.Z` could not be read")
+            problems.append("UNVERIFIED: nx is not on PATH outside this project's virtualenv, so Step 8's `nx --version must not yet print X.Y.Z` could not be read")
         else:
             version = tomllib.loads((ctx.repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
             code, out = _exec([nx, "--version"], ctx.repo, CHEAP)
