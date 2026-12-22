@@ -36,6 +36,7 @@ import java.util.random.RandomGenerator;
 import java.util.stream.Collectors;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -234,6 +235,25 @@ abstract class PciRedRemedyFixtureSupport extends PciIdIndexSupport {
                     efConstruction);
             }
             assertThat(sweep.refresh()).isTrue();
+        }
+
+        /** An {@code ALTER INDEX ... SET (m, ef_construction)} alone: the options change and the graph stays as it was. */
+        void alterOptions(int m, int efConstruction) throws Exception {
+            try (Connection su = pg.createConnection("")) {
+                PgContainerHelper.alterIndexHnswOptions(su, "nexus", index, m, efConstruction);
+            }
+        }
+
+        /** Deletes the first {@code n} documents of the collection: the manifest rows that own them, then the chunks. */
+        void deleteDocuments(int n) throws Exception {
+            var chashes = Arrays.stream(hex, 0, n).map(h -> Chash.fromHex(h).toBytes()).toList();
+            asSuperuser(su -> {
+                su.deleteFrom(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant))
+                    .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION.eq(collection)).and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(chashes)).execute();
+                su.deleteFrom(CHUNKS).where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(collection))
+                    .and(CHUNKS.CHASH.in(chashes)).execute();
+                return null;
+            });
         }
 
         void dropIndex() throws Exception {

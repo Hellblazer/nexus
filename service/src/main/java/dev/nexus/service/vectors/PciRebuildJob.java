@@ -251,6 +251,11 @@ public final class PciRebuildJob {
         }
         state = stopRequested ? State.STOPPED : State.DONE;
         finishedAt = clock.instant();
+        if (state == State.DONE) {
+            // A run that reached the end of its list gave every index it listed an outcome. A name an earlier run listed and this one did
+            // not (the index was dropped, or passes the gate now) has none and never will: it is not "remaining" in a finished report.
+            seen.removeIf(name -> !byIndex.containsKey(name));
+        }
     }
 
     // -- the report --------------------------------------------------------------------------------------------------

@@ -112,6 +112,38 @@ class PciRebuildJobTest {
         assertThat((List<?>) job.status().get("entries")).as("one entry per index").hasSize(3);
     }
 
+    /**
+     * An index an earlier run listed and a later run did not (it was dropped, or passes the gate now) has no entry and never will: a finished
+     * report does not call it remaining or found. A stopped job still does, because the work was left undone.
+     */
+    @Test
+    void anIndexAnEarlierRunListedAndALaterOneDidNot_isNotRemainingInADoneReport() {
+        var job = new PciRebuildJob();
+        job.request(false);
+        job.take();
+        job.found(List.of("a", "b", "c"), 0);
+        job.record(entry("a", "rebuilt"));
+        job.end(false);
+        assertThat(job.status()).as("between runs it is still to do").containsEntry("found", 3).containsEntry("remaining", 2);
+
+        job.take();
+        job.found(List.of("b"), 0);   // c is gone from the list
+        job.record(entry("b", "rebuilt"));
+        job.end(true);
+
+        assertThat(job.status()).containsEntry("state", "done").containsEntry("remaining", 0).containsEntry("found", 2)
+            .containsEntry("rebuilt", 2);
+
+        var stopped = new PciRebuildJob();
+        stopped.request(false);
+        stopped.take();
+        stopped.found(List.of("a", "b"), 0);
+        stopped.record(entry("a", "rebuilt"));
+        stopped.stop();
+        stopped.end(true);
+        assertThat(stopped.status()).containsEntry("state", "stopped").containsEntry("remaining", 1).containsEntry("found", 2);
+    }
+
     @Test
     void anAnchorWrittenLate_replacesTheOwedEntry() {
         var job = new PciRebuildJob();

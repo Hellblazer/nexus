@@ -117,7 +117,7 @@ final class PciRedRemedy {
     /**
      * What an adoption or a build's anchor writes as {@code build} for an index whose reloptions read {@code read}: the pair, unless it is
      * the legacy pair or weaker, which is "no field". An operator's 32/200 or 16/100 is recorded as it is, so {@link #decide} judges the index
-     * by the pair it has and never rebuilds it at a lower {@code m}; {@link #priorFor} keeps a rollback from rewriting it.
+     * by the pair it has and never rebuilds it at a lower {@code m} (the operator's rebuild job, which the route starts, does rebuild it to 16/200 when asked: RDR-270, nexus-w47y6.19); {@link #priorFor} keeps a rollback from rewriting it.
      */
     static PciCatalog.BuildParams recordable(PciCatalog.BuildParams read) {
         return read == null || read.atOrBelow(LEGACY_BUILD) ? null : read;

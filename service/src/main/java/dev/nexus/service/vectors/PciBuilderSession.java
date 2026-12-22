@@ -249,6 +249,8 @@ public final class PciBuilderSession {
     /** Set once a parallel build ran out of shared memory (see {@code Pass#build}): later builds run serially. */
     private volatile boolean serialBuilds;
     private volatile BuilderState state = BuilderState.OK;
+    /** True once a pass has been opened: before that {@link #state} is the default, not a finding. */
+    private volatile boolean decided;
     private volatile boolean noPrivilegeLogged;
 
     /**
@@ -311,6 +313,11 @@ public final class PciBuilderSession {
         return state;
     }
 
+    /** Whether a pass has been opened since this session was made, so {@link #state} reports what it found. */
+    public boolean decided() {
+        return decided;
+    }
+
     /**
      * Start a pass. Returns a pass in {@link BuilderState#OFF}, {@link BuilderState#AUTH_FAILED} or
      * {@link BuilderState#STANDBY} that refuses all DDL, or an active one. The caller closes it.
@@ -321,6 +328,7 @@ public final class PciBuilderSession {
     public Pass open() {
         if (!settings.enabled()) {
             state = BuilderState.OFF;
+            decided = true;
             return Pass.inactive(this, BuilderState.OFF);
         }
         Connection conn;
@@ -330,6 +338,7 @@ public final class PciBuilderSession {
             String sqlState = e.getSQLState();
             if (INVALID_PASSWORD.equals(sqlState) || INVALID_AUTHORIZATION.equals(sqlState)) {
                 state = BuilderState.AUTH_FAILED;
+                decided = true;
                 log.warn("event=pci_builder_auth_failed sqlstate={} user={} cause=\"{}\" hint=\"NX_DB_ADMIN_* are read "
                     + "once at boot; restart the engine after rotating the admin password\"", sqlState, user,
                     scrub(e.getMessage()));
@@ -345,12 +354,14 @@ public final class PciBuilderSession {
                     DSL.val(PCI_BUILDER_ADVISORY_LOCK_KEY))).fetchOne(0, Boolean.class))) {
                 closeQuietly(conn);
                 state = BuilderState.STANDBY;
+                decided = true;
                 log.debug("event=pci_builder_standby reason=peer_holds_lock key={}", PCI_BUILDER_ADVISORY_LOCK_KEY);
                 return Pass.inactive(this, BuilderState.STANDBY);
             }
             if (state != BuilderState.NO_PRIVILEGE) {
                 state = BuilderState.OK;
             }
+            decided = true;
             pass = new Pass(this, conn, ctx);
             if (pass.migrationHolds()) {
                 pass.endForMigration();

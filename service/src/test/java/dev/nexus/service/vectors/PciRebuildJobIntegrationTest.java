@@ -301,6 +301,57 @@ class PciRebuildJobIntegrationTest extends PciRedRemedyFixtureSupport {
     }
 
     /**
+     * The residual the docs name (reviewer N4): the job's ALTER succeeds, its REINDEX fails and keeps the old graph (the options read 16/200, the
+     * graph is the 32/200 one, the anchor says 32/200), then the engine's own REINDEX runs before the next request (a bulk delete here). That
+     * REINDEX builds at the options the index has now, 16/200, and its anchor carries the build the previous anchor recorded: 32/200. So the
+     * index stays out of partitioned search, and the log line that said the options may already read 16/200 was true. The next request lists
+     * it by the anchor, rebuilds it and the search takes it.
+     */
+    @Test
+    void anEngineReindexAfterAFailedRebuild_keepsTheOldBuildInTheAnchor_untilTheNextRequestRebuildsIt() throws Exception {
+        var fx = new Fixture("rb-engine");
+        fx.buildIndex(32, 200);
+        adopt(fx);
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, idx, params) -> {
+            try {
+                fx.alterOptions(params.m(), params.efConstruction());   // the ALTER ran ...
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return PciBuilderSession.DdlOutcome.FAILED;   // ... and the REINDEX failed, keeping the old graph
+        });
+
+        fx.reconciler.rebuildJob().request(false);
+        fx.reconciler.reconcileOnce();
+        assertThat(entries(fx.reconciler.rebuildJob().status()).get(0)).containsEntry("outcome", "failed:failed");
+        assertThat(optionSet(fx.reloptions())).as("the options changed and the graph did not").contains("m=16", "ef_construction=200");
+        assertThat(fx.anchor().buildParams()).isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(logged("event=pci_anchor_rebuilt_detected")).as("no new graph yet: nothing to detect").isZero();
+        assertThat(logged("if the failure came after ALTER INDEX")).isEqualTo(1);
+
+        fx.deleteDocuments(ROWS / 5);   // past the bulk-delete fraction: the engine REINDEXes the index itself
+        fx.reconciler.reconcileOnce();
+
+        assertThat(logged("trigger=bulk_delete")).as("the engine's own REINDEX ran").isGreaterThanOrEqualTo(1);
+        assertThat(optionSet(fx.reloptions())).contains("m=16", "ef_construction=200");
+        assertThat(fx.anchor().buildParams()).as("the engine's anchor carries the build the previous one recorded")
+            .isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(logged("event=pci_anchor_rebuilt_detected")).as("the engine wrote this anchor itself").isZero();
+        assertThat(fx.sweep.refresh()).isTrue();
+        assertThat(takenAsAnArm(fx)).as("so the index stays out of partitioned search").isFalse();
+
+        var rebuilds = script(fx, false);
+        fx.reconciler.rebuildJob().request(false);
+        fx.reconciler.reconcileOnce();
+
+        assertThat(entries(fx.reconciler.rebuildJob().status()).get(0)).containsEntry("from", "32/200").containsEntry("outcome", "rebuilt");
+        assertThat(rebuilds.calls).isEqualTo(1);
+        assertThat(fx.anchor().buildParams()).isEqualTo(new PciCatalog.BuildParams(16, 200));
+        assertThat(fx.sweep.refresh()).isTrue();
+        assertThat(takenAsAnArm(fx)).as("the next request brings it in").isTrue();
+    }
+
+    /**
      * An index rebuilt by someone else (a REINDEX that keeps its 32/200) is anchored afresh in the pass that sees it, after that pass's look:
      * a request that runs in the same pass still lists it and rebuilds it, rather than reporting found 0 while the gate leaves it out.
      */

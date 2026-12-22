@@ -140,6 +140,7 @@ public final class PciRebuildHandler implements HttpHandler {
     private static String refusal(String state) {
         return switch (state) {
             case "standby" -> "a peer engine holds the index builder lock; send the request to that engine (builder_state ok)";
+            case "unknown" -> "this engine has not finished its first index builder pass, so it does not yet know whether it holds the builder lock; retry after the first pass (builder_state unknown)";
             case "off" -> "this engine does not build indexes: NX_SEARCH_PCI is off (builder_state off)";
             default -> "this engine's index builder cannot run DDL now (builder_state " + state + "); fix that first (nx doctor reads it)";
         };

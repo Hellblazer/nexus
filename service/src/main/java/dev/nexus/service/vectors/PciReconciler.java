@@ -311,8 +311,9 @@ public final class PciReconciler {
     /** TEST SEAM: run after a leaf's own HNSW index is reindexed, before its anchor is written. */
     volatile Runnable afterLeafReindexHook;
 
-    /** The operator's rebuild job (nexus-w47y6.19). */
+    /** The operator's rebuild job (nexus-w47y6.19), and the builder state its route judges by: {@code unknown} until a pass has decided who holds the lock. */
     public PciRebuildJob rebuildJob() { return phase.rebuildJob(); }
+    public String rebuildBuilderState() { return builder.decided() || !settings.enabled() ? status().builderState().wire() : "unknown"; }
 
     /** TEST SEAM: the REINDEX half's memory, for tests that set its backoff. */
     PciReindexState reindexState() {

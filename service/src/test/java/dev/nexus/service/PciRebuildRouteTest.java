@@ -155,12 +155,16 @@ class PciRebuildRouteTest {
     void anEngineThatIsNotTheBuilder_refusesTheRequest_namingItsBuilderState() throws Exception {
         var fresh = new PciRebuildJob();
         service.pciRebuild(fresh, builderState::get);
-        for (String state : new String[] {"standby", "off", "auth_failed", "no_privilege"}) {
+        for (String state : new String[] {"unknown", "standby", "off", "auth_failed", "no_privilege"}) {
             builderState.set(state);
             var r = call("POST", ROOT, "{\"dry_run\":false}");
             assertThat(r.statusCode()).as("builder_state " + state).isEqualTo(409);
             assertThat(json(r).get("builder_state").asText()).isEqualTo(state);
             assertThat(json(r).get("error").asText()).isNotBlank();
+            if (state.equals("unknown")) {
+                assertThat(json(r).get("error").asText()).as("it says the first pass has not run, not that a peer holds the lock")
+                    .contains("first index builder pass").doesNotContain("peer");
+            }
         }
         assertThat(fresh.status()).as("a refused POST left no job behind to run later").isNull();
         assertThat(call("GET", ROOT, null).statusCode()).isEqualTo(404);
