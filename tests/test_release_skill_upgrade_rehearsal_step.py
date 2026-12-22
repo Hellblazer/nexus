@@ -432,7 +432,7 @@ def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> 
     assert "**Which form the release runs.** The parallel form below" in step and "lab-run ends a grant at 7200 s" in step
     assert "the 8.10.2 serial run on hellmini was ended at that cap" in step and "6050 s of the 7200" in step
     assert "The script makes one part per start, so a grant holds one start and no more" in step
-    assert "spread over chas, qwent and hellmini (the `--hosts` default, with three slots on chas and one each on qwent and hellmini" in step
+    assert "spread over chas, qwent and hellmini (the `--hosts` default, with one slot each on chas, qwent and hellmini" in step
     assert "The serial command above is for iterating on one start" in step
     # the time of a run is said for a miss and for a hit, each with its host, and no total nobody measured is claimed
     assert "**What a run takes.**" in step and "6050 s together, 7.76.0 alone 2721 s (hellmini, 2026-12-16, nexus-w7df4)" in step
