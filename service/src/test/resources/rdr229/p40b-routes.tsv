@@ -357,3 +357,4 @@ NOT_READ_PREFIX	/v1/requests	probe	request-id lookup of the engine log ring: no 
 NOT_READ_PREFIX	/v1/_test/tenant-reset	write	test-only tenant reset (a write, bound only by a test setting)
 NOT_READ_PREFIX	/v1/tenant/import	write	tenant import session: a write
 NOT_READ_PREFIX	/v1/admin/validate-constraints	write	VALIDATE CONSTRAINT job over the id CHECKs: a maintenance write
+NOT_READ	/v1/admin/pci-rebuild	write	operator-started rebuild of the per-collection indexes the partitioned search gate leaves out: DDL, no tenant read

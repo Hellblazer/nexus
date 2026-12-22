@@ -329,6 +329,9 @@ public final class NexusService {
     private final ManifestCheckWiring manifestChecks = new ManifestCheckWiring();   // nexus-6pfgb.42: the admins and routes of /v1/admin/manifest-chunk-index-check/* and manifest-labels-check/*
     /** nexus-f3yqd: the admin-connection VALIDATE behind {@code /v1/admin/validate-constraints}; null until {@code Main} binds it. */
     private volatile dev.nexus.service.db.ChashConstraintValidator chashConstraintValidator;
+    /** nexus-w47y6.19: the PCI reconciler's operator rebuild job behind {@code /v1/admin/pci-rebuild} and its builder state; null until {@code Main} binds them. */
+    private volatile dev.nexus.service.vectors.PciRebuildJob pciRebuildJob;
+    private volatile java.util.function.Supplier<String> pciBuilderState;
     /** nexus-csayy.2 (RDR-248): the tenant export sessions behind {@code /v1/tenant/export}; swapped whole by a test. */
     private volatile dev.nexus.service.db.TenantExportSessions exportSessions;
     private final TenantImportWiring importWiring = new TenantImportWiring();
@@ -897,6 +900,12 @@ public final class NexusService {
                 new dev.nexus.service.http.ValidateConstraintsHandler(() -> chashConstraintValidator, validateConstraintsJobs));
         validateConstraintsCtx.getFilters().addAll(authFilter);
 
+        // /v1/admin/pci-rebuild — the user-started rebuild of the per-collection indexes the partitioned search's build gate leaves out (nexus-w47y6.19),
+        // root token only; never started by the engine. The job is the reconciler's, bound late from Main.
+        server.createContext(dev.nexus.service.http.PciRebuildHandler.PATH,
+                new dev.nexus.service.http.PciRebuildHandler(() -> pciRebuildJob, () -> { var s = pciBuilderState; return s == null ? null : s.get(); }))
+            .getFilters().addAll(authFilter);
+
         // /v1/tuples/* — RDR-205 Linda tuple space (bead nexus-em75s.4). Registered only when a boot-checked
         // TemplateRegistry was supplied (see the constructor javadoc above): else the route is absent (404), no 503 stub.
         dev.nexus.service.board.BoardOwnerWiring boardOwner = null;   // RDR-252 Step 3: the owner stamper, started with the sweeps below
@@ -1300,6 +1309,12 @@ public final class NexusService {
     /** Bind the admin-connection DDL behind the catalog TTL CHECK routes (nexus-6pfgb.44); {@code Main} calls it once, until then they answer 503. */
     public void catalogTtlCheckAdmin(dev.nexus.service.db.CatalogTtlCheckAdmin admin) {
         this.catalogTtlCheckAdmin = admin;
+    }
+
+    /** Bind the reconciler's rebuild job and builder state behind {@code /v1/admin/pci-rebuild} (nexus-w47y6.19); until then the route answers 503. */
+    public void pciRebuild(dev.nexus.service.vectors.PciRebuildJob job, java.util.function.Supplier<String> builderState) {
+        this.pciBuilderState = builderState;
+        this.pciRebuildJob = job;
     }
 
     /** The manifest CHECK routes' admin binding (nexus-6pfgb.42); {@code Main} binds it once, until then they answer 503. */

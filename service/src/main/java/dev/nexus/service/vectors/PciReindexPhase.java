@@ -276,6 +276,113 @@ final class PciReindexPhase {
         return false;
     }
 
+    // -- the operator's rebuild job (nexus-w47y6.19) -----------------------------------------------------------------------
+
+    private final PciRebuildJob rebuildJob = new PciRebuildJob();
+
+    /** The job an operator starts through {@code /v1/admin/pci-rebuild}; this phase carries it out. */
+    PciRebuildJob rebuildJob() {
+        return rebuildJob;
+    }
+
+    /**
+     * Carry out the operator's {@link PciRebuildJob}, if one is requested: rebuild, smallest first, every valid index the pass read whose
+     * anchor does not record a build the partitioned search takes ({@link PciBuildGate}), at {@link PciRedRemedy#NEW_BUILD}. It does what the
+     * remedy's rebuild does ({@link PciBuilderSession.Pass#rebuildAt}, then the anchor with the new build recorded), and none of the canary's
+     * judging: the operator chose the target. One index failing does not stop the rest; it is reported, and the next request rebuilds it
+     * again. The pass cutting the run short leaves the job requested. Never throws.
+     *
+     * @param looks   what the pass read of each leaf it counted: an index of a leaf the pass skipped is not here, and is counted in {@code leavesSkipped}
+     * @param dropped the indexes this pass dropped
+     */
+    void runRebuildJob(PciBuilderSession.Pass pass, List<PciReindexState.Look> looks, Set<String> dropped, int leavesSkipped) {
+        if (!rebuildJob.take()) {
+            return;
+        }
+        boolean dry = rebuildJob.dryRun();
+        boolean complete = false;
+        try {
+            List<PciReindexState.Subject> todo = new java.util.ArrayList<>();
+            for (PciReindexState.Look look : looks) {
+                for (PciCatalog.Index index : look.leaf().indexes()) {
+                    PciReconciler.IndexReading reading = look.readings().get(index.name());
+                    if (reading != null && (index.parsed() || index.idParsed()) && index.valid() && !dropped.contains(index.name())
+                        && !PciBuildGate.passes(java.util.Optional.of(reading.anchor()))) {
+                        todo.add(new PciReindexState.Subject(look.leaf(), look.dimension(), index, reading));
+                    }
+                }
+            }
+            todo.sort(java.util.Comparator.comparingLong((PciReindexState.Subject s) -> s.reading().bytes())
+                .thenComparing(s -> s.index().name()));
+            rebuildJob.found(todo.size(), leavesSkipped);
+            log.info("event=pci_rebuild_job_started dry_run={} found={} leaves_skipped={} target={}/{}", dry, todo.size(), leavesSkipped,
+                PciRedRemedy.NEW_BUILD.m(), PciRedRemedy.NEW_BUILD.efConstruction());
+            complete = true;
+            for (PciReindexState.Subject s : todo) {
+                if (rebuildJob.stopRequested()) {
+                    break;
+                }
+                if (!pass.live() || Thread.currentThread().isInterrupted()) {
+                    complete = false;
+                    break;
+                }
+                rebuildJob.record(rebuildForGate(pass, s, dry));
+            }
+            log.info("event=pci_rebuild_job_{} dry_run={} found={} complete={}", complete ? "ended" : "interrupted", dry, todo.size(), complete);
+        } catch (RuntimeException e) {
+            log.warn("event=pci_rebuild_job_failed error={}", PciQueryRing.sanitize(e));
+            rebuildJob.fail(PciQueryRing.sanitize(e));
+            return;
+        }
+        rebuildJob.end(complete);
+    }
+
+    private PciRebuildJob.Entry rebuildForGate(PciBuilderSession.Pass pass, PciReindexState.Subject s, boolean dry) {
+        Leaf leaf = s.leaf();
+        PciCatalog.Index index = s.index();
+        String name = index.name();
+        String leafId = PciReconciler.leafId(leaf);
+        String collection = PciReindexState.collectionLabel(index);
+        String from = PciBuildGate.describe(java.util.Optional.of(s.reading().anchor()));
+        java.util.function.Function<String, PciRebuildJob.Entry> entry = outcome ->
+            new PciRebuildJob.Entry(name, leafId, collection, from, outcome, 0);
+        if (state.owedAnchors().containsKey(name)) {
+            log.info("event=pci_rebuild_index index={} leaf={} from={} outcome=skipped detail=\"an earlier REINDEX owes its anchor; the next pass writes it\"",
+                name, leafId, from);
+            return entry.apply("skipped:anchor_owed");
+        }
+        if (dry) {
+            log.info("event=pci_rebuild_index index={} leaf={} collection={} from={} outcome=would_rebuild", name, leafId, collection, from);
+            return entry.apply("would_rebuild");
+        }
+        long t0 = System.nanoTime();
+        rebuildJob.running(name);
+        log.info("event=pci_rebuild_index_started index={} leaf={} collection={} from={} bytes={}", name, leafId, collection, from,
+            s.reading().bytes());
+        state.running(name);
+        DdlOutcome outcome;
+        try {
+            outcome = rebuilder.rebuild(pass, leaf, index, PciRedRemedy.NEW_BUILD);
+        } finally {
+            state.running(null);
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000L;
+        if (outcome != DdlOutcome.DONE) {
+            log.warn("event=pci_rebuild_index index={} leaf={} from={} outcome=failed ddl={} ms={} detail=\"the index stands as it was; a new request tries it again\"",
+                name, leafId, from, outcome, ms);
+            return new PciRebuildJob.Entry(name, leafId, collection, from, "failed:" + outcome.name().toLowerCase(java.util.Locale.ROOT), ms);
+        }
+        marks.noteBuild(leaf, name, PciRedRemedy.NEW_BUILD, null);   // the fresh anchor carries the new build; none to roll back to
+        Long id = index.collectionId();
+        boolean anchored = writeAnchor(pass, leaf, s.dimension(), new Build(name, id == null ? index.collection() : null, id));
+        if (!anchored) {
+            state.anchorOwed(name, leaf, s.dimension(), id == null ? index.collection() : null, id);
+        }
+        log.info("event=pci_rebuild_index index={} leaf={} collection={} from={} outcome=rebuilt anchored={} ms={}", name, leafId, collection,
+            from, anchored, ms);
+        return new PciRebuildJob.Entry(name, leafId, collection, from, anchored ? "rebuilt" : "rebuilt_anchor_owed", ms);
+    }
+
     /**
      * An earlier rollback did not land: the index stands at the remedy's rebuild, which the planner does not use
      * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at what the anchor's {@code prior_build}
