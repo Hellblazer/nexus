@@ -141,7 +141,8 @@ def test_clean_parts_merge_to_the_gate_passed(lab: dict) -> None:
     assert _last(cp).startswith(f"{GATE} PASSED: from ")
     out = lab["repo"] / lab["out"]
     assert (out / "part-1.rc").read_text().strip() == "2" and (out / "merged.json").is_file()
-    assert sorted((c[0], c[1], c[2]) for c in _calls(lab)) == sorted((PLANNED[s], "lab-m", s) for s in DEFAULT_STARTS)
+    assert sorted((c[0], c[1], c[2]) for c in _calls(lab)) == sorted(
+        (PLANNED[s], "lab-mac-m" if PLANNED[s] == "hellmini" else "lab-m", s) for s in DEFAULT_STARTS)
     assert "part-1.json" in (out / "commands.txt").read_text()
 
 
@@ -278,12 +279,37 @@ def test_the_class_is_per_host_when_asked(lab: dict) -> None:
     assert {PLANNED[ln.split("--from-version ")[1].split()[0]] for ln in runs} == {"chas", "qwent", "hellmini"}, "a part on each host"
     for ln in runs:
         start = ln.split("--from-version ")[1].split()[0]
-        assert f"--host {PLANNED[start]} -c {'lab-4c8g' if PLANNED[start] == 'qwent' else 'lab-m'} " in ln, ln
+        assert f"--host {PLANNED[start]} -c {dict(chas='lab-m', qwent='lab-4c8g', hellmini='lab-mac-m')[PLANNED[start]]} " in ln, ln
     cp = _script(lab, "--class", "lab-4c8g", "--dry-run")
-    assert cp.stdout.count("-c lab-4c8g ") == len(DEFAULT_STARTS)
+    assert cp.stdout.count("-c lab-4c8g ") == len(DEFAULT_STARTS) - 1, "hellmini's part takes the mac class"
     cp = _script(lab, "--class", "qwent=lab-4c8g", "--dry-run")
-    assert "--host chas -c lab-m " in cp.stdout and "--host hellmini -c lab-m " in cp.stdout
+    assert "--host chas -c lab-m " in cp.stdout and "--host hellmini -c lab-mac-m " in cp.stdout
     assert "--host qwent -c lab-4c8g " in cp.stdout and cp.stdout.count("-c lab-4c8g ") == 1, "only the qwent part takes the qwent class"
+
+
+def _classes(cp: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    """host -> the class of its part's lab-remote command."""
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    return {ln.split("--host ")[1].split()[0]: ln.split(" -c ")[1].split()[0] for ln in _runs(cp)}
+
+
+@pytest.mark.parametrize(
+    ("spec", "chas", "qwent", "hellmini"),
+    [
+        (None, "lab-m", "lab-m", "lab-mac-m"),
+        ("lab-s", "lab-s", "lab-s", "lab-mac-s"),
+        ("lab-4c8g", "lab-4c8g", "lab-4c8g", "lab-mac-m"),
+        ("lab-l", "lab-l", "lab-l", "lab-mac-m"),
+        ("chas=lab-s,qwent=lab-4c8g", "lab-s", "lab-4c8g", "lab-mac-m"),
+        ("lab-m,hellmini=lab-mac-s", "lab-m", "lab-m", "lab-mac-s"),
+        ("lab-s,hellmini=lab-m", "lab-s", "lab-s", "lab-m"),  # a named host's class is passed as given
+        ("lab-mac-m,chas=lab-m,qwent=lab-m", "lab-m", "lab-m", "lab-mac-m"),
+    ],
+)
+def test_a_macos_host_gets_the_mac_class_of_a_linux_class(lab: dict, spec: str | None, chas: str, qwent: str, hellmini: str) -> None:
+    """nexus-wdst1: `lab-remote --host hellmini -c lab-m` is refused (linux class, macos host), so that part died at once."""
+    args = ["--class", spec] if spec else []
+    assert _classes(_script(lab, *args, "--dry-run")) == {"chas": chas, "qwent": qwent, "hellmini": hellmini}
 
 
 def test_every_part_gets_the_run_id_and_the_merge_is_given_the_plan(lab: dict) -> None:
@@ -304,7 +330,7 @@ def test_the_dispatch_names_the_host_plainly_and_pins_nothing(lab: dict) -> None
     runs = _runs(cp)
     assert "!" not in "".join(runs), "no ! pin: lab-remote may move a part when the host is full"
     assert [ln.split("--host ")[1].split()[0] for ln in runs] == [PLANNED[s] for s in DEFAULT_STARTS]
-    assert all("-c lab-m" in ln and "tests/e2e/upgrade-rehearsal.sh" in ln for ln in runs)
+    assert all("tests/e2e/upgrade-rehearsal.sh" in ln for ln in runs)
     outs = [ln.split("--json-out ")[1].split()[0] for ln in runs]
     assert all(o.startswith(".6e-run/") and o.endswith("/part.json") for o in outs), "inside the part's own worktree"
     assert [ln.split("--fetch ")[1].split()[0] for ln in runs] == outs

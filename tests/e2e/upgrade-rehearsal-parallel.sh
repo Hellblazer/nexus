@@ -77,7 +77,9 @@
 #                          (qwent stays at one: AGENTS.md rule 12 limits a hand grant there while develop CI has shards queued)
 #   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
 #                          (default lab-m; qwent runs lab-4c8g or smaller while develop CI has shards queued,
-#                          AGENTS.md rule 12; that class has no reading for this gate yet; hellmini takes lab-m as lab-mac-m).
+#                          AGENTS.md rule 12; that class has no reading for this gate yet. hellmini, a macOS host, takes a
+#                          plain or default lab-s as lab-mac-s and a larger linux class as lab-mac-m; a hellmini=<class>
+#                          entry is passed as given).
 #                          lab-remote never moves a lab-m or larger part onto qwent (labrun #290); a part planned on qwent
 #                          with lab-m or larger is sent to chas (the only other Linux host), or refused with exit 75 and a
 #                          `--host qwent!` hint when chas's status cannot be read; `--class qwent=lab-4c8g` keeps it on qwent
@@ -228,7 +230,9 @@ for h in "${HOST_LIST[@]}"; do
     SLOTS_SHOWN="$SLOTS_SHOWN${SLOTS_SHOWN:+,}$h=$n"
 done
 
-# --class: one class for every part, or host=class entries (a host not named runs lab-m)
+# --class: one class for every part, or host=class entries (a host not named runs lab-m). lab-remote refuses a linux class on
+# a macOS host, so there a plain or default linux class is run as its mac one (lab-s: lab-mac-s; larger: lab-mac-m). A class
+# given for the host by name is passed as given.
 class_for() {
     local item plain=""
     local -a items
@@ -240,7 +244,14 @@ class_for() {
             *) plain="$item" ;;
         esac
     done
-    echo "${plain:-lab-m}"
+    plain="${plain:-lab-m}"
+    if [ "$(os_family "$1")" = darwin ]; then
+        case "$plain" in
+            lab-s) plain=lab-mac-s ;;
+            lab-4c8g | lab-m | lab-6c18g | lab-l | lab-xl) plain=lab-mac-m ;;
+        esac
+    fi
+    echo "$plain"
 }
 case "$CLASS_SPEC" in ""|,*|*,|*,,*|*=|*=,*) die "--class '$CLASS_SPEC' has an empty class" ;; esac
 
