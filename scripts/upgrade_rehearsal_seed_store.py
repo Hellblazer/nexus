@@ -23,7 +23,8 @@ collection count and cache schema, and a store that holds only entries that diff
 ``NEEDS BAKE`` (nothing is relayed, since the restore would miss and the start would seed in full). The engine pin is the one
 input the launcher cannot know (the restore reads it from the install), so it is the restore's to compare. A fetch counts as a
 use of the entry (``last_used_at`` is set to the fetch's time), or the cache's 30-day eviction would remove an entry baked
-earlier than that the first time a sibling start restored.
+earlier than that the first time a sibling start restored. A fetch also stamps the store's ``tar_sha256`` into the entry,
+seed and install alike, so a rebake under the same name replaces the copy a host already holds.
 
 The store changes no criterion. A fetched entry is an ordinary cache entry: the restore checks it as it checks any (the
 inventory with every file's sha256, the row floor, the manifest's row count, a clean shutdown), seeds in full on any
@@ -54,8 +55,7 @@ relayed exactly like a seed entry, from its own root on a host (``~/.cache/lab-r
 ``--install-only`` makes only it). A start with no install entry is a line, ``INSTALL FETCH: none ...``, and a store entry this
 host will not take is ``needs-bake`` (baked by another uv minor version) or ``blamed`` (that very copy's unpacked tree failed its digest on this
 host, which left a tombstone): the run installs from PyPI as it always did. A fetch checks the unpacked tree against the
-digest the bake recorded and stamps the store's ``tar_sha256`` into the entry, which is how a rebake under the same name
-reaches a host that already holds the old bake.
+digest the bake recorded.
 
 Standard library only, plus the cache and format modules beside it (loaded by path, as the driver does).
 """
@@ -602,15 +602,18 @@ def _install_refusal(target: Endpoint, c: str, man: dict) -> tuple[str, str] | N
     return None
 
 
-def _install_entry_is_stale(target: Endpoint, c: str, name: str, man: dict) -> bool:
+def _entry_is_stale(target: Endpoint, c: str, name: str, man: dict, area: str) -> bool:
     """True when the host's entry ``name`` is not the store's copy: a fetch stamps the store's ``tar_sha256`` into the entry's
-    manifest; a locally baked entry has none and is the store's copy when the two recorded tree digests agree."""
+    manifest. An entry with no stamp (made on this host, or a seed fetched before seeds were stamped) is the store's copy when
+    what its bake recorded agrees: the tree digest of an install cache, the ``saved_at`` of a seed."""
     try:
         have = json.loads(target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json'))
     except (StoreError, ValueError):
         return True
     if have.get("store_tar_sha256"):
         return have["store_tar_sha256"] != man.get("tar_sha256")
+    if area != "install":
+        return have.get("saved_at") != man.get("saved_at")
     return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256")
 
 
@@ -729,7 +732,7 @@ def fetch(
             if blamed:
                 return Fetched(blamed[0], version, name, blamed[1], seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            if area == "install" and _install_entry_is_stale(target, c, name, man):
+            if _entry_is_stale(target, c, name, man, area):
                 replacing = True  # the store was rebaked under this name: the host's copy is the old bake
             else:
                 why = "already in the host's cache"
@@ -783,9 +786,7 @@ def fetch(
                 raise StoreError(f"the unpacked cache is not the tree that was baked: {bad}")
             if not checked:
                 note = "not digest-checked here (no python3 on the host); every run checks it before use"
-            _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
-        else:
-            _stamp_use(target, c, tmp)
+        _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
         target.run(_finalize_script(c, tmp, name, replace=replacing))
         if replacing:
             note = "; ".join(x for x in ("replaced the older bake of this entry", note) if x)

@@ -289,6 +289,51 @@ def test_a_present_entry_is_not_fetched_again(hosts: Hosts, tmp_path: Path, ssh:
     assert (hosts.run_cache / k.name).stat().st_ino == mark and (hosts.run_cache / k.name / "kept").is_file()
 
 
+def _rebake(hosts: Hosts, tmp_path: Path, k, cache) -> str:
+    """The same key baked again a day later and published over the store's entry; returns its saved_at."""
+    assert cache.discard(k)
+    later = sc.SeedCache(hosts.baker_cache, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                         pick_port=lambda: 55123, clock=lambda: Clock()() + 86400)
+    assert later.save(k, make_run(tmp_path, f"rebake-{k.name}"), floor=FLOOR).saved
+    assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True).status == "published"
+    return _saved_at(hosts.baker_cache, k)
+
+
+def _saved_at(cache: Path, k) -> str:
+    return json.loads((cache / k.name / "manifest.json").read_text())["saved_at"]
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["fetched-copy", "unstamped-copy"])
+def test_a_seed_rebaked_under_the_same_name_replaces_the_hosts_older_copy(hosts: Hosts, tmp_path: Path, ssh: Path, stamped: bool) -> None:
+    """nexus-wdst1: qwent kept the 12-17 bake of a key after chas published a 12-22 rebake of it. An unstamped copy is one a fetch
+    made before seeds were stamped, or one the host seeded itself."""
+    k, cache = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    mp = hosts.run_cache / k.name / "manifest.json"
+    if not stamped:
+        man = json.loads(mp.read_text())
+        man.pop("store_tar_sha256", None)
+        mp.write_text(json.dumps(man))
+    old, new = _saved_at(hosts.run_cache, k), _rebake(hosts, tmp_path, k, cache)
+    assert new != old
+
+    res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "fetched" and "replaced the older bake" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == new
+    assert sorted(p.name for p in hosts.run_cache.iterdir() if p.is_dir()) == [k.name], "no temp and no renamed-aside copy left"
+    assert restorer(hosts).restore(k, new_run(tmp_path), floor=FLOOR).ok
+    again = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert again.status == "present", again.line()
+
+
+def test_the_bakers_own_entry_is_the_stores_copy_and_is_not_fetched(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    k, _ = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    res = st.fetch(hosts.store(), hosts.baker(), "8.0.0", platform=PLAT)
+    assert res.status == "present" and res.bytes == 0, res.line()
+
+
 def test_a_start_the_store_does_not_hold_is_none_and_names_the_platform(hosts: Hosts, tmp_path: Path) -> None:
     k, _ = baked(hosts, tmp_path)
     st.publish(hosts.baker(), k.name, hosts.store())
