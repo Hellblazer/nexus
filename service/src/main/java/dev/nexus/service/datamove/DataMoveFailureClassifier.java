@@ -217,8 +217,9 @@ final class DataMoveFailureClassifier {
         return error != null && "pg_background.c".equals(error.getFile())
             && "pg_background_wait".equals(error.getRoutine()) && error.getWhere() != null
             && error.getWhere().lines().findFirst()
-                .filter(frame -> frame.startsWith("PL/pgSQL function dml_utils_lib.coordinate_migration_chunks(")
-                    && frame.endsWith(" at IF")).isPresent();
+                // PostgreSQL translates the words around the qualified function name.
+                .filter(frame -> frame.matches("[^(]*\\bdml_utils_lib\\.coordinate_migration_chunks\\(.*"))
+                .isPresent();
     }
 
     private static Verdict byRecorded(List<DataMoveRuns.RunError> recorded) {

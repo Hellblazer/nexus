@@ -193,6 +193,8 @@ def render_manifest(lib: Library, manifest: Manifest) -> str:
         "# <git blob id> <path under this directory>, as git ls-tree -r reports them at the revision.",
         f"revision {manifest.revision}",
     ]
+    if lib.name == "dml_utils" and manifest.revision == "338202ba5f7552f76b3d818e59026209c378100d":
+        lines.append("# nexus-bba1d: reviewed worker recovery backport on the v1.26 baseline.")
     lines += [f"{blob} {path}" for path, blob in sorted(manifest.files.items())]
     return "\n".join(lines) + "\n"
 

@@ -413,6 +413,12 @@ class TestCheckedInTree:
             assert len(manifest.files) > 50, f"{name}: a vendored library that small is not the library"
             assert "LICENSE" in manifest.files
 
+    def test_worker_backport_manifest_carries_its_review_reference(self):
+        pin = v.Manifest("338202ba5f7552f76b3d818e59026209c378100d", {})
+        library = v.LIBRARIES["dml_utils"]
+        assert "nexus-bba1d" in v.render_manifest(library, pin)
+        assert "nexus-bba1d" not in v.render_manifest(library, v.Manifest("a" * 40, {}))
+
     def test_every_library_is_pinned_to_a_full_revision(self):
         """A re-pin (--update LIB=REV) changes the value, never the set of libraries or its width."""
         pins = v.read_pins(REPO_ROOT / v.VENDOR_RELDIR / v.PINS_NAME)

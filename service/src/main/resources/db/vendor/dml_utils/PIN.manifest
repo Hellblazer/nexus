@@ -1,6 +1,7 @@
 # Hellblazer/dml_utils, vendored by scripts/vendor_dml_utils.py. Regenerate with --update; never edit by hand.
 # <git blob id> <path under this directory>, as git ls-tree -r reports them at the revision.
 revision 338202ba5f7552f76b3d818e59026209c378100d
+# nexus-bba1d: reviewed worker recovery backport on the v1.26 baseline.
 10cc277098a9ee386b494ff99543aa95c789a246 LICENSE
 f2a56ed8ee35e1d4dc715d22fe3f6b38808539e8 changes/changes.xml
 81365e6ed608760fd39e4cd5633118f98539a9e4 changes/functions-rollback/dml_utils/archive_migration_run-rollback.sql

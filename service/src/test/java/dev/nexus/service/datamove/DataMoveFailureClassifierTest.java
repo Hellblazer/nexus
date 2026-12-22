@@ -35,6 +35,14 @@ class DataMoveFailureClassifierTest {
     @ValueSource(strings = {"55000", "42704"})
     void retriesOnlyNativeWaitErrorsFromTheCoordinator(String state) {
         String context = "PL/pgSQL function dml_utils_lib.coordinate_migration_chunks(text) line 340 at IF";
+        String german = "PL/pgSQL-Funktion dml_utils_lib.coordinate_migration_chunks(text) Zeile 340 bei IF";
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL,
+            postgresError(state, "pg_background_wait", german), List.of(), "localized").permanent()).isFalse();
+        for (String other : List.of("PL/pgSQL function public.other() line 1 at IF\n" + context,
+                context.replace("dml_utils_lib", "other_dml_utils_lib"))) {
+            assertThat(DataMoveFailureClassifier.classify(Stage.CALL,
+                postgresError(state, "pg_background_wait", other), List.of(), "unrelated").permanent()).isTrue();
+        }
         var workerError = postgresError(state, "pg_background_wait", context);
         assertThat(DataMoveFailureClassifier.classify(Stage.CALL, workerError, List.of(), "lost handle").permanent()).isFalse();
         assertThat(DataMoveFailureClassifier.classify(Stage.CALL, workerError, List.of(recorded("23505")), "chunk failed").permanent()).isTrue();
