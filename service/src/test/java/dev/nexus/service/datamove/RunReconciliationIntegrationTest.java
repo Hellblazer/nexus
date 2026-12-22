@@ -13,7 +13,8 @@ class RunReconciliationIntegrationTest extends DataMoveIntegrationBase {
     void priorCoordinatorAloneDefersAdmissionUntilItExits() throws Exception {
         String label = "m-prior-coordinator";
         register(label, "plain_rows", 100_000, 0);
-        var replacement = worker(resetInstaller(), 0);
+        var clock = new DataMoveFailureIntegrationTest.MutableClock();
+        var replacement = worker(resetInstaller(), 0, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY, true, clock);
         var calls = new AtomicInteger();
         replacement.beforeCallHook = calls::incrementAndGet;
         int free = MovePreflight.freeWorkerSlots(ctx());
@@ -49,6 +50,7 @@ class RunReconciliationIntegrationTest extends DataMoveIntegrationBase {
                 connection.rollback();
             }
         }
+        clock.advance(java.time.Duration.ofMillis(10));  // the fixture's blockedRetry
         replacement.runCycle();
         assertThat(calls.get()).isOne();
         assertEveryRowMovedOnce("plain_rows", 100_000);
