@@ -176,3 +176,88 @@ def test_lost_cache_cannot_replace_the_recovery_vector_package(world, monkeypatc
     monkeypatch.setenv("NEXUS_PG_BUNDLE", str(archive))
     assert pg_bundle.ensure_pg_bundle(world.cfg) == pg_bundle.bundle_bin_dir(world.root)
     assert pg_bundle.ensure_pg_bundle(world.cfg) == pg_bundle.bundle_bin_dir(world.root)
+
+
+@pytest.mark.parametrize("route", ["install", "converge", "provision", "restart", "running", "supervisor", "engine"])
+def test_other_pg17_vector_package_cannot_override_a_managed_install(world, monkeypatch, route):
+    world.install_old(background=True)
+    data = _cluster(world.cfg)
+    vector = Path("bundle/share/postgresql/extension/vector.control")
+    (world.root / vector).write_text("default_version = '0.8.7'\n")
+    world.ship(background=True, pg_version="17.12")
+    external = world.release / "external"
+    override = pg_bundle.extract_bundle(world.shipped, external)
+    (external / vector).write_text("default_version = '1.0.0'\n")
+    monkeypatch.setenv("NEXUS_PG_BIN", str(override))
+    monkeypatch.setattr(pg_provision, "_port_accepting", lambda *a: route == "running")
+    monkeypatch.setattr(storage_service_daemon, "_port_accepting", lambda *a: True)
+    monkeypatch.setattr(pg_provision, "refuse_root", lambda: None)
+    monkeypatch.setattr(pg_provision, "refuse_smart_app_control", lambda: None)
+    calls = Mock()
+    monkeypatch.setattr(pg_provision, "_start_cluster", calls.start)
+    monkeypatch.setattr(pg_provision, "apply_managed_conf_before_start", calls.conf)
+    if route == "engine":
+        monkeypatch.setattr(binary_install, "_download", calls.download)
+        with pytest.raises(binary_install.BinaryVerificationError, match="NEXUS_PG_BIN"):
+            binary_install.install_binary(_PINNED_TAG, world.cfg)
+        assert not calls.mock_calls
+        return
+    monkeypatch.setattr(binary_install, "install_binary", calls.install)
+    monkeypatch.setattr(pg_provision, "_persist_service_token", calls.persist)
+    if route == "install":
+        result = CliRunner().invoke(service_install_binary_cmd, [_PINNED_TAG, "--config-dir", str(world.cfg)])
+        assert result.exit_code == 2 and "NEXUS_PG_BIN" in result.output
+    else:
+        with pytest.raises((pg_bundle.PgBundleSwapRefused, storage_service_daemon.StorageServiceStartError),
+                           match="NEXUS_PG_BIN"):
+            if route == "converge":
+                pg_bundle_refresh.refresh_bundle_alongside_engine(_PINNED_TAG, world.cfg, calls.install, unattended=True)
+            elif route == "supervisor":
+                sup = storage_service_daemon.StorageServiceSupervisor(
+                    config_dir=world.cfg, pg_port=5433, service_port=0,
+                    creds={"PG_DATA": str(data), "PG_PORT": "5433", "NX_SERVICE_TOKEN": "x" * 64},
+                    binary_path=world.cfg / "fake", launch_kind="native",
+                )
+                monkeypatch.setattr(sup, "_backfill_provision_grants", calls.backfill)
+                sup._ensure_pg_running()
+            elif route in ("provision", "running"):
+                pg_provision._provision_impl(world.cfg)
+            else:
+                default_ops(world.cfg).start_pg()
+    assert not calls.mock_calls
+    assert (data / "PG_VERSION").read_text() == "17\n"
+    assert not world.stops
+
+
+@pytest.mark.parametrize("evidence", ["receipt", "marker", "none", "conflict"])
+def test_recovery_requires_exact_digest_when_archive_and_cache_are_lost(world, evidence):
+    world.ship(background=True, pg_version="17.12")
+    original = world.shipped
+    archive, provenance = binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
+    meta = archive.parent / "nexus-pg.meta.json"
+    before = meta.read_bytes()
+    archive.unlink()
+    if evidence in ("marker", "none"):
+        meta.unlink()
+    if evidence in ("marker", "conflict"):
+        world.root.mkdir()
+        digest = provenance["sha256"] if evidence == "marker" else "a" * 64
+        pg_bundle._write_marker(world.root, f"sha256={digest}\n")
+    _cluster(world.cfg)
+    world.shipped = _txz(world.release, "new.txz", background=True, pg_version="17.12", variant="different")
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="pgvector"):
+        binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
+    assert not archive.exists() and not pg_bundle.is_bundle_extracted(world.root)
+    if evidence in ("receipt", "conflict"):
+        assert meta.read_bytes() == before
+    world.shipped = original
+    if evidence in ("none", "conflict"):
+        with pytest.raises(pg_bundle.PgBundleSwapRefused, match="pgvector"):
+            binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
+        assert not archive.exists()
+    else:
+        restored, _, bins = pg_bundle_refresh.install_and_extract_pg_bundle(
+            _PINNED_TAG, world.cfg, installed_by="test", quiesce=None,
+        )
+        assert restored.read_bytes() == original.read_bytes()
+        assert pg_bundle.bundle_major(bins) == 17

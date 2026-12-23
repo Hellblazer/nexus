@@ -3373,8 +3373,8 @@ def _provision_impl(
         if port_str.isdigit():
             stored_port = int(port_str)
             if (pgdata / _PG_VERSION_MARKER).exists() and _port_accepting("127.0.0.1", stored_port):
-                # Backfill the persistent root token (gmiaf.32.5) for clusters
-                # provisioned before NX_SERVICE_TOKEN existed in the file.
+                from nexus.db.pg_bundle import check_pg17_override  # noqa: PLC0415 - deferred import
+                check_pg17_override(config_dir)  # before token and grant backfill
                 if not creds.get("NX_SERVICE_TOKEN"):
                     _persist_service_token(creds_path, secrets.token_hex(32))
                 # Backfill the pgvector extension for clusters provisioned

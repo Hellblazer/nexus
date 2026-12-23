@@ -1406,7 +1406,7 @@ def _install_binary_steps(
 
     click.echo(f"Resolving {asset_name()} from release {tag}…")
     try:
-        retained = retained_pg17(config_dir) if want_pg_bundle else None
+        retained = retained_pg17(config_dir)
         dest, prov = install_binary(
             tag, config_dir, installed_by=installed_by,
             quiesce=shared.guard("engine"), skip_if_current=True,
@@ -1427,7 +1427,7 @@ def _install_binary_steps(
     click.echo(f"  sha256:  {prov['sha256'][:16]}…")
     click.echo(f"  signature: verified (keyless Sigstore, {prov['source_url']})")
 
-    if retained:
+    if want_pg_bundle and retained:
         click.echo(f"Keeping PostgreSQL 17 at {retained} and its recovery files.")
         return
     if want_pg_bundle:

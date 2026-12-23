@@ -25,6 +25,7 @@ before the build scripts pruned build-only files); the CI artifact is named
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -230,6 +231,29 @@ def _check_archive_override(config_dir: Path) -> None:
     raise PgBundleSwapRefused(f"{BUNDLE_ENV} conflicts with the retained PostgreSQL 17 package. Fix or unset it.")
 
 
+def check_pg17_override(config_dir: Path) -> None:
+    """A managed cluster is pinned to its own tree, including the pgvector package.
+
+    An external-only installation has no managed artifacts and can still use
+    NEXUS_PG_BIN. A symlink to the selected directory also names the same tree.
+    """
+    override = os.environ.get("NEXUS_PG_BIN", "").strip()
+    if not override or cluster_major(config_dir) != 17:
+        return
+    from nexus.daemon.binary_install import _PG_SIDECAR_NAME, pg_bundle_dest  # noqa: PLC0415 - deferred import
+
+    root = bundle_extract_root(config_dir)
+    archive = pg_bundle_dest(config_dir)
+    if not (root.exists() or archive.exists() or (archive.parent / _PG_SIDECAR_NAME).exists()):
+        return
+    if is_bundle_extracted(root) and Path(override).resolve() == bundle_bin_dir(root).resolve():
+        return
+    raise PgBundleSwapRefused(
+        f"NEXUS_PG_BIN conflicts with the retained PostgreSQL 17 and pgvector package at {root}. "
+        "Unset it or restore the original managed bundle."
+    )
+
+
 def retained_pg17(config_dir: Path) -> Path | None:
     """Keep an existing PG17 pair through ordinary upgrades, including its recovery archive.
 
@@ -240,6 +264,7 @@ def retained_pg17(config_dir: Path) -> Path | None:
         return None
     override = os.environ.get("NEXUS_PG_BIN", "").strip()
     if override:
+        check_pg17_override(config_dir)
         bins = Path(override)
     else:
         bins = extracted_bin_dir(config_dir)
@@ -269,6 +294,7 @@ def binaries_for_start(config_dir: Path, pgdata: Path) -> PgBinaries:
             f"{'reports no version' if major is None else 'is PostgreSQL ' + str(major)}. "
             "Restore matching PostgreSQL binaries or correct NEXUS_PG_BIN before starting."
         )
+    check_pg17_override(config_dir)
     return bins
 
 
@@ -280,6 +306,33 @@ def _vector_default(root: Path) -> str | None:
             match = re.search(r"(?m)^\s*default_version\s*=\s*'([^']+)'", control.read_text(encoding="utf-8"))
             return match.group(1) if match else None
     return None
+
+
+def _require_recovery_identity(root: Path, identity: str) -> None:
+    """Require surviving recovery evidence and agreement with every available digest."""
+    from nexus.daemon.binary_install import _PG_SIDECAR_NAME, pg_bundle_dest  # noqa: PLC0415 - deferred import
+
+    archive = pg_bundle_dest(root.parent)
+    receipt = archive.parent / _PG_SIDECAR_NAME
+    marker = root / _EXTRACT_MARKER
+    evidence: set[str] = set()
+    problem = "Restore the original PostgreSQL 17 and pgvector package with matching recovery evidence."
+    try:
+        if archive.is_file():
+            evidence.add(_archive_identity(archive))
+        if receipt.is_file():
+            meta = json.loads(receipt.read_text(encoding="utf-8"))
+            if meta.get("asset") != archive.name:
+                raise PgBundleSwapRefused(problem)
+            evidence.add(f"sha256={meta.get('sha256')}\n")
+        if marker.is_file():
+            recorded = marker.read_text(encoding="utf-8")
+            if recorded.startswith("sha256="):
+                evidence.add(recorded)
+    except (OSError, ValueError, AttributeError) as exc:
+        raise PgBundleSwapRefused(problem) from exc
+    if evidence != {identity}:
+        raise PgBundleSwapRefused(problem)
 
 
 def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
@@ -309,15 +362,7 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
                 "data, so a major change needs pg_upgrade or a dump and restore first."
             )
     if reference == 17 and not is_bundle_extracted(old_root):
-        # A cache rebuild must recover the original pair first. With no live
-        # control file, a matching archive digest proves the extension bytes.
-        from nexus.daemon.binary_install import pg_bundle_dest  # noqa: PLC0415 - deferred import
-
-        recovery = pg_bundle_dest(old_root.parent)
-        if recovery.exists() and _archive_identity(recovery) != identity:
-            raise PgBundleSwapRefused(
-                f"Restore PostgreSQL 17 and its pgvector package from {recovery} before replacing the bundle."
-            )
+        _require_recovery_identity(old_root, identity)
     if reference == 17 and is_bundle_extracted(old_root):
         existing = _vector_default(old_root)
         if existing is None or existing != _vector_default(new_root):

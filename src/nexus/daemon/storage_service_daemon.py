@@ -3051,17 +3051,11 @@ class StorageServiceSupervisor:
     def _ensure_pg_running(self) -> None:
         """Confirm Postgres is accepting connections; start it if not.
 
-        Reuses ``pg_provision._start_cluster`` so PG lifecycle logic stays
-        in the provisioner, not here. Raises ``StorageServiceStartError``
-        if PG cannot be started.
+        Uses ``pg_provision._start_cluster``. A conflicting override or
+        failed start raises ``StorageServiceStartError``.
 
-        Known limitation (nexus-14k0m critic): "accepting" means TCP
-        accept, not query readiness. A PG in crash recovery (WAL replay)
-        accepts connections while rejecting queries, so a success here
-        does not guarantee the service's subsequent /health ready-wait (60s)
-        will pass — a long replay can still burn one respawn attempt. A
-        ``pg_isready``-grade probe is the follow-on if that residual is
-        ever observed in practice.
+        TCP acceptance during WAL replay can precede query readiness and
+        consume the service's subsequent /health wait (nexus-14k0m).
 
         Both exits (PG was already up, or was just started here) fall
         through to :meth:`_backfill_provision_grants` before returning —
@@ -3071,6 +3065,12 @@ class StorageServiceSupervisor:
         the reload block below for why.
         """
         if _port_accepting(_SERVICE_HOST, self._pg_port):
+            from nexus.db.pg_bundle import PgBundleSwapRefused, check_pg17_override  # noqa: PLC0415 - deferred import
+
+            try:
+                check_pg17_override(self._config_dir)
+            except PgBundleSwapRefused as exc:
+                raise StorageServiceStartError(str(exc)) from exc
             _log.debug("storage_service_pg_already_running", port=self._pg_port)
         else:
             _log.info("storage_service_starting_pg", port=self._pg_port)

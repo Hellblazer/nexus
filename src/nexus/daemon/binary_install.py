@@ -867,20 +867,13 @@ def install_binary(
     gates run on the ARCHIVE bytes, then ``nexus-service.exe`` and the four
     runtime DLLs are placed side by side (RDR-224 P0.4).
 
-    The placement runs inside :func:`nexus.daemon.replace_quiesce.quiesced` on
-    every platform (nexus-86aaz): the storage service of *config_dir* is stopped
-    (Windows will not overwrite a running executable; on macOS and Linux the
-    old process would go on serving the old file), the files are placed as one
-    unit (a failure puts every file back, see
-    :func:`~nexus.daemon.replace_guard.place_set_with_rollback`), and the service
-    is started again, only when it was running, or not when *restart_after* is
-    False because the caller restarts and verifies it itself. The download and
-    the extraction run with the service up. *quiesce* replaces that context
-    manager and *host_platform* (default ``sys.platform``) is the platform the
-    retry is decided on; both are test seams. A caller that makes other
-    replacements in the same run passes the guard of a
-    :class:`~nexus.daemon.replace_quiesce.SharedQuiesce` as *quiesce*, so the
-    stack is stopped and started once for all of them.
+    Check any PG17 binary override before replacing the engine. Download
+    and extract with the service up, then use :func:`nexus.daemon.replace_quiesce.quiesced`
+    for placement on every platform (nexus-86aaz). The service restarts only
+    if it was running and *restart_after* is true. Failed placement restores
+    the previous files via :func:`~nexus.daemon.replace_guard.place_set_with_rollback`.
+    *host_platform* controls retries. Pass a :class:`~nexus.daemon.replace_quiesce.SharedQuiesce`
+    guard as *quiesce* to share one stop across multiple replacements.
 
     *skip_if_current* (``install-binary``): after both gates pass, when the
     engine on disk already is this release's asset (the install receipt names this
@@ -890,7 +883,13 @@ def install_binary(
     returned with ``"unchanged": True``. The default False places always, which is
     what the upgrade's engine convergence relies on.
     """
+    from nexus.db.pg_bundle import PgBundleSwapRefused, check_pg17_override  # noqa: PLC0415 - deferred import
+
     _validate_tag(tag)
+    try:
+        check_pg17_override(config_dir)
+    except PgBundleSwapRefused as exc:
+        raise BinaryVerificationError(str(exc)) from exc
     ptag = platform_tag if platform_tag is not None else current_platform_tag()
     windows = _is_windows_tag(ptag)
 

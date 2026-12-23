@@ -324,6 +324,7 @@ def refresh_bundle_alongside_engine(
     from nexus.daemon.replace_quiesce import SharedQuiesce  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
+    pg_bundle.check_pg17_override(config_dir)
     hold = _hold_reason(config_dir, unattended)
     if hold is not None:
         prep = PreparedBundle(tag=tag, done=_pending(config_dir, tag, hold))
