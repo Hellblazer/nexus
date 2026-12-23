@@ -93,10 +93,25 @@ def test_wrong_override_refused_before_conf_or_start(world, monkeypatch, route):
     assert not calls.mock_calls
 
 
-def test_matching_external_server_can_restart(world, monkeypatch):
+@pytest.mark.parametrize("last", [None, "malformed", "managed", "other"])
+def test_override_needs_previous_external_path_after_total_loss(world, monkeypatch, last):
     data = _cluster(world.cfg)
     world.ship(background=True, pg_version="17.12")
     override = pg_bundle.extract_bundle(world.shipped, world.release / "external")
+    monkeypatch.setenv("NEXUS_PG_BIN", str(override))
+    if last:
+        prior = pg_bundle.bundle_bin_dir(world.root) if last == "managed" else world.release / "old"
+        opts = "broken" if last == "malformed" else f'{prior / "postgres"} "-D" "{data}"'
+        (data / "postmaster.opts").write_text(opts, encoding="utf-8")
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="postmaster.opts"):
+        pg_bundle.binaries_for_start(world.cfg, data)
+
+
+def test_matching_external_server_can_restart(world, monkeypatch):
+    data = _cluster(world.cfg)
+    world.ship(background=True, pg_version="17.12")
+    override = pg_bundle.extract_bundle(world.shipped, world.release / "external pg")
+    (data / "postmaster.opts").write_text(f'{override / "postgres"} "-D" "{data}"', encoding="utf-8")
     monkeypatch.setenv("NEXUS_PG_BIN", str(override))
     start = Mock()
     monkeypatch.setattr(pg_provision, "_start_cluster", start)

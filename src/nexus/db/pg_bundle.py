@@ -186,6 +186,10 @@ def cluster_major(config_dir: Path) -> int | None:
     """The PostgreSQL major version of the data directory under *config_dir*, from its
     ``PG_VERSION`` file, or ``None`` when there is no cluster. Authoritative and needs no
     binary: it is what the data directory was made by."""
+    return _data_major(_cluster_data_dir(config_dir))
+
+
+def _cluster_data_dir(config_dir: Path) -> Path:
     from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials  # noqa: PLC0415 - deferred, as above
 
     pgdata = config_dir / "postgres"
@@ -197,7 +201,7 @@ def cluster_major(config_dir: Path) -> int | None:
         pass
     except (OSError, UnicodeDecodeError) as exc:
         raise PgBundleSwapRefused(f"Cannot locate PG_DATA from {config_dir / CREDENTIALS_FILENAME}: {exc}") from exc
-    return _data_major(pgdata)
+    return pgdata
 
 
 def _data_major(pgdata: Path) -> int | None:
@@ -231,21 +235,40 @@ def _check_archive_override(config_dir: Path) -> None:
     raise PgBundleSwapRefused(f"{BUNDLE_ENV} conflicts with the retained PostgreSQL 17 package. Fix or unset it.")
 
 
-def check_pg17_override(config_dir: Path) -> None:
+def check_pg17_override(config_dir: Path, pgdata: Path | None = None) -> None:
     """A managed cluster is pinned to its own tree, including the pgvector package.
 
     An external-only installation has no managed artifacts and can still use
     NEXUS_PG_BIN. A symlink to the selected directory also names the same tree.
     """
     override = os.environ.get("NEXUS_PG_BIN", "").strip()
-    if not override or cluster_major(config_dir) != 17:
+    if not override:
+        return
+    if pgdata is None:
+        pgdata = _cluster_data_dir(config_dir)
+    if _data_major(pgdata) != 17:
         return
     from nexus.daemon.binary_install import _PG_SIDECAR_NAME, pg_bundle_dest  # noqa: PLC0415 - deferred import
 
     root = bundle_extract_root(config_dir)
     archive = pg_bundle_dest(config_dir)
     if not (root.exists() or archive.exists() or (archive.parent / _PG_SIDECAR_NAME).exists()):
-        return
+        # Missing managed files alone cannot establish an external installation.
+        # PostgreSQL writes the executable before its double-quoted arguments.
+        opts = pgdata / "postmaster.opts"
+        try:
+            executable = opts.read_text(encoding="utf-8").strip().partition(' "')[0]
+            prior = Path(executable.removeprefix('"').removesuffix('"'))
+            if (prior.is_absolute() and prior.name.lower() in {"postgres", "postgres.exe"}
+                    and prior.parent.resolve() == Path(override).resolve()
+                    and not prior.parent.resolve().is_relative_to(root.resolve())):
+                return
+        except (OSError, UnicodeError, ValueError):
+            pass
+        raise PgBundleSwapRefused(
+            f"Cannot confirm NEXUS_PG_BIN as the previous PostgreSQL 17 server from {opts}. "
+            "Restore the original PostgreSQL and pgvector package before starting."
+        )
     if is_bundle_extracted(root) and Path(override).resolve() == bundle_bin_dir(root).resolve():
         return
     raise PgBundleSwapRefused(
@@ -294,7 +317,7 @@ def binaries_for_start(config_dir: Path, pgdata: Path) -> PgBinaries:
             f"{'reports no version' if major is None else 'is PostgreSQL ' + str(major)}. "
             "Restore matching PostgreSQL binaries or correct NEXUS_PG_BIN before starting."
         )
-    check_pg17_override(config_dir)
+    check_pg17_override(config_dir, pgdata)
     return bins
 
 
