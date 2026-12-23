@@ -88,10 +88,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: Defaults mirror scripts/build_pg_bundle.sh and the workflows' env pins;
-#: tests/test_pg_bundle_windows.py pins all three together.
-DEFAULT_PG_VERSION = "17.5"
-DEFAULT_PGVECTOR_VERSION = "v0.8.7"
-DEFAULT_PG_BACKGROUND_VERSION = "v2.0.4"
+#: tests/test_pg_bundle_version_parity.py compares the builders and workflow jobs.
+DEFAULT_PG_VERSION: str = "19.0"
+DEFAULT_PGVECTOR_VERSION: str = "v1.0.0"
+DEFAULT_PG_BACKGROUND_VERSION: str = "v2.0.5"
 
 #: Literal pins (nexus-f9bgu.27, code review m5). ftp.postgresql.org publishes the
 #: tarball and its .sha256 side by side, so the published file proves integrity but

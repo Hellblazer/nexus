@@ -36,7 +36,7 @@ def test_workflow_only_expands_held_tags() -> None:
         job = jobs["build-publish-pg-bundle" + suffix]
         variants = job["strategy"]["matrix"]["variant"]
         assert "needs.create-release.outputs.mode == 'held'" in variants
-        assert json.loads(variants.split("'")[3]) == ["default", *pg.PAIRS]
+        assert json.loads(variants.split("'")[3]) == list(pg.PAIRS)
         assert json.loads(variants.split("'")[5]) == ["default"]
         restore = next(s for s in job["steps"] if s.get("id") == "pg-bundle-cache")
         assert restore["if"] == "matrix.variant == 'default'"
@@ -46,11 +46,12 @@ def test_workflow_only_expands_held_tags() -> None:
 
 
 @pytest.mark.parametrize("failure", ["none", "verify", "changed"])
-def test_inventory_signing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+@pytest.mark.parametrize("pair", pg.PAIRS)
+def test_inventory_signing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, pair: str) -> None:
     from tests.scripts.test_pg_candidate_manifest import ARCH, SHA, TAG, build  # noqa: PLC0415
 
-    pair = pg.PAIRS[0]
     archive = build(tmp_path, pair)
+    Path(str(archive) + ".sigstore.json").write_bytes(b"archive signature")
     expected = pg.inventory(archive, ARCH, pair, TAG, SHA)
     calls = []
 
@@ -77,10 +78,16 @@ def test_inventory_signing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail
         with pytest.raises(ValueError, match="untrusted|changed while signing"):
             held_pg.sign(tmp_path, ARCH, pair, TAG, SHA)
     assert calls == ["sign", "verify"]
+    default = tmp_path / f"nexus-pg-{ARCH}.txz"
+    if failure == "none" and pair == "19.0/1.0.0":
+        assert default.read_bytes() == archive.read_bytes()
+        assert Path(str(default) + ".sigstore.json").read_bytes() == b"archive signature"
+    else:
+        assert not default.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix release step uses system Bash")
-@pytest.mark.parametrize("mode,variant", [("ordinary", "default"), ("held", "default"), ("held", "19.0/1.0.0")])
+@pytest.mark.parametrize("mode,variant", [("ordinary", "default"), ("held", "17.12/1.0.0"), ("held", "19.0/1.0.0")])
 def test_upload_on_system_bash(mode: str, variant: str) -> None:
     jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
     steps = jobs["build-publish-pg-bundle"]["steps"]
@@ -89,6 +96,7 @@ def test_upload_on_system_bash(mode: str, variant: str) -> None:
         "${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }}",
         "--clobber" if mode == "ordinary" else "",
     )
+    upload = upload.replace("${{ matrix.target.arch }}", "linux-arm64")
     cmd = 'gh() { printf "%s\\n" "$@"; }\n' + upload
     result = subprocess.run(["/bin/bash", "-c", cmd], check=True, capture_output=True, text=True,
                             env={"ASSET": "probe", "GITHUB_REF_NAME": "test"})
@@ -98,4 +106,76 @@ def test_upload_on_system_bash(mode: str, variant: str) -> None:
     expected.extend(["dist/probe.txz", "dist/probe.txz.sha256", "dist/probe.txz.sigstore.json"])
     if variant != "default":
         expected.extend(["dist/probe.txz.manifest.json", "dist/probe.txz.manifest.json.sigstore.json"])
+    if variant == "19.0/1.0.0":
+        expected.extend("dist/nexus-pg-linux-arm64.txz" + suffix for suffix in ("", ".sha256", ".sigstore.json"))
     assert result.stdout.splitlines() == expected
+
+
+@pytest.mark.parametrize("arch", pg.SUFFIX)
+def test_default_uses_verified_candidate_bytes(tmp_path: Path, arch: str) -> None:
+    archive = tmp_path / pg.filename(arch, "19.0/1.0.0")
+    archive.write_bytes(b"qualified")
+    signature = Path(str(archive) + ".sigstore.json")
+    signature.write_bytes(b"detached signature")
+    held_pg.stage_default(tmp_path, arch)
+    default = tmp_path / f"nexus-pg-{arch}.txz"
+    assert default.read_bytes() == archive.read_bytes() == b"qualified"
+    assert Path(str(default) + ".sigstore.json").read_bytes() == signature.read_bytes()
+    assert Path(str(default) + ".sha256").read_text().split() == [
+        hashlib.sha256(b"qualified").hexdigest(), default.name,
+    ]
+    with pytest.raises(FileExistsError):
+        held_pg.stage_default(tmp_path, arch)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS tar copies extended attributes by default")
+def test_mac_release_tar_has_only_bundle_root(tmp_path: Path) -> None:
+    import tarfile  # noqa: PLC0415
+
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    step = next(s for s in jobs["build-publish-pg-bundle"]["steps"] if s.get("name") == "Package .txz")
+    bundle = tmp_path / "bundle"
+    (bundle / "bin").mkdir(parents=True)
+    subprocess.run(["xattr", "-w", "org.nexus.fixture", "metadata", bundle], check=True)
+    for command in ("initdb", "pg_config"):
+        binary = bundle / "bin" / command
+        binary.write_text('#!/bin/sh\necho "$GITHUB_WORKSPACE/bundle/share"\n')
+        binary.chmod(0o755)
+    control = bundle / "share/extension"
+    control.mkdir(parents=True)
+    for ext in ("vector", "pg_trgm", "pg_background", "amcheck"):
+        (control / f"{ext}.control").touch()
+    env = {"GITHUB_WORKSPACE": str(tmp_path), "ASSET": "pg", "PATH": "/usr/bin:/bin", "PG_VERSION": "19.0"}
+    subprocess.run(["/bin/bash", "-c", step["run"]], cwd=tmp_path, env=env, check=True, timeout=20)
+    with tarfile.open(tmp_path / "dist/pg.txz") as tar:
+        assert {Path(item.name).parts[0] for item in tar} == {"bundle"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows release upload uses PowerShell")
+@pytest.mark.parametrize("variant", ["default", *pg.PAIRS])
+def test_windows_archive_upload(variant: str) -> None:
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    steps = jobs["build-publish-pg-bundle-windows"]["steps"]
+    upload = next(s["run"] for s in steps if "gh release upload" in s.get("run", ""))
+    default = "nexus-pg-windows-x64.txz"
+    ordinary = variant == "default"
+    asset = default if ordinary else pg.filename("windows-x64", variant)
+    upload = upload.replace("${{ matrix.variant }}", variant).replace(
+        "${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }}",
+        "--clobber" if ordinary else "",
+    )
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "function gh { ConvertTo-Json -Compress -InputObject $args }\n"
+        f"$env:ASSET='{asset[:-4]}'\n$env:GITHUB_REF_NAME='fixture'\n" + upload
+    )
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                            check=True, capture_output=True, text=True, timeout=20)
+    expected = ["release", "upload", "fixture"]
+    if ordinary:
+        expected.append("--clobber")
+    for name in [asset, default] if variant == "19.0/1.0.0" else [asset]:
+        expected.extend(f"dist/{name}{suffix}" for suffix in ("", ".sha256", ".sigstore.json"))
+        if name != default:
+            expected.extend(f"dist/{name}{suffix}" for suffix in (".manifest.json", ".manifest.json.sigstore.json"))
+    assert [arg.replace(chr(92), "/") for arg in json.loads(result.stdout)] == expected

@@ -205,9 +205,9 @@ def test_no_workflow_overrides_the_pg_background_pin() -> None:
 
 
 def test_the_windows_cache_key_moves_with_the_pg_background_version() -> None:
-    old = bw.cache_key(bw.Pins("17.5", "v0.8.2", "v2.0.3"), "r", "ab" * 32)
-    new = bw.cache_key(bw.Pins("17.5", "v0.8.2"), "r", "ab" * 32)
-    assert old != new and "-pgbgv2.0.4-" in new
+    old = bw.cache_key(bw.Pins("19.0", "v1.0.0", "v2.0.4"), "r", "ab" * 32)
+    new = bw.cache_key(bw.pins_from_env({}), "r", "ab" * 32)
+    assert old != new and "-pgbgv2.0.5-" in new
 
 
 def test_the_windows_pg_background_command_compiles_both_files_with_the_random_shim() -> None:
@@ -365,7 +365,7 @@ def test_worker_compilation_matches_postgres_c_standard(version: str) -> None:
     dirs = {"includedir": "I", "includedir-server": "S", "libdir": "L"}
     cmd = bw.pg_background_cl_cmd(Path("worker"), dirs, version)
     assert ("/std:c11" in cmd[:cmd.index("/link")]) == (version == "19.0")
-    if version == "17.5":
+    if version == "19.0":
         assert cmd == bw.pg_background_cl_cmd(Path("worker"), dirs)
 
 

@@ -78,11 +78,14 @@ a rebuild, obtain approval for a fresh tag and repeat qualification.
 ## Candidate archives and runtime evidence (RDR-272)
 
 Before tagging, enable the Windows release legs. A held release needs all four
-platforms. Each platform builds its usual archive and three additional pairs
-from source without reusing the ordinary cache. The tag workflow signs and
+platforms. Each platform builds three pairs from source without using the ordinary cache.
+The PG 19 job copies the verified archive and its detached signature to the
+installer filenames and writes a checksum naming the installer download.
+For engine-service-v1.0.0 the release gate requires the installer digest on
+every platform to equal the corresponding PG 19 inventory digest. The tag workflow signs and
 verifies the archives and separate inventories. The complete draft has 96
 assets, including the 36 ordinary assets and five files for each added pair.
-Do not use the default archive in place of a candidate. Download each group
+Verify the default download as well as the versioned archives. Download each group
 from the same draft with `gh release download "$tag" --dir "$dir" --pattern "nexus-pg-$arch-pg*"`
 into a new directory. Check the archive signature with the same tag identity
 and issuer shown above, verify the checksum and match all five GitHub digests
@@ -121,3 +124,27 @@ Replace `--inventory PAIR` with `--check-loaded measurements.json` to verify
 all three signatures with cosign and compare each inventory and measurement.
 This comparison relies on the operator to establish probe provenance.
 Local fixture signatures cannot qualify a release.
+
+
+## Pre-tag checks for engine-service-v1.0.0
+
+Keep the default switch off develop until the release owner finishes any
+remaining 0.1.x cuts. Run the hold and wire checks again at the freeze SHA.
+A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
+
+- Provision a new configuration and verify PG 19.0, vector 1.0.0 and the
+  pg_background worker. Test relocation and physical GIN integrity.
+- Start with an 8.10.11 configuration on PG 17.5 and vector 0.8.7. Record
+  a test row, shut down, then exercise install and refresh with the new
+  client. After a cold start check the row, major, extension, archive digest,
+  provenance and extraction marker. Refuse a mismatched server before
+  changing configuration. Preserve the original package for recovery.
+  A major upgrade still requires a separate migration.
+- Exercise both servers locally. Verify the candidate Linux ARM64 image
+  against an isolated external PG 17 database and verify schema recovery.
+  Record results separately from the live managed-service checks. The
+  latter require a separately authorized window.
+
+Tag authorization, verification of the signed draft, publication approval
+and managed deployment are separate steps. Keep the existing client pin
+until the corresponding engine is published.

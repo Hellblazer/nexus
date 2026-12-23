@@ -2924,11 +2924,9 @@ jobs:
       # engine" before nexus-i711w gave that intent its own value; =sqlite
       # is now a hard error, so the rename is forced and also more truthful.
       NX_TEST_T2_SUBSTRATE: none
-      # Pinned for determinism. pgvector >= 0.8 is the RDR-155 iterative_scan floor
-      # (a pgvector version, not a PG major). nexus is aligned on PG17 to match the
-      # deployed conexus stack (nexus-41bso); PG16 was incidental.
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      # Match the default bundle in the release and cache-seed jobs (RDR-272).
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # manylinux_2_28 == glibc 2.28 (AlmaLinux 8 baseline: RHEL8 / Debian 10 /
       # Ubuntu 18.10+), per-arch image from the matrix. Building the tree +
       # vector.so here pins their glibc floor to a broadly compatible baseline
@@ -3079,7 +3077,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
-          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.4-img-${{ matrix.target.image || 'native' }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ matrix.target.image || 'native' }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build complete PG + pgvector from source (Strategy B, glibc 2.28)
         if: steps.gate.outputs.run == 'true' && steps.pg-bundle-cache.outputs.cache-hit != 'true'
@@ -3243,8 +3241,8 @@ jobs:
       # engine" before nexus-i711w gave that intent its own value; =sqlite
       # is now a hard error, so the rename is forced and also more truthful.
       NX_TEST_T2_SUBSTRATE: none
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # The dyld analog of the glibc floor: build back-deployable to macOS 13
       # (Ventura). Must match MACOS_MIN_FLOOR in the test.
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -3382,7 +3380,7 @@ jobs:
           # macos-14 image never share a bundle or wheel cache entry (labrun_559, 2026-10-30):
           # the hosted key stays byte-identical to pg-bundle-cache-seed.yml's; the pool path
           # keys on its host and warms its own entry on the first cache miss.
-          key: pg-bundle-mac-arm64-${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'macos-14' || 'hellmini-lab-mac-s' }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.4-img-native-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-mac-arm64-${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'macos-14' || 'hellmini-lab-mac-s' }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-native-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build complete PG + pgvector from source (native, deployment-target 13.0)
         if: steps.gate.outputs.run == 'true' && steps.pg-bundle-cache.outputs.cache-hit != 'true'

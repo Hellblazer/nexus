@@ -1069,7 +1069,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["default","17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
         target:
           - { arch: linux-amd64, runner: ubuntu-latest,    image: "quay.io/pypa/manylinux_2_28_x86_64" }
           # linux-arm64: built + published; full relocation proof is deferred to
@@ -1082,9 +1082,9 @@ jobs:
           - { arch: mac-arm64,   runner: "${{ inputs.mac_runner || 'lab-mac-m' }}", image: "" }
     env:
       # Pinned identically to ci.yml's CA-3 job (single source of truth is the
-      # build script; these select versions). PG17 aligns with the deployed stack.
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      # build script; these select versions).
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       ASSET: nexus-pg-${{ matrix.target.arch }}
       # nexus-280ei: pin explicitly rather than relying on build_pg_bundle.sh's
       # own 13.0 default (which honours an inherited env value — so an
@@ -1151,7 +1151,7 @@ jobs:
           # workflow's header), or a future divergence restores nothing here
           # (graceful cache miss, not silent corruption) rather than the
           # inverse (a stale-floor bundle restoring with no signal).
-          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.4-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build PG + pgvector bundle (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
@@ -1204,7 +1204,7 @@ jobs:
           done
           # -C parent + basename preserves the relative bin/ lib/ share/ layout
           # relocation depends on (identical to ci.yml packaging).
-          tar -cJf "dist/$ASSET.txz" -C "$(dirname "$bundle")" "$(basename "$bundle")"
+          COPYFILE_DISABLE=1 tar -cJf "dist/$ASSET.txz" -C "$(dirname "$bundle")" "$(basename "$bundle")"
           sz=$(wc -c < "dist/$ASSET.txz")
           echo "bundle .txz size: $sz bytes"
           # CA-2 ship-alongside size tripwire (mirrors ci.yml): the verdict rests
@@ -1348,6 +1348,10 @@ jobs:
           if [ "${{ matrix.variant }}" != default ]; then
             files+=("dist/$ASSET.txz.manifest.json" "dist/$ASSET.txz.manifest.json.sigstore.json")
           fi
+          if [ "${{ matrix.variant }}" = "19.0/1.0.0" ]; then
+            base="dist/nexus-pg-${{ matrix.target.arch }}.txz"
+            files+=("$base" "$base.sha256" "$base.sigstore.json")
+          fi
           gh release upload "$tag" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} \
             "${files[@]}"
 
@@ -1403,15 +1407,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["default","17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
     timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     env:
       # Pinned identically to the other PG-bundle jobs (tests/test_pg_bundle_version_parity.py).
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # Runner label segment of the cache key; must equal pg-bundle-cache-seed.yml's seed-windows.
       PG_BUNDLE_RUNNER: win-release
       ASSET: nexus-pg-windows-x64
@@ -1534,7 +1538,7 @@ jobs:
       - name: Upload Actions artifact (always; dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.ASSET }}
+          name: ${{ matrix.variant == '19.0/1.0.0' && 'nexus-pg-windows-x64' || env.ASSET }}
           path: dist/*
           retention-days: 14
           if-no-files-found: error
@@ -1547,6 +1551,10 @@ jobs:
           $extra = @()
           if ("${{ matrix.variant }}" -ne "default") {
             $extra = @("dist/$env:ASSET.txz.manifest.json", "dist/$env:ASSET.txz.manifest.json.sigstore.json")
+          }
+          if ("${{ matrix.variant }}" -eq "19.0/1.0.0") {
+            $base = "dist/nexus-pg-windows-x64.txz"
+            $extra += @("$base", "$base.sha256", "$base.sigstore.json")
           }
           # Only ordinary tags may replace assets.
           gh release upload "$env:GITHUB_REF_NAME" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} `

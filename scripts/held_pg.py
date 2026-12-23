@@ -33,6 +33,20 @@ def stage_windows(root: Path, pair: str) -> None:
     Path(str(source) + ".sha256").unlink()
 
 
+def stage_default(root: Path, arch: str) -> None:
+    """Publish the checked PG19 bytes twice. Cosign binds the blob, not its filename."""
+    archive = root / filename(arch, "19.0/1.0.0")
+    default = root / f"nexus-pg-{arch}.txz"
+    data = archive.read_bytes()
+    signature = Path(str(archive) + ".sigstore.json").read_bytes()
+    with default.open("xb") as stream:
+        stream.write(data)
+    with Path(str(default) + ".sigstore.json").open("xb") as stream:
+        stream.write(signature)
+    with Path(str(default) + ".sha256").open("x", encoding="ascii", newline="\n") as stream:
+        stream.write(f"{hashlib.sha256(data).hexdigest()}  {default.name}\n")
+
+
 def sign(root: Path, arch: str, pair: str, tag: str, commit: str) -> None:
     archive = root / filename(arch, pair)
     blob = inventory(archive, arch, pair, tag, commit)
@@ -45,6 +59,8 @@ def sign(root: Path, arch: str, pair: str, tag: str, commit: str) -> None:
     verify_signature(manifest, tag)
     if manifest.read_bytes() != blob or inventory(archive, arch, pair, tag, commit) != blob:
         raise ValueError("candidate changed while signing")
+    if pair == "19.0/1.0.0":
+        stage_default(root, arch)
 
 
 if __name__ == "__main__":

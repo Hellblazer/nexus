@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""P3.1 relocation smoke: a packaged PG17+pgvector bundle, EXTRACTED to an
+"""P3.1 relocation smoke: a packaged PG19+pgvector bundle, EXTRACTED to an
 arbitrary directory distinct from its build ``--prefix``, still provisions and
 loads pgvector (RDR-157 P3.1, bead nexus-vwvv5.10).
 
@@ -84,16 +84,16 @@ _PGBG_LIB = _VECTOR_LIB.replace("vector", "pg_background")
 GLIBC_FLOOR: tuple[int, int] = (2, 28)        # manylinux_2_28 baseline (RF-157-9)
 MACOS_MIN_FLOOR: tuple[int, int] = (13, 0)    # macOS 13 Ventura (nexus-0ixqc)
 
-# Pinned PG version (the CI env sets PG_VERSION=17.5). Exact, not a "17." prefix
+# Pinned PG version (the CI env sets PG_VERSION=19.0). Exact, not a "19." prefix
 # (project rule: exact assertions in regression tests).
-PG_VERSION_PIN = "17.5"
+PG_VERSION_PIN: str = "19.0"
 
 # Substring of the bundle-absence skip reason. assert_ca3_ran.py keys on
 # "no CA-3 bundle"; keep this phrase aligned with that marker so the same
 # non-vacuity asserter guards this relocation smoke too.
 _SKIP_REASON = (
     "skipped: no CA-3 bundle (relocated) — set NEXUS_PG_BUNDLE_ROOT to a "
-    "PG17+pgvector tree EXTRACTED from its .txz to a dir other than its build "
+    "PG19+pgvector tree EXTRACTED from its .txz to a dir other than its build "
     "prefix (provided by the ci.yml 'ca3-pgvector-bundle' relocation step)"
 )
 
@@ -277,7 +277,7 @@ class TestRelocatedBundleComplete:
             [str(bins.bin_dir / "initdb"), "--version"],
             capture_output=True, text=True, check=True,
         ).stdout
-        assert f"(PostgreSQL) {PG_VERSION_PIN}" in out, (
+        assert out.split()[-2:] == ["(PostgreSQL)", PG_VERSION_PIN], (
             f"expected PostgreSQL {PG_VERSION_PIN}, got: {out.strip()!r}"
         )
 
