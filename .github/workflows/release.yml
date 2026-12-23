@@ -215,11 +215,11 @@ jobs:
         # the untouched bare-invocation path, so this is never weaker than
         # the previous unconditional invocation for a non-paired release.
         #
-        # GITHUB_TOKEN: the paired-acceptance path (engaged only when the
-        # cloud is below floor) shells out to `gh release view` to verify
-        # the derived tag is a published release -- without this, `gh`
-        # refuses to run unauthenticated in Actions and the paired check
-        # fails closed (UNVERIFIABLE) exactly when it is needed most.
+        # GITHUB_TOKEN: every path shells out to `gh release view`. The pin
+        # check reads which engine tags are published releases, and the
+        # paired-acceptance path (cloud below floor) verifies the derived
+        # tag -- without the token `gh` refuses to run unauthenticated in
+        # Actions and the gate fails closed (UNVERIFIABLE).
         #
         # THE CORE TRADEOFF (review round, 2026-08-18): paired acceptance
         # here proves the engine TAG is legitimate (published, exactly

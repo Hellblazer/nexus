@@ -451,10 +451,12 @@ def unboarded(work: Iterable[WorktreeWork], board: str) -> tuple[list[str], list
 #: lookup. The tail refuses ``.<digit>`` so a longer child
 #: id is never read as its parent. Ids bd does not know are dropped after lookup.
 BEAD_RE = re.compile(r"(?<![\w./-])([A-Za-z][A-Za-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?![\w-]|\.\d)")
-#: Engine tags: the tag itself, "engine 0.1.190", "0.1.190 cut", or a bare 0.1.N (the engine's own series).
+#: Engine tags: the tag itself, "engine 0.1.190", "engine tag v1.0.1", "0.1.190 cut", or a bare X.Y.Z of any
+#: major that no client word below claims. A bare number that is not an engine's costs one ref in the lookup.
 _ENGINE_TAG_RE = re.compile(r"\bengine-service-v(\d+\.\d+\.\d+)\b")
-_ENGINE_WORDS_RE = re.compile(r"\bengine(?:-service)?\s+v?(\d+\.\d+\.\d+)(?![\d.])|(?<![\d.])(\d+\.\d+\.\d+)\s+(?:engine\s+)?cut\b"
-                              r"|(?<![\w.])(0\.1\.\d+)(?![\d.])")
+_ENGINE_WORDS_RE = re.compile(r"\bengine(?:-service)?(?:\s+(?:tag|release))?\s+v?(\d+\.\d+\.\d+)(?![\d.])"
+                              r"|(?<![\d.])(\d+\.\d+\.\d+)\s+(?:engine\s+)?cut\b")
+_BARE_VERSION_RE = re.compile(r"(?<![\w.])(\d+\.\d+\.\d+)(?![\d.])")
 #: Client tags only where the line says it is ours: "conexus 8.2.2", "conexus v8.2.2", "tag v8.2.2" or
 #: "release v8.2.2". A bare vX.Y.Z can be any project's.
 _CLIENT_TAG_RE = re.compile(r"\b(?:conexus|tag|release)\s+v?(\d+\.\d+\.\d+)(?![\d.])", re.IGNORECASE)
@@ -522,7 +524,9 @@ def facts_named(text: str, release_tags: bool = False) -> Wanted:
         engine = set(_ENGINE_TAG_RE.findall(text))
         for groups in _ENGINE_WORDS_RE.findall(text):
             engine.update(g for g in groups if g)
-        client = set(_CLIENT_TAG_RE.findall(_ENGINE_TAG_RE.sub("", text))) - engine
+        untagged = _ENGINE_TAG_RE.sub("", text)
+        client = set(_CLIENT_TAG_RE.findall(untagged)) - engine
+        engine |= set(_BARE_VERSION_RE.findall(_CLIENT_TAG_RE.sub("", untagged))) - client
     prs = {(a or c, b or d) for a, b, c, d in _PR_RE.findall(text)}
     return Wanted(frozenset(beads), frozenset(f"engine-service-v{v}" for v in engine),
                   frozenset(f"v{v}" for v in client), frozenset(_RUN_RE.findall(text)), frozenset(prs))
@@ -588,6 +592,7 @@ def _nothing_else(value: str, wanted: Wanted) -> bool:
     for token in sorted({*wanted.beads, *wanted.engine_tags, *wanted.client_tags,
                          *(r for _repo, r in wanted.runs), *(f"{repo}#{n}" for repo, n in wanted.prs),
                          *(n for _repo, n in wanted.prs), *(t.removeprefix("engine-service-v") for t in wanted.engine_tags),
+                         *(t.removeprefix("engine-service-") for t in wanted.engine_tags),
                          *(t.removeprefix("v") for t in wanted.client_tags)}, key=len, reverse=True):
         rest = rest.replace(token, " ")
     words = re.findall(r"[a-z0-9][a-z0-9.'-]*", rest.lower())

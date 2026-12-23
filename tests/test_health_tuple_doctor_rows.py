@@ -806,7 +806,7 @@ def test_tuple_route_first_engine_version_pin() -> None:
 
     import check_engine_release_floor as gate
 
-    newest = gate.newest_published_engine()
+    newest = gate.newest_engine_tag()
     if newest is gate._TAGS_UNAVAILABLE:
         pytest.skip("git tags unavailable in this checkout (shallow clone with no tags fetched)")
     if newest is None:
@@ -841,7 +841,7 @@ def test_tuple_park_stats_first_engine_version_pin() -> None:
         "park_stats first shipped in engine-service-v0.1.127; the anchor is a fact about "
         "history, not a knob"
     )
-    newest = gate.newest_published_engine()
+    newest = gate.newest_engine_tag()
     if newest is gate._TAGS_UNAVAILABLE:
         pytest.skip("git tags unavailable in this checkout (shallow clone with no tags fetched)")
     if newest is None:

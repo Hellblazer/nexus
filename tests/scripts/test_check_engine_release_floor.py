@@ -148,29 +148,6 @@ def test_pin_check_runs_before_the_network_probe() -> None:
     probe.assert_not_called()
 
 
-def test_newest_published_engine_parses_the_tag_namespace(tmp_path) -> None:
-    """Hermetic: the parser takes "0.1.56", not "engine-service-v0.1.56"; a shallow
-    CI clone has no tags, so this builds its own repo (nexus-dhs30)."""
-    repo, run = _git_repo(tmp_path)
-    run("commit", "--allow-empty", "-q", "-m", "i")
-    for tag in ("engine-service-v0.1.9", "engine-service-v0.1.56", "engine-service-v0.1.7",
-                "v9.9.9", "not-an-engine-tag"):
-        run("tag", tag)
-    assert gate.newest_published_engine(repo_root=repo) == (0, 1, 56)  # numeric max, non-engine tags ignored
-
-
-def test_newest_published_engine_reads_real_tags() -> None:
-    """Reads THIS repo's tags, and tolerates a checkout that has none (nexus-dhs30)."""
-    newest = gate.newest_published_engine()
-    if newest is gate._TAGS_UNAVAILABLE or newest is None:
-        pytest.skip(
-            "checkout has no engine-service-v* tags (shallow CI clone). The parse "
-            "path is covered hermetically above; release.yml uses fetch-depth: 0."
-        )
-    assert isinstance(newest, tuple) and len(newest) == 3
-    assert newest >= (0, 1, 52)
-
-
 def test_pinned_engine_tag_derives_from_the_floor_constant() -> None:
     assert gate._pinned_engine_tag() == "engine-service-v" + _FLOOR
 
@@ -437,7 +414,7 @@ def test_default_and_explicit_modes_take_their_own_paths() -> None:
     ledger.assert_not_called()
     with patch.object(gate, "_run_paired_precondition_battery", return_value=1) as battery, \
          patch.object(gate, "_check_floor_auto_paired") as auto:
-        assert gate.check_floor(paired_deploy=_PAIRED_TAG, paired_deploy_auto=True) == 1
+        assert gate.check_floor(newest=REQUIRED_ENGINE_VERSION, paired_deploy=_PAIRED_TAG, paired_deploy_auto=True) == 1
     battery.assert_called_once()
     auto.assert_not_called()
 
@@ -885,116 +862,6 @@ def test_the_engine_release_skill_invokes_the_precondition_before_the_tag_push()
     assert call in skill
     assert skill.index(call) < skill.index("git push origin engine-service-v")
     assert "never the tag cut" in skill
-
-
-# ── DATA EFFECT relay (nexus-iu43o) ─────────────────────────────────────────
-
-
-class TestCheckDataEffectRelay:
-    """Direct tests for check_data_effect_relay / _previous_engine_tag
-    against a REAL, small, synthetic git repo (never this checkout) --
-    the same fixture shape list_data_effects' own tests use."""
-
-    @pytest.fixture(autouse=True)
-    def _data_effect_relay_passes_by_default(self):
-        """Shadows the module-level fixture of the same name (class scope
-        wins) -- these tests ARE check_data_effect_relay, so it must not
-        be mocked away here."""
-        yield
-
-    @staticmethod
-    def _git(repo, *args: str) -> None:
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-
-    @pytest.fixture
-    def two_tag_repo(self, tmp_path):
-        """v1 = engine-service-v0.1.1 (one additive changeset), v2 =
-        engine-service-v0.1.2 (gains one data-effecting DELETE, no DATA
-        EFFECT: line yet -- the fixture's job is to give the relay check
-        something real to refuse, pass, or skip on)."""
-        repo = tmp_path / "repo"
-        changelog_dir = repo / "service" / "src" / "main" / "resources" / "db" / "changelog"
-        changelog_dir.mkdir(parents=True)
-        self._git(repo, "init", "-q")
-        self._git(repo, "config", "user.email", "t@t")
-        self._git(repo, "config", "user.name", "t")
-
-        master_tmpl = (
-            '<?xml version="1.0" encoding="UTF-8"?>\n<databaseChangeLog\n'
-            '    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"\n'
-            '    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
-            '    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog '
-            'http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">\n'
-            '{includes}\n</databaseChangeLog>\n'
-        )
-
-        def _cs(body: str) -> str:
-            return (
-                '<?xml version="1.0" encoding="UTF-8"?>\n<databaseChangeLog\n'
-                '    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"\n'
-                '    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n'
-                '    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog '
-                'http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">\n'
-                f"{body}\n</databaseChangeLog>\n"
-            )
-
-        (changelog_dir / "a.xml").write_text(_cs(
-            '    <changeSet id="a-1" author="t"><comment>Additive.</comment>\n'
-            '        <sql splitStatements="true">CREATE TABLE nexus.widgets (id int);</sql>\n'
-            "    </changeSet>"
-        ))
-        (changelog_dir / "db.changelog-master.xml").write_text(
-            master_tmpl.format(includes='    <include file="a.xml"/>')
-        )
-        self._git(repo, "add", "-A")
-        self._git(repo, "commit", "-q", "-m", "v1")
-        self._git(repo, "tag", "engine-service-v0.1.1")
-
-        (changelog_dir / "a.xml").write_text(_cs(
-            '    <changeSet id="a-1" author="t"><comment>Additive.</comment>\n'
-            '        <sql splitStatements="true">CREATE TABLE nexus.widgets (id int);</sql>\n'
-            "    </changeSet>\n"
-            '    <changeSet id="a-2" author="t"><comment>Deletes stale widgets.</comment>\n'
-            '        <sql splitStatements="true">DELETE FROM nexus.widgets WHERE stale = true;</sql>\n'
-            "    </changeSet>"
-        ))
-        self._git(repo, "add", "-A")
-        self._git(repo, "commit", "-q", "-m", "v2")
-        self._git(repo, "tag", "engine-service-v0.1.2")
-        return repo
-
-    def test_previous_engine_tag_finds_the_immediately_older_tag(self, two_tag_repo) -> None:
-        assert gate._previous_engine_tag("engine-service-v0.1.2", two_tag_repo) == "engine-service-v0.1.1"
-
-    def test_previous_engine_tag_is_none_for_the_oldest_tag(self, two_tag_repo) -> None:
-        assert gate._previous_engine_tag("engine-service-v0.1.1", two_tag_repo) is None
-
-    def test_refuses_when_never_recorded(self, two_tag_repo, capsys) -> None:
-        rc = gate.check_data_effect_relay("engine-service-v0.1.2", two_tag_repo)
-        assert rc == 1
-        assert "REFUSED" in capsys.readouterr().err
-
-    def test_passes_once_recorded(self, two_tag_repo, capsys) -> None:
-        _data_effects_module = gate._data_effects
-        _data_effects_module.record_relay_attestation(
-            "engine-service-v0.1.1", "engine-service-v0.1.2", repo_root=two_tag_repo
-        )
-        rc = gate.check_data_effect_relay("engine-service-v0.1.2", two_tag_repo)
-        assert rc == 0
-        assert "RELAY ATTESTATION OK" in capsys.readouterr().out
-
-    def test_not_applicable_for_the_oldest_tag(self, two_tag_repo, capsys) -> None:
-        rc = gate.check_data_effect_relay("engine-service-v0.1.1", two_tag_repo)
-        assert rc == 0
-        assert "NOT-APPLICABLE" in capsys.readouterr().out
-
-    def test_a_tag_not_cut_yet_is_cannot_verify_not_a_traceback(self, two_tag_repo, capsys) -> None:
-        """Run before the tag exists (the engine-release skill's pre-tag pass), the range's
-        upper end resolves to nothing; that is exit 2 with the reason, never a RuntimeError."""
-        rc = gate.check_data_effect_relay("engine-service-v0.1.3", two_tag_repo)
-        assert rc == 2
-        err = capsys.readouterr().err
-        assert "CANNOT VERIFY" in err and "engine-service-v0.1.3" in err and "not a tag" in err
 
 
 # ── --require-windows (nexus-f9bgu.28, RDR-224 critique S4) ─────────────────

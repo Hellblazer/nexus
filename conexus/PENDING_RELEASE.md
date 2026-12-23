@@ -56,6 +56,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/peer-messaging/full-skill-1.md` — nexus-5movx, document guarded self-promotion.
 - `codex/conexus/skills/substantive-critic/SKILL.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
 - `codex/conexus/skills/substantive-critic/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `conexus/hooks/scripts/_session_facts.py` — nexus-lyfv5, the board fact check reads an engine version of any major and "engine tag vX.Y.Z" as the engine's tag.
 
 
 ## Deferred to the next client release

@@ -95,11 +95,14 @@ start, and each tag's run has its own 30 days.
 | `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
 | `engine-service-v1.0.1` | Registered. Not tagged. |
 
-Tools that take the previous engine tag from git count an unpublished tag.
-For v1.0.1 they start from `engine-service-v1.0.0`. No file under
-`service/src/main` differs between v0.1.218 and v1.0.0, so that range omits
-no engine code. `check_engine_release_floor.py` also reads the v1.0.0 tag as
-published: until a later engine is published and pinned, its pin check fails.
+`check_engine_release_floor.py` counts an engine tag as published only when
+its GitHub release exists and is not a draft, so its pin check passes over an
+unpublished tag and the DATA EFFECT range for v1.0.1 starts at v0.1.218.
+The pairing check (`check_engine_release_pairing.py`) and the skills'
+`git tag -l` commands read git tags, so for v1.0.1 they start at
+`engine-service-v1.0.0`. The range they leave out, v0.1.218 to v1.0.0, has no
+change under `service/src/main` and, by the pairing check, no commit that
+changes both halves of the wire contract.
 
 ## Candidate archives and runtime evidence (RDR-272)
 

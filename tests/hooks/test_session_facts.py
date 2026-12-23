@@ -132,6 +132,15 @@ class TestCheckpointShowsEachSlip:
         assert "waiting_on engine-service-v0.1.190: the tag exists on origin\n" in text
         assert "waiting_on v8.2.2: the tag exists on origin\n" in text
 
+    @pytest.mark.parametrize("line", ["1.0.1", "the engine tag v1.0.1"])
+    def test_a_wait_on_an_engine_version_past_0_1_reads_the_engine_tag(self, world, line) -> None:
+        """nexus-lyfv5: "1.0.1" was not read at all, and "tag v1.0.1" was looked up as the client's tag."""
+        world["board"] = f"## Release\nwaiting_on: {line}\n"
+        world["tags"] = {"engine-service-v1.0.1", "v1.0.1"}
+        section = _section(world["write"](), "Board checked against the facts")
+        assert "waiting_on engine-service-v1.0.1: the tag exists on origin, so this wait may be over" in section
+        assert world["tag_lookups"] == [["engine-service-v1.0.1"]]
+
     def test_release_tags_are_not_recognised_or_looked_up_unless_the_project_asks(self, world) -> None:
         """nexus-sby49: the engine and client tag recognisers are one project's release vocabulary; off by default."""
         world["release_tag_check"] = False
@@ -416,6 +425,10 @@ class TestParsing:
         ("engine 0.1.191 and engine-service-v0.1.192", set(), {"engine-service-v0.1.191", "engine-service-v0.1.192"}, set(), set(), set()),
         ("conexus 8.2.2, tag v8.3.0; a bare v2.8.0 is anyone's", set(), set(), {"v8.2.2", "v8.3.0"}, set(), set()),
         ("host 10.0.1.9", set(), set(), set(), set(), set()),
+        # nexus-lyfv5: the engine series left 0.1.x, so a bare version of any major is the engine's
+        ("the 1.0.1 build, then conexus 8.2.2", set(), {"engine-service-v1.0.1"}, {"v8.2.2"}, set(), set()),
+        ("2.3.4 and release 8.3.0; v1.0.1 alone is anyone's", set(), {"engine-service-v2.3.4"}, {"v8.3.0"}, set(), set()),
+        ("engine tag v1.0.0, engine release 1.0.1", set(), {"engine-service-v1.0.0", "engine-service-v1.0.1"}, set(), set(), set()),
         ("run 43278647831, https://github.com/o/r/actions/runs/43266578276", set(), set(), set(),
          {("", "43278647831"), ("o/r", "43266578276")}, set()),
         ("PR #12, Hellblazer/conexus#703 and https://github.com/o/r/pull/34", set(), set(), set(), set(),
