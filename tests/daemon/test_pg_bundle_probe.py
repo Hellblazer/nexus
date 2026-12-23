@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from nexus._install.layout_core import exe_name
 from nexus._winsec import grant_user_tree_access
 from nexus.daemon.pg_bundle_probe import probe_bundle
 from nexus.db.pg_provision import PgBinaries
@@ -20,8 +19,8 @@ _PG_BIN = pg_bin_dir()
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not (_PG_BIN / exe_name("initdb")).exists(),
-        reason=f"skipped: nexus-pg bundle self-provisioning failed (no initdb in {_PG_BIN}). "
+        not PgBinaries.from_dir(_PG_BIN).all_present(),
+        reason=f"skipped: nexus-pg bundle self-provisioning failed (no binaries in {_PG_BIN}). "
                "NOT a missing host PostgreSQL — these tests never use one.",
     ),
 ]
