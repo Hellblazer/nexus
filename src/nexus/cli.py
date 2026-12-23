@@ -101,8 +101,10 @@ class _StorageBackendGuardGroup(click.Group):
     ) -> tuple[str | None, click.Command | None, list[str]]:
         name, command, rest = super().resolve_command(ctx, args)
         # Capture Click's actual invocation before the root callback runs, including embedded callers.
+        # Each nested group can consume its own option terminator.
+        route = [arg for arg in rest if arg != "--"] if name == "daemon" else []
         ctx.meta["offline_pg_status"] = (
-            name == "daemon" and rest[:2] == ["service", "pg-upgrade"] and "--status" in rest[2:]
+            route[:2] == ["service", "pg-upgrade"] and "--status" in route[2:]
         )
         return name, command, rest
 

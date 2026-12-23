@@ -129,7 +129,15 @@ def test_status_cannot_request_mutation(rig: Rig) -> None:
     assert not rig.log_lines()
 
 
-def test_offline_even_on_first_run_after_upgrade(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("route", [
+    ["daemon", "service", "pg-upgrade"],
+    ["daemon", "--", "service", "pg-upgrade"],
+    ["daemon", "service", "--", "pg-upgrade"],
+    ["--", "daemon", "--", "service", "--", "pg-upgrade"],
+])
+def test_offline_even_on_first_run_after_upgrade(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, route: list[str],
+) -> None:
     stamp = rig.cfg / "last_seen_version"
     stamp.write_text("1.0.0")
     calls = []
@@ -139,7 +147,9 @@ def test_offline_even_on_first_run_after_upgrade(rig: Rig, monkeypatch: pytest.M
         stamp.write_text("changed")
 
     monkeypatch.setattr("nexus.upgrade_finish.check_version_transition", converge)
-    assert status(rig)["state"] == "unknown"
+    result = CliRunner().invoke(main, [*route, "--status", "--config-dir", str(rig.cfg)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["state"] == "unknown"
     assert not calls and stamp.read_text() == "1.0.0"
     rig.run()
     assert calls, "ordinary commands still run version convergence"

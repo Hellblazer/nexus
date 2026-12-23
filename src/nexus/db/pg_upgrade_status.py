@@ -142,4 +142,3 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
                 source_major=row["source_major"], target_major=row["target_major"], evidence=row.get("evidence"),
                 elapsed_s=end - row["started"], phase_age_s=end - row["changed"], heartbeat_age_s=age,
                 progress="unmeasured")
-
