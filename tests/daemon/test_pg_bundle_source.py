@@ -424,3 +424,18 @@ def test_a_conflicting_override_refuses_the_move(world, monkeypatch, route, vari
 
     assert not world.fetched and "stop_pg" not in world.events
     assert (world.marker(), _pair(world)) == before
+
+
+@pytest.mark.parametrize("route", ["converged", "install-binary"])
+def test_an_override_naming_the_active_archive_holds_the_install(world, monkeypatch, route):
+    """Replacing the tree under it would make the override conflict at the next start."""
+    tag = _pin(monkeypatch, (1, 0, 0))
+    _installed_pair(world)
+    _release(world)
+    before = world.marker(), _pair(world)
+    monkeypatch.setenv("NEXUS_PG_BUNDLE", str(binary_install.pg_bundle_dest(world.cfg)))
+
+    _run(route, world, monkeypatch, tag)
+
+    assert not world.fetched and "stop_pg" not in world.events
+    assert (world.marker(), _pair(world)) == before
