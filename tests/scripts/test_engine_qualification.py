@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.scripts.test_promote_engine_release_sh import SCRIPT, _all_assets, _stub_gh
+import pg_candidate_manifest as pg
+
+from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
 
 TAG = "engine-service-v0.1.999"
 SHA = "a" * 40
@@ -18,6 +20,7 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 
 
 @pytest.mark.parametrize("failure", [
+    "second_read_changed", "missing_platform", "wrong_worker", "wrong_archive", "wrong_inventory", "missing_sidecar", "wrong_engine", "no_windows", "stale_report",
     "missing", "failed", "incomplete", "wrong_bytes", "wrong_commit", "no_review",
     "no_decision", "wrong_decision", "stale_decision", "replaced",
     "missing_evidence", "blank_evidence", "failed_trials", "dispatch", "published", "ok", "other_id",
@@ -38,14 +41,21 @@ def test_held_draft(tmp_path: Path, failure: str) -> None:
         target.parent.mkdir(exist_ok=True)
         shutil.copy2(SCRIPT.parents[1] / path, target)
     (tmp_path / "scripts/engine_qualification_tags.txt").write_text(TAG + "\n")
-    bindir, log = _stub_gh(tmp_path, _all_assets())
+    bindir, log = _stub_gh(tmp_path, _all_assets() + WINDOWS_ASSETS)
     gh = bindir / "gh"
     gh.write_text(gh.read_text().replace('case "$1 $2" in', """
 case "$*" in
     "api repos/owner/repo/commits/develop "*) echo "$REVIEW_SHA"; exit;;
     "api repos/owner/repo/commits/"*) echo "$TAG_SHA"; exit;;
     "api repos/owner/repo/releases/$DRAFT_ID -X PATCH -F draft=false --silent") exit 0;;
-    "api repos/owner/repo/releases/$DRAFT_ID") cat "$FIXTURE/draft.json"; exit;;
+    "api repos/owner/repo/releases/$DRAFT_ID")
+        if [ -f "$FIXTURE/reread" ] && [ -f "$FIXTURE/replaced.json" ]; then
+            cat "$FIXTURE/replaced.json"
+        else
+            touch "$FIXTURE/reread"
+            cat "$FIXTURE/draft.json"
+        fi
+        exit;;
     *manifest.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/manifest.json"; exit;;
     *approval.json?ref="$REVIEW_SHA "*) cat "$FIXTURE/approval.json"; exit;;
     *databaseId*) echo "$DRAFT_ID"; exit;;
@@ -67,6 +77,38 @@ case "$1 $2" in"""))
         rows["19/1.0.0"]["evidence"] = {}
     manifest = {"tag": TAG, "commit": sha, "draft": release_id, "assets": assets, "linux-arm64": rows,
                 "nexus-qouqu.1.1": "pass", "nexus-qouqu.1.9": "pass"}
+    assets.update(dict.fromkeys(WINDOWS_ASSETS, DIGEST))
+    for arch in pg.SUFFIX:
+        engine = "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
+        platform = manifest.setdefault(arch, {})
+        for pair in pg.PAIRS:
+            label = pair.replace("17.12/", "17/").replace("19.0/", "19/")
+            row = platform.setdefault(label, {"result": "pass", "evidence": dict(rows["17/0.8.7"].get("evidence", {}))})
+            asset = pg.filename(arch, pair)
+            archive = "sha256:" + hashlib.sha256(asset.encode()).hexdigest()
+            inventory = {"asset": asset, "digest": archive, "postgres": DIGEST, "modules": dict.fromkeys(pg.MODULES, DIGEST),
+                         "arch": arch, "pair": pair, "tag": TAG, "commit": sha, "pg_background": "2.0.5"}
+            digest = hashlib.sha256((json.dumps(inventory, sort_keys=True, separators=(",", ":")) + "\n").encode())
+            assets[asset] = archive
+            assets[asset + ".manifest.json"] = "sha256:" + digest.hexdigest()
+            for suffix in (".sha256", ".sigstore.json", ".manifest.json.sigstore.json"):
+                assets[asset + suffix] = DIGEST
+            row.update(inventory=inventory, loaded={"postgres": DIGEST, **inventory["modules"]},
+                       engine=assets[engine])
+    if failure == "missing_platform":
+        del manifest["mac-arm64"]
+    if failure == "wrong_worker":
+        row["loaded"]["pg_background"] = "sha256:" + "2" * 64
+    if failure == "wrong_archive":
+        assets[asset] = DIGEST
+    if failure == "wrong_inventory":
+        assets[asset + ".manifest.json"] = DIGEST
+    if failure == "missing_sidecar":
+        del assets[asset + ".manifest.json.sigstore.json"]
+    if failure == "wrong_engine":
+        row["engine"] = "sha256:" + "3" * 64
+    if failure == "stale_report":
+        row["inventory"]["commit"] = "f" * 40
     if failure == "failed":
         rows["19/1.0.0"]["result"] = "fail"
     if failure == "wrong_bytes":
@@ -99,15 +141,24 @@ case "$1 $2" in"""))
     if failure == "uploading":
         draft["assets"][0]["state"] = "starter"
     (tmp_path / "draft.json").write_text(json.dumps(draft))
+    if failure == "second_read_changed":
+        draft["assets"][-1]["digest"] = "sha256:" + "f" * 64
+        (tmp_path / "replaced.json").write_text(json.dumps(draft))
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"ref": f"refs/tags/{TAG}", "after": sha}))
-    env = dict(os.environ, DRAFT_ID=str(release_id), TAG_SHA="f" * 40 if failure == "tag_moved" else sha,
+    env = dict(os.environ, GITHUB_STEP_SUMMARY=str(tmp_path / "summary"), DRAFT_ID=str(release_id), TAG_SHA="f" * 40 if failure == "tag_moved" else sha,
                FIXTURE=str(tmp_path), REVIEW_SHA="c" * 40, GITHUB_EVENT_PATH=str(event),
                GITHUB_ACTIONS="true", GITHUB_REF=f"refs/tags/{TAG}", PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_REF_NAME=TAG,
-               GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=sha, WINDOWS_LEGS="off",
+               GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=sha, WINDOWS_LEGS="off" if failure == "no_windows" else "on",
                GITHUB_EVENT_NAME="workflow_dispatch" if failure == "dispatch" else "push")
     result = subprocess.run(["bash", "-c", promote["run"]], cwd=work, env=env,
                             capture_output=True, text=True, timeout=20, check=False)
+    if failure == "second_read_changed":
+        assert "draft bytes changed" in result.stderr
+    if should_publish or failure == "missing":
+        report = json.loads((tmp_path / "summary").read_text().split("```json\n")[1].split("\n```")[0])
+        assert report == {"tag": TAG, "commit": sha, "draft": release_id, "assets": assets}
+        assert len(report["assets"]) == 96
     calls = log.read_text().splitlines()
     assert not any(line.startswith("release edit") for line in calls)
     edits = [line for line in calls if "PATCH" in line]

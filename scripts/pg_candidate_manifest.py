@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 PAIRS = ("17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0")
 SUFFIX = {"mac-arm64": ".dylib", "linux-amd64": ".so", "linux-arm64": ".so", "windows-x64": ".dll"}
@@ -39,6 +40,14 @@ def _platform(header: bytes) -> str:
     return ""
 
 
+def _stream_hash(stream: BinaryIO) -> str:
+    # The macOS runner can resolve python3 to Apple's Python 3.9.
+    digest = hashlib.sha256()
+    while block := stream.read(1024 * 1024):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> bytes:
     """Bind one immutable archive and its server and module bytes to a tag and source revision."""
     if archive.name != filename(arch, pair) or not re.fullmatch(r"engine-service-v\d+\.\d+\.\d+", tag):
@@ -53,7 +62,7 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
             files[f"{lib}/{module}{SUFFIX[arch]}"] = module
     hashes = {}
     with archive.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = _stream_hash(stream)
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r|xz") as tar:
             for member in tar:
@@ -77,7 +86,7 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
                     raise ValueError(f"wrong architecture for {key}")
                 hashes[key] = "sha256:" + hashlib.sha256(data).hexdigest()
         stream.seek(0)
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        if _stream_hash(stream) != digest:
             raise ValueError("archive changed during inspection")
     if hashes.keys() != set(files.values()):
         raise ValueError("incomplete bundle")

@@ -189,14 +189,18 @@ def test_no_workflow_overrides_the_pg_background_pin() -> None:
     ``hashFiles('scripts/build_pg_bundle.sh')``) and the ``-pgbg`` segment (Windows ``cache-key``). A workflow
     env that set it would move the build without moving the shell key."""
     for wf in WORKFLOWS.glob("*.yml"):
-        assert "PG_BACKGROUND_VERSION" not in wf.read_text(), wf.name
+        text = wf.read_text()
+        if wf.name == "engine-service-release.yml":
+            text = text.replace("${{ matrix.variant != 'default' && '-e PG_BACKGROUND_VERSION' || '' }}", "")
+        assert "PG_BACKGROUND_VERSION" not in text, wf.name
     keyed = [
         line
-        for name in ("engine-service-release.yml", "pg-bundle-cache-seed.yml", "ci.yml")
+        for name in ("engine-service-release.yml", "pg-bundle-cache-seed.yml", "ci.yml", "local-service-gate-nightly.yml")
         for line in (WORKFLOWS / name).read_text().splitlines()
         if line.strip().startswith("key: pg-bundle-") and "-pgvector" in line
     ]
-    assert keyed, "non-vacuity: shell-bundle cache keys exist"
+    assert len(keyed) == 6
+    assert all(f"-pgbg{bw.DEFAULT_PG_BACKGROUND_VERSION}-" in k for k in keyed)
     assert all("hashFiles('scripts/build_pg_bundle.sh')" in k for k in keyed), keyed
 
 

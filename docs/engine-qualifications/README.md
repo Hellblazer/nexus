@@ -10,7 +10,9 @@ separate decisions.
 The original tag run stamps and signs the native binaries. The four
 upload paths refuse to overwrite a held asset. Once all builds and
 smokes pass, expect the promotion job to fail closed until the evidence
-exists. Keep the draft private. Fetch the local archives and sidecars with
+exists. The promotion job summary contains an unqualified inventory with
+the tag, source commit, draft ID and all 96 asset digests. Use it to start
+the evidence record. Keep the draft private. Fetch the local archives and sidecars with
 `uv run python scripts/fetch_draft_engine.py "$tag" --platform linux-arm64`.
 Fetch the separate raw executable into a fresh directory. Set `tag` to
 the reviewed tag and run from the repository root.
@@ -44,9 +46,12 @@ On develop, review and record two files under
    the numeric GitHub release ID in `draft`, and `assets`, an object
    mapping **every** release asset filename to its GitHub
    `sha256:<lowercase hex>` digest. Include every signature and sidecar.
-   The `linux-arm64` object has exactly three keys, `17/0.8.7`,
+   Each platform object (`linux-arm64`, `linux-amd64`, `mac-arm64`,
+   `windows-x64`) has exactly three keys, `17/0.8.7`,
    `17/1.0.0` and `19/1.0.0`. Each value records `engine` (the same
-   prefixed binary digest) and `result` (`pass` only on full success).
+   prefixed binary digest, or the Windows engine archive digest),
+   `inventory` (the parsed signed JSON for this pair), `loaded` (the four
+   independently measured hashes described below) and `result` (`pass` only on full success).
    Each row needs an `evidence` object with nonempty references for
    `database`, `modules`, `recovery`, `service`, `indexes` and `search`.
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
@@ -70,10 +75,20 @@ The existing canary follows successful publication. A changed artifact
 invalidates the evidence. For a partial upload, expired rerun window or
 a rebuild, obtain approval for a fresh tag and repeat qualification.
 
-## Candidate archive rehearsal (RDR-272)
+## Candidate archives and runtime evidence (RDR-272)
 
-This check is separate from promotion. It neither registers a held tag nor
-changes ordinary release assets. Use an isolated directory for each platform
+Before tagging, enable the Windows release legs. A held release needs all four
+platforms. Each platform builds its usual archive and three additional pairs
+from source without reusing the ordinary cache. The tag workflow signs and
+verifies the archives and separate inventories. The complete draft has 96
+assets, including the 36 ordinary assets and five files for each added pair.
+Do not use the default archive in place of a candidate. Download each group
+from the same draft with `gh release download "$tag" --dir "$dir" --pattern "nexus-pg-$arch-pg*"`
+into a new directory. Check the archive signature with the same tag identity
+and issuer shown above, verify the checksum and match all five GitHub digests
+before extracting. Keep the downloaded signed inventory intact.
+
+For a separate local rehearsal, use an isolated directory for each platform
 (`linux-arm64`, `linux-amd64`, `mac-arm64`, `windows-x64`). Supply the
 expected tag and full source commit from the reviewed build record.
 
@@ -83,7 +98,9 @@ name follows `nexus-pg-ARCH-pgVERSION-vectorVECTOR-pgbg2.0.5.txz`.
 The command creates an adjacent `.txz.manifest.json` exclusively. It records
 the archive, server and module hashes. Each manifest requires a detached
 `.txz.manifest.json.sigstore.json` bundle from the engine release workflow
-on that exact tag. Production signing and promotion integration remain pending.
+on that exact tag. Promotion compares the digest of the canonical inventory reconstructed from
+measurements with the GitHub digest of that signed file. Reviewers must
+confirm the signature checks and the fresh-session measurement provenance.
 
 After relocation, use a fresh backend for each pair. Verify the runtime
 versions and identify its mapped files before hashing them. Keep the

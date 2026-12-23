@@ -1049,7 +1049,7 @@ jobs:
   # hellmini (pg-bundle-cache-seed run 36491497942, 2026-09-28) then compiled PG
   # + pgvector and passed. SKIP_PREREQS now gates only the Linux branch.
   build-publish-pg-bundle:
-    name: Build + sign + publish PG bundle (${{ matrix.target.arch }})
+    name: Build + sign + publish PG bundle ${{ matrix.variant }} (${{ matrix.target.arch }})
     runs-on: ${{ matrix.target.runner }}
     # nexus-84ki0: needs the dedicated create-release job directly, NOT
     # build-publish. This artifact is fully independent of the native-binary
@@ -1069,6 +1069,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["default","17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
         target:
           - { arch: linux-amd64, runner: ubuntu-latest,    image: "quay.io/pypa/manylinux_2_28_x86_64" }
           # linux-arm64: built + published; full relocation proof is deferred to
@@ -1133,8 +1134,14 @@ jobs:
       # restored (tags only read default-branch caches), so a save here is
       # pure quota waste against the repo's 10GB budget and can evict the
       # legit main-scoped entries. Only pg-bundle-cache-seed.yml saves.
+      - name: Choose isolated held candidate inputs
+        if: matrix.variant != 'default'
+        run: |
+          python3 scripts/held_pg.py configure ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
       - name: Restore compiled PG bundle cache
         id: pg-bundle-cache
+        if: matrix.variant == 'default'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
@@ -1144,7 +1151,7 @@ jobs:
           # workflow's header), or a future divergence restores nothing here
           # (graceful cache miss, not silent corruption) rather than the
           # inverse (a stale-floor bundle restoring with no signal).
-          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.4-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build PG + pgvector bundle (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
@@ -1158,7 +1165,7 @@ jobs:
             # linux: build inside manylinux_2_28 so the binaries' glibc floor is
             # 2.28 (broad compatibility), exactly as ci.yml's CA-3 gate builds them.
             docker run --rm \
-              -e PG_VERSION -e PGVECTOR_VERSION -e BUNDLE_PREFIX="$bundle" \
+              -e PG_VERSION -e PGVECTOR_VERSION ${{ matrix.variant != 'default' && '-e PG_BACKGROUND_VERSION' || '' }} -e BUNDLE_PREFIX="$bundle" \
               -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
               "$MANYLINUX_IMAGE" /bin/bash -c '
                 set -eux
@@ -1256,7 +1263,7 @@ jobs:
           cleanup() { "$root/bin/pg_ctl" -D "$data" stop -m fast >/dev/null 2>&1 || true; rm -rf "$sock" "$reloc"; }
           trap cleanup EXIT
           env -u LD_LIBRARY_PATH "$root/bin/initdb" --no-locale -D "$data" -U "$(id -un)" >/dev/null
-          env -u LD_LIBRARY_PATH "$root/bin/pg_ctl" -D "$data" -o "-p 59987 -k $sock" -l "$reloc/pg.log" start
+          env -u LD_LIBRARY_PATH "$root/bin/pg_ctl" -D "$data" -o "-h '' -p 59987 -k $sock" -l "$reloc/pg.log" start
           # Two SEPARATE psql calls, not one semicolon-joined -tAc: psql echoes
           # each statement's own output (a DDL's completion tag AND a SELECT's
           # row) concatenated into one combined -tAc stream, which is NOT the
@@ -1305,6 +1312,13 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
           echo "cosign signature verified for $ASSET.txz (.sigstore.json)"
 
+      - name: Sign and verify candidate inventory
+        if: matrix.variant != 'default'
+        env:
+          COSIGN_YES: "true"
+        run: |
+          python3 scripts/held_pg.py sign ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
       - name: Upload Actions artifact (always — dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -1322,8 +1336,12 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           # The release already exists (this job `needs` create-release). Attach
           # the PG-bundle assets. Only ordinary tags may replace assets.
+          files=("dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json")
+          if [ "${{ matrix.variant }}" != default ]; then
+            files+=("dist/$ASSET.txz.manifest.json" "dist/$ASSET.txz.manifest.json.sigstore.json")
+          fi
           gh release upload "$tag" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} \
-            "dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json"
+            "${files[@]}"
 
   # nexus-f9bgu.14 (RDR-224 P2.2): the windows-x64 PG bundle. A job of its own,
   # not a matrix entry: the runner, the shell and every build step differ from
@@ -1370,10 +1388,14 @@ jobs:
   # win_flex_bison, meson, ninja, Strawberry Perl, git, gh, PowerShell 7 (pwsh)
   # and the Windows tar on PATH for the service account.
   build-publish-pg-bundle-windows:
-    name: Build + sign + publish PG bundle (windows-x64)
+    name: Build + sign + publish PG bundle ${{ matrix.variant }} (windows-x64)
     runs-on: win-release
     needs: create-release
     if: ${{ !cancelled() && github.actor == 'Hellblazer' && needs.create-release.result != 'failure' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["default","17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
     timeout-minutes: 40
     defaults:
       run:
@@ -1390,6 +1412,11 @@ jobs:
 
       - name: Resolve Python
         uses: ./.github/actions/resolve-windows-python
+
+      - name: Choose isolated held candidate inputs
+        if: matrix.variant != 'default'
+        run: |
+          & $env:PYTHON scripts/held_pg.py configure windows-x64 "${{ matrix.variant }}"
 
       - name: Compute the cache key
         id: key
@@ -1413,6 +1440,7 @@ jobs:
 
       - name: Restore compiled PG bundle cache
         id: pg-bundle-cache
+        if: matrix.variant == 'default'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
@@ -1436,13 +1464,18 @@ jobs:
         run: |
           & $env:PYTHON scripts\build_pg_bundle_windows.py package --prefix "$env:GITHUB_WORKSPACE\bundle" --out-dir dist
 
+      - name: Give the candidate a distinct archive and checksum
+        if: matrix.variant != 'default'
+        run: |
+          & $env:PYTHON scripts/held_pg.py stage windows-x64 "${{ matrix.variant }}"
+
       - name: Verify the PUBLISHED artifact is genuinely relocatable (relocation gate)
         run: |
           # The smoke refuses to run while the recorded build prefix still exists,
           # and after a cache hit that prefix is this workspace's bundle. Nothing
           # below needs the build tree (this job restores the cache, never saves it).
           Remove-Item -Recurse -Force "$env:GITHUB_WORKSPACE\bundle"
-          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive "dist\$env:ASSET.txz"
+          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive "dist\$env:ASSET.txz" --expect-vector ($env:PGVECTOR_VERSION.Substring(1))
 
       # sigstore/cosign-installer runs a `shell: bash` step. On win-release `bash`
       # resolved to System32\bash.exe, the WSL launcher, and the runner account has
@@ -1483,6 +1516,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "cosign signature verified for $env:ASSET.txz (.sigstore.json)"
 
+      - name: Sign and verify candidate inventory
+        if: matrix.variant != 'default'
+        env:
+          COSIGN_YES: "true"
+        run: |
+          & $env:PYTHON scripts/held_pg.py sign windows-x64 "${{ matrix.variant }}"
+
       - name: Upload Actions artifact (always; dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -1496,9 +1536,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $extra = @()
+          if ("${{ matrix.variant }}" -ne "default") {
+            $extra = @("dist/$env:ASSET.txz.manifest.json", "dist/$env:ASSET.txz.manifest.json.sigstore.json")
+          }
           # Only ordinary tags may replace assets.
           gh release upload "$env:GITHUB_REF_NAME" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} `
-            "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json"
+            "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json" @extra
       - name: Stop stray engine and Postgres processes (always)
         if: always()
         uses: ./.github/actions/windows-job-cleanup
@@ -1658,6 +1702,7 @@ jobs:
             scripts/promote_engine_release.sh
             scripts/engine_qualification.py
             scripts/engine_qualification_tags.txt
+            scripts/pg_candidate_manifest.py
             scripts/check_engine_cut_riders.py
           sparse-checkout-cone-mode: false
       - name: Assert the complete asset set, then publish
