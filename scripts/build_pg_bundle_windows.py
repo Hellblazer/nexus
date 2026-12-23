@@ -40,8 +40,8 @@ packaged.
 Hazards found by the spike, each handled below:
   * winget's ``Links`` shim for win_bison cannot find bison's data directory:
     the package directory (the one holding ``data/``) goes on PATH instead.
-  * win_bison races on shared temp files under parallel ninja: the 20
-    ``*gram.c`` / ``*scan.c`` targets are generated one at a time first.
+  * win_bison races on shared temp files under parallel ninja: the 20 PG 17
+    generators (22 with PG 19 plan advice) are generated one at a time first.
   * meson installs under ``include/postgresql`` and ``lib/postgresql`` when
     the prefix lacks "postgres", and pgvector's ``Makefile.win`` assumes a flat
     layout: INCLUDEDIR, INCLUDEDIR_SERVER, PKGLIBDIR, SHAREDIR and LIBDIR come
@@ -143,11 +143,20 @@ LICENSE_FILES: tuple[str, ...] = (
     "postgresql-COPYRIGHT.txt", "pgvector-LICENSE.txt", "pg_background-LICENSE.txt",
 )
 
-#: PG 17.5's generated grammar/scanner targets (bead step 3). A different count
-#: means the filter drifted from what meson generates: fail, do not build on.
-EXPECTED_GENERATED_TARGETS = 20
+# Reviewed Ninja outputs shared by both PG 17 pins and PG 19.
+BASE_GENERATORS: frozenset[str] = frozenset({
+    "src/fe_utils/psqlscan.c", "src/backend/bootstrap/bootscanner.c",
+    "src/backend/bootstrap/bootparse.c", "src/backend/parser/scan.c",
+    "src/backend/parser/gram.c", "src/backend/replication/repl_scanner.c",
+    "src/backend/replication/repl_gram.c", "src/backend/replication/syncrep_scanner.c",
+    "src/backend/replication/syncrep_gram.c", "src/backend/utils/adt/jsonpath_scan.c",
+    "src/backend/utils/adt/jsonpath_gram.c", "src/bin/pgbench/exprscan.c",
+    "src/bin/pgbench/exprparse.c", "src/pl/plpgsql/src/pl_gram.c",
+    "contrib/cube/cubescan.c", "contrib/cube/cubeparse.c", "contrib/seg/segscan.c",
+    "contrib/seg/segparse.c", "src/test/isolation/specscanner.c", "src/test/isolation/specparse.c",
+})
 GENERATED_TARGET_RE = re.compile(
-    r"^(\S+(?:gram|scan|scanner|parse)\.c):\s+CUSTOM_COMMAND\s*$", re.MULTILINE
+    r"^(\S+(?:gram|scan|scanner|parse|pgpa_parser)\.c):\s+CUSTOM_COMMAND\s*$", re.MULTILINE
 )
 
 #: Lean flags, the Linux bundle's: no ICU, zlib, readline or OpenSSL.
@@ -597,12 +606,17 @@ def meson_setup_cmd(src: Path, build_dir: Path, prefix: Path) -> list[str]:
     return ["meson", "setup", str(build_dir), str(src), f"--prefix={prefix}", *MESON_OPTIONS]
 
 
-def generated_targets(ninja_targets_output: str) -> list[str]:
+def generated_targets(ninja_targets_output: str, pg_version: str = DEFAULT_PG_VERSION) -> list[str]:
     found = GENERATED_TARGET_RE.findall(ninja_targets_output)
-    if len(found) != EXPECTED_GENERATED_TARGETS:
+    # PG 19 adds both a flex scanner and a bison parser outside the old *parse.c suffix.
+    extra = {"contrib/pg_plan_advice/pgpa_scanner.c", "contrib/pg_plan_advice/pgpa_parser.c"}
+    required = BASE_GENERATORS | extra if pg_version == "19.0" else BASE_GENERATORS
+    actual = set(found)
+    if len(found) != len(required) or actual != required:
         raise BuildError(
-            f"expected {EXPECTED_GENERATED_TARGETS} generated grammar/scanner targets, "
-            f"found {len(found)}: the filter has drifted from what meson generates"
+            f"expected {len(required)} generated grammar/scanner targets, found {len(found)}: "
+            f"missing {sorted(required - actual)}, unexpected {sorted(actual - required)}, "
+            f"duplicates {len(found) - len(actual)}"
         )
     return found
 
@@ -632,13 +646,15 @@ def pgvector_make_cmds(bundle: Path, dirs: Mapping[str, str]) -> list[list[str]]
 PG_CONFIG_KEYS = ("includedir", "includedir-server", "pkglibdir", "sharedir", "libdir")
 
 
-def pg_background_cl_cmd(src: Path, dirs: Mapping[str, str]) -> list[str]:
+def pg_background_cl_cmd(src: Path, dirs: Mapping[str, str], pg_version: str = DEFAULT_PG_VERSION) -> list[str]:
     """The one ``cl`` command that builds ``pg_background.dll`` in *src* (cwd = *src*): compile and
     link, /MD to match PG's dynamic CRT, include directories and ``postgres.lib`` from pg_config's
     answers. Builds before the prune: ``postgres.lib`` is a build-only file."""
     server = dirs["includedir-server"]
+    # Match the PG 19 Meson C11 check for MSVC when compiling against its server headers.
+    standard = ["/std:c11"] if pg_version == "19.0" else []
     return [
-        "cl", "/nologo", "/LD", "/MD", "/O2", *PG_BACKGROUND_DEFINES,
+        "cl", "/nologo", "/LD", "/MD", "/O2", *standard, *PG_BACKGROUND_DEFINES,
         f"/I{src / 'src'}", f"/I{src / 'windows'}",
         f"/I{server}\\port\\win32_msvc", f"/I{server}\\port\\win32", f"/I{server}", f"/I{dirs['includedir']}",
         *(str(src / rel) for rel in PG_BACKGROUND_SOURCES),
@@ -926,7 +942,7 @@ def build(
 
     _log("generate grammar/scanner targets serially (win_bison races under -j)")
     listing = r.capture(["ninja", "-C", str(build_dir), "-t", "targets", "all"], cwd=None, env=run_env)
-    for cmd in ninja_generate_cmds(build_dir, generated_targets(listing)):
+    for cmd in ninja_generate_cmds(build_dir, generated_targets(listing, pins.pg_version)):
         r.run(cmd, cwd=None, env=run_env, log=logs / "gen-targets.log")
 
     _log(f"ninja build -j{jobs}")
@@ -977,7 +993,7 @@ def build(
             f"pg_background {pins.pg_background_version} resolved to commit {head}, the pin is {pgbg_commit}: "
             "the tag moved, or the clone is not what was reviewed"
         )
-    r.run(pg_background_cl_cmd(pgbg_src, dirs), cwd=pgbg_src, env=run_env, log=logs / "pg_background.log")
+    r.run(pg_background_cl_cmd(pgbg_src, dirs, pins.pg_version), cwd=pgbg_src, env=run_env, log=logs / "pg_background.log")
     pg_background_install(pgbg_src, dirs)
 
     _log("prune build-only files (headers, static and import libraries, pgxs, pkgconfig)")

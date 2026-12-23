@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import build_pg_bundle_windows as bw
-from tests.test_pg_bundle_windows import stage_bundle
+from tests.test_pg_bundle_windows import LISTING_20, stage_bundle
 
 REPO = Path(__file__).resolve().parent.parent
 SH = REPO / "scripts" / "build_pg_bundle.sh"
@@ -328,3 +328,38 @@ def test_both_builders_select_the_same_sources() -> None:
             proc = subprocess.run(["bash", "-c", lookup, "--", f"{name}:{version}"],
                                   capture_output=True, text=True, timeout=10, check=True)
             assert proc.stdout.strip() == pin
+
+
+def test_pg19_serializes_both_plan_advice_generators() -> None:
+    additions = ["contrib/pg_plan_advice/pgpa_scanner.c", "contrib/pg_plan_advice/pgpa_parser.c"]
+    listing = LISTING_20 + "".join(f"\n{name}: CUSTOM_COMMAND" for name in additions)
+    targets = bw.generated_targets(listing, "19.0")
+    assert len(targets) == 22 and targets[-2:] == additions
+    for version in ("17.5", "17.12"):
+        assert len(bw.generated_targets(LISTING_20, version)) == 20
+        with pytest.raises(bw.BuildError):
+            bw.generated_targets(listing, version)
+    for name in additions:
+        with pytest.raises(bw.BuildError):
+            bw.generated_targets(listing.replace(name, "other/extra_scan.c"), "19.0")
+    with pytest.raises(bw.BuildError):
+        bw.generated_targets(LISTING_20, "19.0")
+
+
+@pytest.mark.parametrize("version", ["17.5", "17.12", "19.0"])
+def test_same_count_grammar_substitution_refused(version: str) -> None:
+    listing = LISTING_20
+    if version == "19.0":
+        for suffix in ("scanner", "parser"):
+            listing += f"\ncontrib/pg_plan_advice/pgpa_{suffix}.c: CUSTOM_COMMAND"
+    with pytest.raises(bw.BuildError, match="src/backend/parser/gram.c"):
+        bw.generated_targets(listing.replace("src/backend/parser/gram.c", "other/extra_scan.c"), version)
+
+
+@pytest.mark.parametrize("version", ["17.5", "17.12", "19.0"])
+def test_worker_compilation_matches_postgres_c_standard(version: str) -> None:
+    dirs = {"includedir": "I", "includedir-server": "S", "libdir": "L"}
+    cmd = bw.pg_background_cl_cmd(Path("worker"), dirs, version)
+    assert ("/std:c11" in cmd[:cmd.index("/link")]) == (version == "19.0")
+    if version == "17.5":
+        assert cmd == bw.pg_background_cl_cmd(Path("worker"), dirs)
