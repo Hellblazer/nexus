@@ -108,6 +108,7 @@ class _Stack:
             lambda: self.events.append("stop_pg"),
             lambda: self.events.append("start_pg"),
             lambda: self.events.append("start_service"),
+            lambda: self.events.append("probe_pg"),  # a trial cluster on the new tree, never the install's own
         )
 
 

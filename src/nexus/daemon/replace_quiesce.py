@@ -50,8 +50,9 @@ later one that needs more (PostgreSQL) stops that too, and the stack is started
 once when the run ends. A replacement that is skipped as unchanged never joins, so
 a run that changes nothing stops nothing.
 
-A swapped PostgreSQL bundle is not settled until a server has started on it (:class:`PgSwap`, nexus-lyfv5): the start
-after the replacement keeps it, or puts the previous one back when that start fails.
+A swapped PostgreSQL bundle is not settled until a server has started on it (:class:`PgSwap`, nexus-lyfv5): that start
+keeps it, or puts the previous one back. It is the restart itself when this run stopped PostgreSQL, and a trial cluster
+otherwise, so a cluster that was not running is never written to.
 """
 from __future__ import annotations
 
@@ -106,6 +107,13 @@ class QuiesceOps:
     stop_pg: Callable[[], None]
     start_pg: Callable[[], None]
     start_service: Callable[[], None]
+    #: A start of the current bundle that leaves the install's cluster alone (``pg_bundle_probe``). Unwired, it
+    #: refuses, so a swap that cannot be proven is put back.
+    probe_pg: Callable[[], None] = field(default=lambda: _no_probe())
+
+
+def _no_probe() -> None:
+    raise RuntimeError("no trial start is wired for this quiesce")
 
 
 @dataclass
@@ -182,7 +190,13 @@ def default_ops(config_dir: Path) -> QuiesceOps:
 
         ensure_storage_supervisor(config_dir)
 
-    return QuiesceOps(stop_service, pg_running, stop_pg, start_pg, start_service)
+    def probe_pg() -> None:
+        from nexus.daemon.pg_bundle_probe import probe_bundle  # noqa: PLC0415 - deferred, heavy import
+        from nexus.db.pg_provision import discover_pg_binaries  # noqa: PLC0415 - deferred, heavy import
+
+        probe_bundle(discover_pg_binaries(config_dir), config_dir)
+
+    return QuiesceOps(stop_service, pg_running, stop_pg, start_pg, start_service, probe_pg)
 
 
 def blocked_message(outcome: Any, *, replacing: Replacing) -> str | None:
@@ -309,8 +323,9 @@ def quiesced(
     caller that restarts (and verifies) the service itself next; a failed body
     always restarts, so a failed replacement never leaves the service down.
     A body that swapped the PostgreSQL bundle (:attr:`QuiesceState.pg_swap`) has
-    PostgreSQL started either way, to show the new bundle works; only the service
-    then waits for that caller.
+    the bundle settled either way: a PostgreSQL this run stopped is started again
+    (only the service waits for that caller), and one that was not running is left
+    alone while the new bundle gets a trial start elsewhere.
 
     The stop and the start are the same on every platform (nexus-86aaz).
     *platform* is accepted for the callers and tests that inject the host; it
@@ -385,18 +400,24 @@ def quiesced(
 
 
 def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool]:
-    """Start PostgreSQL on a swapped-in bundle. It starts: the bundle is kept, and a server that was not running
-    before is stopped again. It does not: the previous bundle is put back. Returns ``(what happened, put back)``,
-    ``("", True)`` when the new bundle was kept. Never raises."""
+    """Start a swapped-in bundle before the old one is dropped. A cluster this run stopped is started again, which is
+    the restart it owes anyway. A cluster that was not running is never started (that would write to it): the bundle
+    gets a trial start on a throwaway cluster instead (``probe_pg``). It starts: the bundle is kept. It does not: the
+    previous bundle is put back. Returns ``(what happened, put back)``, ``("", True)`` when the new bundle was kept.
+    Never raises."""
     swap, state.pg_swap = state.pg_swap, None
     assert swap is not None
     try:
-        effects.start_pg()
+        if state.stopped_pg:
+            effects.start_pg()
+        else:
+            effects.probe_pg()
     except Exception as exc:  # noqa: BLE001 - every failure to start is answered the same way
-        why = f"PostgreSQL did not start on the new bundle: {str(exc).rstrip('. ')}."
-        _log.error("pg_bundle_new_server_did_not_start", error=str(exc))
+        on = "on the new bundle" if state.stopped_pg else "on a trial cluster with the new bundle"
+        why = f"PostgreSQL did not start {on}: {str(exc).rstrip('. ')}."
+        _log.error("pg_bundle_new_server_did_not_start", error=str(exc), trial=not state.stopped_pg)
         try:
-            if effects.pg_running():  # a start that timed out can leave a server running on the new tree
+            if state.stopped_pg and effects.pg_running():  # a start that timed out can leave a server on the new tree
                 effects.stop_pg()
             swap.restore()
         except Exception as undo:  # noqa: BLE001 - reported to the operator, with both trees on disk
@@ -409,11 +430,6 @@ def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool
         return f"{why} The previous bundle and its recovery files were put back.", True
     if state.stopped_pg:
         state.restarted.append("postgresql")
-    else:
-        try:
-            effects.stop_pg()  # it was not running: leave it that way
-        except Exception as exc:  # noqa: BLE001 - a server left running is not a failed replacement
-            _log.warning("pg_bundle_verification_stop_failed", error=str(exc))
     swap.keep()
     return "", True
 

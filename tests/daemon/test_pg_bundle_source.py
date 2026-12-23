@@ -456,29 +456,41 @@ def _old_tree_kept(world) -> Path:
 
 def _servers(world, monkeypatch, *, refuses: tuple[str, ...] = (), running: bool = True,
              stop_fails_after_start: bool = False) -> list[tuple[str, tuple[bytes, bytes], bool]]:
-    """The stack's PostgreSQL: it refuses to start on a tree whose VARIANT is in *refuses*. Returns what was on disk at
-    each start: the tree's VARIANT, the recovery pair, and whether the displaced tree was still there."""
+    """The stack's PostgreSQL: it refuses to start on a tree whose VARIANT is in *refuses*, its own cluster
+    (``start_pg``) or a trial one (``probe_pg``) alike. Returns what was on disk at each start: the tree's VARIANT, the
+    recovery pair, and whether the displaced tree was still there."""
     seen: list = []
     real_ops = world.stack.ops
 
     def _ops(cfg):
         ops = real_ops(cfg)
 
-        def start_pg():
-            world.events.append("start_pg")
+        def _start(event):
+            world.events.append(event)
             seen.append((_tree_variant(world), _pair(world), _old_tree_kept(world).is_dir()))
             if _tree_variant(world) in refuses:
                 raise RuntimeError("the server will not start")
+
+        def start_pg():
+            _start("start_pg")
+
+        def probe_pg():
+            _start("probe_pg")
 
         def stop_pg():
             if stop_fails_after_start and "start_pg" in world.events:
                 raise RuntimeError("pg_ctl stop failed")
             world.events.append("stop_pg")
 
-        return dataclasses.replace(ops, start_pg=start_pg, stop_pg=stop_pg, pg_running=lambda: running)
+        return dataclasses.replace(ops, start_pg=start_pg, stop_pg=stop_pg, probe_pg=probe_pg, pg_running=lambda: running)
 
     monkeypatch.setattr(replace_quiesce, "default_ops", _ops)
     return seen
+
+
+def _cluster_untouched(world) -> bool:
+    """A cluster that was not running was neither started nor stopped: either would write to its WAL."""
+    return not {"start_pg", "stop_pg"} & set(world.stops)
 
 
 def _swap(route: str, world, monkeypatch, tag: str) -> str:
@@ -513,8 +525,10 @@ def test_the_old_tree_and_recovery_pair_stay_until_the_new_server_has_started(wo
     _assert_on_17_with_pg_background(world)
     assert _pair(world)[0] == world.variants[_VARIANT].read_bytes()
     assert not _old_tree_kept(world).exists()
-    if not running:  # it was not running, so it is left that way
-        assert world.stops.index("stop_pg") > world.stops.index("start_pg"), world.stops
+    if running:  # this run stopped it, so starting it again is the proof
+        assert "probe_pg" not in world.stops, world.stops
+    else:
+        assert _cluster_untouched(world) and "probe_pg" in world.stops, world.stops
 
 
 @pytest.mark.parametrize("running", [True, False], ids=["postgres-running", "postgres-stopped"])
@@ -533,6 +547,7 @@ def test_a_new_server_that_does_not_start_leaves_the_install_on_its_old_package(
     if route == "install-binary":
         assert said.startswith("exit 2"), said
     assert [s[0] for s in seen] == (["pg17", "old"] if running else ["pg17"]), seen
+    assert running or _cluster_untouched(world), world.stops
     assert (world.marker(), _pair(world)) == before and _tree_variant(world) == "old"
     assert "'0.8.2'" in _control(world, "vector")
     assert not _old_tree_kept(world).exists() and not (world.root.parent / "pg-bundle.failed").exists()
@@ -756,3 +771,22 @@ def test_a_pin_at_the_1_0_0_threshold_takes_the_variant_from_the_held_tag(world,
 
     assert world.fetched == [(_SOURCE, _VARIANT)]
     _assert_on_17_with_pg_background(world)
+
+
+def test_a_refresh_of_a_stopped_cluster_never_starts_it(world, monkeypatch):
+    """The upgrade harness's shape: PostgreSQL already stopped, the service restart left to the caller. A start and stop
+    of the install's own cluster here wrote a shutdown checkpoint into it (176 bytes of WAL, trial leg 3h B)."""
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    _servers(world, monkeypatch, running=False)
+    prep = pg_bundle_refresh.prepare_refresh(tag, world.cfg)
+
+    shared = replace_quiesce.SharedQuiesce(world.cfg, restart_after=False)
+    with shared:
+        result = pg_bundle_refresh.apply_refresh(prep, world.cfg, shared.guard("pg_bundle"))
+
+    assert result.refreshed and not result.problem, result
+    assert world.stops == ["stop_service", "probe_pg"], world.stops
+    _assert_on_17_with_pg_background(world)
+    assert not _old_tree_kept(world).exists() and _pair(world)[0] == world.variants[_VARIANT].read_bytes()
