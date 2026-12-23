@@ -171,7 +171,7 @@ class PgBackgroundImageSmokeTest {
         "(?m)^PG_BACKGROUND_VERSION=\"\\$\\{PG_BACKGROUND_VERSION:-(v[0-9][^}\"]*)\\}\"");
     private static final Pattern SH_CASE_ENTRY = Pattern.compile("(?m)^\\s*(v[0-9][^)\\s]*)\\)\\s*echo\\s+\"([0-9a-f]{40})\"");
     private static final Pattern PY_DEFAULT_VERSION = Pattern.compile(
-        "(?m)^DEFAULT_PG_BACKGROUND_VERSION\\s*=\\s*\"(v[0-9][^\"]*)\"");
+        "(?m)^DEFAULT_PG_BACKGROUND_VERSION(?:\\s*:\\s*str)?\\s*=\\s*\"(v[0-9][^\"]*)\"");
     private static final Pattern PY_DICT = Pattern.compile(
         "(?ms)^PINNED_PG_BACKGROUND_COMMITS\\b[^=\\n]*=\\s*\\{(.*?)^\\}");
     private static final Pattern PY_ENTRY = Pattern.compile("\"(v[0-9][^\"]*)\"\\s*:\\s*\"([0-9a-f]{40})\"");
@@ -248,7 +248,7 @@ class PgBackgroundImageSmokeTest {
         assertThat(s.commits()).hasSize(2);
         assertThat(s.commitOfDefault()).isEqualTo("0123456789abcdef0123456789abcdef01234567");
         String py = """
-            DEFAULT_PG_BACKGROUND_VERSION = "v2.0.5"
+            DEFAULT_PG_BACKGROUND_VERSION: str = "v2.0.5"
             PINNED_PG_BACKGROUND_COMMITS: dict[str, str] = {
                 "v2.0.4": "c1db2540408ce4626ea21bc97572ff43b1a19ff3",
                 "v2.0.5": "0123456789abcdef0123456789abcdef01234567",
