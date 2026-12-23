@@ -4,10 +4,12 @@ package dev.nexus.service.http;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
+import dev.nexus.service.db.LostConnectionRetry;
 import dev.nexus.service.vectors.EmbedderRouter;
 import org.jooq.Field;
 import org.jooq.SQLDialect;
 import org.jooq.Table;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,9 +18,12 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -178,6 +183,12 @@ public final class VersionHandler implements HttpHandler {
      *        without parsing DEVNULLed JAR logs. Null → "unknown".
      */
     public VersionHandler(DataSource dataSource, EmbedderRouter embedderRouter) {
+        this(dataSource, embedderRouter, Clock.systemUTC());
+    }
+
+    /** As above, with the clock that times a failed schema read's backoff. */
+    public VersionHandler(DataSource dataSource, EmbedderRouter embedderRouter, Clock clock) {
+        this.clock = clock;
         this.dataSource = dataSource;
         this.embedderRouter = embedderRouter;
         this.appVersion = resolveAppVersion();
@@ -964,57 +975,84 @@ public final class VersionHandler implements HttpHandler {
         return DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(startMillis));
     }
 
-    /** Immutable-for-the-process schema identity (nexus-hubc0). */
-    private record SchemaIdentity(String latestId, long count, String error) {}
+    /**
+     * What one read of the changelog identity found. A success is immutable for the process (nexus-hubc0); a
+     * failure ({@code error} not null) is answered from until {@link #SCHEMA_RETRY_AFTER_MS} after it returned.
+     */
+    private record SchemaIdentity(String latestId, long count, String error, long returnedAtMs) {}
 
+    /** How long a failed schema read is answered from before the next one (nexus-lyfv5). */
+    private static final long SCHEMA_RETRY_AFTER_MS = 30_000L;
+
+    private final Clock clock;
     private volatile SchemaIdentity schemaIdentity;
+    private final AtomicBoolean schemaReading = new AtomicBoolean();
+
+    /** Whether {@code held} is still the answer: a success, or a failure inside its window. */
+    private boolean current(SchemaIdentity held) {
+        return held != null && (held.error == null || clock.millis() - held.returnedAtMs < SCHEMA_RETRY_AFTER_MS);
+    }
 
     /**
-     * Read the changelog identity until one read succeeds, then keep it for the life of the process.
+     * The changelog identity: read until one read succeeds, then kept for the life of the process.
      *
-     * <p>Double-checked on a volatile field: a benign race can run the read
-     * twice on first contact, which is harmless (it is idempotent and the
-     * values are identical). Deliberately NOT synchronized — a lock here would
-     * reintroduce exactly the head-of-line blocking this change removes.
-     *
-     * <p>A failed read is not kept (nexus-lyfv5): one dead pooled connection at first contact would otherwise
-     * blank the identity until a restart. So until a read succeeds, each {@code /version} request reads again and
-     * can wait on the pool for its connection timeout. The error text reaches that request's response.
+     * <p>One request reads at a time, and no other waits for it: a request that arrives during a read gets the
+     * last failure, or before there is one, a note that the read is running. So an exhausted or unreachable
+     * database holds at most one {@code /version} request for the pool's connection timeout, once per
+     * {@link #SCHEMA_RETRY_AFTER_MS} (nexus-hubc0). A dead pooled connection is not a failure: the read is run
+     * again on another (nexus-lyfv5).
      */
     private SchemaIdentity schemaIdentity() {
-        SchemaIdentity cached = schemaIdentity;
-        if (cached != null) {
-            return cached;
+        SchemaIdentity held = schemaIdentity;
+        if (current(held)) {
+            return held;
         }
-        String latestId = null;
-        long count = 0;
-        String error = null;
-        try (Connection conn = dataSource.getConnection()) {
-            var dsl = DSL.using(conn, SQLDialect.POSTGRES);
-            latestId = dsl.select(DBCL_ID).from(DATABASECHANGELOG)
-                          .orderBy(DBCL_ORDER_EXECUTED.desc())
-                          .limit(1)
-                          .fetchOne(DBCL_ID);
-            // nexus-jl08t sibling sweep (critic finding, T2 [25635] SIGNIFICANT
-            // (a)): public.databasechangelog carries no uniqueness constraint on
-            // (id, author, filename), and production carries duplicate physical
-            // rows for at least one identity (SchemaMigrator.MigrationOutcome's
-            // javadoc has the confirmed mechanism and the two known identities).
-            // A bare fetchCount(DATABASECHANGELOG) counts physical rows and
-            // over-reports schema_changeset_count by the duplicate count
-            // forever on this cluster; count DISTINCT identities instead, which
-            // is what "how many changesets are applied" actually means.
-            count = dsl.fetchCount(
-                dsl.selectDistinct(DBCL_ID, DBCL_AUTHOR, DBCL_FILENAME).from(DATABASECHANGELOG));
-        } catch (Exception e) {
-            log.warn("event=version_schema_read_failed error={}", e.getMessage());
-            error = e.getMessage();
+        if (!schemaReading.compareAndSet(false, true)) {
+            return held != null ? held : new SchemaIdentity(null, 0, "schema read in progress", 0);
         }
-        SchemaIdentity fresh = new SchemaIdentity(latestId, count, error);
-        if (error == null) {
+        try {
+            held = schemaIdentity;   // a read may have finished between the look and the flag
+            if (current(held)) {
+                return held;
+            }
+            SchemaIdentity fresh = readSchemaIdentity();
             schemaIdentity = fresh;
+            return fresh;
+        } finally {
+            schemaReading.set(false);
         }
-        return fresh;
+    }
+
+    private SchemaIdentity readSchemaIdentity() {
+        try {
+            return LostConnectionRetry.repeatable(dataSource, "version_schema", () -> {
+                try (Connection conn = dataSource.getConnection()) {
+                    var dsl = DSL.using(conn, SQLDialect.POSTGRES);
+                    String latestId = dsl.select(DBCL_ID).from(DATABASECHANGELOG)
+                                         .orderBy(DBCL_ORDER_EXECUTED.desc())
+                                         .limit(1)
+                                         .fetchOne(DBCL_ID);
+                    // nexus-jl08t sibling sweep (critic finding, T2 [25635] SIGNIFICANT
+                    // (a)): public.databasechangelog carries no uniqueness constraint on
+                    // (id, author, filename), and production carries duplicate physical
+                    // rows for at least one identity (SchemaMigrator.MigrationOutcome's
+                    // javadoc has the confirmed mechanism and the two known identities).
+                    // A bare fetchCount(DATABASECHANGELOG) counts physical rows and
+                    // over-reports schema_changeset_count by the duplicate count
+                    // forever on this cluster; count DISTINCT identities instead, which
+                    // is what "how many changesets are applied" actually means.
+                    long count = dsl.fetchCount(
+                        dsl.selectDistinct(DBCL_ID, DBCL_AUTHOR, DBCL_FILENAME).from(DATABASECHANGELOG));
+                    return new SchemaIdentity(latestId, count, null, clock.millis());
+                } catch (SQLException e) {
+                    throw new DataAccessException(e.getMessage(), e);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("event=version_schema_read_failed error={}", e.getMessage());
+            String error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            return new SchemaIdentity(null, 0, error, clock.millis());
+        }
     }
 
     /**
@@ -1039,7 +1077,7 @@ public final class VersionHandler implements HttpHandler {
             return;
         }
         // nexus-hubc0: the schema identity is memoized once read, so after that no
-        // /version request waits on the connection pool.
+        // /version request waits on the connection pool; before that, see schemaIdentity().
         //
         // This used to open a pooled connection per request. HikariCP's own
         // connectionTimeout is 30s, so under indexing load /version could block

@@ -111,11 +111,13 @@ class ProbeEndpointsTest {
     }
 
     @Test
-    void version_answers_without_a_database_and_reads_again_until_a_read_succeeds() throws IOException {
-        // Once the schema identity has been read it is memoized (Liquibase runs before the server accepts
-        // requests, so databasechangelog is immutable for the process lifetime): VersionSchemaReadTest. A read
-        // that FAILED is not kept (nexus-lyfv5), or one dead connection at first contact would blank the
-        // identity until a restart. So with no database every request reads again, and still answers 200.
+    void version_reads_the_pool_at_most_once_per_window() throws IOException {
+        // The fix's actual claim. /version is called by the client's engine
+        // handshake AND the supervisor's convergence check, so a per-request
+        // pooled connection put an unauthenticated probe on the contended path
+        // (HikariCP connectionTimeout is 30s — far past any client budget).
+        // A read that succeeds is memoized for the process; one that fails is
+        // answered from for thirty seconds (nexus-lyfv5, VersionSchemaReadTest).
         var counting = new CountingDataSource();
         var handler = new dev.nexus.service.http.VersionHandler(counting);
 
@@ -142,11 +144,12 @@ class ProbeEndpointsTest {
         }
 
         assertThat(counting.calls.get())
-            .as("a failed read is not memoized")
-            .isEqualTo(25);
+            .as("25 /version requests must not each open a pooled connection")
+            .isLessThanOrEqualTo(1);
     }
 
-    /** Counts getConnection() and then fails the call. */
+    /** Counts getConnection() and then fails the call, so the memoized path is
+     *  exercised even without a live database. */
     private static final class CountingDataSource implements DataSource {
         final AtomicInteger calls = new AtomicInteger();
 

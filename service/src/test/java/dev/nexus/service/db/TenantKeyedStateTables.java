@@ -506,7 +506,7 @@ final class TenantKeyedStateTables {
             + "request_ledger_tenants), re-read on every pass; the expiry keeps no copy");
         notKeyed.put("VectorHandler.queryRing", "the handle of the one query ring, bound once at boot; "
             + "the ring keeps no per-tenant state of its own beyond its short queue");
-        // CONFIG (20)
+        // CONFIG (21)
         for (String f : List.of(
             "Bge768Embedder.admissionGate",
             "ChunkReaper.Settings.floorExemptCollections",
@@ -527,7 +527,8 @@ final class TenantKeyedStateTables {
             "StatusHandler.embedPosture",
             "StatusHandler.testTenantResetRoute",
             "VersionHandler.embedPosture",
-            "VersionHandler.schemaIdentity"
+            "VersionHandler.schemaIdentity",
+            "VersionHandler.schemaReading"   // the one-read-at-a-time flag for schemaIdentity
         )) {
             notKeyed.put(f, CONFIG);
         }
