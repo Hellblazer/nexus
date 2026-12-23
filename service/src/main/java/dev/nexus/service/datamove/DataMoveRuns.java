@@ -94,7 +94,7 @@ public final class DataMoveRuns {
 
     /** The active run of one run label; {@code threads} is the worker count it stores, which a resumed CALL uses. */
     public record ActiveRun(long runId, int sleepMs, OffsetDateTime completedAt, OffsetDateTime cancelledAt,
-                            boolean partitionWise, long done, long total, int threads) {
+                            boolean partitionWise, long done, long total, int threads, boolean paused) {
         public boolean finished() {
             return completedAt != null || cancelledAt != null;
         }
@@ -125,10 +125,11 @@ public final class DataMoveRuns {
 
     /** The active run of {@code runLabel}, or null when it has none yet (the first CALL creates it). */
     static ActiveRun activeRun(DSLContext admin, String runLabel) {
-        var r = admin.select(RUN_ID, SLEEP_MS, COMPLETED_AT, CANCELLED_AT, PARTITION_WISE, DONE, TOTAL, THREADS)
+        var r = admin.select(RUN_ID, SLEEP_MS, COMPLETED_AT, CANCELLED_AT, PARTITION_WISE, DONE, TOTAL, THREADS,
+                DSL.field(DSL.name("paused_at"), SQLDataType.TIMESTAMPWITHTIMEZONE).isNotNull())
             .from(RUN).where(LABEL.eq(runLabel)).and(ARCHIVED_AT.isNull()).fetchOne();
         return r == null ? null
-            : new ActiveRun(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(), r.value6(), r.value7(), r.value8());
+            : new ActiveRun(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(), r.value6(), r.value7(), r.value8(), r.value9());
     }
 
     /**

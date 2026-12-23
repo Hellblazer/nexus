@@ -949,6 +949,10 @@ public final class DataMoveWorker implements AutoCloseable {
             if (tenantScoped) {
                 leafMode = LeafCatalog.hasTenantLeaves(ctx, schema, table);
                 if (leafMode) {
+                    // A retired leaf can still have an active worker. Archival cancels its run.
+                    if (!drained(move, ctx, move.label())) {
+                        return;
+                    }
                     archiveVanished(ctx, move);
                     tenants = MoveTenants.byLeafBounds(ctx, LeafCatalog.tenantLeaves(ctx, schema, table, null).stream()
                         .map(LeafCatalog.TenantLeaf::tenant).toList());
@@ -989,6 +993,10 @@ public final class DataMoveWorker implements AutoCloseable {
 
     private void finish(DataMove move, List<String> tenants, DSLContext ctx) {
         if (stopped) {   // the runs are complete and the next boot finds them so: nothing starts after a stop
+            return;
+        }
+        // Empty moves and disappearing leaves can reach the finisher without any runOne check.
+        if (!drained(move, ctx, move.label())) {
             return;
         }
         MoveFinisher.Result result = finisher.finish(new MoveFinisher.Context(move, tenants, ctx, admin, applicationName,
@@ -1178,7 +1186,17 @@ public final class DataMoveWorker implements AutoCloseable {
             return fail(move, ctx, FailureHandler.Stage.CANCELLED, runLabel, drivingSchema, drivingTable, tenant, errorMark,
                 null, "run " + runLabel + " cancelled at " + after.cancelledAt());
         }
-        if (after == null || after.completedAt() == null) {
+        // A recovery CALL must finish the same run, even when the last chunk committed late.
+        // A deliberate pause is a resumable return, not evidence of a broken finalization.
+        if (after == null || (existing != null && existing.runId() != after.runId())) {
+            return fail(move, ctx, FailureHandler.Stage.PASS, runLabel, drivingSchema, drivingTable, tenant,
+                errorMark, null, "run " + runLabel + " missing or replaced after CALL; investigate before resuming");
+        }
+        if (after.completedAt() == null) {
+            if (existing != null && !after.paused()) {
+                return fail(move, ctx, FailureHandler.Stage.PASS, runLabel, drivingSchema, drivingTable, tenant,
+                    errorMark, null, "recovery CALL for " + runLabel + " returned without completing; investigate before resuming");
+            }
             return fail(move, ctx, FailureHandler.Stage.INCOMPLETE, runLabel, drivingSchema, drivingTable, tenant,
                 errorMark, null, "run " + runLabel + " returned without completing");
         }
