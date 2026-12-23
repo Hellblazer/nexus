@@ -50,8 +50,8 @@ On develop, review and record two files under
    `windows-x64`) has exactly three keys, `17/0.8.7`,
    `17/1.0.0` and `19/1.0.0`. Each value records `engine` (the same
    prefixed binary digest, or the Windows engine archive digest),
-   `inventory` (the parsed signed JSON for this pair), `loaded` (the four
-   independently measured hashes described below) and `result` (`pass` only on full success).
+   `inventory` (the parsed signed JSON for this pair), `loaded` (four independently measured hashes on PG 17
+   and five on PG 19, described below) and `result` (`pass` only on full success).
    Each row needs an `evidence` object with nonempty references for
    `database`, `modules`, `recovery`, `service`, `indexes` and `search`.
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and

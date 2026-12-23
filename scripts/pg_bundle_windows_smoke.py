@@ -280,6 +280,7 @@ def smoke(
     *,
     port: int,
     expect_vector: str,
+    expect_pg: str | None = None,
     platform: Platform,
     runner: Runner,
     base_env: Mapping[str, str],
@@ -334,6 +335,16 @@ def smoke(
 
         server = sql("SELECT version()").splitlines()[0]
         step("server", server)
+        if expect_pg is not None:
+            if not re.fullmatch(r"[1-9][0-9]\.[0-9]{1,4}", expect_pg):
+                raise SmokeError(f"invalid expected PostgreSQL version: {expect_pg!r}")
+            major, minor = map(int, expect_pg.split("."))
+            actual = sql("SHOW server_version_num")
+            if actual != str(major * 10000 + minor):
+                raise SmokeError(f"server_version_num {actual!r} does not match PostgreSQL {expect_pg}")
+            check_gin = major == 19
+        else:
+            check_gin = server.startswith("PostgreSQL 19.")
 
         sql("CREATE EXTENSION vector")
         got = sql("SELECT extversion FROM pg_extension WHERE extname='vector'")
@@ -346,7 +357,7 @@ def smoke(
         if sql("SELECT similarity('night','nacht') > 0") != "t":
             raise SmokeError("pg_trgm similarity() did not return a positive score")
         step("pg_trgm", trgm)
-        if server.startswith("PostgreSQL 19."):
+        if check_gin:
             probe = Path(__file__).with_name("pg19_gin_probe.sql").read_text(encoding="utf-8")
             if sql(probe) != "gin_index_check passed":
                 raise SmokeError("gin_index_check did not confirm a physical check")
@@ -412,6 +423,7 @@ def run(
     workdir: Path | None,
     port: int,
     expect_vector: str,
+    expect_pg: str | None = None,
     allow_prefix_present: bool,
     keep: bool,
     platform: Platform,
@@ -434,7 +446,7 @@ def run(
         if platform.windows:
             check_runtime_present(root)
             emit("SMOKE runtime: the VC++ DLLs and the notice are in the bundle")
-        smoke(root, work, port=port or free_port(), expect_vector=expect_vector,
+        smoke(root, work, port=port or free_port(), expect_vector=expect_vector, expect_pg=expect_pg,
               platform=platform, runner=runner, base_env=base_env, emit=emit)
         emit("SMOKE PASSED")
     finally:
@@ -448,6 +460,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--bundle", type=Path)
     p.add_argument("--workdir", type=Path)
     p.add_argument("--port", type=int, default=0, help="0 picks a free port")
+    p.add_argument("--expect-pg", help="Required running PostgreSQL version for a release job, e.g. 19.0")
     p.add_argument("--expect-vector", default=EXPECT_VECTOR)
     p.add_argument("--allow-build-prefix-present", action="store_true")
     p.add_argument("--keep", action="store_true")
@@ -455,7 +468,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         run(
             archive=args.archive, bundle=args.bundle, workdir=args.workdir, port=args.port,
-            expect_vector=args.expect_vector, allow_prefix_present=args.allow_build_prefix_present,
+            expect_vector=args.expect_vector, expect_pg=args.expect_pg, allow_prefix_present=args.allow_build_prefix_present,
             keep=args.keep, platform=Platform.current(), runner=Runner(), base_env=os.environ,
         )
     except SmokeError as exc:

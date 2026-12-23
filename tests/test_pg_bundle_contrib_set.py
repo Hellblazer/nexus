@@ -403,3 +403,26 @@ def test_windows_pg19_checks_physical_gin(tmp_path: Path, broken: str) -> None:
             _smoke(tmp_path, runner, windows=False)
     else:
         assert any("gin_index_check" in line for line in _smoke(tmp_path, runner, windows=False))
+
+
+@pytest.mark.parametrize("actual", ["170012", "190001", "", "unknown", "190000"])
+def test_windows_held_job_checks_running_version(tmp_path: Path, actual: str) -> None:
+    class Server(FakeSmokeRunner):
+        def capture(self, argv, *, env):
+            if argv[-1] == "SHOW server_version_num":
+                return 0, actual
+            if "gin_index_check" in argv[-1]:
+                return 0, "gin_index_check passed"
+            return super().capture(argv, env=env)
+
+    def run() -> list[str]:
+        out = []
+        sm.smoke(tmp_path, tmp_path / "work", port=5999, expect_vector="0.8.2", expect_pg="19.0",
+                 platform=sm.Platform(windows=False), runner=Server(), base_env={}, emit=out.append)
+        return out
+
+    if actual == "190000":
+        assert any("gin_index_check" in line for line in run())
+    else:
+        with pytest.raises(sm.SmokeError, match="server_version_num"):
+            run()
