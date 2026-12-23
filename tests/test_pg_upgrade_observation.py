@@ -9,7 +9,7 @@ from click.testing import CliRunner
 
 from nexus.cli import main
 from nexus.db import pg_cluster_upgrade as upgrade
-from nexus.db.pg_upgrade_status import Observation, read_status
+from nexus.db.pg_upgrade.status import Observation, read_status
 from tests._module_seam import setattr_in
 from tests.test_service_pg_upgrade import PASSWORD, Rig, rig as rig
 
@@ -115,7 +115,7 @@ def test_failed_observation_does_not_prevent_rollback(rig: Rig, monkeypatch: pyt
     def full(*args, **kwargs):
         raise OSError(28, PASSWORD)
 
-    setattr_in(monkeypatch, "nexus.db.pg_upgrade_status", "os.replace", full)
+    setattr_in(monkeypatch, "nexus.db.pg_upgrade.status", "os.replace", full)
     result = rig.run("--apply", fail="pg_upgrade")
     assert result.exit_code == 1 and "Rolled back" in result.output
     rig.assert_original_restored()
@@ -163,7 +163,7 @@ def test_observation_failure_cannot_reuse_prior_completion(rig: Rig, monkeypatch
     def full(*args, **kwargs):
         raise OSError(28, PASSWORD)
 
-    setattr_in(monkeypatch, "nexus.db.pg_upgrade_status", "os.replace", full)
+    setattr_in(monkeypatch, "nexus.db.pg_upgrade.status", "os.replace", full)
     result = rig.run("--apply", fail="pg_upgrade")
     assert "Operation ID" in result.output and previous not in result.output
     assert "status unavailable" in result.output

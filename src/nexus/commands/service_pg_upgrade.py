@@ -79,7 +79,7 @@ def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_appl
     if status:
         if do_apply or check_only or old_bin is not None:
             raise click.UsageError("--status takes only --config-dir")
-        from nexus.db.pg_upgrade_status import read_status  # noqa: PLC0415
+        from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415
 
         click.echo(json.dumps(read_status(Path(config_dir_str) if config_dir_str else _config.nexus_config_dir())))
         return

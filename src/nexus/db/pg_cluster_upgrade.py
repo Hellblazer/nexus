@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from nexus.db.pg_upgrade_status import Observation
+from nexus.db.pg_upgrade.status import Observation
 
 if TYPE_CHECKING:
     from nexus.daemon.service_registry import SpawnLockHold
