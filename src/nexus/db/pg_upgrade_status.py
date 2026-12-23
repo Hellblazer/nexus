@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Private, offline observations. Never use this file to select a cluster or authorize a restart."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import stat
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import structlog
+
+_FILE: str = "pg-upgrade-status.json"
+_INTERVAL: int = 10
+_PHASES: set[str] = {"moving", "initdb", "check", "copy", "rollback", "starting_service", "extensions", "analyze"}
+_DONE: set[str] = {"restored", "rollback_incomplete", "followup_failed", "complete", "interrupted"}
+_RECONCILE: str = "Keep both roots. Check server state and reconcile the selected cluster and any writes before restart."
+_LOG = structlog.get_logger(__name__)
+
+
+class Observation:
+    """One apply invocation. A heartbeat means only that the reporting thread ran."""
+
+    def __init__(self, directory: Path, source: int, target: int | None) -> None:
+        self.path = directory / _FILE
+        self.fields: dict = dict(operation=uuid.uuid4().hex, source_major=source, target_major=target)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._lock = threading.Lock()
+        self._warned = False
+
+    def start(self) -> None:
+        self.publish("moving")
+        try:
+            self._thread.start()
+        except RuntimeError:
+            _LOG.warning("pg_upgrade_heartbeat_unavailable")
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+        if self.fields.get("phase") in _PHASES:
+            self.publish("interrupted")
+
+    def _run(self) -> None:
+        while not self._stop.wait(_INTERVAL):
+            self.pulse()
+
+    def publish(self, phase: str, *, target: int | None = None, evidence: Path | None = None, now: int | None = None) -> None:
+        with self._lock:
+            stamp = int(time.time()) if now is None else now
+            self.fields.setdefault("started", stamp)
+            self.fields.update(phase=phase, changed=stamp, heartbeat=stamp)
+            if target is not None:
+                self.fields["target_major"] = target
+            if evidence is not None:
+                self.fields["evidence"] = str(evidence)
+            self._write()
+
+    def pulse(self, *, now: int | None = None) -> None:
+        with self._lock:
+            if self.fields.get("phase") in _PHASES:
+                self.fields["heartbeat"] = int(time.time()) if now is None else now
+                self._write()
+
+    def _write(self) -> None:
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
+                temp = Path(stream.name)
+                try:
+                    stream.write(json.dumps(self.fields).encode())
+                    stream.close()
+                    os.replace(temp, self.path)
+                finally:
+                    with contextlib.suppress(OSError):
+                        temp.unlink()
+        except OSError:
+            if not self._warned:
+                _LOG.warning("pg_upgrade_observation_unavailable")
+                self._warned = True
+
+
+def read_status(directory: Path, *, now: int | None = None) -> dict:
+    """Read a bounded local snapshot without credentials, a service or a valid data directory."""
+    unknown = dict(state="unknown", writer_fence="unknown", selection="unknown", next_action=_RECONCILE)
+    try:
+        path = directory / _FILE
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+                return unknown
+            row = json.loads(stream.read(16385)) if info.st_size <= 16384 else None
+        if not isinstance(row, dict) or not re.fullmatch("[0-9a-f]{32}", row["operation"]):
+            return unknown
+        phase = row["phase"]
+        if phase not in _PHASES | _DONE:
+            return unknown
+        if any(type(row[k]) is not int for k in ("started", "changed", "heartbeat", "source_major")):
+            return unknown
+        if row["target_major"] is not None and type(row["target_major"]) is not int:
+            return unknown
+        if "evidence" in row and not isinstance(row["evidence"], str):
+            return unknown
+        stamp = int(time.time()) if now is None else now
+        if not 0 <= row["started"] <= row["changed"] <= row["heartbeat"] <= stamp:
+            return unknown
+    except (OSError, KeyError, TypeError, ValueError, RecursionError, AttributeError):
+        return unknown
+    done = phase in _DONE
+    age = stamp - row["heartbeat"]
+    state = "finished" if done else "stale" if age > 3 * _INTERVAL else "active"
+    action = _RECONCILE
+    if state == "active":
+        action = "Wait. Check private upgrade logs for actual progress."
+    elif phase == "complete":
+        action = "Verify service health and data before retiring the original."
+    end = row["heartbeat"] if done else stamp
+    return dict(unknown, state=state, operation=row["operation"], phase=phase, next_action=action,
+                source_major=row["source_major"], target_major=row["target_major"], evidence=row.get("evidence"),
+                elapsed_s=end - row["started"], phase_age_s=end - row["changed"], heartbeat_age_s=age,
+                progress="unmeasured")
+

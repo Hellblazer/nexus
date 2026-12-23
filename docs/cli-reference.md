@@ -5225,6 +5225,7 @@ still running.
 nx daemon service pg-upgrade --old-bin <bin dir>                 # dry run: prints the plan
 nx daemon service pg-upgrade --old-bin <bin dir> --check-only
 nx daemon service pg-upgrade --old-bin <bin dir> --apply
+nx daemon service pg-upgrade --status
 ```
 
 Upgrades a local cluster made by PostgreSQL below 17 (for example one made by a
@@ -5233,6 +5234,14 @@ with the bundle's `pg_upgrade`. The engine refuses a cluster below 17 and
 `nx daemon service start` stops before `pg_ctl` with a pointer to this command.
 It is the scripted form of "A local cluster older than PostgreSQL 17" in
 [the migration runbook](migration-runbook.md). Linux and macOS only.
+
+Use `--status` during an apply or after an interruption, with the same config directory.
+It reads the last local observation without contacting the service. Match the operation ID
+and check the phase, elapsed seconds and age of the last heartbeat. A heartbeat every ten
+seconds shows only that the reporting thread ran. It cannot measure copy progress.
+After thirty seconds without one, treat the observation as stale. A missing or invalid
+record gives unknown status. The legacy repair command cannot attest writer fencing or
+cluster selection. Never restart or remove data based on this snapshot alone.
 
 **Run once against a real pre-17 cluster on Linux, not yet with the service start; copy the data directory first.** `--apply` and `--check-only`
 hold the storage service's spawn lock (`<config dir>/storage_service_spawn.lock`, the lock a supervisor takes
@@ -5278,14 +5287,15 @@ runs `update_extensions.sql` (it looks in its work directory and under
 
 The superuser password from `pg_credentials` reaches `pg_upgrade`, `psql` and
 `vacuumdb` only as `PGPASSWORD` in that child's environment: never on a command
-line, in the output or in a log, and never in the service's environment. Any
-failure after the data directory has moved removes the new directory and moves
-the original back; `pg_upgrade`'s logs are kept in a work directory the message
-names. That directory can hold the roles' SCRAM password hashes (not the
-password): delete it once you have read the logs. Ctrl-C, SIGTERM and SIGHUP
-during `--apply` stop the running `pg_upgrade` (and any server it started) first,
-then roll back; the rollback stops the original cluster's server with
-`-m fast`, checks that no server runs, and prints `ROLLBACK INCOMPLETE` with the
+line, in the output or in a log, and never in the service's environment.
+If the copy fails, rollback first checks that both servers have stopped.
+It saves the logs privately before removing the failed target and restoring the
+original. If copying the logs fails, rollback tries to move the whole target
+into a private sibling directory. If that fails, preserve both directories in
+place. Treat retained evidence as sensitive because it can contain password
+hashes. After `pg_upgrade` succeeds, a service or maintenance failure leaves
+the new cluster in place. Reconcile any writes before choosing a recovery path.
+An incomplete rollback prints `ROLLBACK INCOMPLETE` with the
 manual steps when it cannot finish. On Linux, an old PostgreSQL from a
 distribution may not start under the bundle's libraries; the command rolls back. After a success the pre-upgrade cluster stays at `<data>.old`: remove it
 by hand once the service has run and your data reads back. Check the result with
@@ -5294,9 +5304,10 @@ shows `scram-sha-256`).
 
 | Flag | Description |
 |------|-------------|
-| `--old-bin PATH` | Required. The `bin/` of the PostgreSQL that created the cluster. |
+| `--old-bin PATH` | Required except with `--status`. The `bin/` of the PostgreSQL that created the cluster. |
 | `--check-only` | `initdb` into a temporary directory and `pg_upgrade --check` against the real cluster (starts and stops the old server, modifies nothing). |
-| `--apply` | Do the upgrade; rolls back on any failure after the move. |
+| `--apply` | Run the upgrade. Rollback applies only through the copy step. |
+| `--status` | Read the latest private JSON observation. Combine only with `--config-dir`. |
 | `--config-dir PATH` | Config directory override. |
 
 ### nx daemon service note-uri-pairs
