@@ -1331,8 +1331,12 @@ jobs:
             # (test_main_sigterm_during_model_init, PR #1600 run on be2d7f1a2,
             # nexus-y6aj0). The engines inherit this from the test environment.
             export NX_ONNX_INTRA_OP_THREADS=2
+            # MEASUREMENT (draft PR #1724): per-class peak memory of this job's cgroup.
+            python3 scripts/ci_mem_sampler.py > "$RUNNER_TEMP/mem-sampler.txt" 2>&1 &
+            sampler=$!
+            trap 'kill -TERM "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || true; cat "$RUNNER_TEMP/mem-sampler.txt"' EXIT
           fi
-          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 4' || '' }} \
+          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 3' || '' }} \
             --splits 6 --group ${{ matrix.shard }} --splitting-algorithm least_duration \
             --durations-path=.test_durations.json | tee shard-output.txt
 
