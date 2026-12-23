@@ -27,6 +27,7 @@ CollectionTombstones.java	repointTombstones	CATALOG_COLLECTIONS	forUpdate	1	afte
 GroupRules.java	lock	GROUP_RECORDS	forUpdate	1	no-registry-lock	identity group rows, no collection
 GroupRules.java	onJoin	GROUP_RECORDS	forShare	1	no-registry-lock	identity group rows, no collection
 GroupRules.java	onLeave	GROUP_RECORDS	forShare	1	no-registry-lock	identity group rows, no collection
+IdentityRepository.java	requireIndex	IDENTITY_SESSIONS	forUpdate	1	no-registry-lock	guarded thread operations lock the identity record before its session index and do not acquire a collection registry lock
 IdentityRetention.java	run	IDENTITY_RECORDS	forUpdate	1	no-registry-lock	identity rows, no collection
 IdentityRows.java	lock	IDENTITY_RECORDS	forUpdate	1	no-registry-lock	identity rows, no collection
 ManifestFill.java	picked	?	forUpdate	1	no-registry-lock	background manifest fill: picks documents, takes no registry lock (it reads the registry unlocked); listed for review with the multi-collection writers
