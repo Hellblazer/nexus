@@ -16,7 +16,7 @@ __all__ = ["DT_PDF_FACT", "DT_PDF_KEY", "DT_SCHEME", "database_pdf_of", "is_dt_p
 DT_SCHEME = "x-devonthink-item://"
 #: The key :func:`nexus.context_annotations.entry_facts` states for a DEVONthink PDF.
 DT_PDF_FACT = "dt_pdf"
-#: The key a search hit's metadata carries when its document is one.
+#: The key a search hit's metadata carries when its document is one; the value is that document's tumbler.
 DT_PDF_KEY = "_dt_pdf"
 #: Where a DEVONthink database package keeps the files it has imported.
 _DATABASE_FILES = ".dtbase2/files.noindex/"

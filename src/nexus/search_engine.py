@@ -607,7 +607,7 @@ def _attach_display_paths(
         if bib := {k: attributed[k] for k in _BIB_FACT_KEYS if k in attributed}:
             r.metadata[OWNER_BIB_KEY] = bib
         if attributed.get(DT_PDF_FACT):
-            r.metadata[DT_PDF_KEY] = True
+            r.metadata[DT_PDF_KEY] = did
         quality_pool = (
             [facts.get(o, {}) for o in live_owners] if r.metadata.get(DOC_ID_INFERRED_KEY) else [attributed]
         )

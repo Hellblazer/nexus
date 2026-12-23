@@ -3898,8 +3898,8 @@ def _search_render(
             if r.metadata.get("also_in"):  # GH #1524: the same chunk, in the other collections
                 note_line += f"\n  also in: {', '.join(r.metadata['also_in'])}"
             badge = f" {_SENSITIVE_BADGE}" if posture.flagged(_idx) else ""
-            _doc = r.metadata.get("doc_id", "")
-            if r.metadata.get(DT_PDF_KEY) and not posture.flagged(_idx) and _doc not in _pages_named:
+            _doc = r.metadata.get(DT_PDF_KEY, "")
+            if _doc and not posture.flagged(_idx) and _doc not in _pages_named:
                 _pages_named.add(_doc)
                 if _pages := pages_line(_doc):
                     note_line += f"\n  {_pages}"
@@ -5936,7 +5936,7 @@ def query(
                     "also_in": list(meta.get("also_in", [])),
                     "also_in_ids": list(meta.get("also_in_ids", [])),
                     "marks": [],
-                    "pages_of": meta.get("doc_id", "") if meta.get(DT_PDF_KEY) else "",
+                    "pages_of": meta.get(DT_PDF_KEY, ""),
                 }
             elif r.hybrid_score > docs[doc_key]["hybrid_score"]:
                 # Better matching chunk — update snippet
