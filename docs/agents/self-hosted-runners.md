@@ -30,8 +30,8 @@ labels `lab-s`, `lab-m`, `lab-6c18g`, `lab-6c18g-release`, `lab-16c24g`, `lab-l`
 pytest shard matrix on `lab-6c18g` (6 cores, 18 GB; eight fit on chas at once at 14 GB reserved each;
 a pull request into `main` takes `lab-6c18g-release`, the same class placed
 ahead of the develop shards, labrun-9no),
-with 4 xdist workers inside each shard (not `-n auto`: each worker also runs
-an engine JVM and a Postgres), and the macOS PG-bundle job (`ca3-pgvector-bundle-macos`) on `lab-mac-s` (2 cores, 4 GB).
+with 3 xdist workers inside each shard (not `-n auto`: each worker also runs
+an engine JVM and a Postgres; the clusters and basetemp sit on disk, `NX_TEST_PG_ROOT=default`), and the macOS PG-bundle job (`ca3-pgvector-bundle-macos`) on `lab-mac-s` (2 cores, 4 GB).
 The mac-arm64 release legs use the macOS classes (below, § Engine-service
 release). Every other job stays where it was. Three things
 differ from a GitHub-hosted runner:

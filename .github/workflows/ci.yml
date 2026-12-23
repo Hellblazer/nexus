@@ -781,7 +781,11 @@ jobs:
   test:
     # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-6c18g` is the owned lab pool
     # (6 cores, 18 GB hard cap, see docs/agents/self-hosted-runners.md). The class is shaped for this job: eight of them fit on chas at once
-    # (14 GB reserved each, 118 GB allocatable). The test step runs 4 xdist workers there. Five fit
+    # (14 GB reserved each, 118 GB allocatable). The test step runs 3 xdist workers there
+    # (Sam 2026-12-23, so that ten fit at 11.8 GB each once labrun lowers the reserve: on draft
+    # PR #1724 three workers with the clusters on disk peaked at 10.1-11.7 GB anon per shard,
+    # against 12.9-13.6 at four, for 4-13% more shard time; T2
+    # nexus/sam-choice-lighter-shards-2026-12-23). Before that it ran 4. Five fit
     # in memory, but each worker also drives an engine JVM and a Postgres, and
     # at five on six CPUs three runs each lost a different timing-sensitive
     # test (2026-10-11). Four was tried the same day and taken off again when
@@ -1256,7 +1260,8 @@ jobs:
         # enforcement of freshness by design — this is a scheduling hint,
         # not a correctness input. On a hosted runner execution WITHIN the
         # shard is serial (4 cores, 16 GB). On the pool each shard also runs
-        # 4 xdist workers (nexus-480wm, Sam 2026-10-10): not `-n auto`, which
+        # 3 xdist workers (4 from nexus-480wm, Sam 2026-10-10, to 3 on 2026-12-23, see the
+        # RUNNER note on this job): not `-n auto`, which
         # there means one worker per granted core, 6, with no CPU left for
         # the engine and Postgres each worker boots. pytest-split picks the
         # shard's tests first and xdist spreads them, so the split is the same
@@ -1293,7 +1298,14 @@ jobs:
         # /dev/shm, charged to the 18 GB cap. A later cluster start under 512 MiB of
         # headroom waits 45 s and then fails with SubstrateRootExhausted rather than
         # spilling to disk (measured shard peak 13.7 GB, about 4.7 GB of margin).
+        # Since 2026-12-23 NX_TEST_PG_ROOT=default keeps the clusters and basetemp on the
+        # starting tempdir ($RUNNER_TEMP, disk), so neither is charged to the grant: that took
+        # the shard anon peak from about 15.2 to 13.3 GB at no measured time cost (PR #1724).
+        # The clusters run with fsync, synchronous_commit and full_page_writes off, so each
+        # shard writes about 2.5 GB, far under the 2.1 TB/day that moved them to tmpfs
+        # (nexus-me3gm).
         env:
+          NX_TEST_PG_ROOT: default
           UV_PROJECT_ENVIRONMENT: ${{ steps.sharedvenv.outputs.venv || format('{0}/.venv', github.workspace) }}
           # With the shared venv uv must not sync: the shared packages are invisible to its scan
           # and a sync would install them all into the thin venv. '0', never '': uv rejects an
@@ -1327,7 +1339,7 @@ jobs:
             # nexus-y6aj0). The engines inherit this from the test environment.
             export NX_ONNX_INTRA_OP_THREADS=2
           fi
-          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 4' || '' }} \
+          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 3' || '' }} \
             --splits 6 --group ${{ matrix.shard }} --splitting-algorithm least_duration \
             --durations-path=.test_durations.json | tee shard-output.txt
 
