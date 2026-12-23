@@ -82,7 +82,7 @@ def test_a_real_pytest_junit_report_is_read(tmp_path: Path) -> None:
     env = {**os.environ, "NX_BUILD_LEASE_ROOT": str(tmp_path / "lease"), "NX_TEST_T2_SUBSTRATE": "none"}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--noconftest", "-c", "/dev/null",
-         f"--rootdir={tmp_path}", f"--junitxml={report}", str(tmp_path / "test_two.py")],
+         f"--rootdir={tmp_path}", f"--confcutdir={tmp_path}", f"--junitxml={report}", str(tmp_path / "test_two.py")],
         capture_output=True, text=True, check=False, cwd=tmp_path, env=env,
     )
     assert run.returncode == 0, run.stdout + run.stderr

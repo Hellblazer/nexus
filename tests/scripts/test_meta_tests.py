@@ -199,7 +199,7 @@ def test_the_tracer_records_reads_listings_stats_and_git_enumerations_and_skips_
            "PYTHONPATH": str(repo / "src") + os.pathsep + str(repo)}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "tests._surface_trace",
-         "--rootdir", str(repo), "-c", os.devnull, "tests/test_traced.py"],
+         "--rootdir", str(repo), "-c", os.devnull, "--confcutdir", str(repo), "tests/test_traced.py"],
         cwd=repo, env=env, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -251,7 +251,7 @@ def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_no
            "PYTHONPATH": str(repo / "src") + os.pathsep + str(repo)}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "tests._surface_trace",
-         "--rootdir", str(repo), "-c", os.devnull, "tests/test_traced.py"],
+         "--rootdir", str(repo), "-c", os.devnull, "--confcutdir", str(repo), "tests/test_traced.py"],
         cwd=repo, env=env, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -646,7 +646,7 @@ def test_the_tracer_sees_a_repo_command_run_from_a_temporary_cwd_and_other_spawn
            "PYTHONPATH": str(repo / "src") + os.pathsep + str(repo)}
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "tests._surface_trace",
-         "--rootdir", str(repo), "-c", os.devnull, "tests/test_traced.py"],
+         "--rootdir", str(repo), "-c", os.devnull, "--confcutdir", str(repo), "tests/test_traced.py"],
         cwd=repo, env=env, capture_output=True, text=True,
     )
     assert run.returncode == 0, run.stdout + run.stderr
