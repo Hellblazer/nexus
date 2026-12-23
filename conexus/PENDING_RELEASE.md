@@ -56,6 +56,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/peer-messaging/full-skill-1.md` — nexus-5movx, document guarded self-promotion.
 - `codex/conexus/skills/substantive-critic/SKILL.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
 - `codex/conexus/skills/substantive-critic/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
+- `conexus/commands/devonthink-index.md` — nexus-1gmnm, name `nx dt path` as the way to view pages of an indexed PDF (the verb ships with the next client release).
 
 
 ## Deferred to the next client release

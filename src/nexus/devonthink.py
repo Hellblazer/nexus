@@ -53,6 +53,7 @@ __all__ = [
     "DTNotAvailableError",
     "DtRecord",
     "_dt_group_records",
+    "_dt_is_running",
     "_dt_record_excluded",
     "_dt_selection",
     "_dt_smart_group_records",
@@ -137,6 +138,12 @@ def _run_osascript(script: str, timeout: int) -> str:
             stderr=stderr,
         )
     return proc.stdout
+
+
+def _dt_is_running() -> bool:
+    """Whether DEVONthink is running. ``application id ... is running`` does not launch it, unlike ``tell``."""
+    _require_darwin()
+    return _run_osascript('application id "DNtp" is running', timeout=10).strip() == "true"
 
 
 # ── Output parser ────────────────────────────────────────────────────────────

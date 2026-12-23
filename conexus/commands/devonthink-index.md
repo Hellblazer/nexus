@@ -21,3 +21,7 @@ The sections above are the command's own gathered data when the `!` preamble ran
 - Read the summary line. `Indexed N record(s)` with no `failed` is done. `page-coverage failed` names the records and their missing pages: re-run those with `--extractor mineru`, or accept with `--allow-page-gap` when the pages are blank by design (cover, figures). `page coverage unverified` means the DEVONthink MCP was unreachable; report it as unverified, never as covered.
 - Verify by content: `nx catalog show "<title>" --json` shows `source_uri: x-devonthink-item://<UUID>` and the DEVONthink url; a `search` in the target collection returns the document.
 - Re-running the same selector is a no-op under the same tumbler; `--force` re-chunks in place.
+
+## Viewing pages of an indexed PDF
+
+To look at pages of a DEVONthink-indexed PDF (figures, equations, a table the extracted text garbled), run `nx dt path <tumbler|uuid>` and Read the printed path with the `pages` argument. Read it where it is: never write, move or copy anything inside a DEVONthink database. A refusal (excluded from AI, sensitive) is final; do not look for the file another way.

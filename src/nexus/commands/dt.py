@@ -20,14 +20,13 @@ error mapping) is exercised independently of the indexer internals.
 """
 from __future__ import annotations
 
-import re
-import subprocess
 from pathlib import Path
 
 import click
 import structlog
 
 import nexus.devonthink as dt_mod
+from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, open_cmd, path_cmd
 from nexus.config import DEFAULT_EXTRACTOR, EXTRACTOR_CHOICES, get_pdf_extractor, resolve_extractor
 from nexus.devonthink import DTNotAvailableError, DtRecord, _is_darwin
 from nexus.sensitive_write import ack_help, resolve_sensitive_collection, sensitive_help, sensitive_write_kwargs
@@ -1859,128 +1858,10 @@ def _gather_records(
     return out
 
 
-# ── nx dt open ───────────────────────────────────────────────────────────────
+# ── nx dt open / nx dt path ──────────────────────────────────────────────────
 
-
-# DT records use canonical 8-4-4-4-12 hex UUIDs; tumblers are
-# dot-separated decimal numbers (e.g. ``1.2.3``). The two shapes are
-# disjoint — UUIDs have hyphens, tumblers have dots — so a single regex
-# pair classifies the argument unambiguously.
-_UUID_RE = re.compile(
-    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-)
-_TUMBLER_RE = re.compile(r"^\d+(\.\d+)+$")
-
-
-def _select_dt_uri_from_entry(entry: object) -> str | None:
-    """Pick the ``x-devonthink-item://`` URI off a catalog entry.
-
-    Pure function over an entry-shaped object (anything exposing
-    ``meta`` and ``source_uri``). Resolution order mirrors the
-    substrate at ``catalog._resolve_via_devonthink``:
-
-    1. ``meta.devonthink_uri`` if it starts with ``x-devonthink-item://``
-       (the canonical reverse-lookup recorded on entries that came in
-       via DEVONthink, e.g. anything indexed via ``nx dt index``).
-    2. ``source_uri`` if it starts with ``x-devonthink-item://``
-       (entries registered with a DT identity from the start).
-    3. ``None`` otherwise — caller decides how to surface this.
-
-    Extracted from :func:`_resolve_dt_uri_from_tumbler` so the
-    selection rule is unit-testable without standing up a Catalog
-    fixture.
-    """
-    meta = getattr(entry, "meta", {}) or {}
-    if isinstance(meta, dict):
-        dt_uri = meta.get("devonthink_uri", "")
-        if isinstance(dt_uri, str) and dt_uri.startswith(
-            "x-devonthink-item://",
-        ):
-            return dt_uri
-    source_uri = getattr(entry, "source_uri", "")
-    if isinstance(source_uri, str) and source_uri.startswith(
-        "x-devonthink-item://",
-    ):
-        return source_uri
-    return None
-
-
-def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
-    """Return the ``x-devonthink-item://`` URI for a tumbler, or
-    ``None`` when the entry exists but carries no DT URI.
-
-    Catalog plumbing only — the URI-selection rule lives in
-    :func:`_select_dt_uri_from_entry`.
-
-    Raises:
-        click.ClickException: when the tumbler doesn't resolve to any
-            catalog entry (caller surfaces this as a non-zero exit).
-    """
-    from nexus.catalog import resolve_tumbler  # noqa: PLC0415 — command-local import (catalog)
-    from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — command-local import (catalog.factory)
-
-    # nexus-kmo9h: factory delegation — the old local gate raised a false
-    # "run 'nx catalog setup'" on healthy service-mode boxes.
-    cat = make_catalog_reader()
-    if cat is None:
-        raise click.ClickException(
-            "Catalog is empty. Index or store documents first (nx index repo / nx store put).",
-        )
-    try:
-        t, err = resolve_tumbler(cat, tumbler)
-        if err:
-            raise click.ClickException(f"tumbler not found: {tumbler}")
-        entry = cat.resolve(t)
-        if entry is None:
-            raise click.ClickException(f"tumbler not found: {tumbler}")
-        return _select_dt_uri_from_entry(entry)
-    finally:
-        # CatalogDB owns the SQLite connection + WAL lock; close it
-        # explicitly so back-to-back CliRunner invocations (and any
-        # future in-process callers) don't leak the write lock until
-        # GC. Existing nx catalog commands rely on process-exit cleanup
-        # which is fine for one-shot CLI but not for in-process reuse.
-        cat.close()
-
-
-@dt.command("open")
-@click.argument("tumbler_or_uuid")
-def open_cmd(tumbler_or_uuid: str) -> None:
-    """Open a record in DEVONthink by tumbler or UUID.
-
-    A UUID-shaped argument (``8-4-4-4-12`` hex) is converted directly
-    to ``x-devonthink-item://<UUID>`` — no catalog hit, no osascript.
-    A tumbler (e.g. ``1.2.3``) is resolved through the catalog,
-    preferring ``meta.devonthink_uri`` and falling back to
-    ``source_uri`` when the entry was registered with a DT identity.
-    """
-    # Platform gate fires before any branch-specific work so non-darwin
-    # users get the documented "macOS-only" message regardless of
-    # argument shape. Previously the tumbler branch would open the
-    # catalog and resolve the tumbler before checking platform, leaking
-    # catalog errors (uninitialized, not-found) ahead of the real
-    # diagnostic.
-    if not _is_darwin():
-        raise click.ClickException(
-            "DEVONthink integration is macOS-only",
-        )
-
-    if _UUID_RE.match(tumbler_or_uuid):
-        uri = f"x-devonthink-item://{tumbler_or_uuid}"
-    elif _TUMBLER_RE.match(tumbler_or_uuid):
-        uri = _resolve_dt_uri_from_tumbler(tumbler_or_uuid)
-        if uri is None:
-            raise click.ClickException(
-                f"no DEVONthink URI for tumbler {tumbler_or_uuid}",
-            )
-    else:
-        raise click.ClickException(
-            "argument is neither a tumbler (e.g. 1.2.3) nor a UUID "
-            "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B).",
-        )
-
-    subprocess.run(["open", uri], check=True)  # noqa: S603,S607
+dt.add_command(open_cmd)
+dt.add_command(path_cmd)
 
 
 @dt.command("incorporate")

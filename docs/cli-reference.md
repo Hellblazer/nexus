@@ -476,7 +476,7 @@ Pairs with `nx doctor --check-index-failures` for a pass/fail signal on the back
 DEVONthink integration verbs (macOS only). Wraps DT so selections, smart
 groups, tags, and groups flow into Nexus indexing without manual
 UUID/path copying, and Nexus search results round-trip back to DT via
-`nx dt open`. Design rationale and acceptance criteria live in
+`nx dt open` (or to the record's file via `nx dt path`). Design rationale and acceptance criteria live in
 [RDR-099](rdr/rdr-099-devonthink-integration.md); the smart-rule recipe
 is in [`devonthink-smart-rules.md`](integrations/devonthink-smart-rules.md).
 
@@ -646,6 +646,31 @@ Exit codes:
 - `0`: `open <uri>` invoked successfully.
 - `1`: tumbler not found, no DT URI on the entry, malformed argument,
   or non-darwin platform.
+
+### nx dt path
+
+Print the absolute path of a record's file, by tumbler or UUID. One line on
+stdout and nothing else; errors go to stderr. The path is DEVONthink's own
+`path` property, and it lies inside the database package: read it, never write,
+move or rename anything there. To look at pages of an indexed PDF, open that
+path with a reader that takes a page range.
+
+```bash
+nx dt path 1.2.3
+nx dt path 8EDC855D-213F-40AD-A9CF-9543CC76476B
+```
+
+The command does not launch DEVONthink. When Claude Code starts the command, it
+refuses a record that DEVONthink excludes from AI, and a document the catalog
+marks sensitive (or whose flag it cannot read), because the path leads to the
+content. In a terminal the path prints.
+
+Exit codes:
+
+- `0`: the path was printed.
+- `1`: DEVONthink not running, record or tumbler not found, no DT URI on the
+  entry, the record has no file, the record is excluded or sensitive (under
+  Claude Code), malformed argument, or non-darwin platform.
 
 ### nx dt incorporate
 
