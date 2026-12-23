@@ -29,7 +29,7 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
     *(f"omit_{key}" for key in ("database", "modules", "recovery", "service", "search", "indexes")),
 ])
 def test_held_draft(tmp_path: Path, failure: str) -> None:
-    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     checkout, promote = jobs["promote-release"]["steps"]
     files = checkout["with"]["sparse-checkout"].splitlines()
     release_id = 107 if failure == "other_id" else 42
@@ -182,19 +182,19 @@ case "$1 $2" in"""))
 
 @pytest.mark.parametrize(("tag", "mode"), [(TAG, "held"), ("engine-service-v0.1.218", "ordinary")])
 def test_release_policy_from_checkout(tmp_path: Path, tag: str, mode: str) -> None:
-    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     step = next(s for s in jobs["create-release"]["steps"] if s.get("id") == "policy")
     output = tmp_path / "output"
     env = dict(os.environ, GITHUB_REF_NAME=tag, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME="push")
     subprocess.run(["bash", "-e", "-c", step["run"]], cwd=SCRIPT.parents[1], env=env, check=True, timeout=20)
-    assert output.read_text().strip() == f"mode={mode}"
+    assert output.read_text(encoding="utf-8").strip() == f"mode={mode}"
 
 
 @pytest.mark.parametrize(("listed", "event", "mode"), [
     (True, "push", "held"), (False, "push", "ordinary"), (False, "workflow_dispatch", None),
 ])
 def test_tag_policy(tmp_path: Path, listed: bool, event: str, mode: str | None) -> None:
-    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     step = next(s for s in jobs["create-release"]["steps"] if s.get("id") == "policy")
     root = tmp_path / "scripts"
     root.mkdir()

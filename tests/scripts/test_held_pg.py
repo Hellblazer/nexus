@@ -33,7 +33,7 @@ def test_variants(tmp_path: Path, arch: str, pair: str) -> None:
 
 
 def test_workflow_only_expands_held_tags() -> None:
-    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text(encoding="utf-8"))["jobs"]
     for suffix in ("", "-windows"):
         job = jobs["build-publish-pg-bundle" + suffix]
         variants = job["strategy"]["matrix"]["variant"]
@@ -91,7 +91,7 @@ def test_inventory_signing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix release step uses system Bash")
 @pytest.mark.parametrize("mode,variant", [("ordinary", "default"), ("held", "17.12/1.0.0"), ("held", "19.0/1.0.0")])
 def test_upload_on_system_bash(mode: str, variant: str) -> None:
-    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text(encoding="utf-8"))["jobs"]
     steps = jobs["build-publish-pg-bundle"]["steps"]
     upload = next(s["run"] for s in steps if "gh release upload" in s.get("run", ""))
     upload = upload.replace("${{ matrix.variant }}", variant).replace(
@@ -123,7 +123,7 @@ def test_default_uses_verified_candidate_bytes(tmp_path: Path, arch: str) -> Non
     default = tmp_path / f"nexus-pg-{arch}.txz"
     assert default.read_bytes() == archive.read_bytes() == b"qualified"
     assert Path(str(default) + ".sigstore.json").read_bytes() == signature.read_bytes()
-    assert Path(str(default) + ".sha256").read_text().split() == [
+    assert Path(str(default) + ".sha256").read_text(encoding="utf-8").split() == [
         hashlib.sha256(b"qualified").hexdigest(), default.name,
     ]
     with pytest.raises(FileExistsError):
@@ -134,14 +134,14 @@ def test_default_uses_verified_candidate_bytes(tmp_path: Path, arch: str) -> Non
 def test_mac_release_tar_has_only_bundle_root(tmp_path: Path) -> None:
     import tarfile  # noqa: PLC0415
 
-    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text(encoding="utf-8"))["jobs"]
     step = next(s for s in jobs["build-publish-pg-bundle"]["steps"] if s.get("name") == "Package .txz")
     bundle = tmp_path / "bundle"
     (bundle / "bin").mkdir(parents=True)
     subprocess.run(["xattr", "-w", "org.nexus.fixture", "metadata", bundle], check=True)
     for command in ("initdb", "pg_config"):
         binary = bundle / "bin" / command
-        binary.write_text('#!/bin/sh\necho "$GITHUB_WORKSPACE/bundle/share"\n')
+        binary.write_text('#!/bin/sh\necho "$GITHUB_WORKSPACE/bundle/share"\n', encoding="utf-8")
         binary.chmod(0o755)
     control = bundle / "share/extension"
     control.mkdir(parents=True)
@@ -156,7 +156,7 @@ def test_mac_release_tar_has_only_bundle_root(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows release upload uses PowerShell")
 @pytest.mark.parametrize("variant", ["default", *pg.PAIRS])
 def test_windows_archive_upload(variant: str) -> None:
-    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text(encoding="utf-8"))["jobs"]
     steps = jobs["build-publish-pg-bundle-windows"]["steps"]
     upload = next(s["run"] for s in steps if "gh release upload" in s.get("run", ""))
     default = "nexus-pg-windows-x64.txz"
@@ -185,7 +185,7 @@ def test_windows_archive_upload(variant: str) -> None:
 
 @pytest.mark.parametrize("arch", ["linux-arm64", "linux-amd64"])
 def test_linux_held_smoke_finds_one_qualified_artifact(tmp_path: Path, arch: str) -> None:
-    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text(encoding="utf-8"))["jobs"]
     consumer = jobs["smoke-native-data-move"]
     name = next(s["with"]["name"] for s in consumer["steps"] if s.get("with", {}).get("path") == "pgdist")
     wanted = name.replace("${{ matrix.arch }}", arch)
@@ -193,7 +193,7 @@ def test_linux_held_smoke_finds_one_qualified_artifact(tmp_path: Path, arch: str
     for index, pair in enumerate(pg.PAIRS):
         output = tmp_path / str(index)
         held_pg.configure(arch, pair, output)
-        env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        env = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
         artifact = env.get("PG_ARTIFACT", env["ASSET"])
         assert artifact not in assets
         assets[artifact] = pair

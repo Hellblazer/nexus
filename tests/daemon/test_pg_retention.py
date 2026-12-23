@@ -19,8 +19,8 @@ from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
 def _cluster(cfg: Path) -> Path:
     data = cfg / "postgres"
     data.mkdir(exist_ok=True)
-    (data / "PG_VERSION").write_text("17\n")
-    (cfg / "pg_credentials").write_text(f"PG_DATA={data}\nPG_PORT=5433\n")
+    (data / "PG_VERSION").write_text("17\n", encoding="utf-8")
+    (cfg / "pg_credentials").write_text(f"PG_DATA={data}\nPG_PORT=5433\n", encoding="utf-8")
     return data
 
 
@@ -155,11 +155,11 @@ def test_a_fresh_install_uses_the_release_server(world):
 def test_a_pg17_repair_cannot_replace_the_vector_package(world):
     world.install_old(background=False)
     control = world.root / "bundle/share/postgresql/extension/vector.control"
-    control.write_text("default_version = '0.8.7'\n")
+    control.write_text("default_version = '0.8.7'\n", encoding="utf-8")
     world.ship(background=True, pg_version="17.12")
     with pytest.raises(pg_bundle.PgBundleSwapRefused, match="pgvector"):
         binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
-    assert control.read_text() == "default_version = '0.8.7'\n"
+    assert control.read_text(encoding="utf-8") == "default_version = '0.8.7'\n"
     assert not binary_install.pg_bundle_dest(world.cfg).exists()
 
 
@@ -181,7 +181,7 @@ def test_lost_cache_cannot_replace_the_recovery_vector_package(world, monkeypatc
     _cluster(world.cfg)
     new = _txz(world.release, "new.txz", background=True, pg_version="17.12")
     source = world.release / "_stage_new.txz/bundle"
-    (source / "share/postgresql/extension/vector.control").write_text("default_version = '1.0.0'\n")
+    (source / "share/postgresql/extension/vector.control").write_text("default_version = '1.0.0'\n", encoding="utf-8")
     with tarfile.open(new, "w:xz") as tf:
         tf.add(source, arcname="bundle")
     world.shipped = new
@@ -198,11 +198,11 @@ def test_other_pg17_vector_package_cannot_override_a_managed_install(world, monk
     world.install_old(background=True)
     data = _cluster(world.cfg)
     vector = Path("bundle/share/postgresql/extension/vector.control")
-    (world.root / vector).write_text("default_version = '0.8.7'\n")
+    (world.root / vector).write_text("default_version = '0.8.7'\n", encoding="utf-8")
     world.ship(background=True, pg_version="17.12")
     external = world.release / "external"
     override = pg_bundle.extract_bundle(world.shipped, external)
-    (external / vector).write_text("default_version = '1.0.0'\n")
+    (external / vector).write_text("default_version = '1.0.0'\n", encoding="utf-8")
     monkeypatch.setenv("NEXUS_PG_BIN", str(override))
     monkeypatch.setattr(pg_provision, "_port_accepting", lambda *a: route == "running")
     monkeypatch.setattr(storage_service_daemon, "_port_accepting", lambda *a: True)
@@ -240,7 +240,7 @@ def test_other_pg17_vector_package_cannot_override_a_managed_install(world, monk
             else:
                 default_ops(world.cfg).start_pg()
     assert not calls.mock_calls
-    assert (data / "PG_VERSION").read_text() == "17\n"
+    assert (data / "PG_VERSION").read_text(encoding="utf-8") == "17\n"
     assert not world.stops
 
 
