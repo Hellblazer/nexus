@@ -569,7 +569,7 @@ Exit codes:
 
 - `0`: indexed (or dry-ran) successfully, including the no-records case.
 - `1`: DT not running, malformed selectors, or non-darwin platform.
-- `1`, after the whole batch has run: one or more records failed with an unexpected error or with `RuntimeError` or `ImportError` (nexus-gjxkb). Each is listed under `Failures:`, the other records are indexed, and the next run retries the failed ones; the `dt_index_unexpected_error` log event carries the traceback. A record withheld under Claude Code writes no log event: rerun it with `nx dt index --uuid <UUID>` in a terminal.
+- `1`, after the whole batch has run: one or more records failed with an unexpected error or with `RuntimeError` or `ImportError` (nexus-gjxkb). Each is listed under `Failures:`, the other records are indexed, and the next run retries the failed ones; the `dt_index_unexpected_error` log event carries the traceback. A record withheld under Claude Code writes no log event: repeat the same command in a terminal with the same flags, replacing its selector with `--uuid <UUID>` to narrow it.
 - `2`: Click usage error (missing or mutually-exclusive flags).
 
 ### nx dt capture
@@ -675,13 +675,16 @@ processes a record that is excluded or sensitive (or whose flag it cannot read),
 it turns logging off and points its standard output and error, the Python streams
 and file descriptors 1 and 2, at the null device. It then reports that record by
 its UUID, as `indexed`, `skipped`, `failed`, `not attempted` or an exception
-class. What names no file is still said: an external-embedder refusal with its
-`--ack-external-embedder` remedy, page-gap numbers and `--allow-page-gap`,
-MinerU's stop reason and remedy, a failed catalog stamp, and the collection that
-sensitive routing chose. In a run with such a record, the details of catalog
-write warnings and of `--enrich` are not shown, closing messages ask you to rerun
-the record in a terminal where they would have named a log event, and
-`--dry-run` prints no path for it.
+class. Beside that it says only what names no file: an external-embedder refusal
+with its `--ack-external-embedder` remedy, page-gap numbers and
+`--allow-page-gap`, the kind and exit status of a MinerU stop with its remedy
+(never the worker's stderr line), a failed catalog stamp, page coverage not
+checked, and the collection that sensitive routing chose. The record's other
+lines are not repeated, the stripped-text warning and the `--force` hint among
+them. In a run with such a record, the details of catalog write warnings and of
+`--enrich` are not shown, and `--dry-run` prints no path for it. Where a closing
+message would name a log event that such a record did not write, it says to
+repeat the command in a terminal.
 
 Not covered: a process that was already running before the record (a MinerU
 server), a write to the terminal by any other way than those two descriptors, and

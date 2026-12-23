@@ -233,7 +233,8 @@ def _fail_record_on_mineru_stop(
         "dt_index_mineru_stop", uuid=uuid, error_type=type(exc).__name__, detail=detail,
     )
     failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-    return stop or _DtMineruStop(output.stop_name(uuid, path), what, detail, remedy)
+    name, detail = output.stop(uuid, path, exc, detail)
+    return stop or _DtMineruStop(name, what, detail, remedy)
 
 
 def _index_record(
@@ -1281,7 +1282,9 @@ def index_cmd(
 
     for rec in records:
         uuid, path = rec[0], rec[1]
-        with output.record(uuid, lambda: indexed):
+        with output.record(uuid, lambda: {
+                "indexed": indexed, "unexpected": unexpected_failed, "errored": errored_failed,
+                "all_unextracted": all_unextracted_failed, "stamp": stamp_failed}):
             # Whether THIS record is imported as sensitive, and the keywords that carry it to the indexer.
             rec_excluded = getattr(rec, "excluded", False)
             rec_sensitive = sensitive or rec_excluded
@@ -1724,10 +1727,13 @@ def index_cmd(
         click.echo("\nNot attempted:")
         for uuid, path, why in not_attempted:
             click.echo(output.line(uuid, path, why))
-    if stamp_failed and output.withholds_any:
+    if stamp_failed:
+        plain_stamp, withheld_stamp = output.tallied("stamp")
+    if stamp_failed and not plain_stamp:  # every one is withheld: it wrote no event to inspect
         click.echo(
             "Some records were indexed but their catalog entry still carries source_uri=file://… instead of "
-            f"x-devonthink-item://<UUID>: {RERUN}."
+            "x-devonthink-item://<UUID>. Recover with 'nx catalog update <tumbler> --source-uri "
+            f"x-devonthink-item://<UUID>'; {RERUN}."
         )
     elif stamp_failed:
         click.echo(
@@ -1745,6 +1751,8 @@ def index_cmd(
             "running the recovery command, because here the tool genuinely "
             "cannot tell which it is.",
         )
+        if withheld_stamp:
+            click.echo(f"  A withheld record wrote no such event: {RERUN}.")
 
     # nexus-5xn3k.6 (RUNFENCE C4, bead scope note 2026-08-02 16:34) +
     # nexus-tp8yk D2b: a completion stamp REFUSED by the engine's
@@ -1807,16 +1815,16 @@ def index_cmd(
                 + (f"; {len(not_attempted)} PDF record(s) not attempted." if not_attempted else ".")
             )
         if unexpected_failed:
-            pointer = output.pointer("the 'dt_index_unexpected_error' log event carries the traceback")
+            pointer = output.pointer("unexpected", "the 'dt_index_unexpected_error' log event carries the traceback")
             parts.append(f"{unexpected_failed} record(s) failed with an unexpected error (see Failures above; {pointer}).")
         if all_unextracted_failed:
-            pointer = output.pointer("the 'dt_index_failed' log event names each")
+            pointer = output.pointer("all_unextracted", "the 'dt_index_failed' log event names each")
             parts.append(
                 f"{all_unextracted_failed} record(s) had every page unextracted: MinerU failed on all of "
                 f"them (see Failures above; {pointer})."
             )
         if errored_failed:
-            pointer = output.pointer("the 'dt_index_failed' log event names each")
+            pointer = output.pointer("errored", "the 'dt_index_failed' log event names each")
             parts.append(
                 f"{errored_failed} record(s) failed with RuntimeError or ImportError (see Failures above; {pointer})."
             )

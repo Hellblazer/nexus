@@ -6,6 +6,7 @@
   from AI and a sensitive document. The `devonthink-index` command names the route. (nexus-1gmnm)
 - **Under Claude Code, `nx dt index` no longer names the file of an excluded or sensitive record in what its own process prints or
   logs.** While it processes such a record, logging is off and standard output and error go to the null device; the record then
-  shows as its UUID with an outcome or an exception class. Messages that name no file are still shown (refusals and their
-  remedy, page-gap numbers, MinerU's stop reason, where sensitive routing sent the text). `--dry-run` leaves its path out. A
-  process that was already running, such as a MinerU server, is outside this. (nexus-1gmnm)
+  shows as its UUID with an outcome or an exception class. Still shown, because they name no file: an external-embedder refusal
+  and its remedy, page-gap numbers, the kind of a MinerU stop and its remedy, a failed catalog stamp, page coverage not checked,
+  and where sensitive routing sent the text. Its other lines are not, the stripped-text warning and the `--force` hint among them.
+  `--dry-run` leaves its path out. A process that was already running, such as a MinerU server, is outside this. (nexus-1gmnm)

@@ -11,9 +11,11 @@ errors, the indexer's log events), so it works from an allowlist (:class:`RunOut
 
 While a withheld record is processed, logging is off and ``sys.stdout``, ``sys.stderr`` and file
 descriptors 1 and 2 are the null device (:func:`_silenced`). Afterwards the command says of that record
-its UUID with ``indexed``, ``skipped``, ``failed``, ``not attempted`` or an exception class, and only
-what is built from numbers, collection names, tumblers and fixed text: an external-embedder refusal and
-its remedy, page-gap numbers, MinerU's stop reason and remedy, the collection sensitive routing chose.
+its UUID with ``indexed``, ``skipped``, ``failed``, ``not attempted`` or an exception class. Beside that
+it says only what is built from numbers, collection names, tumblers and fixed text: an external-embedder
+refusal and its remedy, page-gap numbers, the kind and exit status of a MinerU stop with its remedy
+(never the worker's stderr), a failed catalog stamp, page coverage not checked, and the collection
+sensitive routing chose. The record's other lines are not repeated.
 
 Not covered: a process that was already running before the record (a MinerU server), a write to the
 terminal by any other way than those descriptors, and text that native code buffers itself and writes
@@ -25,6 +27,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
@@ -46,7 +49,11 @@ _log = structlog.get_logger(__name__)
 FINAL = "A refusal is final: do not look for the file another way."
 UNCHECKED = "no path is printed; retry later, and do not look for the file another way"
 #: What a closing message says instead of naming log events that a withheld record did not write.
-RERUN = "details are withheld under Claude Code; rerun `nx dt index --uuid <UUID>` in a terminal"
+RERUN = ("details are withheld under Claude Code; repeat the same command in a terminal with the same flags, "
+         "replacing its selector with `--uuid <UUID>` to narrow it")
+#: The part of a MinerU failure class that names no file. What follows ``exit:<rc>:`` or ``oom:<rc>:`` is
+#: the worker's last stderr line.
+_FAILURE_KIND = re.compile(r"(?:timeout|signal:\d+|oom:-?\d+|exit:-?\d+|oom|unclassified)(?=:|$)")
 
 
 class FileFree(str):
@@ -184,7 +191,9 @@ class RunOutput:
         #: One line saying why, when a flag could not be read; else ``""``.
         self.why = ""
         self._notes: list[str] = []  # of the record being processed
-        self._routes: dict[str, None] = {}  # lines of the run, each once
+        self._routes: set[str] = set()  # routing lines of the run, each said once
+        self._pending: list[str] = []  # ... and not printed yet
+        self._tallied: dict[str, set[bool]] = {}  # counter name -> was it a withheld record
         if cli_output_posture() == "withhold":
             for record in records:
                 uuid, path = record[0], record[1]
@@ -202,16 +211,18 @@ class RunOutput:
         return bool(self._withheld)
 
     @contextmanager
-    def record(self, uuid: str, indexed: Callable[[], int]) -> Iterator[None]:
+    def record(self, uuid: str, counters: Callable[[], dict[str, int]]) -> Iterator[None]:
         """Around the processing of one record. A withheld one is silent, then gets one line.
 
-        *indexed* reads the run's count of indexed records. An exception that leaves a withheld record
-        is replaced by one that carries its class only.
+        *counters* reads the run's counts, ``indexed`` among them, so the run knows whose record raised
+        each. An exception that leaves a withheld record is replaced by one that carries its class only.
         """
+        before = counters()
         if uuid not in self._withheld:
             yield
+            self._tally(before, counters(), withheld=False)
             return
-        before = (len(self.failures), len(self.not_attempted), indexed())
+        listed = (len(self.failures), len(self.not_attempted))
         self._notes = []
         try:
             with _silenced():
@@ -220,14 +231,38 @@ class RunOutput:
             raise KeyboardInterrupt from None
         except BaseException as exc:  # noqa: BLE001 — whatever it is, its text may name the file
             raise click.ClickException(f"{uuid}: {type(exc).__name__}") from None
-        if len(self.failures) > before[0]:
+        finally:  # also when the record ends the run
+            for line in self._pending:
+                click.echo(line)
+            self._pending.clear()
+        after = counters()
+        self._tally(before, after, withheld=True)
+        if len(self.failures) > listed[0]:
             outcome = self.failures[-1][2]
-        elif len(self.not_attempted) > before[1]:
+        elif len(self.not_attempted) > listed[1]:
             outcome = "not attempted"
         else:
-            outcome = "indexed" if indexed() > before[2] else "skipped"
+            outcome = "indexed" if after["indexed"] > before["indexed"] else "skipped"
         notes = f" ({'; '.join(self._notes)})" if self._notes else ""
         click.echo(f"  {uuid}: {outcome}{notes}")
+
+    def _tally(self, before: dict[str, int], after: dict[str, int], *, withheld: bool) -> None:
+        for name, count in after.items():
+            if count > before[name]:
+                self._tallied.setdefault(name, set()).add(withheld)
+
+    def tallied(self, name: str) -> tuple[bool, bool]:
+        """Whether a plain record, and whether a withheld one, raised the count *name*."""
+        who = self._tallied.get(name, set())
+        return False in who, True in who
+
+    def pointer(self, name: str, text: str) -> str:
+        """*text*, which points at the log events of the records counted under *name*; a withheld record
+        wrote none, and gets the terminal run instead."""
+        plain, withheld = self.tallied(name)
+        if not withheld:
+            return text
+        return f"{text}; for a withheld record, {RERUN}" if plain else RERUN
 
     def note(self, uuid: str, text: str) -> None:
         """Add *text*, which names no file, to a withheld record's line. A plain record's own lines say it."""
@@ -235,27 +270,28 @@ class RunOutput:
             self._notes.append(text)
 
     def routed(self, uuid: str, asked: str, chosen: str, *, ack: bool) -> None:
-        """Keep, for the run's end, where a withheld record's text goes: the notice the router printed
-        inside the silenced block."""
+        """Say where a withheld record's text goes, once per run: the router printed its notice inside the
+        silenced block. Printed when the record ends."""
         if uuid not in self._withheld:
             return
         if chosen != asked:
-            self._routes[f"sensitive: {asked} embeds with Voyage AI; a sensitive record goes to {chosen}, "
-                         "which embeds on this machine."] = None
+            line = (f"sensitive: {asked} embeds with Voyage AI; a sensitive record goes to {chosen}, "
+                    "which embeds on this machine.")
         elif ack and is_external_embedder(chosen):
-            self._routes["sensitive: acknowledged. A sensitive record's text is sent to Voyage AI to be "
-                         f"embedded (collection {chosen})."] = None
+            line = ("sensitive: acknowledged. A sensitive record's text is sent to Voyage AI to be "
+                    f"embedded (collection {chosen}).")
+        else:
+            return
+        if line not in self._routes:
+            self._routes.add(line)
+            self._pending.append(line)
 
     def closing_lines(self) -> list[str]:
-        """The run-level lines about its withheld records."""
+        """The run-level line about its withheld records."""
         if not self._withheld:
             return []
-        return [*self._routes, f"Details of {len(self._withheld)} withheld record(s) are not shown under "
-                               "Claude Code; a terminal run shows them."]
-
-    def pointer(self, text: str) -> str:
-        """*text*, which points at log events, unless the run holds a withheld record."""
-        return RERUN if self._withheld else text
+        return [f"Details of {len(self._withheld)} withheld record(s) are not shown under Claude Code; "
+                "a terminal run shows them."]
 
     def after_records(self) -> AbstractContextManager[None]:
         """Around a step that reports on records already processed (catalog warnings, enrichment):
@@ -280,7 +316,16 @@ class RunOutput:
             return f"  {uuid}: {detail}"
         return f"  {uuid}\t{Path(path).name}: {detail}"
 
-    def stop_name(self, uuid: str, path: str) -> str:
-        """The name on the run's ``Stopped:`` line, which every later line repeats. The reason and the remedy
-        beside it (:func:`nexus.pdf_extractor.mineru_stop_reason`) name no file."""
-        return uuid if uuid in self._withheld else Path(path).name
+    def stop(self, uuid: str, path: str, exc: Exception, detail: str) -> tuple[str, str]:
+        """``(name, detail)`` of the run's ``Stopped:`` line, which every later line repeats.
+
+        A MinerU failure class ends in the worker's last stderr line, which can quote the file: a
+        withheld record keeps its kind and exit status. The remedy beside it is one of fixed texts.
+        """
+        if uuid not in self._withheld:
+            return Path(path).name, detail
+        failure_class = getattr(exc, "failure_class", None)
+        if failure_class is not None:
+            kind = _FAILURE_KIND.match(failure_class)
+            detail = f"failure class {kind[0] if kind else 'unclassified'}"
+        return uuid, detail

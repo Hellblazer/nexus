@@ -376,7 +376,9 @@ def test_the_closing_error_of_a_mineru_stop_names_no_file(monkeypatch, tmp_path,
     _assert_nameless(_said(result), SECRET)
 
 
-RERUN = "details are withheld under Claude Code; rerun `nx dt index --uuid <UUID>` in a terminal"
+RERUN = ("details are withheld under Claude Code; repeat the same command in a terminal with the same flags, "
+         "replacing its selector with `--uuid <UUID>` to narrow it")
+RECOVER = "nx catalog update <tumbler> --source-uri x-devonthink-item://<UUID>"
 NOT_SHOWN = "Details of 1 withheld record(s) are not shown under Claude Code; a terminal run shows them."
 
 
@@ -426,7 +428,67 @@ def test_a_failed_catalog_stamp_is_on_the_records_line_and_points_at_a_rerun(mon
     result = _run()
 
     assert f"  {UUID_A}: indexed (catalog stamp failed)" in result.output.splitlines(), _said(result)
-    assert RERUN in result.output and "dt_stamp_" not in _said(result), _said(result)
+    assert RERUN in result.output and RECOVER in result.output and "dt_stamp_" not in _said(result), _said(result)
+
+
+def _plain(tmp_path) -> str:
+    plain = tmp_path / "Garden notes.md"
+    plain.write_text("body")
+    return str(plain)
+
+
+@pytest.mark.parametrize("who", ["both", "plain_only"])
+def test_a_plain_records_failure_keeps_its_own_pointer(monkeypatch, tmp_path, catalog, who):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True), DtRecord(UUID_B, _plain(tmp_path)))
+
+    def behaviour(uuid, path):
+        if uuid == UUID_B or who == "both":
+            raise RuntimeError("extraction failed")
+        return True, 1
+
+    _indexer(monkeypatch, behaviour)
+
+    result = _run()
+
+    event = "'dt_index_failed' log event names each"
+    assert event in result.stderr, _said(result)
+    assert (f"{event}; for a withheld record, {RERUN}" in result.stderr) is (who == "both"), _said(result)
+    assert (RERUN in _said(result)) is (who == "both"), _said(result)
+
+
+@pytest.mark.parametrize("who", ["both", "plain_only"])
+def test_a_plain_records_failed_stamp_keeps_its_recovery(monkeypatch, tmp_path, catalog, who):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True), DtRecord(UUID_B, _plain(tmp_path)))
+    _indexer(monkeypatch, lambda uuid, path: (uuid == UUID_A and who == "plain_only", 1))
+
+    result = _run()
+
+    assert "'dt_stamp_failed'" in result.output and RECOVER in result.output, _said(result)
+    assert (RERUN in result.output) is (who == "both"), _said(result)
+
+
+@pytest.mark.parametrize("kind", ["exit", "oom"])
+def test_a_mineru_stop_of_a_withheld_record_says_the_failure_kind_and_no_stderr(monkeypatch, tmp_path, catalog, kind):
+    """A worker's last stderr line rides in the failure class, and its path cleaning stops at a space."""
+    from nexus.pdf_extractor import MineruMemoryError, MineruSystemicFailure, MineruWorkerError, _failure_class
+
+    name = "Jane Zanzibar HIV results 2026"
+    path = _secret_path(tmp_path, ".pdf", name)
+    line = f"FileNotFoundError: [Errno 2] No such file or directory: '{path}/auto/content.md'"
+    worker = (MineruMemoryError if kind == "oom" else MineruWorkerError)("failed", returncode=1, stderr_last_line=line)
+    failure_class = _failure_class(worker)
+    assert failure_class.startswith(f"{kind}:1:") and "Zanzibar" in failure_class, failure_class
+    _pdf_stack(monkeypatch)
+    _records(monkeypatch, DtRecord(UUID_A, path, excluded=True), DtRecord(UUID_B, path, excluded=True))
+    _indexer(monkeypatch, _raising(MineruSystemicFailure(failure_class, line, [1, 2], f"{name}.pdf")))
+
+    result = _run()
+
+    said = _said(result)
+    assert "Zanzibar" not in said and "HIV" not in said, said
+    assert f"Stopped: MinerU failed systemically on {UUID_A} (failure class {kind}:1); 1 remaining" in said
+    assert f"(failure class {kind}:1); 1 PDF record(s) not attempted" in result.stderr, said
+    assert "nx doctor" in result.output
 
 
 VOYAGE_DOCS = "docs__withhold__voyage-context-3__v1"
@@ -448,6 +510,19 @@ def test_where_a_withheld_record_went_is_said_once(monkeypatch, tmp_path, catalo
     lines = [ln for ln in _said(result).splitlines() if ln.startswith("sensitive: ") and target in ln]
     assert len(lines) == 1, _said(result)
     assert ("acknowledged" in lines[0]) is ack and (target == VOYAGE_DOCS) is ack, (target, lines)
+
+
+def test_where_a_record_went_is_said_even_when_it_then_aborts_the_run(monkeypatch, tmp_path, catalog):
+    from nexus.errors import NexusError
+
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path)))
+    _indexer(monkeypatch, _raising(NexusError("the service refused")))
+
+    result = CliRunner().invoke(
+        main, ["dt", "index", "--uuid", UUID_A, "--collection", VOYAGE_DOCS, "--sensitive"])
+
+    assert result.exit_code != 0
+    assert "sensitive: " in result.output and "which embeds on this machine" in result.output, _said(result)
 
 
 def test_a_refused_external_embedder_keeps_its_remedy(monkeypatch, tmp_path, catalog):
