@@ -42,7 +42,7 @@ def _older_version_str() -> str:
 
 def _txz(
     dest_dir: Path, name: str, *, background: bool, pg_version: str = "17.5", variant: str = "",
-    pg_ctl_body: str | None = None,
+    pg_ctl_body: str | None = None, vector: str | None = "0.8.0",
 ) -> Path:
     """A tiny bundle shaped like the real artifact: bin/ stubs, the relocation marker and,
     when *background* is set, the pg_background control file where the real bundle has it
@@ -58,7 +58,9 @@ def _txz(
     )
     ext = bundle / "share" / "postgresql" / "extension"
     ext.mkdir(parents=True)
-    (ext / "vector.control").write_text("default_version = '0.8.0'\n", encoding="utf-8")
+    (ext / "vector.control").write_text(
+        f"default_version = '{vector}'\n" if vector is not None else "comment = 'no version'\n", encoding="utf-8",
+    )
     if background:
         (ext / "pg_background.control").write_text("default_version = '1.0'\n", encoding="utf-8")
     (bundle / "lib").mkdir()

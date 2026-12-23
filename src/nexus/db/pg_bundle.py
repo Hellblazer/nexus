@@ -137,6 +137,7 @@ def is_bundle_extracted(extract_root: Path) -> bool:
 
 
 _PG_VERSION_RE = re.compile(r"\)\s*(\d+)")
+_VECTOR_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PG_TOOL_VERSION_TIMEOUT_S = 15.0
 
 
@@ -331,6 +332,19 @@ def _vector_default(root: Path) -> str | None:
     return None
 
 
+def _keeps_vector_line(installed: str | None, incoming: str | None) -> bool:
+    """True when *incoming* is the installed pgvector version, or a newer patch of its major.minor.
+
+    A newer patch is the ordinary forward refresh (0.8.2 to 0.8.7, nexus-lyfv5). Another line (0.8 to 1.0 is
+    RDR-272's separate, fenced extension upgrade), an older patch or a version that cannot be read is not."""
+    if installed is None or incoming is None:
+        return False
+    if installed == incoming:
+        return True
+    old, new = (_VECTOR_VERSION_RE.fullmatch(v) for v in (installed, incoming))
+    return bool(old and new) and old.group(1, 2) == new.group(1, 2) and int(new.group(3)) > int(old.group(3))
+
+
 def _require_recovery_identity(root: Path, identity: str) -> None:
     """Require surviving recovery evidence and agreement with every available digest."""
     from nexus.daemon.binary_install import _PG_SIDECAR_NAME, pg_bundle_dest  # noqa: PLC0415 - deferred import
@@ -367,6 +381,9 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
     libraries. A staged major that cannot be read while a reference exists is refused: it is not
     provably the same major. With no reference at all there is nothing to strand.
 
+    pgvector: on PostgreSQL 17 an extracted tree takes the same version or a newer patch of its line
+    (:func:`_keeps_vector_line`); a lost tree takes only the exact recorded archive.
+
     Downgrade: a bundle that has pg_background is never swapped for one that lacks it."""
     reference = cluster_major(old_root.parent)
     source = "the data directory"
@@ -387,10 +404,11 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
     if reference == 17 and not is_bundle_extracted(old_root):
         _require_recovery_identity(old_root, identity)
     if reference == 17 and is_bundle_extracted(old_root):
-        existing = _vector_default(old_root)
-        if existing is None or existing != _vector_default(new_root):
+        existing, incoming = _vector_default(old_root), _vector_default(new_root)
+        if not _keeps_vector_line(existing, incoming):
             raise PgBundleSwapRefused(
-                "The PostgreSQL 17 repair must retain the installed pgvector version. "
+                "A PostgreSQL 17 bundle swap keeps pgvector on its installed release line (same major.minor, no older "
+                f"patch): installed {existing or 'unreadable'}, incoming {incoming or 'unreadable'}. "
                 "Restore the matching package before applying a separate extension upgrade."
             )
     if bundle_has_pg_background(old_root) and not bundle_has_pg_background(new_root):

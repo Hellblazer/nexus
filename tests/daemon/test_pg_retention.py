@@ -12,7 +12,7 @@ from nexus.daemon import binary_install, pg_bundle_refresh, storage_service_daem
 from nexus.daemon.replace_quiesce import default_ops
 from nexus.db import pg_bundle, pg_provision
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
-    _PINNED_TAG, _pg_ctl_runs_its_script, _txz, world,
+    _PINNED_TAG, _converge, _pg_ctl_runs_its_script, _txz, world,
 )
 
 
@@ -276,3 +276,45 @@ def test_recovery_requires_exact_digest_when_archive_and_cache_are_lost(world, e
         )
         assert restored.read_bytes() == original.read_bytes()
         assert pg_bundle.bundle_major(bins) == 17
+
+
+_VECTOR_CONTROL = Path("bundle/share/postgresql/extension/vector.control")
+
+
+@pytest.mark.parametrize("route", ["converge", "install"])
+def test_an_old_pg17_bundle_is_refreshed_to_a_newer_vector_patch(world, route):
+    """nexus-lyfv5: the 0.1.156 bundle (pgvector 0.8.2, no pg_background) to the 0.1.217 one (0.8.7, with it)."""
+    world.install_old(background=False, variant="old", vector="0.8.2")
+    world.ship(background=True, variant="new", vector="0.8.7")
+
+    if route == "converge":
+        actions, _install, _cycle = _converge(world, engine="older")
+        assert not any("pgvector" in a for a in actions), actions
+    else:
+        pg_bundle_refresh.install_and_extract_pg_bundle(_PINNED_TAG, world.cfg, installed_by="test", quiesce=None)
+
+    assert world.has_background()
+    assert "0.8.7" in (world.root / _VECTOR_CONTROL).read_text(encoding="utf-8")
+    assert world.marker() == pg_bundle._archive_identity(world.shipped)
+    assert binary_install.pg_bundle_dest(world.cfg).read_bytes() == world.shipped.read_bytes()
+
+
+@pytest.mark.parametrize(("installed", "incoming"), [
+    ("0.8.7", "0.8.2"),  # older patch
+    ("0.8.7", "1.0.0"),  # RDR-272: the 1.0 switch is a separate, fenced step
+    ("0.8.2", "1.0.0"),
+    ("0.7.4", "0.8.7"),  # another release line
+    ("0.8.2", None),     # unreadable incoming version
+    (None, "0.8.7"),     # unreadable installed version
+])
+def test_a_pg17_refresh_refuses_any_other_vector_change(world, installed, incoming):
+    world.install_old(background=False, variant="old", vector=installed)
+    before = world.marker(), (world.root / _VECTOR_CONTROL).read_text(encoding="utf-8")
+    world.ship(background=True, variant="new", vector=incoming)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="pgvector"):
+        binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
+
+    assert (world.marker(), (world.root / _VECTOR_CONTROL).read_text(encoding="utf-8")) == before
+    assert not binary_install.pg_bundle_dest(world.cfg).exists()
+    assert not world.stops
