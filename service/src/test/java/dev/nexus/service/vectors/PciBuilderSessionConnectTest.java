@@ -3,6 +3,7 @@
 package dev.nexus.service.vectors;
 
 import dev.nexus.service.db.BackendReaper;
+import dev.nexus.service.db.LostConnectionRetry;
 import dev.nexus.service.db.PgSession.PciSettings;
 import org.junit.jupiter.api.Test;
 
@@ -67,16 +68,19 @@ class PciBuilderSessionConnectTest {
             .satisfies(e -> assertThat(e.getMessage()).doesNotContain(secret));
     }
 
-    /** The whole {@code 08xxx} class and {@code 57P01} end a pass as a lost connection; a failed statement does not. */
+    /**
+     * The whole {@code 08xxx} class and the server's shutdown states end a pass as a lost connection; a failed
+     * statement does not. The predicate is shared with the pool retry (nexus-lyfv5).
+     */
     @Test
     void isConnectionLoss_coversTheWholeConnectionExceptionClass_andTheTerminationState() {
-        for (String lost : new String[] {"08000", "08001", "08003", "08006", "08P01", "57P01"}) {
-            assertThat(PciBuilderSession.Pass.isConnectionLoss(lost)).as(lost).isTrue();
+        for (String lost : new String[] {"08000", "08001", "08003", "08006", "08P01", "57P01", "57P02", "57P03"}) {
+            assertThat(LostConnectionRetry.isLostConnectionState(lost)).as(lost).isTrue();
         }
         for (String statement : new String[] {"57014", "42501", "42P07", "55P03", "28000", "28P01", "0A000", "40001"}) {
-            assertThat(PciBuilderSession.Pass.isConnectionLoss(statement)).as(statement).isFalse();
+            assertThat(LostConnectionRetry.isLostConnectionState(statement)).as(statement).isFalse();
         }
-        assertThat(PciBuilderSession.Pass.isConnectionLoss(null)).isFalse();
+        assertThat(LostConnectionRetry.isLostConnectionState(null)).isFalse();
     }
 
     @Test

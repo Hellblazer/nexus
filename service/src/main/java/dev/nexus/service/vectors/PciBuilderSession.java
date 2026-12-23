@@ -612,14 +612,9 @@ public final class PciBuilderSession {
             }
         }
 
-        /** True for the SQLSTATEs of a connection that is gone: {@code 08xxx}, and {@code 57P01} (terminated). */
-        static boolean isConnectionLoss(String sqlState) {
-            return sqlState != null && (sqlState.startsWith("08") || "57P01".equals(sqlState));
-        }
-
         /** Ends the pass when {@code sqlState} says the connection is gone; returns whether it did. */
         private boolean connectionLost(String sqlState) {
-            if (isConnectionLoss(sqlState)) {
+            if (dev.nexus.service.db.LostConnectionRetry.isLostConnectionState(sqlState)) {
                 end(DdlOutcome.CONNECTION_LOST);
                 return true;
             }

@@ -76,12 +76,11 @@ public final class IdentityTokenStore {
         Instant now = clock.instant();
         Instant expires = now.plusSeconds(TTL_SECONDS);
         OffsetDateTime created = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
-        dsl().transaction(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            tx.deleteFrom(IDENTITY_TOKENS)
-                .where(IDENTITY_TOKENS.TENANT_ID.eq(tenant)).and(IDENTITY_TOKENS.IDENTITY_ID.eq(identityId))
-                .and(IDENTITY_TOKENS.EXPIRES_AT.lt(created)).execute();
-            tx.insertInto(IDENTITY_TOKENS)
+        // The delete of expired rows goes first and is safe to repeat; the insert is never repeated.
+        LostConnectionRetry.transaction(dataSource, "identity_token_mint", tx -> tx.deleteFrom(IDENTITY_TOKENS)
+            .where(IDENTITY_TOKENS.TENANT_ID.eq(tenant)).and(IDENTITY_TOKENS.IDENTITY_ID.eq(identityId))
+            .and(IDENTITY_TOKENS.EXPIRES_AT.lt(created)).execute(),
+            tx -> tx.insertInto(IDENTITY_TOKENS)
                 .set(IDENTITY_TOKENS.TOKEN_HASH, TokenHashing.sha256Hex(raw))
                 .set(IDENTITY_TOKENS.TENANT_ID, tenant)
                 .set(IDENTITY_TOKENS.IDENTITY_ID, identityId)
@@ -89,8 +88,7 @@ public final class IdentityTokenStore {
                 .set(IDENTITY_TOKENS.PROC_START, procStart)
                 .set(IDENTITY_TOKENS.CREATED_AT, created)
                 .set(IDENTITY_TOKENS.EXPIRES_AT, OffsetDateTime.ofInstant(expires, ZoneOffset.UTC))
-                .execute();
-        });
+                .execute());
         log.info("event=identity_token_minted tenant={} identity={} generation={}", tenant, identityId, generation);
         return new Issued(raw, TTL_SECONDS, expires);
     }
@@ -100,9 +98,10 @@ public final class IdentityTokenStore {
         if (tokenHash == null || tokenHash.isBlank()) {
             return Optional.empty();
         }
-        var rec = dsl().select(IDENTITY_TOKENS.TENANT_ID, IDENTITY_TOKENS.IDENTITY_ID, IDENTITY_TOKENS.GENERATION,
+        var rec = LostConnectionRetry.repeatable(dataSource, "identity_token_lookup", () -> dsl()
+            .select(IDENTITY_TOKENS.TENANT_ID, IDENTITY_TOKENS.IDENTITY_ID, IDENTITY_TOKENS.GENERATION,
                 IDENTITY_TOKENS.EXPIRES_AT)
-            .from(IDENTITY_TOKENS).where(IDENTITY_TOKENS.TOKEN_HASH.eq(tokenHash)).fetchOne();
+            .from(IDENTITY_TOKENS).where(IDENTITY_TOKENS.TOKEN_HASH.eq(tokenHash)).fetchOne());
         if (rec == null || !rec.get(IDENTITY_TOKENS.EXPIRES_AT).toInstant().isAfter(clock.instant())) {
             return Optional.empty();
         }
@@ -116,12 +115,10 @@ public final class IdentityTokenStore {
             return 0;
         }
         OffsetDateTime cutoff = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
-        int deleted = dsl().transactionResult(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementTimeout);
-            return tx.deleteFrom(IDENTITY_TOKENS)
-                .where(IDENTITY_TOKENS.TENANT_ID.eq(tenant)).and(IDENTITY_TOKENS.EXPIRES_AT.lt(cutoff)).execute();
-        });
+        int deleted = LostConnectionRetry.transaction(dataSource, "identity_token_sweep",
+            tx -> SweepBounds.applyStatementTimeout(tx, statementTimeout),
+            tx -> tx.deleteFrom(IDENTITY_TOKENS)
+                .where(IDENTITY_TOKENS.TENANT_ID.eq(tenant)).and(IDENTITY_TOKENS.EXPIRES_AT.lt(cutoff)).execute());
         if (deleted > 0) {
             log.info("event=identity_token_sweep tenant={} cutoff={} deleted={}", tenant, cutoff, deleted);
         }

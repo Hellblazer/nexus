@@ -14,6 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -26,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-lyfv5: every pooled backend is terminated, and the next read and the next write through
- * {@link TenantScope} still succeed.
+ * {@link TenantScope} still succeed, as does a request whose token the engine has not seen, which reads
+ * {@code service_tokens} outside {@link TenantScope} before any handler runs.
  *
  * <p>The failure needs HikariCP to hand out a dead connection without validating it, which it does for one
  * returned within {@code aliveBypassWindowMs} (500 ms by default). The pool here is built with that window
@@ -40,6 +45,10 @@ class TenantScopeTerminatedBackendIntegrationTest {
     private static final String PROJECT = "stale-connection";
     private static final OffsetDateTime WRITTEN = OffsetDateTime.of(2026, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
     private static final int POOL = 4;
+    private static final String SERVICE_ROLE = "svc_lyfv5";
+    private static final String SERVICE_PASSWORD = "svc_lyfv5_pass";
+    private static final String BOOT_TOKEN = "lyfv5-boot-token";
+    private static final String CALLER_TOKEN = "lyfv5-caller-token";
 
     PostgreSQLContainer<?> pg;
     HikariDataSource ds;
@@ -51,10 +60,21 @@ class TenantScopeTerminatedBackendIntegrationTest {
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
         }
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.bootstrapServiceRole(su, SERVICE_ROLE, SERVICE_PASSWORD);
+            PgContainerHelper.seedServiceToken(DSL.using(su, SQLDialect.POSTGRES), CALLER_TOKEN, TENANT, "lyfv5");
+        }
+        ds = pool(PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
+        scope = new TenantScope(ds);
+        scope.withTenant(TENANT, ctx -> insert(ctx, "seed"));
+    }
+
+    /** A pool that hands a returned connection out again without validating it. */
+    private HikariDataSource pool(String user, String password) {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());
-        cfg.setUsername(PgContainerHelper.SVC_USERNAME);
-        cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
+        cfg.setUsername(user);
+        cfg.setPassword(password);
         cfg.setMaximumPoolSize(POOL);
         cfg.setMinimumIdle(POOL);
         cfg.setAutoCommit(true);
@@ -62,7 +82,7 @@ class TenantScopeTerminatedBackendIntegrationTest {
         String previous = System.getProperty(BYPASS_PROPERTY);
         System.setProperty(BYPASS_PROPERTY, "600000");
         try {
-            ds = new HikariDataSource(cfg);
+            return new HikariDataSource(cfg);
         } finally {
             if (previous == null) {
                 System.clearProperty(BYPASS_PROPERTY);
@@ -70,8 +90,6 @@ class TenantScopeTerminatedBackendIntegrationTest {
                 System.setProperty(BYPASS_PROPERTY, previous);
             }
         }
-        scope = new TenantScope(ds);
-        scope.withTenant(TENANT, ctx -> insert(ctx, "seed"));
     }
 
     @AfterAll
@@ -82,7 +100,7 @@ class TenantScopeTerminatedBackendIntegrationTest {
 
     @Test
     void aReadAfterEveryBackendIsTerminatedSucceeds() throws Exception {
-        terminateEveryPooledBackend();
+        terminateEveryPooledBackend(ds);
 
         int seeded = scope.withTenant(TENANT,
             ctx -> ctx.fetchCount(MEMORY, MEMORY.PROJECT.eq(PROJECT).and(MEMORY.TITLE.eq("seed"))));
@@ -92,7 +110,7 @@ class TenantScopeTerminatedBackendIntegrationTest {
 
     @Test
     void aWriteAfterEveryBackendIsTerminatedIsAppliedOnce() throws Exception {
-        terminateEveryPooledBackend();
+        terminateEveryPooledBackend(ds);
         var runs = new AtomicInteger();
 
         int inserted = scope.withTenant(TENANT, ctx -> {
@@ -106,6 +124,32 @@ class TenantScopeTerminatedBackendIntegrationTest {
             assertThat(DSL.using(su, SQLDialect.POSTGRES).fetchCount(MEMORY,
                     MEMORY.TENANT_ID.eq(TENANT).and(MEMORY.TITLE.eq("written-after-termination"))))
                 .isEqualTo(1);
+        }
+    }
+
+    @Test
+    void anUncachedTokenRequestAfterEveryBackendIsTerminatedSucceeds() throws Exception {
+        try (HikariDataSource serviceDs = pool(SERVICE_ROLE, SERVICE_PASSWORD);
+             HttpClient http = HttpClient.newHttpClient()) {
+            var service = new NexusService(0, BOOT_TOKEN, serviceDs);
+            service.start();
+            try {
+                terminateEveryPooledBackend(serviceDs);
+
+                // CALLER_TOKEN has never been presented, so the token cache has to read service_tokens.
+                var request = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + service.getPort()
+                        + "/v1/memory/get?project=" + PROJECT + "&title=seed"))
+                    .header("Authorization", "Bearer " + CALLER_TOKEN)
+                    .header("X-Nexus-Tenant", TENANT)
+                    .GET().build();
+                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+
+                assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                assertThat(response.body()).contains("once");
+            } finally {
+                service.stop();
+            }
         }
     }
 
@@ -125,12 +169,12 @@ class TenantScopeTerminatedBackendIntegrationTest {
      * Open every pooled connection, return them all, then end their backends from a superuser session and
      * wait for each to be gone. The pool still holds the dead connections when this returns.
      */
-    private void terminateEveryPooledBackend() throws Exception {
+    private void terminateEveryPooledBackend(HikariDataSource pool) throws Exception {
         List<Integer> pids = new ArrayList<>();
         List<Connection> held = new ArrayList<>();
         try {
             for (int i = 0; i < POOL; i++) {
-                Connection c = ds.getConnection();
+                Connection c = pool.getConnection();
                 held.add(c);
                 pids.add(DSL.using(c, SQLDialect.POSTGRES)
                     .select(DSL.function("pg_backend_pid", Integer.class)).fetchSingle().value1());
@@ -148,7 +192,7 @@ class TenantScopeTerminatedBackendIntegrationTest {
                     .as("backend %d is gone", pid).isTrue();
             }
         }
-        assertThat(ds.getHikariPoolMXBean().getTotalConnections())
+        assertThat(pool.getHikariPoolMXBean().getTotalConnections())
             .as("the pool has not noticed: it still holds the dead connections").isEqualTo(POOL);
     }
 }

@@ -414,13 +414,19 @@ public final class TenantImportSessions implements AutoCloseable {
                 throw new RefusedException(409, "tenant_not_empty", "tenant " + tenant + " already holds rows in " + nonEmpty
                     + "; a restore loads into an empty tenant only (nothing was written)", null, Map.of("table", nonEmpty));
             }
-            held = dataSource.getConnection();
-            held.setAutoCommit(false);
-            held.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            DSLContext ctx = DSL.using(held, SQLDialect.POSTGRES);
-            PgSession.GucBatch stamp = PgSession.gucBatch(ctx).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
-            stamp.set("statement_timeout", Long.toString(STAGING_STATEMENT_TIMEOUT_MS));
-            stamp.apply(held);
+            var borrowed = LostConnectionRetry.borrow(dataSource, TenantScope.DEFAULT_POOL_SIZE, "import_session_open",
+                c -> {
+                    c.setAutoCommit(false);
+                    c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                    DSLContext stamped = DSL.using(c, SQLDialect.POSTGRES);
+                    PgSession.GucBatch stamp = PgSession.gucBatch(stamped).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
+                    stamp.set("statement_timeout", Long.toString(STAGING_STATEMENT_TIMEOUT_MS));
+                    stamp.apply(c);
+                    return stamped;
+                },
+                c -> endHeld(c, tenant));
+            held = borrowed.connection();
+            DSLContext ctx = borrowed.value();
             Map<String, Stage> stages;
             try {
                 stages = staging.createStages(ctx, plan.tables());

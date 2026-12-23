@@ -551,14 +551,15 @@ public final class RequestLedger {
      * @param statementBound per-statement ceiling, or null for none
      */
     public List<String> ledgerTenants(Duration statementBound) {
-        return DSL.using(dataSource, SQLDialect.POSTGRES).transactionResult(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementBound);
-            return tx.select(REQUEST_LEDGER_TENANTS.TENANT_ID)
-                .from(REQUEST_LEDGER_TENANTS)
-                .orderBy(REQUEST_LEDGER_TENANTS.TENANT_ID)
-                .fetch(REQUEST_LEDGER_TENANTS.TENANT_ID);
-        });
+        return LostConnectionRetry.repeatable(dataSource, "ledger_tenants",
+            () -> DSL.using(dataSource, SQLDialect.POSTGRES).transactionResult(cfg -> {
+                DSLContext tx = DSL.using(cfg);
+                SweepBounds.applyStatementTimeout(tx, statementBound);
+                return tx.select(REQUEST_LEDGER_TENANTS.TENANT_ID)
+                    .from(REQUEST_LEDGER_TENANTS)
+                    .orderBy(REQUEST_LEDGER_TENANTS.TENANT_ID)
+                    .fetch(REQUEST_LEDGER_TENANTS.TENANT_ID);
+            }));
     }
 
     /**

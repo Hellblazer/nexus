@@ -115,11 +115,8 @@ public final class TokenStore {
         RuntimeException last = null;
         for (int attempt = 1; attempt <= tenantCreationBound.attempts(); attempt++) {
             try {
-                return dsl().transactionResult(cfg -> {
-                    DSLContext tx = DSL.using(cfg);
-                    SweepBounds.applyStatementTimeout(tx, tenantCreationBound.statementTimeout());
-                    return work.apply(tx);
-                });
+                return LostConnectionRetry.transaction(dataSource, "token_insert",
+                    tx -> SweepBounds.applyStatementTimeout(tx, tenantCreationBound.statementTimeout()), work);
             } catch (RuntimeException e) {
                 if (!isLockWait(e)) {
                     throw e;
@@ -256,12 +253,12 @@ public final class TokenStore {
         if (tokenHash == null || tokenHash.isBlank()) {
             return Optional.empty();
         }
-        var rec = dsl()
+        var rec = LostConnectionRetry.repeatable(dataSource, "token_lookup", () -> dsl()
             .select(SERVICE_TOKENS.TENANT_ID, SERVICE_TOKENS.EXPIRES_AT, SERVICE_TOKENS.SCOPE)
             .from(SERVICE_TOKENS)
             .where(SERVICE_TOKENS.TOKEN_HASH.eq(tokenHash))
             .and(SERVICE_TOKENS.REVOKED_AT.isNull())
-            .fetchOne();
+            .fetchOne());
         if (rec == null) {
             return Optional.empty();
         }
@@ -299,13 +296,13 @@ public final class TokenStore {
      * @param statementTimeout per-statement ceiling, or null for none
      */
     public java.util.List<String> listKnownTenants(java.time.Duration statementTimeout) {
-        return dsl().transactionResult(cfg -> {
+        return LostConnectionRetry.repeatable(dataSource, "token_tenants", () -> dsl().transactionResult(cfg -> {
             DSLContext tx = DSL.using(cfg);
             SweepBounds.applyStatementTimeout(tx, statementTimeout);
             return tx.selectDistinct(SERVICE_TOKENS.TENANT_ID)
                 .from(SERVICE_TOKENS)
                 .fetch(SERVICE_TOKENS.TENANT_ID);
-        });
+        }));
     }
 
     /**
@@ -319,11 +316,11 @@ public final class TokenStore {
         if (sessionTokenHash == null || sessionTokenHash.isBlank()) {
             return Optional.empty();
         }
-        var rec = dsl()
+        var rec = LostConnectionRetry.repeatable(dataSource, "session_lookup", () -> dsl()
             .select(SESSION_TOKENS.TENANT_ID, SESSION_TOKENS.SESSION_ID, SESSION_TOKENS.EXPIRES_AT)
             .from(SESSION_TOKENS)
             .where(SESSION_TOKENS.SESSION_TOKEN_HASH.eq(sessionTokenHash))
-            .fetchOne();
+            .fetchOne());
         if (rec == null) {
             return Optional.empty();
         }
@@ -790,10 +787,9 @@ public final class TokenStore {
                 .or(SERVICE_TOKENS.TOKEN_HASH.startsWith(selector)))
             .and(SERVICE_TOKENS.REVOKED_AT.isNull())
             .and(SERVICE_TOKENS.LABEL.isDistinctFrom(ROOT_TOKEN_LABEL));
-        List<String> matches = (tenantScope == null
-                ? sel
-                : sel.and(SERVICE_TOKENS.TENANT_ID.eq(tenantScope)))
-            .fetch(SERVICE_TOKENS.TOKEN_HASH);
+        var scoped = tenantScope == null ? sel : sel.and(SERVICE_TOKENS.TENANT_ID.eq(tenantScope));
+        List<String> matches = LostConnectionRetry.repeatable(dataSource, "token_revoke_select",
+            () -> scoped.fetch(SERVICE_TOKENS.TOKEN_HASH));
         String hash;
         if (matches.contains(selector)) {
             hash = selector;  // exact match wins even if it is also a prefix of others
@@ -836,14 +832,14 @@ public final class TokenStore {
         var filtered = (tenant == null || tenant.isBlank())
             ? base.orderBy(SERVICE_TOKENS.CREATED_AT)
             : base.and(SERVICE_TOKENS.TENANT_ID.eq(tenant)).orderBy(SERVICE_TOKENS.CREATED_AT);
-        return filtered.fetch(r -> new TokenInfo(
+        return LostConnectionRetry.repeatable(dataSource, "token_list", () -> filtered.fetch(r -> new TokenInfo(
             r.get(SERVICE_TOKENS.TOKEN_HASH),
             r.get(SERVICE_TOKENS.TENANT_ID),
             r.get(SERVICE_TOKENS.LABEL),
             r.get(SERVICE_TOKENS.SCOPE),
             r.get(SERVICE_TOKENS.CREATED_AT),
             r.get(SERVICE_TOKENS.EXPIRES_AT),
-            r.get(SERVICE_TOKENS.REVOKED_AT)));
+            r.get(SERVICE_TOKENS.REVOKED_AT))));
     }
 
     // ── Session tokens (RDR-152 bead nexus-gmiaf.32.4) ─────────────────────────
@@ -947,14 +943,12 @@ public final class TokenStore {
             return 0;
         }
         OffsetDateTime cutoff = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
-        int deleted = dsl().transactionResult(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementTimeout);
-            return tx.deleteFrom(SESSION_TOKENS)
+        int deleted = LostConnectionRetry.transaction(dataSource, "session_token_sweep",
+            tx -> SweepBounds.applyStatementTimeout(tx, statementTimeout),
+            tx -> tx.deleteFrom(SESSION_TOKENS)
                 .where(SESSION_TOKENS.TENANT_ID.eq(tenant))
                 .and(SESSION_TOKENS.EXPIRES_AT.lt(cutoff))
-                .execute();
-        });
+                .execute());
         log.info("event=session_token_sweep tenant={} cutoff={} deleted={}", tenant, cutoff, deleted);
         // RDR-253 Step 2: the expired identity tokens ride the same sweep, the same loop and the same bound.
         identityTokens.sweepExpired(tenant, now, statementTimeout);
@@ -1056,15 +1050,13 @@ public final class TokenStore {
             return 0;
         }
         OffsetDateTime cutoff = OffsetDateTime.ofInstant(now.minus(grace), ZoneOffset.UTC);
-        int deleted = dsl().transactionResult(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementTimeout);
-            return tx.deleteFrom(SERVICE_TOKENS)
+        int deleted = LostConnectionRetry.transaction(dataSource, "data_token_sweep",
+            tx -> SweepBounds.applyStatementTimeout(tx, statementTimeout),
+            tx -> tx.deleteFrom(SERVICE_TOKENS)
                 .where(SERVICE_TOKENS.TENANT_ID.eq(tenant))
                 .and(SERVICE_TOKENS.SCOPE.eq(SCOPE_DATA))
                 .and(SERVICE_TOKENS.EXPIRES_AT.lt(cutoff))
-                .execute();
-        });
+                .execute());
         log.info("event=service_token_sweep tenant={} cutoff={} deleted={}", tenant, cutoff, deleted);
         return deleted;
     }

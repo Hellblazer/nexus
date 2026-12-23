@@ -545,20 +545,25 @@ public final class TenantExportReads {
         Connection conn = null;
         Txn txn = null;
         try {
-            conn = dataSource.getConnection();
-            Runnable borrowed = BORROW_RETURNED.get();
-            if (borrowed != null) borrowed.run();
-            conn.setAutoCommit(false);
-            conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            conn.setReadOnly(true);
-            importSnapshot(conn, snapshotId);
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            PgSession.GucBatch stamp = PgSession.gucBatch(ctx).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
-            PgSession.setLockTimeout(stamp, lockTimeoutMs);
-            stamp.set("statement_timeout", Integer.toString(budgetMs));   // the read's time budget; a page's rebound() spends what is left of it, a header statement gets it whole
-            long deadline = System.nanoTime() + budgetMs * 1_000_000L;
-            stamp.apply(conn);
-            txn = new Txn(conn, ctx, deadline);
+            var borrowed = LostConnectionRetry.borrow(dataSource, TenantScope.DEFAULT_POOL_SIZE, "export_read",
+                c -> {
+                    Runnable returned = BORROW_RETURNED.get();
+                    if (returned != null) returned.run();
+                    c.setAutoCommit(false);
+                    c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    c.setReadOnly(true);
+                    importSnapshot(c, snapshotId);
+                    DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
+                    PgSession.GucBatch stamp = PgSession.gucBatch(ctx).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
+                    PgSession.setLockTimeout(stamp, lockTimeoutMs);
+                    stamp.set("statement_timeout", Integer.toString(budgetMs));   // the read's time budget; a page's rebound() spends what is left of it, a header statement gets it whole
+                    long deadline = System.nanoTime() + budgetMs * 1_000_000L;
+                    stamp.apply(c);
+                    return new Txn(c, ctx, deadline);
+                },
+                c -> release(c, Thread.currentThread().isInterrupted()));
+            conn = borrowed.connection();
+            txn = borrowed.value();
             return work.apply(txn);
         } catch (org.jooq.exception.DataAccessException e) {
             // a statement inside the read (jOOQ wraps the driver's exception): a lock wait that ran out, or a statement

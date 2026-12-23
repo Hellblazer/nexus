@@ -361,10 +361,10 @@ public final class LeafIndexPass implements AutoCloseable {
         }
     }
 
-    /** True when {@code e} says the connection is gone ({@code 08xxx}, {@code 57P01}), as {@link PciBuilderSession.Pass} reads it. */
+    /** True when {@code e} says the connection is gone ({@code LostConnectionRetry#isLostConnectionState}). */
     private static boolean connectionLost(Exception e) {
         String state = e instanceof SQLException s ? s.getSQLState() : e instanceof DataAccessException d ? d.sqlState() : null;
-        return PciBuilderSession.Pass.isConnectionLoss(state);
+        return dev.nexus.service.db.LostConnectionRetry.isLostConnectionState(state);
     }
 
     /** One connection, and the work of one pass on it. */

@@ -4,6 +4,7 @@ package dev.nexus.service.datamove;
 
 import dev.nexus.service.BootWorkRegistry;
 import dev.nexus.service.db.AdminConnection;
+import dev.nexus.service.db.LostConnectionRetry;
 import dev.nexus.service.db.SchemaMigrator;
 import dev.nexus.service.vectors.PciBuilderSession;
 import org.jooq.Condition;
@@ -574,7 +575,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
                     }
                 } catch (SQLException | DataAccessException e) {
                     log.warn("event=id_unique_index_drop_failed table={} index={} cause=\"{}\" retry=next_tick", s.table(), s.index(), oneLine(e));
-                    if (connectionLost(e instanceof SQLException q ? q.getSQLState() : ((DataAccessException) e).sqlState())) {
+                    if (LostConnectionRetry.isLostConnectionState(e instanceof SQLException q ? q.getSQLState() : ((DataAccessException) e).sqlState())) {
                         break;
                     }
                     continue;
@@ -600,7 +601,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
                             s.index(), oneLine(e), b.failures, b.nextAttempt);
                     } else {
                         log.warn("event=id_unique_index_build_failed table={} cause=\"{}\" retry=next_tick", s.table(), oneLine(e));
-                        if (connectionLost(state)) {
+                        if (LostConnectionRetry.isLostConnectionState(state)) {
                             break;
                         }
                     }
@@ -754,11 +755,6 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     /** The tables of the indexes found corrupt, in the order found. */
     private List<String> corruptTables() {
         return SPECS.stream().filter(sp -> corrupt.containsKey(sp.index())).map(Spec::table).distinct().toList();
-    }
-
-    /** The connection is gone ({@code 08xxx}, or {@code 57P01}: the walk's termination ended the backend), as the PCI builder reads it. */
-    static boolean connectionLost(String state) {
-        return state != null && (state.startsWith("08") || "57P01".equals(state));
     }
 
     private static String oneLine(Exception e) {

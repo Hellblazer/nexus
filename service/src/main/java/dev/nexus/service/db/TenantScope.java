@@ -308,28 +308,13 @@ public final class TenantScope {
                               Function<DSLContext, T> work) {
         Connection conn = null;
         try {
-            // nexus-lyfv5: HikariCP hands out a connection returned within its alive-bypass window without
-            // validating it, so a backend that has gone since shows up at the stamp, the first traffic on it.
-            // Borrow-and-stamp is retried then; work has not started, so nothing of the caller's runs twice.
-            DSLContext ctx;
-            for (int attempt = 1; ; attempt++) {
-                // A borrow failure is never retried: it has already waited the whole connection timeout.
-                conn = dataSource.getConnection();
-                try {
-                    ctx = stampedContext(conn, tenant, gucName, settings);   // the ONLY DSLContext path
-                    break;
-                } catch (SQLException | RuntimeException e) {
-                    if (attempt >= maxStampAttempts() || !isLostConnection(e)) {
-                        throw e;
-                    }
-                    log.warn("event=tenant_scope_stale_connection_retry tenant={} guc={} attempt={} error=\"{}\"",
-                        tenant, gucName, attempt, e.getMessage());
-                    rollback(conn);
-                    release(conn, tenant);
-                    conn = null;
-                    softEvictPool();   // the other idle connections most likely went the same way
-                }
-            }
+            // nexus-lyfv5: a backend that has gone shows up at the stamp, the first traffic on a pooled
+            // connection. Borrow-and-stamp is retried then; work has not started, so nothing runs twice.
+            var borrowed = LostConnectionRetry.borrow(dataSource, poolSize, "tenant_scope",
+                c -> stampedContext(c, tenant, gucName, settings),   // the ONLY DSLContext path
+                c -> LostConnectionRetry.discard(c, "tenant_scope"));
+            conn = borrowed.connection();
+            DSLContext ctx = borrowed.value();
 
             T result = work.apply(ctx);
 
@@ -339,23 +324,23 @@ public final class TenantScope {
 
         } catch (SQLException e) {
             log.error("event=tenant_scope_sql_error tenant={} guc={}", tenant, gucName, e);
-            rollback(conn);
+            LostConnectionRetry.rollback(conn, "tenant_scope");
             throw new RuntimeException("SQL error in tenant scope for tenant: " + tenant, e);
         } catch (RuntimeException e) {
             log.debug("event=tenant_scope_rollback tenant={} guc={} reason={}", tenant, gucName, e.getMessage());
-            rollback(conn);
+            LostConnectionRetry.rollback(conn, "tenant_scope");
             throw e;  // propagate caller exception unchanged
         } finally {
             if (conn != null) {
-                release(conn, tenant);
+                LostConnectionRetry.release(conn, "tenant_scope");
             }
         }
     }
 
     /**
      * Open the transaction on {@code conn} and stamp it: the tenant, then the caller's own settings, in one
-     * statement. Everything here is repeatable on another connection, which is what the retry in
-     * {@link #stampAndRun} relies on.
+     * statement. Everything here is repeatable on another connection, which is what
+     * {@link LostConnectionRetry#borrow} relies on.
      */
     private static DSLContext stampedContext(Connection conn, String tenant, String gucName,
                                              java.util.function.Consumer<PgSession.GucBatch> settings)
@@ -387,88 +372,6 @@ public final class TenantScope {
         }
         batch.apply(conn);
         return ctx;
-    }
-
-    /**
-     * How many times one call may borrow and stamp. A Hikari pool is soft-evicted after a lost connection,
-     * which leaves no older connection to borrow, so one retry is enough. Any other DataSource gives no such
-     * handle: a full pool of dead connections plus one.
-     */
-    private int maxStampAttempts() {
-        return dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari && hikari.getHikariPoolMXBean() != null
-            ? 2
-            : poolSize + 1;
-    }
-
-    private void softEvictPool() {
-        if (dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari) {
-            var pool = hikari.getHikariPoolMXBean();
-            if (pool != null) {
-                pool.softEvictConnections();
-            }
-        }
-    }
-
-    /**
-     * Whether {@code failure} says the server side of the connection is gone: SQLSTATE class 08, or
-     * 57P01/57P02/57P03 (admin shutdown, crash shutdown, cannot connect now), anywhere in the cause chain.
-     * A socket read timeout also arrives as 08006 and is excluded: the stamp has a network bound
-     * (nexus-u9zkn), and a second attempt against a silent peer would wait it out again.
-     */
-    private static boolean isLostConnection(Throwable failure) {
-        boolean lost = false;
-        int depth = 0;
-        for (Throwable t = failure; t != null && depth < 16; t = t.getCause(), depth++) {
-            if (t instanceof java.net.SocketTimeoutException) {
-                return false;
-            }
-            if (t instanceof SQLException sql && sql.getSQLState() != null) {
-                String state = sql.getSQLState();
-                lost |= state.startsWith("08")
-                    || state.equals("57P01") || state.equals("57P02") || state.equals("57P03");
-            }
-        }
-        return lost;
-    }
-
-    /**
-     * True for a connection with nothing left to undo: HikariCP's proxy once it has evicted a broken
-     * connection (every transaction call on it then throws "Connection is closed").
-     */
-    private static boolean isClosed(Connection conn) {
-        try {
-            return conn.isClosed();
-        } catch (SQLException e) {
-            return false;   // unknown: let the caller's own call report what is wrong
-        }
-    }
-
-    private void rollback(Connection conn) {
-        if (conn != null && !isClosed(conn)) {
-            try {
-                conn.rollback();
-            } catch (SQLException e) {
-                log.error("event=rollback_failed", e);
-            }
-        }
-    }
-
-    /** Restore the pool default and return {@code conn}. */
-    private void release(Connection conn, String tenant) {
-        // Two independent try-catch blocks so conn.close() is ALWAYS attempted
-        // even if setAutoCommit throws (e.g. dead PG connection).
-        if (!isClosed(conn)) {
-            try {
-                conn.setAutoCommit(true);  // restore pool default before return
-            } catch (SQLException e) {
-                log.warn("event=restore_autocommit_failed tenant={}", tenant);
-            }
-        }
-        try {
-            conn.close();  // returns connection to HikariCP pool
-        } catch (SQLException e) {
-            log.warn("event=connection_close_failed tenant={}", tenant);
-        }
     }
 
     /**

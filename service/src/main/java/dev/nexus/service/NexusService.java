@@ -17,6 +17,7 @@ import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.db.TokenCache;
 import dev.nexus.service.db.TokenStore;
 import dev.nexus.service.db.TupleRepository;
+import dev.nexus.service.db.TupleSweepTenants;
 import dev.nexus.service.http.AspectHandler;
 import dev.nexus.service.http.AuthFilter;
 import dev.nexus.service.http.CatalogHandler;
@@ -40,9 +41,6 @@ import dev.nexus.service.http.WhoamiHandler;
 import dev.nexus.service.tuples.TemplateRegistry;
 import dev.nexus.service.vectors.EmbedderRouter;
 import dev.nexus.service.vectors.PgVectorRepository;
-import org.jooq.DSLContext;
-import org.jooq.SQLDialect;
-import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,7 +55,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import static dev.nexus.service.jooq.nexus.Tables.TUPLE_TENANTS;
 
 /**
  * RDR-152 skeleton service.
@@ -167,14 +164,7 @@ public final class NexusService {
     private final TenantScope tenantScope;
     /** RDR-229 P3.5a and P3.5c: the one gate 3 signal Main builds; every repository and the drain below take this instance. */
     private final dev.nexus.service.datamove.Gate3 gate3;
-    /**
-     * RDR-205 Phase 1 Step 5 (bead nexus-em75s.5): the tuple sweep's tenant
-     * enumeration reads {@code nexus.tuple_tenants} directly via a plain
-     * DataSource-backed {@link DSLContext} — that table carries no RLS (its own
-     * changeset's rationale), and enumeration runs BEFORE any tenant is chosen,
-     * so it deliberately does NOT go through {@link TenantScope} (mirrors
-     * {@code TokenStore}'s identical carve-out for {@code service_tokens}).
-     */
+    /** The service pool; the tuple sweep's tenant list reads through it directly ({@link TupleSweepTenants}). */
     private final DataSource dataSource;
     private final ScheduledExecutorService sweepScheduler;
     private final TokenStore tokenStore;
@@ -934,7 +924,7 @@ public final class NexusService {
                 t.setDaemon(true);
                 return t;
             });
-        if (boardOwner != null) { boardOwner.start(this.sweepScheduler, new dev.nexus.service.board.BoardOwnerTenants(this::reaperTenants, () -> listTupleSweepTenants(SweepBounds.STATEMENT_TIMEOUT).stream().map(TupleTenantCursor::tenantId).toList())); }   // RDR-252 Step 3: deadline timer and its rebuild
+        if (boardOwner != null) { boardOwner.start(this.sweepScheduler, new dev.nexus.service.board.BoardOwnerTenants(this::reaperTenants, () -> TupleSweepTenants.list(dataSource, SweepBounds.STATEMENT_TIMEOUT).stream().map(TupleSweepTenants.Cursor::tenantId).toList())); }   // RDR-252 Step 3: deadline timer and its rebuild
         // The first pass runs ChunkReaper.INITIAL_DELAY after boot, not a full interval (nexus-d94qm, the tuple sweep's
         // sibling): with a six-hour first delay an engine that lives less than six hours never expires T1 rows.
         this.t1SweepTask = surviving("t1_scheduled_sweep_failed", () -> runScheduledSweep(OffsetDateTime.now(ZoneOffset.UTC)));
@@ -1732,52 +1722,6 @@ public final class NexusService {
 
     // ── tuple sweep (RDR-205 Phase 1 Step 5, bead nexus-em75s.5) ────────────────
 
-    /** One {@code nexus.tuple_tenants} row's sweep-order key. */
-    record TupleTenantCursor(String tenantId, OffsetDateTime lastSweptAt) { }
-
-    /**
-     * Enumerate every tenant from the non-RLS {@code nexus.tuple_tenants} table,
-     * least-recently-swept first ({@code last_swept_at} ASC NULLS FIRST — a
-     * never-swept tenant before any swept one), {@code tenant_id} as the
-     * tie-break — RDR-205 §Technical Design "Sweep". Bounded by {@code
-     * statementTimeout} on THIS statement too (the doctrine {@link
-     * #runScheduledSweep}'s own comment states for the token-loop enumeration:
-     * bounding one of three arms leaves the cycle unbounded — here, bounding
-     * the writes but not the enumeration would do the same). A plain
-     * DataSource-backed {@link DSLContext}, not routed through {@link
-     * TenantScope}: {@code tuple_tenants} carries no RLS (its own changeset's
-     * rationale — it names tenants but holds no tenant-owned data of its own),
-     * and this enumeration runs BEFORE any tenant is chosen — the same carve-out
-     * {@code TokenStore#listKnownTenants} takes for {@code service_tokens}.
-     */
-    private List<TupleTenantCursor> listTupleSweepTenants(Duration statementTimeout) {
-        return DSL.using(dataSource, SQLDialect.POSTGRES).transactionResult(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementTimeout);
-            return tx.select(TUPLE_TENANTS.TENANT_ID, TUPLE_TENANTS.LAST_SWEPT_AT)
-                    .from(TUPLE_TENANTS)
-                    .orderBy(TUPLE_TENANTS.LAST_SWEPT_AT.asc().nullsFirst(), TUPLE_TENANTS.TENANT_ID.asc())
-                    .fetch(r -> new TupleTenantCursor(
-                            r.get(TUPLE_TENANTS.TENANT_ID), r.get(TUPLE_TENANTS.LAST_SWEPT_AT)));
-        });
-    }
-
-    /**
-     * Stamp {@code tuple_tenants.last_swept_at = now} for a tenant whose sweep
-     * finished CLEANLY this run — the ONLY time this is called (a cut-short
-     * tenant keeps its old stamp, per RDR-205 §Technical Design "Sweep").
-     */
-    private void stampTupleTenantSwept(String tenant, OffsetDateTime now, Duration statementTimeout) {
-        DSL.using(dataSource, SQLDialect.POSTGRES).transaction(cfg -> {
-            DSLContext tx = DSL.using(cfg);
-            SweepBounds.applyStatementTimeout(tx, statementTimeout);
-            tx.update(TUPLE_TENANTS)
-                    .set(TUPLE_TENANTS.LAST_SWEPT_AT, now)
-                    .where(TUPLE_TENANTS.TENANT_ID.eq(tenant))
-                    .execute();
-        });
-    }
-
     /**
      * Why a {@link #runScheduledTupleSweep} run finished with unswept work remaining
      * (RDR-205 Phase 1 review, bead nexus-em75s.7, replacing the prior plain {@code
@@ -1807,7 +1751,7 @@ public final class NexusService {
      * dispositions); {@code oldestLastSweptAt} reports the TRUE oldest {@code
      * last_swept_at} across {@code nexus.tuple_tenants} after the run (RDR-205 Phase 1
      * review, bead nexus-em75s.7, Sam's ruling — a tenant is stamped ONLY on a clean
-     * finish; see {@code stampTupleTenantSwept} below): {@code now} when every tenant
+     * finish; see {@code TupleSweepTenants.stampSwept} below): {@code now} when every tenant
      * reached this run finished cleanly and was freshly stamped (nothing older
      * remains); the FIRST cut-short tenant's ORIGINAL, unchanged stamp — {@code null}
      * when that tenant had never been swept before — when the run leaves one behind;
@@ -1936,7 +1880,7 @@ public final class NexusService {
      * <p>TWO BOUNDS, because this task shares {@link #sweepScheduler}'s single
      * thread with the T1 crash-safety sweep and would otherwise starve it: (1)
      * {@code statementTimeout}, applied to EVERY statement this task issues,
-     * including {@link #listTupleSweepTenants}'s own enumeration; (2) this
+     * including {@link TupleSweepTenants#list}'s own enumeration; (2) this
      * task's own budget — {@code maxBatchesPerTenant} caps batches spent on ONE
      * tenant before moving to the NEXT tenant in the SAME run (that tenant keeps
      * its old stamp, per RDR-205 §Technical Design "Sweep" — a cut-short tenant
@@ -1964,7 +1908,7 @@ public final class NexusService {
             return new TupleSweepRunResult(0, null, 0, 0, 0, 0, 0, 0, 0, TupleSweepIncompleteCause.NONE);
         }
         long deadlineNanos = System.nanoTime() + wallClockBudget.toNanos();
-        List<TupleTenantCursor> tenants = listTupleSweepTenants(statementTimeout);
+        List<TupleSweepTenants.Cursor> tenants = TupleSweepTenants.list(dataSource, statementTimeout);
 
         int tenantsVisited = 0;
         int scanned = 0;
@@ -1978,7 +1922,7 @@ public final class NexusService {
         OffsetDateTime oldestRemaining = null;
         boolean oldestRemainingSet = false;
 
-        for (TupleTenantCursor cursor : tenants) {
+        for (TupleSweepTenants.Cursor cursor : tenants) {
             if (System.nanoTime() >= deadlineNanos) {
                 // Wall clock exhausted: never START a new tenant — the task stops at
                 // THIS tenant boundary, and ONLY here (the three arms below carry no
@@ -2128,7 +2072,7 @@ public final class NexusService {
             // still shrinks run over run even while unstamped, and completes within a
             // bounded number of runs.
             if (complete) {
-                stampTupleTenantSwept(tenant, now, statementTimeout);
+                TupleSweepTenants.stampSwept(dataSource, tenant, now, statementTimeout);
             } else if (!oldestRemainingSet) {
                 // Cut short (cap or error): its pre-run stamp is still accurate and, by
                 // visitation order (least-recently-swept first), is the oldest remaining

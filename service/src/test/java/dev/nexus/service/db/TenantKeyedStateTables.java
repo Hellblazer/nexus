@@ -755,7 +755,7 @@ final class TenantKeyedStateTables {
         }
         // PRINCIPAL (9)
         for (String f : List.of(
-            "NexusService.TupleTenantCursor.tenantId",
+            "TupleSweepTenants.Cursor.tenantId",
             "IdentityTokenStore.Principal.tenantId",
             "ReembedRunner.Turn.tenant",
             "RequestContext.Principal.tenant",
