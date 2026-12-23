@@ -818,30 +818,37 @@ def test_wait_idle_records_progress_and_survives_a_failed_read(monkeypatch: pyte
 # ── nexus-svzp2: a resume boot that never reached idle, and the restart leg's wait ──
 
 
-def test_a_resume_boot_that_raised_is_unmeasured_not_unadopted(monkeypatch: pytest.MonkeyPatch,
-                                                              tmp_path: Path) -> None:
+@pytest.mark.parametrize(("ends", "rc_want", "verdict", "error"), [
+    ("raised", 2, "error", "never reached idle"),
+    ("not ready", 1, "boot-failed", "never reached ready: ['resume']"),
+])
+def test_a_resume_boot_that_never_reached_idle_is_unmeasured_not_unadopted(
+        ends: str, rc_want: int, verdict: str, error: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     upgrade = {"label": "upgrade", "reached_ready": True, "restarted_mid_queue_s": 40.0, "restart_lsn": "0/10",
                "pci_builds": _FIRST, "index_backends_after_stop": [{"pid": 12}],
                "phases": {"migrate": {"wal_bytes": 3}, "ready": {"wal_bytes": 4}}}
     real_boot_new = _mod.boot_new
 
-    def boot_with_a_resume_that_times_out(inst, a, env, rep) -> None:  # noqa: ANN001
+    def boot_with_a_resume_that_ends_early(inst, a, env, rep) -> None:  # noqa: ANN001
         def measure(_inst, _a, _env, label: str, _base: str) -> dict:  # noqa: ANN001
-            if label == "resume":
+            if label != "resume":
+                return dict(upgrade)
+            if ends == "raised":
                 raise _mod.HarnessError("new engine (resume) never reached idle within the max wait")
-            return dict(upgrade)
+            return {"label": label, "reached_ready": False, "failure": "/health never answered 200 within the max wait",
+                    "phases": {"until_failure": {"wal_bytes": 9}}}
 
         monkeypatch.setattr(_mod, "measure_boot", measure)
         a._before = {}  # noqa: SLF001 - build_old_state, stubbed here, is what sets it
         real_boot_new(inst, a, env, rep)
 
     rc, _, report = _main_with_stubbed_boots(monkeypatch, tmp_path, ["--restart-mid-queue", "3"],
-                                             boot_new=boot_with_a_resume_that_times_out)
+                                             boot_new=boot_with_a_resume_that_ends_early)
     assert report["resume"] == {"finished_before_restart": ["pci_a"], "in_flight_at_restart": ["pci_c"],
                                 "resume_ok": None,
                                 "resume_why": ["second boot did not reach idle; adoption not measured"]}
     assert "never adopted" not in json.dumps(report)
-    assert rc == 2 and report["verdict"] == "error" and "never reached idle" in report["error"]
+    assert rc == rc_want and report["verdict"] == verdict and error in report["error"]
 
 
 @pytest.mark.parametrize(("argv", "max_wait", "warns"), [

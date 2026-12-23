@@ -65,8 +65,9 @@ Restart leg. ``--restart-mid-queue K`` stops the upgrade boot once its Kth ``pci
 supervisor and engine; ``with-pg``: PG down too). A build is (index, backend pid): the same pair after the
 restart is a kept build, a new pid is a rebuild. With PG up the pass rule wants nothing killed, rebuilt or
 built twice and every kept build adopted (``pci_anchor_adopted``); with PG down, each in-flight index
-rebuilt exactly once. A second boot that raised before idle leaves the resume unmeasured (``resume_ok`` null, exit
-2). ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise.
+rebuilt exactly once. A second boot that never reached idle leaves the resume unmeasured (``resume_ok`` null): exit
+2 when it raised, 1 (``boot-failed``) when it never reached ready. ``--max-wait`` defaults to 7200 s on this leg,
+2400 s otherwise.
 
 Bounds: ``--ceiling-boot`` gates the upgrade boot's migrate + ready WAL (``boot_wal_bytes``; the release gate
 is 64 MiB, accepted by Sam 2026-11-10) and ``--ceiling-reboot`` a plain same-version reboot's migrate + ready
@@ -426,8 +427,8 @@ def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[s
     whose pid is among them was kept even when it finished before the second boot's first sample, as long
     as no other pid built that index afterwards.
 
-    ``second_measured`` is False when the second boot raised instead of reaching idle: it recorded no builds and
-    no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
+    ``second_measured`` is False when the second boot never reached idle (it raised, or ended without reaching
+    ready): it recorded no builds and no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
     after_stop_pids = after_stop_pids or set()
     done = {b["index"] for b in first if b["left_progress"]}
     lost = {(b["index"], b["pid"]) for b in first if not b["left_progress"]}
@@ -1493,7 +1494,7 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
             rep.resume = resume_analysis(first.get("pci_builds", []), second.get("pci_builds", []),
                                          second.get("_adopted_lines", []), a.restart_mode,
                                          {x["pid"] for x in first.get("index_backends_after_stop") or []},
-                                         second_measured="harness_error" not in second)
+                                         second_measured=bool(second.get("reached_ready")))
         second.pop("_adopted_lines", None)
     rep.hnsw_after = last.get("hnsw", 0)
     rep.pci_after = last.get("pci", 0)
