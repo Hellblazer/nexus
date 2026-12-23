@@ -924,7 +924,7 @@ def with_error_file(cmd: list[str]) -> list[str]:
 #: lab-l grant: 48 GiB, 16 CPUs), so each engine could claim ~12 GiB. Passed on
 #: the command line, never via JAVA_TOOL_OPTIONS, whose "Picked up" stderr line
 #: would reach tests that read engine stderr.
-SUBSTRATE_ENGINE_HEAP: str = "2g"
+SUBSTRATE_ENGINE_HEAP: str = "1g"
 SUBSTRATE_ENGINE_CPUS: int = 2
 
 
