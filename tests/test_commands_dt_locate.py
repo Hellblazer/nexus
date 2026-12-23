@@ -599,19 +599,67 @@ class TestDtPathDoesNotHandWithheldContentToAModel:
         _assert_refused(result, "sensitivity flag")
         assert "A paper" not in result.output
 
-    @pytest.mark.parametrize("why", ["excluded", "sensitive", "unreadable"])
-    def test_every_refusal_says_it_is_final(self, runner, dt_app, catalog, claude_code, why):
+    @pytest.mark.parametrize("why", ["excluded", "sensitive"])
+    def test_a_refusal_says_it_is_final(self, runner, dt_app, catalog, claude_code, why):
         if why == "excluded":
             dt_app.excluded = "1"
-        elif why == "sensitive":
-            catalog.entries["1.2.3"] = _entry("1.2.3", sensitive=True)
         else:
-            catalog.down = True
+            catalog.entries["1.2.3"] = _entry("1.2.3", sensitive=True)
 
-        _assert_refused(_path(runner, UUID), "do not look for the file another way")
+        result = _path(runner, UUID)
+
+        _assert_refused(result, "A refusal is final: do not look for the file another way.")
+        assert "under Claude Code" not in result.output
+
+    @pytest.mark.parametrize("why", ["catalog_down", "flag_unreadable", "devonthink_fails"])
+    def test_a_check_that_could_not_run_is_not_called_a_refusal(
+        self, runner, dt_app, catalog, claude_code, monkeypatch, why,
+    ):
+        if why == "catalog_down":
+            catalog.down = True
+        elif why == "flag_unreadable":
+            monkeypatch.setattr("nexus.devonthink._dt_major", 4)
+            dt_app.excluded = "?"
+        else:
+            def boom(uuid: str) -> str:
+                raise subprocess.TimeoutExpired("osascript", 10)
+
+            monkeypatch.setattr("nexus.devonthink._dt_record_exclusion", boom)
+
+        result = _path(runner, UUID)
+
+        _assert_refused(
+            result, "could not", "no path is printed; retry later, and do not look for the file another way",
+        )
+        for wrong in ("is final", "so its path is not printed", "is sensitive", "under Claude Code"):
+            assert wrong not in result.output
 
 
 class TestDtPathArguments:
+    def test_a_page_link_is_accepted(self, runner, dt_app, catalog, terminal, pdf):
+        result = _path(runner, DT_URI + "?page=3")
+
+        assert result.stdout == pdf + "\n", result.output
+        assert dt_app.resolved == [UUID]
+
+    def test_a_page_link_in_the_catalog_is_followed(self, runner, dt_app, catalog, terminal, pdf):
+        catalog.entries["1.2.3"] = _entry("1.2.3", source_uri=DT_URI + "?page=3")
+
+        result = _path(runner, "1.2.3")
+
+        assert result.stdout == pdf + "\n", result.output
+        assert dt_app.resolved == [UUID]
+
+    def test_open_keeps_the_page_of_a_link(self, runner, fake_open, monkeypatch):
+        setattr_in(monkeypatch, "nexus.devonthink", "sys.platform", "darwin")
+
+        from nexus.cli import main
+
+        result = runner.invoke(main, ["dt", "open", DT_URI + "?page=3"])
+
+        assert result.exit_code == 0, result.output
+        assert fake_open == [["open", DT_URI + "?page=3"]]
+
     def test_the_devonthink_item_url_is_accepted(self, runner, dt_app, catalog, terminal, pdf):
         result = _path(runner, DT_URI)
 

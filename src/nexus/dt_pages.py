@@ -8,12 +8,19 @@ lookup of its own, and nothing to do on an install without DEVONthink documents.
 """
 from __future__ import annotations
 
+import re
 import sys
+from collections.abc import Callable, Sequence
 from typing import Any
 
-__all__ = ["DT_PDF_FACT", "DT_PDF_KEY", "DT_SCHEME", "database_pdf_of", "is_dt_pdf", "pages_line", "select_dt_uri"]
+import structlog
+
+__all__ = ["DT_PDF_FACT", "DT_PDF_KEY", "DT_SCHEME", "database_pdf_of", "is_dt_pdf", "pages_line", "pages_lines_for_rows", "select_dt_uri"]
 
 DT_SCHEME = "x-devonthink-item://"
+_log = structlog.get_logger(__name__)
+_TUMBLER = re.compile(r"\d+(\.\d+)+")
+
 #: The key :func:`nexus.context_annotations.entry_facts` states for a DEVONthink PDF.
 DT_PDF_FACT = "dt_pdf"
 #: The key a search hit's metadata carries when its document is one; the value is that document's tumbler.
@@ -74,4 +81,29 @@ def pages_line(doc_id: str) -> str:
     """The route to the pages of the DEVONthink PDF *doc_id*, or ``""`` where ``nx dt path`` cannot run."""
     if not doc_id or sys.platform != "darwin":
         return ""
-    return f"pages: nx dt path {doc_id}, then Read that path with pages="
+    return f"pages: nx dt path {doc_id}, then open that file with your file reader and give it a page range"
+
+
+def pages_lines_for_rows(doc_ids: Sequence[str], catalog: Callable[[], Any]) -> list[str]:
+    """One entry per row: the route line on the first row of each DEVONthink PDF, ``""`` elsewhere.
+
+    *doc_ids* holds ``""`` for a row that gets no line, and anything that is not a tumbler (a chunk
+    hash) is ignored. One ``resolve_many`` for the whole page; none where there is nothing to ask.
+    A failed read leaves the lines out: it never breaks a search.
+    """
+    lines = [""] * len(doc_ids)
+    wanted = sorted({d for d in doc_ids if _TUMBLER.fullmatch(d)}) if sys.platform == "darwin" else []
+    if not wanted:
+        return lines
+    try:
+        cat = catalog()
+        entries = cat.resolve_many(wanted) if cat is not None else {}
+    except Exception as exc:  # noqa: BLE001 — a display extra, see the docstring
+        _log.debug("dt_pages_lookup_failed", error=str(exc))
+        return lines
+    named: set[str] = set()
+    for i, doc_id in enumerate(doc_ids):
+        if doc_id in entries and doc_id not in named and is_dt_pdf(entries[doc_id]):
+            named.add(doc_id)
+            lines[i] = pages_line(doc_id)
+    return lines

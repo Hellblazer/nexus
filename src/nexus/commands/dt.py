@@ -26,7 +26,8 @@ import click
 import structlog
 
 import nexus.devonthink as dt_mod
-from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, dry_run_lines, open_cmd, path_cmd
+from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, open_cmd, path_cmd
+from nexus.commands.dt_cmds.withhold import dry_run_lines, hold_back, withholds_file_names
 from nexus.config import DEFAULT_EXTRACTOR, EXTRACTOR_CHOICES, get_pdf_extractor, resolve_extractor
 from nexus.devonthink import DTNotAvailableError, DtRecord, _is_darwin
 from nexus.sensitive_write import ack_help, resolve_sensitive_collection, sensitive_help, sensitive_write_kwargs
@@ -198,7 +199,6 @@ def _fail_record_on_unexpected_error(
     _log.error(
         "dt_index_unexpected_error",
         uuid=uuid,
-        path=path,
         error_type=type(exc).__name__,
         error=str(exc),
         exc_info=exc,
@@ -230,7 +230,7 @@ def _fail_record_on_mineru_stop(
 
     what, detail, remedy = mineru_stop_reason(exc)
     _log.warning(
-        "dt_index_mineru_stop", uuid=uuid, path=path, error_type=type(exc).__name__, detail=detail,
+        "dt_index_mineru_stop", uuid=uuid, error_type=type(exc).__name__, detail=detail,
     )
     failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
     return stop or _DtMineruStop(Path(path).name, what, detail, remedy)
@@ -450,7 +450,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
     if reader is None:
         _log.warning(
             "dt_stamp_skipped_uninitialized_catalog",
-            file_path=str(file_path),
             uuid=uuid,
         )
         return False
@@ -485,7 +484,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
             if len(by_path) > 1:
                 _log.warning(
                     "dt_stamp_ambiguous_file_path",
-                    file_path=str(file_path),
                     uuid=uuid,
                     dt_uri=dt_uri,
                     matches=len(by_path),
@@ -499,7 +497,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
         if entry is None:
             _log.warning(
                 "dt_stamp_no_entry_found",
-                file_path=str(file_path),
                 uuid=uuid,
             )
             return False
@@ -535,7 +532,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
     except Exception as e:  # noqa: BLE001 — DEVONthink boundary op is best-effort; failure logged via log.warning
         _log.warning(
             "dt_stamp_failed",
-            file_path=str(file_path),
             uuid=uuid,
             error=str(e),
         )
@@ -1066,6 +1062,7 @@ def dt() -> None:
 )
 @click.option("--sensitive", is_flag=True, default=False, help=sensitive_help())
 @click.option("--ack-external-embedder", "ack_external_embedder", is_flag=True, default=False, help=ack_help())
+@withholds_file_names
 def index_cmd(
     use_selection: bool,
     tag: str | None,
@@ -1160,6 +1157,8 @@ def index_cmd(
         click.echo(f"Would index {len(records)} record(s):")
         click.echo("\n".join(dry_run_lines(records)))
         return
+
+    hold_back(records, sensitive=sensitive)  # before anything below can speak of a file
 
     # nexus-2k66t.4.2: a PDF record needs the PDF stack. Settled once, before
     # the first record is touched: installed (and this command re-run in the new
@@ -1399,7 +1398,6 @@ def index_cmd(
             _log.warning(
                 "dt_skip_unsupported_extension",
                 uuid=uuid,
-                path=path,
                 ext=ext,
             )
             skipped += 1
@@ -1484,7 +1482,6 @@ def index_cmd(
                 _log.error(
                     "dt_index_completion_refused",
                     uuid=uuid,
-                    path=path,
                     doc_id=exc.doc_id,
                     referenced=exc.referenced,
                     present=exc.present,
@@ -1496,7 +1493,6 @@ def index_cmd(
                 _log.error(
                     "dt_index_failed",
                     uuid=uuid,
-                    path=path,
                     error=str(exc),
                     error_type=type(exc).__name__,
                 )
@@ -1509,7 +1505,6 @@ def index_cmd(
                 _log.error(
                     "dt_index_unhandled_survivable_exception",
                     uuid=uuid,
-                    path=path,
                     error_type=type(exc).__name__,
                     error=str(exc),
                 )
@@ -1530,7 +1525,6 @@ def index_cmd(
             _log.error(
                 "dt_index_failed",
                 uuid=uuid,
-                path=path,
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
@@ -1559,17 +1553,19 @@ def index_cmd(
             # "index the same record again with --enrich" had otherwise
             # enriched nothing.
             touched_collections.add(resolved_collection)
-            click.echo(f"  skipped: index fresh (use --force)  {uuid}\t{path}")
+            click.echo(f"  skipped: index fresh (use --force)  {uuid}")
         # nexus-i0cwh: page coverage against DEVONthink's pageCount, on a
         # fresh PDF index only (markdown has no pages; an unchanged document
         # was checked when it was indexed).
         if ext == ".pdf" and chunks and rec_excluded:
             # RDR-243 Q7: DEVONthink's MCP refuses an excluded record's UUID, so the pageCount read cannot
             # succeed for it. Say so once, instead of counting it under "MCP unreachable".
-            click.echo(
-                f"  page coverage not checked: {uuid} is excluded from AI in DEVONthink, "
-                "so DEVONthink's MCP refuses to report its page count"
+            why = (
+                "has an exclusion flag that could not be read, so its page count is not asked for"
+                if getattr(rec, "unreadable", False)
+                else "is excluded from AI in DEVONthink, so DEVONthink's MCP refuses to report its page count"
             )
+            click.echo(f"  page coverage not checked: {uuid} {why}")
         elif ext == ".pdf" and chunks:
             facts = _dt_record_facts(uuid) if pages_seen is not None else None
             if pages_seen is None or facts is None or facts["page_count"] <= 0:

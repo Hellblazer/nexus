@@ -57,7 +57,7 @@ from nexus.sensitive_output import (
     stub_line as _stub_line,
     withheld_note as _withheld_note,
 )
-from nexus.dt_pages import DT_PDF_KEY, is_dt_pdf, pages_line
+from nexus.dt_pages import DT_PDF_KEY, is_dt_pdf, pages_line, pages_lines_for_rows
 from nexus.filters import parse_where_str as _parse_where_str
 from nexus.config import load_config
 from nexus.hook_registry import HookRegistry as _HookRegistry, LockedHookRegistry as _LockedHookRegistry, install_default_hooks as _install_default_hooks
@@ -6224,6 +6224,10 @@ def _sensitive_reader_clause() -> str:
 def _scoped_rows_text(rows: list[dict], posture: _OutputPosture, tool: str) -> str:
     """The text render shared by the four combined-query tools: one block per row, a withheld row as its stub."""
     blocks: list[str] = []
+    pages = pages_lines_for_rows(  # nexus-1gmnm: never beside a sensitive row
+        ["" if posture.withheld(i) or posture.flagged(i) else str(r.get("id", "")) for i, r in enumerate(rows)],
+        _get_catalog,
+    )
     for i, r in enumerate(rows):
         if posture.withheld(i):
             blocks.append(posture.stub(i))
@@ -6231,7 +6235,8 @@ def _scoped_rows_text(rows: list[dict], posture: _OutputPosture, tool: str) -> s
         badge = f" {_SENSITIVE_BADGE}" if posture.flagged(i) else ""
         blocks.append(
             f"[{r.get('collection', '')}] {r.get('id', '')} (dist={r.get('distance', 0.0):.4f}){badge}"
-            f"\n{r.get('content') or ''}"
+            + (f"\n{pages[i]}" if pages[i] else "")
+            + f"\n{r.get('content') or ''}"
         )
     if posture.shown_sensitive:
         blocks.insert(0, _sensitive_reader_clause())

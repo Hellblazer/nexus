@@ -55,6 +55,7 @@ __all__ = [
     "_dt_group_records",
     "_dt_is_running",
     "_dt_record_excluded",
+    "_dt_record_exclusion",
     "_dt_selection",
     "_dt_smart_group_records",
     "_dt_tag_records",
@@ -178,14 +179,17 @@ class DtRecord(tuple):
     """
 
     excluded: bool
+    #: ``excluded`` only because the property could not be read (nexus-1gmnm): no output calls it excluded.
+    unreadable: bool
 
-    def __new__(cls, uuid: str, path: str, excluded: bool = False) -> "DtRecord":
+    def __new__(cls, uuid: str, path: str, excluded: bool = False, unreadable: bool = False) -> "DtRecord":
         self = super().__new__(cls, (uuid, path))
         self.excluded = excluded
+        self.unreadable = unreadable
         return self
 
-    def __getnewargs__(self) -> tuple[str, str, bool]:
-        return (self[0], self[1], self.excluded)
+    def __getnewargs__(self) -> tuple[str, str, bool, bool]:
+        return (self[0], self[1], self.excluded, self.unreadable)
 
     def __repr__(self) -> str:
         return f"DtRecord({self[0]!r}, {self[1]!r}, excluded={self.excluded})"
@@ -227,7 +231,7 @@ def _dt_major_version() -> int:
     return major
 
 
-def _unreadable_means_excluded(uuid: str, path: str = "") -> bool:
+def _unreadable_means_excluded(uuid: str) -> bool:
     """Whether a record whose exclusion property could not be read is treated as excluded (RDR-243 Q7).
 
     On DEVONthink 4 or later the property exists, so an unreadable one is a read failure (a transient
@@ -238,12 +242,12 @@ def _unreadable_means_excluded(uuid: str, path: str = "") -> bool:
     major = _dt_major_version()
     if major == 0 or major >= _EXCLUDE_PROPERTY_MIN_MAJOR:
         _log.warning(
-            "dt_exclusion_unreadable_fail_closed", uuid=uuid, path=path, property=_EXCLUDE_PROPERTY,
+            "dt_exclusion_unreadable_fail_closed", uuid=uuid, property=_EXCLUDE_PROPERTY,
             dt_major=major or "unknown",
         )
         return True
     _log.warning(
-        "dt_exclusion_unreadable", uuid=uuid, path=path, property=_EXCLUDE_PROPERTY, dt_major=major,
+        "dt_exclusion_unreadable", uuid=uuid, property=_EXCLUDE_PROPERTY, dt_major=major,
         detail="DEVONthink before 4 has no such property: the record reads as not excluded",
     )
     return False
@@ -281,9 +285,10 @@ def _parse_records(stdout: str) -> list[DtRecord]:
         if not (uuid and path):
             continue
         excluded = mark == _EXCL_TRUE
+        unreadable = False
         if mark == _EXCL_UNREADABLE:
-            excluded = _unreadable_means_excluded(uuid, path)
-        records.append(DtRecord(uuid, path, excluded))
+            excluded = unreadable = _unreadable_means_excluded(uuid)
+        records.append(DtRecord(uuid, path, excluded, unreadable))
     return records
 
 
@@ -407,7 +412,13 @@ def _dt_selection() -> list[DtRecord]:
 
 
 def _dt_record_excluded(uuid: str) -> bool:
-    """Whether DEVONthink excludes the record ``uuid`` from AI, on the record or on its database.
+    """Whether the record ``uuid`` is treated as excluded from AI. See :func:`_dt_record_exclusion`."""
+    return bool(_dt_record_exclusion(uuid))
+
+
+def _dt_record_exclusion(uuid: str) -> str:
+    """``"excluded"`` when DEVONthink excludes the record ``uuid`` from AI (on the record or on its
+    database), ``"unreadable"`` when that could not be read and the record is treated as excluded, else ``""``.
 
     The same reads the multi-record selectors make (:func:`_exclusion_lines`), for one record fetched
     by UUID. "?" (property unreadable) and an empty reply follow :func:`_unreadable_means_excluded`:
@@ -423,11 +434,11 @@ def _dt_record_excluded(uuid: str) -> bool:
     )
     mark = _run_osascript(script, timeout=10).strip()
     if mark == _EXCL_TRUE:
-        return True
+        return "excluded"
     if mark == _EXCL_FALSE:
-        return False
-    # "?", an empty reply or anything else is an answer we did not get: never a silent False.
-    return _unreadable_means_excluded(uuid)
+        return ""
+    # "?", an empty reply or anything else is an answer we did not get: never a silent "".
+    return "unreadable" if _unreadable_means_excluded(uuid) else ""
 
 
 def _dt_uuid_record(
@@ -442,7 +453,7 @@ def _dt_uuid_record(
     the osascript path so we don't duplicate the
     ``record with uuid "..."`` wrangling. ``dt_resolver`` lets tests
     inject a fake without spawning subprocesses. The exclusion flag is a second
-    read (:func:`_dt_record_excluded`, or ``dt_exclusion``): the resolver's
+    read (:func:`_dt_record_exclusion`, or ``dt_exclusion``): the resolver's
     ``(path, error)`` shape is shared with the readers and stays as it is. An injected
     ``dt_resolver`` with no ``dt_exclusion`` reads as not excluded and spawns nothing.
 
@@ -463,8 +474,9 @@ def _dt_uuid_record(
         _log.debug("dt_uuid_record_miss", uuid=uuid, detail=error_detail)
         return []
     if dt_exclusion is None and not injected:
-        dt_exclusion = _dt_record_excluded
-    return [DtRecord(uuid, path, bool(dt_exclusion(uuid)) if dt_exclusion is not None else False)]
+        dt_exclusion = _dt_record_exclusion
+    exclusion = dt_exclusion(uuid) if dt_exclusion is not None else False
+    return [DtRecord(uuid, path, bool(exclusion), unreadable=exclusion == "unreadable")]
 
 
 # ── Selector: tag ────────────────────────────────────────────────────────────

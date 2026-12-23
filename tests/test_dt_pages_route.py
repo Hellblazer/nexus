@@ -24,7 +24,7 @@ DT_URI = "x-devonthink-item://8EDC855D-213F-40AD-A9CF-9543CC76476B"
 
 
 def _line(tumbler: str) -> str:
-    return f"pages: nx dt path {tumbler}, then Read that path with pages="
+    return f"pages: nx dt path {tumbler}, then open that file with your file reader and give it a page range"
 
 
 def _entry(tumbler: str, *, file_path: str = DB_PDF, source_uri: str = DT_URI, meta: dict | None = None) -> SimpleNamespace:
@@ -48,8 +48,10 @@ ENTRIES = {
 class _Catalog:
     def __init__(self, entries) -> None:
         self.entries = {e.tumbler: e for e in entries}
+        self.reads: list[list[str]] = []
 
     def resolve_many(self, doc_ids):
+        self.reads.append(list(doc_ids))
         return {d: self.entries[d] for d in doc_ids if d in self.entries}
 
     def get_manifests(self, doc_ids):
@@ -167,3 +169,83 @@ def test_a_sensitive_hit_gets_no_line(_world, render, posture):
 
     assert "[sensitive]" in out, out
     assert "nx dt path" not in out
+
+
+# ── the scoped searches (one shared text render) ─────────────────────────────
+
+SCOPED = {
+    "search_metadata_scoped": dict(query="q", corpus=COLLECTION),
+    "search_graph_hop": dict(query="q", seeds="1.1.1", corpus=COLLECTION),
+    "search_aspect_scoped": dict(query="q", corpus=COLLECTION),
+    "search_topic_scoped": dict(query="q", topic="t", corpus=COLLECTION),
+}
+
+
+def _scoped(tool: str, rows: list[dict], catalog) -> str:
+    from nexus.mcp import core
+
+    t3 = MagicMock()
+    t3.list_collections.return_value = []
+    getattr(t3, tool).side_effect = lambda *a, **k: [dict(r) for r in rows]
+    _inject_t3(t3)
+    with patch("nexus.mcp.core._get_catalog", return_value=catalog), \
+         patch("nexus.db.http_vector_client.is_service_backed", return_value=True), \
+         patch("nexus.mcp.core._resolve_corpus_target", return_value=[COLLECTION]), \
+         patch("nexus.mcp.core._grouped_combined_query", lambda target, call, t3=None: call(target)), \
+         patch("nexus.doc_sensitivity.flagged_owners_of_chashes", return_value={"f" * 64: ["1.2.3"]}):
+        return getattr(core, tool)(**SCOPED[tool])
+
+
+def _row(doc_id: str, distance: float, *, sensitive: bool = False) -> dict:
+    return {"id": doc_id, "content": f"body at {distance}", "distance": distance, "collection": COLLECTION,
+            "chash": ("f" if sensitive else "0") * 64, "sensitive": sensitive}
+
+
+DOCUMENT_TOOLS = ["search_metadata_scoped", "search_graph_hop", "search_aspect_scoped"]
+
+
+@pytest.mark.parametrize("tool", DOCUMENT_TOOLS)
+def test_a_scoped_search_names_the_route_once_per_devonthink_pdf(tool):
+    catalog = _Catalog(ENTRIES.values())
+    rows = [_row("1.2.1", 0.1), _row("1.3.1", 0.2), _row("1.3.2", 0.3)]
+
+    out = _scoped(tool, rows, catalog)
+
+    assert [ln for ln in out.splitlines() if "nx dt path" in ln] == [_line("1.2.1")], out
+    assert len(catalog.reads) == 1, catalog.reads
+
+
+@pytest.mark.parametrize("posture", [None, "flag"])
+@pytest.mark.parametrize("tool", DOCUMENT_TOOLS)
+def test_a_scoped_search_gives_a_sensitive_row_no_line(_world, tool, posture):
+    if posture:
+        (_world / "config.yml").write_text(f"sensitivity:\n  mcp_output: {posture}\n")
+
+    out = _scoped(tool, [_row("1.2.3", 0.1, sensitive=True)], _Catalog(ENTRIES.values()))
+
+    assert "[sensitive]" in out and "nx dt path" not in out, out
+
+
+@pytest.mark.parametrize("tool", DOCUMENT_TOOLS)
+def test_a_scoped_search_off_macos_reads_nothing_and_names_nothing(tool, monkeypatch):
+    setattr_in(monkeypatch, "nexus.dt_pages", "sys.platform", "linux")
+    catalog = _Catalog(ENTRIES.values())
+
+    out = _scoped(tool, [_row("1.2.1", 0.1)], catalog)
+
+    assert "nx dt path" not in out and catalog.reads == []
+
+
+def test_a_chunk_level_search_reads_no_catalog(monkeypatch):
+    catalog = _Catalog(ENTRIES.values())
+
+    out = _scoped("search_topic_scoped", [_row("9" * 64, 0.1)], catalog)
+
+    assert "nx dt path" not in out and catalog.reads == [], out
+
+
+def test_the_line_names_no_claude_only_tool():
+    out = _search((ENTRIES["uri"], "a"))
+    line = next(ln for ln in out.splitlines() if "nx dt path" in ln)
+
+    assert "Read" not in line and "pages=" not in line, line

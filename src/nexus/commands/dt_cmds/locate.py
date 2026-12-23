@@ -6,9 +6,7 @@
 for one) can look at the pages of an indexed PDF where it lies, inside DEVONthink's database
 package. It only reads.
 
-A path leads to content, so under Claude Code (:func:`nexus.sensitive_output.cli_output_posture`)
-no path is printed for a record DEVONthink excludes from AI or a document the catalog marks
-sensitive, here or in ``nx dt index --dry-run`` (:func:`dry_run_lines`).
+A path leads to content, so ``path`` asks :mod:`nexus.commands.dt_cmds.withhold` before it prints one.
 
 ``nexus.commands.dt`` registers both verbs on the ``nx dt`` group.
 """
@@ -16,22 +14,18 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Sequence
 from pathlib import Path
 
 import click
-import structlog
 
 import nexus.aspect_readers as _aspect_readers
 import nexus.devonthink as dt_mod
+from nexus.commands.dt_cmds.withhold import UNCHECKED, withheld_reason
 from nexus.devonthink import DTNotAvailableError, _is_darwin
-from nexus.doc_sensitivity import SensitivityUnknown, flagged, sensitive_tumbler_for_uri
 from nexus.dt_pages import DT_SCHEME as _DT_SCHEME
 from nexus.dt_pages import database_pdf_of
 from nexus.dt_pages import select_dt_uri as _select_dt_uri_from_entry
 from nexus.sensitive_output import cli_output_posture
-
-_log = structlog.get_logger(__name__)
 
 # DT records use canonical 8-4-4-4-12 hex UUIDs; tumblers are
 # dot-separated decimal numbers (e.g. ``1.2.3``). The two shapes are
@@ -42,8 +36,6 @@ _UUID_RE = re.compile(
     r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
 )
 _TUMBLER_RE = re.compile(r"\d+(\.\d+)+")
-
-_FINAL = "A refusal is final: do not look for the file another way."
 
 
 def _catalog_entry(tumbler: str) -> object:
@@ -92,14 +84,23 @@ def _not_a_reference() -> click.ClickException:
     )
 
 
+def _record_uuid(uri: str) -> str:
+    """The record UUID of an ``x-devonthink-item://`` URL, without a ``?page=`` query."""
+    return uri.removeprefix(_DT_SCHEME).partition("?")[0]
+
+
 def _given_uri(ref: str) -> str:
-    """The URI a UUID or an ``x-devonthink-item://`` URL names (no catalog read), or ``""``."""
-    uuid = ref.removeprefix(_DT_SCHEME)
-    if _UUID_RE.fullmatch(uuid):
-        return f"{_DT_SCHEME}{uuid}"
-    if ref.startswith(_DT_SCHEME):
+    """The URI a UUID or an ``x-devonthink-item://`` URL names (no catalog read), or ``""``.
+
+    A URL keeps its query, so ``nx dt open`` still opens a page link at its page.
+    """
+    if _UUID_RE.fullmatch(ref):
+        return f"{_DT_SCHEME}{ref}"
+    if not ref.startswith(_DT_SCHEME):
+        return ""
+    if not (ref.isprintable() and _UUID_RE.fullmatch(_record_uuid(ref))):
         raise _not_a_reference()
-    return ""
+    return ref
 
 
 def _require_macos() -> None:
@@ -116,53 +117,16 @@ def _ask_failed(exc: Exception) -> click.ClickException:
         detail = (getattr(exc, "stderr", None) or "").strip()
         if not detail or "/" in detail:
             detail = type(exc).__name__
-    return click.ClickException(f"could not ask DEVONthink: {detail}")
+    message = f"could not ask DEVONthink: {detail}"
+    if cli_output_posture() == "withhold":
+        message += f", so {UNCHECKED}"
+    return click.ClickException(message)
 
 
 def _require_running() -> None:
     # Asked without launching: `tell application` would start DEVONthink.
     if not dt_mod._dt_is_running():
         raise click.ClickException("DEVONthink is not running. Open it and retry.")
-
-
-def _withheld_reason(
-    uuid: str, path: str, *, excluded: bool, tumblers: Sequence[str] = (), surface: str = "nx dt path",
-) -> str:
-    """Why the path of this record must not reach a model (RDR-243 Q2, Q7), or ``""``.
-
-    A record DEVONthink excludes from AI, a document the catalog marks sensitive, and one whose flag
-    cannot be read. The record can be catalogued under its DEVONthink identity (in either case) or as
-    a plain file, whose URI the indexer writes raw (``"file://" + path``), never percent-encoded.
-    """
-    if excluded:
-        return f"DEVONthink excludes record {uuid} from AI"
-    uris = [f"{_DT_SCHEME}{uuid.upper()}", f"{_DT_SCHEME}{uuid.lower()}"]
-    if Path(path).is_absolute():
-        uris += [f"file://{path}", f"file://{Path(path).resolve()}", Path(path).as_uri()]
-    try:
-        found = min(flagged(tumblers), default="")
-        for uri in dict.fromkeys(uris):
-            found = found or sensitive_tumbler_for_uri(uri)
-    except SensitivityUnknown:
-        return "could not read the sensitivity flag from the catalog"
-    if not found:
-        return ""
-    _log.info("sensitive_document_refused", tumbler=found, surface=surface)
-    return f"document {found} is sensitive"
-
-
-def dry_run_lines(records: Sequence[tuple[str, str]]) -> list[str]:
-    """The record lines of ``nx dt index --dry-run``, without the paths :func:`_withheld_reason` holds back."""
-    withholding = cli_output_posture() == "withhold"
-    lines = []
-    for rec in records:
-        uuid, path = rec[0], rec[1]
-        excluded = getattr(rec, "excluded", False)
-        note = "\t(excluded from AI in DEVONthink: imports as sensitive)" if excluded else ""
-        if withholding and _withheld_reason(uuid, path, excluded=excluded, surface="nx dt index --dry-run"):
-            path = "(path not printed: excluded or sensitive)"
-        lines.append(f"  {uuid}\t{path}{note}")
-    return lines
 
 
 @click.command("open")
@@ -216,7 +180,7 @@ def path_cmd(tumbler_or_uuid: str) -> None:
     try:
         _require_running()
         if uri:
-            uuid = uri.removeprefix(_DT_SCHEME)
+            uuid = _record_uuid(uri)
         else:
             uuid = next(iter(dt_mod._dt_uuids_for_path(database_file)), "")
             if not uuid:
@@ -229,9 +193,9 @@ def path_cmd(tumbler_or_uuid: str) -> None:
             raise click.ClickException(f"no file path for DEVONthink record {uuid}: {detail}")
         # Refused before anything about the file is said: a path names the record even in an error.
         if cli_output_posture() == "withhold":
-            excluded = dt_mod._dt_record_excluded(uuid)
-            if reason := _withheld_reason(uuid, path, excluded=excluded, tumblers=tumblers):
-                raise click.ClickException(f"{reason}: its path is not printed under Claude Code. {_FINAL}")
+            exclusion = dt_mod._dt_record_exclusion(uuid)
+            if reason := withheld_reason(uuid, path, exclusion=exclusion, tumblers=tumblers):
+                raise click.ClickException(reason)
     except (DTNotAvailableError, OSError, subprocess.SubprocessError) as exc:
         raise _ask_failed(exc) from exc
     # A record without a file (a group, a bookmark) reports an empty path or "missing value".

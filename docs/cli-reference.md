@@ -650,13 +650,14 @@ Exit codes:
 ### nx dt path
 
 Print the absolute path of a record's file, by tumbler, UUID or
-`x-devonthink-item://` URL. One line on
+`x-devonthink-item://` URL (a `?page=` query is ignored). One line on
 stdout and nothing else; errors go to stderr. A tumbler whose entry has no
 DEVONthink URI but whose PDF lies inside a database is looked up by that path. The path is DEVONthink's own
 `path` property, and it lies inside the database package: read it, never write,
 move or rename anything there. To look at pages of an indexed PDF, open that
-path with a reader that takes a page range. On macOS, `search` and `query`
-results for a PDF kept in DEVONthink name the command with the tumbler.
+path with a reader that takes a page range. On macOS, `search`, `query` and the
+document-level scoped search tools name the command with the tumbler on a PDF
+kept in DEVONthink.
 
 ```bash
 nx dt path 1.2.3
@@ -666,8 +667,12 @@ nx dt path 8EDC855D-213F-40AD-A9CF-9543CC76476B
 The command does not launch DEVONthink. When Claude Code starts the command, it
 refuses a record that DEVONthink excludes from AI, and a document the catalog
 marks sensitive (or whose flag it cannot read), because the path leads to the
-content. A refusal is final. In a terminal the path prints.
-`nx dt index --dry-run` leaves out the same paths.
+content. A refusal is final. When a flag could not be checked, the message says
+so and asks you to retry later. In a terminal the path prints.
+
+`nx dt index` follows the same rule when Claude Code starts it: for an excluded
+or sensitive record, no output names the file, neither the command's lines and
+errors nor the indexer's log events.
 
 Exit codes:
 
