@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from nexus.cli import main
+from nexus.daemon import service_registry
 from nexus.db import pg_cluster_upgrade as upgrade
 from nexus.db.pg_upgrade.status import Observation, read_status
 from tests._module_seam import setattr_in
@@ -196,3 +197,11 @@ def test_unconfirmed_shutdown_points_at_target(rig: Rig) -> None:
     row = status(rig)
     assert row["evidence"] == str(rig.pgdata)
     assert (rig.pgdata / "pg_upgrade_output.d/log.txt").is_file()
+
+
+def test_status_rejects_another_service_identity(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    Observation(rig.cfg, 17, 19).publish("copy", now=100)
+    assert read_status(rig.cfg, now=101)["state"] == "active"
+    owner = (rig.cfg / "pg-upgrade-status.json").stat().st_uid
+    monkeypatch.setattr(service_registry, "service_identity", lambda: str(owner + 1))
+    assert read_status(rig.cfg, now=101)["state"] == "unknown"

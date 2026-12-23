@@ -15,6 +15,8 @@ from pathlib import Path
 
 import structlog
 
+from nexus.daemon import service_registry
+
 _FILE: str = "pg-upgrade-status.json"
 _INTERVAL: int = 10
 _PHASES: set[str] = {"moving", "initdb", "check", "copy", "rollback", "starting_service", "extensions", "analyze"}
@@ -108,7 +110,7 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
         path = directory / _FILE
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or str(info.st_uid) != service_registry.service_identity():
                 return unknown
             row = json.loads(stream.read(16385)) if info.st_size <= 16384 else None
         if not isinstance(row, dict) or not re.fullmatch("[0-9a-f]{32}", row["operation"]):
