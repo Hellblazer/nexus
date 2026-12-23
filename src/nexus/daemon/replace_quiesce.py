@@ -49,6 +49,9 @@ PostgreSQL bundle): the first replacement that actually happens stops the stack,
 later one that needs more (PostgreSQL) stops that too, and the stack is started
 once when the run ends. A replacement that is skipped as unchanged never joins, so
 a run that changes nothing stops nothing.
+
+A swapped PostgreSQL bundle is not settled until a server has started on it (:class:`PgSwap`, nexus-lyfv5): the start
+after the replacement keeps it, or puts the previous one back when that start fails.
 """
 from __future__ import annotations
 
@@ -78,6 +81,19 @@ class RestartAfterReplaceError(OSError):
     """
 
     slow_start: bool = False
+    #: Set when PostgreSQL did not start on a swapped-in bundle (nexus-lyfv5): what was done with the previous one.
+    bundle_not_started: str = ""
+    #: With ``bundle_not_started``: the previous bundle is back and everything this run had to start has started.
+    recovered: bool = False
+
+
+@dataclass
+class PgSwap:
+    """A PostgreSQL bundle swapped in under a quiesce that no server has started on yet. *keep* drops what it
+    displaced and records the new one; *restore* puts the displaced one back."""
+
+    keep: Callable[[], None]
+    restore: Callable[[], None]
 
 
 @dataclass
@@ -106,6 +122,8 @@ class QuiesceState:
     #: a stop made for the engine. Set by :func:`quiesced`; raises
     #: :class:`ReplaceBlockedError` when the cluster cannot be stopped.
     stop_pg_if_running: Callable[[], None] = field(default=lambda: None, repr=False)
+    #: A bundle swapped in by the body, settled by the restart after it. Set by ``nexus.db.pg_bundle.extract_bundle``.
+    pg_swap: PgSwap | None = field(default=None, repr=False)
 
 
 def default_ops(config_dir: Path) -> QuiesceOps:
@@ -290,6 +308,9 @@ def quiesced(
     *restart_after* False skips the restart after a SUCCESSFUL body, for a
     caller that restarts (and verifies) the service itself next; a failed body
     always restarts, so a failed replacement never leaves the service down.
+    A body that swapped the PostgreSQL bundle (:attr:`QuiesceState.pg_swap`) has
+    PostgreSQL started either way, to show the new bundle works; only the service
+    then waits for that caller.
 
     The stop and the start are the same on every platform (nexus-86aaz).
     *platform* is accepted for the callers and tests that inject the host; it
@@ -359,35 +380,83 @@ def quiesced(
         if failure and isinstance(exc, Exception):
             exc.add_note(f"The restart afterwards also failed: {failure}")
         raise
-    if restart_after:
-        _restart(effects, state)
+    if restart_after or state.pg_swap is not None:
+        _restart(effects, state, service=restart_after)
 
 
-def _restart(effects: QuiesceOps, state: QuiesceState) -> None:
-    """Start what this run stopped, PostgreSQL first. Raises on failure.
+def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool]:
+    """Start PostgreSQL on a swapped-in bundle. It starts: the bundle is kept, and a server that was not running
+    before is stopped again. It does not: the previous bundle is put back. Returns ``(what happened, put back)``,
+    ``("", True)`` when the new bundle was kept. Never raises."""
+    swap, state.pg_swap = state.pg_swap, None
+    assert swap is not None
+    try:
+        effects.start_pg()
+    except Exception as exc:  # noqa: BLE001 - every failure to start is answered the same way
+        why = f"PostgreSQL did not start on the new bundle: {str(exc).rstrip('. ')}."
+        _log.error("pg_bundle_new_server_did_not_start", error=str(exc))
+        try:
+            if effects.pg_running():  # a start that timed out can leave a server running on the new tree
+                effects.stop_pg()
+            swap.restore()
+        except Exception as undo:  # noqa: BLE001 - reported to the operator, with both trees on disk
+            _log.error("pg_bundle_restore_failed", error=str(undo))
+            return (
+                f"{why} The previous bundle could not be put back ({str(undo).rstrip('. ')}); it is in "
+                "pg-bundle.replaced under the config directory.",
+                False,
+            )
+        return f"{why} The previous bundle and its recovery files were put back.", True
+    if state.stopped_pg:
+        state.restarted.append("postgresql")
+    else:
+        try:
+            effects.stop_pg()  # it was not running: leave it that way
+        except Exception as exc:  # noqa: BLE001 - a server left running is not a failed replacement
+            _log.warning("pg_bundle_verification_stop_failed", error=str(exc))
+    swap.keep()
+    return "", True
+
+
+def _restart(effects: QuiesceOps, state: QuiesceState, *, service: bool = True) -> None:
+    """Start what this run stopped, PostgreSQL first; a swapped-in bundle is settled first. Raises on failure.
+    *service* False starts PostgreSQL only.
 
     A step that already ran (``state.restarted``) is not run again, so a restart on
     a failure path after one that already happened does not start anything twice."""
     step = ""
+    not_started, restored = "", True
+    if state.pg_swap is not None:
+        not_started, restored = _settle_pg_swap(effects, state)
+        if not restored:
+            err = RestartAfterReplaceError(not_started)
+            err.bundle_not_started = not_started
+            raise err
     try:
         if state.stopped_pg and "postgresql" not in state.restarted:
             step = "PostgreSQL"
             effects.start_pg()
             state.restarted.append("postgresql")
-        if state.stopped_service and "service" not in state.restarted:
+        if service and state.stopped_service and "service" not in state.restarted:
             step = "the storage service"
             effects.start_service()
             state.restarted.append("service")
     except Exception as exc:
         err = RestartAfterReplaceError(
-            f"{step} could not be started again after the replacement: {exc}. "
+            (f"{not_started} Then " if not_started else "")
+            + f"{step} could not be started again after the replacement: {exc}. "
             + ("Run `nx backup`, then 'nx daemon service start'."  # the legacy-chash guard refused (exit 75)
                if getattr(exc, "exit_code", None) == 75 else "Run 'nx daemon service start'.")
         )
+        err.bundle_not_started = not_started
         # nexus-86aaz r2: the raiser decides (StorageServiceStartError.still_starting), never the
         # message text, so a unit that is crash-looping or reported an error stays a failure.
         err.slow_start = step == "the storage service" and bool(getattr(exc, "still_starting", False))
         raise err from exc
+    if not_started:
+        err = RestartAfterReplaceError(not_started)
+        err.bundle_not_started, err.recovered = not_started, True
+        raise err
 
 
 def _restart_best_effort(effects: QuiesceOps, state: QuiesceState) -> str | None:

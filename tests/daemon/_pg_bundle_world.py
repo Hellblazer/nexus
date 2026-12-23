@@ -44,7 +44,7 @@ def _older_version_str() -> str:
 
 def _txz(
     dest_dir: Path, name: str, *, background: bool, pg_version: str = "17.5", variant: str = "",
-    pg_ctl_body: str | None = None, vector: str | None = "0.8.0", pgbg: str = "1.0",
+    pg_ctl_body: str | None = None, vector: str | None = "0.8.0", pgbg: str = "2.0",  # 2.0.4 and 2.0.5 both say 2.0
 ) -> Path:
     """A tiny bundle shaped like the real artifact: bin/ stubs, the relocation marker and,
     when *background* is set, the pg_background control file where the real bundle has it
@@ -127,6 +127,7 @@ class _World:
         self.events = self.stack.events  # the stack's effects and the downloads, in order
         self.downloads: list[str] = []
         self.fetched: list[tuple[str, str]] = []  # (release tag, asset) of each download
+        self.identities: list[str | None] = []  # the signing identity each download asked for, None is the default
         self.variants: dict[str, Path] = {}  # release assets published beside the default bundle
         self.download_error: Exception | None = None
         self.shipped: Path | None = None
@@ -136,7 +137,8 @@ class _World:
         self.busy: str | None = None  # why the engine is busy, for the converged leg's idle gate
         monkeypatch.setattr(pg_bundle_refresh, "engine_busy_reason", lambda _cfg, **_kw: self.busy)
 
-    def _fetch(self, tag, name, tmp, checker):
+    def _fetch(self, tag, name, tmp, checker, identity_regexp=None):
+        self.identities.append(identity_regexp)
         self.downloads.append(name)
         self.fetched.append((tag, name))
         self.events.append("download")

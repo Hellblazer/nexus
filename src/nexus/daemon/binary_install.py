@@ -1252,6 +1252,7 @@ def pg_bundle_dest(config_dir: Path, *, platform_tag: str | None = None) -> Path
 
 def _fetch_verified(
     tag: str, name: str, tmp: Path, checker: _SignatureChecker | None,
+    *, identity_regexp: str = CERT_IDENTITY_REGEXP,
 ) -> tuple[Path, str, str]:
     """Download release asset *name* at *tag* into *tmp* and pass it through BOTH
     fail-closed gates (sha256, then sigstore signature). Returns
@@ -1268,7 +1269,7 @@ def _fetch_verified(
     _download(f"{asset_url}.sigstore.json", bundle)
 
     digest = verify_sha256(asset, sha_sidecar)
-    verify_signature(asset, bundle, checker=checker)
+    verify_signature(asset, bundle, identity_regexp=identity_regexp, checker=checker)
     return asset, digest, asset_url
 
 

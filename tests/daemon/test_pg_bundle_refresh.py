@@ -77,8 +77,9 @@ def test_an_engine_change_refreshes_the_bundle_under_the_one_stop(world):
     assert kwargs["restart_after"] is False
     assert kwargs["quiesce"] is not None  # the engine joins the shared stop
     assert world.has_background()
-    # the stack stops once; nothing starts it until the convergence cycle does, once
-    assert world.stops == ["stop_service", "stop_pg"]
+    # the stack stops once. PostgreSQL alone starts here, to show the new bundle works before the old one is dropped
+    # (nexus-lyfv5); the service waits for the convergence cycle, which starts it once
+    assert world.stops == ["stop_service", "stop_pg", "start_pg"]
     assert _service_starts(cycle) == 1
     assert any("converged engine" in a for a in actions), actions
 
@@ -379,7 +380,8 @@ def test_the_engine_change_path_downloads_and_stages_the_bundle_before_the_stack
     _converge(world, engine="older")
 
     assert world.events[:2] == ["download", "extract"], world.events
-    assert world.events[2:] == ["stop_service", "stop_pg"], world.events  # no download, no extraction while stopped
+    # no download and no extraction while stopped; the start is the new server proving itself before the old tree goes
+    assert world.events[2:] == ["stop_service", "stop_pg", "start_pg"], world.events
     assert world.has_background()
 
 

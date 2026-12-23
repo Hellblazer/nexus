@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which PostgreSQL bundle asset an install takes from a release, and its download (nexus-lyfv5).
 
-engine-service-v1.0.0 publishes a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags
-publish only the PostgreSQL 19 default. A bundle swap never changes the major version
-(:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0 or later, an install whose data directory is PostgreSQL 17
-takes that one release's variant, whatever the pin has moved to. Every other install takes the asked tag's default.
+The first published held tag, engine-service-v1.0.1, publishes a PostgreSQL 19 default beside a PostgreSQL 17 variant,
+and later ordinary tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 failed qualification and is never
+published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
+or later, an install whose data directory is PostgreSQL 17 takes that one release's variant, whatever the pin has moved
+to. Every other install takes the asked tag's default.
 
 The archive is always stored under the default name. In the sidecar ``asset`` is that local name, which the lost-tree
 recovery check reads, and ``source_url`` names the release asset the bytes came from.
@@ -24,9 +25,9 @@ if TYPE_CHECKING:
 
 _log = structlog.get_logger(__name__)
 
-#: The one release that publishes a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Fixed, never derived from
-#: the pin: ordinary tags after it build only the default.
-PG17_SOURCE_TAG: str = "engine-service-v1.0.0"
+#: The first published held tag: the one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Fixed,
+#: never derived from the pin: ordinary tags after it build only the default.
+PG17_SOURCE_TAG: str = "engine-service-v1.0.1"
 
 #: The pgvector of that release's PostgreSQL 17 variant (``scripts/pg_candidate_manifest.py`` names the assets).
 PG17_VARIANT_VECTOR: str = "0.8.7"
@@ -63,10 +64,18 @@ def bundle_source(config_dir: Path, tag: str, platform_tag: str | None = None) -
 
 
 def sidecar_is_from(meta: dict, source: BundleSource) -> bool:
-    """True when the sidecar *meta* records *source*'s tag and release asset. The tag alone does not say which: 1.0.0
-    has two assets an install can hold under the one local name."""
+    """True when the sidecar *meta* records *source*'s tag and release asset. The tag alone does not say which: the
+    held release has two assets an install can hold under the one local name."""
     recorded = str(meta.get("source_url") or meta.get("asset") or "").rsplit("/", 1)[-1]
     return meta.get("tag") == source.tag and recorded == source.asset
+
+
+def _release_identity(tag: str) -> str:
+    """The signing identity of *tag*'s own release run, and no other tag's."""
+    from nexus.daemon.binary_install import CERT_IDENTITY_REGEXP  # noqa: PLC0415 - binary_install re-exports from here
+
+    workflow, _any_tag = CERT_IDENTITY_REGEXP.rsplit("engine-service-v", 1)
+    return workflow + re.escape(tag)
 
 
 def replacement_outlook(config_dir: Path, tag: str) -> tuple[bool, str]:
@@ -91,7 +100,10 @@ def replacement_outlook(config_dir: Path, tag: str) -> tuple[bool, str]:
         )
     if source.vector is None:
         return True, ""
-    installed = pg_bundle._vector_default(pg_bundle.bundle_extract_root(config_dir))  # noqa: SLF001 - the guard's own reading
+    try:
+        installed = pg_bundle._vector_default(pg_bundle.bundle_extract_root(config_dir))  # noqa: SLF001 - the guard's own reading
+    except pg_bundle.PgBundleSwapRefused as exc:
+        return False, str(exc)
     if not pg_bundle._keeps_vector_line(installed, source.vector):  # noqa: SLF001 - the guard's own rule
         return False, (
             f"the PostgreSQL 17 bundle of {source.tag} has pgvector {source.vector}, the installed one is "
@@ -129,10 +141,12 @@ def install_pg_bundle(
 
     binary_install._validate_tag(tag)  # noqa: SLF001
     source = bundle_source(config_dir, tag, platform_tag)
+    # The PostgreSQL 17 variant comes from one fixed release: only that release's signature is accepted for it.
+    pinned = {"identity_regexp": _release_identity(source.tag)} if source.vector else {}
     with tempfile.TemporaryDirectory(
         dir=str(download_dir) if download_dir else None, prefix="nx_install_pgbundle_"
     ) as td:
-        asset, digest, asset_url = binary_install._fetch_verified(source.tag, source.asset, Path(td), checker)  # noqa: SLF001
+        asset, digest, asset_url = binary_install._fetch_verified(source.tag, source.asset, Path(td), checker, **pinned)  # noqa: SLF001
         dest = binary_install.pg_bundle_dest(config_dir, platform_tag=platform_tag)
         provenance = binary_install._provenance(source.tag, dest.name, digest, asset_url, installed_by)  # noqa: SLF001
         placed = place_verified_archive(config_dir, asset, dest, provenance)

@@ -1347,7 +1347,7 @@ def service_install_binary_cmd(
             # The files are in; what failed is starting the stack again. Slow is not
             # failed: a supervisor that is alive while the new engine migrates has not
             # answered within the start's 60 s, which says nothing about whether it will.
-            if not exc.slow_start:
+            if not exc.slow_start or exc.bundle_not_started:
                 click.echo(f"Error: {exc}", err=True)
                 sys.exit(2)
             click.echo(
@@ -1438,7 +1438,8 @@ def _install_binary_steps(
         def _echo_installed(pg_dest: Path, pg_prov: dict) -> None:
             downloaded.append(pg_dest)
             click.echo(f"Installed {pg_prov['asset']} ({source.tag})")
-            click.echo(f"  -> {pg_dest}")
+            if pg_dest.parent.name != "pg-pending":  # a waiting download moves once PostgreSQL starts on it
+                click.echo(f"  -> {pg_dest}")
             click.echo(f"  sha256:  {pg_prov['sha256'][:16]}…")
             click.echo("  signature: verified (keyless Sigstore)")
 

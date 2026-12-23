@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -349,7 +350,11 @@ def _vector_default(root: Path) -> str | None:
     for background in pg_background_control_files(root):
         control = background.with_name("vector.control")
         if control.is_file():
-            match = re.search(r"(?m)^\s*default_version\s*=\s*'([^']+)'", control.read_text(encoding="utf-8"))
+            try:
+                text = control.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PgBundleSwapRefused(f"Cannot read {control}: {exc}") from exc
+            match = re.search(r"(?m)^\s*default_version\s*=\s*'([^']+)'", text)
             return match.group(1) if match else None
     return None
 
@@ -539,8 +544,15 @@ def extract_bundle(
     *,
     quiesce: AbstractContextManager[object] | None = None,
     platform: str | None = None,
+    on_in_place: Callable[[], None] | None = None,
 ) -> Path:
     """Idempotently extract *archive* to *extract_root*; return the ``bin/`` dir.
+
+    *on_in_place* is called once the tree made from *archive* is the one to keep: at once
+    when nothing is swapped, and after a swap only when PostgreSQL has started on the new
+    tree (nexus-lyfv5). Until then the displaced tree stays at ``<root>.replaced``, and a
+    server that does not start gets it back
+    (:class:`~nexus.daemon.replace_quiesce.PgSwap`).
 
     A complete prior extraction of THE SAME archive is a no-op — the existing
     tree is preserved, so a user-modified or already-provisioned bundle is never
@@ -586,10 +598,12 @@ def extract_bundle(
     bin_dir = bundle_bin_dir(extract_root)
     marker = extract_root / _EXTRACT_MARKER
     identity = _archive_identity(archive)
+    in_place = on_in_place if on_in_place is not None else (lambda: None)
     if is_bundle_extracted(extract_root):
         recorded = marker.read_text(encoding="utf-8") if marker.is_file() else ""
         if recorded == identity:
             _log.debug("pg_bundle_already_extracted", extract_root=str(extract_root))
+            in_place()
             return bin_dir
         if recorded and recorded == _legacy_archive_identity(archive):
             # A marker from before this change names the file by name, size and
@@ -600,6 +614,7 @@ def extract_bundle(
             # nothing the first time it is seen either.
             _write_marker(extract_root, identity)
             _log.info("pg_bundle_marker_adopted", extract_root=str(extract_root))
+            in_place()
             return bin_dir
         # A pre-xzop6 marker carries only "source=..." and cannot be compared, and
         # a legacy marker whose file has since been rewritten (same name, new mtime)
@@ -626,8 +641,9 @@ def extract_bundle(
         # swap.
         staging = _stage(archive, extract_root, identity)
 
-        # Swap: move the old tree aside (fast rename), move the proven tree
-        # into place, then drop the old one. If the second rename fails the
+        # Swap: move the old tree aside (fast rename) and move the proven tree
+        # into place. The old one is dropped only when a server has started on
+        # the new one (nexus-lyfv5). If the second rename fails the
         # backup is restored, so the window where neither exists is a single
         # rename wide and is recoverable. The tree is first freed
         # of the running PostgreSQL. The marker is already in the staged tree
@@ -639,15 +655,17 @@ def extract_bundle(
         guard = quiesce if quiesce is not None else _bundle_quiesce(
             extract_root.parent, platform=platform,
         )
+        # Only an existing cluster can show that the new tree starts.
+        cluster = cluster_major(extract_root.parent) is not None
         try:
-            with guard:
+            with guard as state:
                 replace_with_retry(extract_root, backup, platform=platform)
                 try:
                     replace_with_retry(staging, extract_root, platform=platform)
                 except Exception:
                     replace_with_retry(backup, extract_root, platform=platform)
                     raise
-                shutil.rmtree(backup, ignore_errors=True)
+                _hand_over_swap(state if cluster else None, extract_root, backup, in_place, platform)
         except BaseException:
             # Refused before the swap, or failed in it with the old tree put
             # back: the staged tree is hundreds of megabytes nobody will use,
@@ -660,13 +678,39 @@ def extract_bundle(
         if extract_root.exists():
             shutil.rmtree(extract_root)
         replace_with_retry(staging, extract_root, platform=platform)
+        in_place()
     else:
         # Nothing usable is present, so extracting in place risks nothing.
         _extract_and_validate(archive, extract_root)
         _write_marker(extract_root, identity)
+        in_place()
 
     _log.info("pg_bundle_extracted", bin_dir=str(bin_dir))
     return bin_dir
+
+
+def _hand_over_swap(
+    state: object, extract_root: Path, backup: Path, in_place: Callable[[], None], platform: str | None,
+) -> None:
+    """Give the quiesce that made room for a swap the two ways to end it. With no quiesce that restarts a server
+    (*state* is not a ``QuiesceState``) the swap is kept at once."""
+    from nexus.daemon.replace_quiesce import PgSwap, QuiesceState  # noqa: PLC0415 - deferred: the daemon package imports this module
+
+    def keep() -> None:
+        shutil.rmtree(backup, ignore_errors=True)
+        in_place()
+
+    def restore() -> None:
+        failed = extract_root.parent / (extract_root.name + ".failed")
+        shutil.rmtree(failed, ignore_errors=True)
+        replace_with_retry(extract_root, failed, platform=platform)
+        replace_with_retry(backup, extract_root, platform=platform)
+        shutil.rmtree(failed, ignore_errors=True)
+
+    if isinstance(state, QuiesceState):
+        state.pg_swap = PgSwap(keep, restore)
+    else:
+        keep()
 
 
 def staging_dir(extract_root: Path) -> Path:

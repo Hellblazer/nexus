@@ -245,6 +245,18 @@ def _bundle_gap(config_dir: Path) -> bool:
         return False
 
 
+def _bundle_held_note(config_dir: Path) -> str | None:
+    """Why an override-held PostgreSQL 17 bundle was left alone, or ``None``."""
+    from nexus.daemon.binary_install import PINNED_SERVICE_TAG  # noqa: PLC0415 — deferred, as below
+    from nexus.daemon.pg_bundle_refresh import override_held_note  # noqa: PLC0415 — deferred, keeps the cold start light
+
+    try:
+        return override_held_note(config_dir, PINNED_SERVICE_TAG or "")
+    except Exception:  # noqa: BLE001 — a note that cannot be worked out is no note
+        _log.warning("pg_bundle_probe_failed", exc_info=True)
+        return None
+
+
 def _bundle_report(config_dir: Path, *, actions: tuple[str, ...] = ()) -> PreconditionReport:
     from nexus.daemon.pg_bundle_refresh import bundle_lacks_pg_background, refresh_applicable  # noqa: PLC0415 — deferred, keeps the cold start light
 
@@ -254,6 +266,8 @@ def _bundle_report(config_dir: Path, *, actions: tuple[str, ...] = ()) -> Precon
         if gap and bundle_lacks_pg_background(config_dir)
         else "the extracted PostgreSQL 17 bundle is behind the one this release takes"
     )
+    if note := _bundle_held_note(config_dir):
+        actions = (*actions, note)
     return PreconditionReport(
         name="pg-bundle",
         applicable=refresh_applicable(config_dir),
