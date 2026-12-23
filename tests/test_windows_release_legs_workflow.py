@@ -104,7 +104,8 @@ def test_each_workflow_really_has_windows_jobs(name: str) -> None:
 _RESULTS = ("success", "failure", "skipped", "cancelled")
 
 
-def _eval_if(cond: object, *, switch: str, actor: str = "Hellblazer", results: dict[str, str] | None = None) -> bool:
+def _eval_if(cond: object, *, switch: str, actor: str = "Hellblazer", results: dict[str, str] | None = None,
+             rehearsal: bool = False, event: str = "workflow_dispatch", ref: str = "refs/heads/develop") -> bool:
     """A job-level `if` evaluated as GitHub would, for the expression subset these workflows use:
     `!cancelled()`, `always()`, `github.actor`, `needs.<job>.result`, `vars.NX_WINDOWS_RELEASE_LEGS`,
     startsWith(github.ref, ...), == != && || !. Anything else raises: an `if` this cannot evaluate is
@@ -116,6 +117,9 @@ def _eval_if(cond: object, *, switch: str, actor: str = "Hellblazer", results: d
     expr = expr.replace("!cancelled()", "True").replace("always()", "True")
     expr = re.sub(r"needs\.([\w-]+)\.result", lambda m: f"R[{m.group(1)!r}]", expr)
     expr = expr.replace("vars.NX_WINDOWS_RELEASE_LEGS", "SWITCH").replace("github.actor", "ACTOR")
+    expr = expr.replace("inputs.rehearse_held", str(rehearsal)).replace("github.event_name", repr(event))
+    expr = expr.replace("github.ref_type", repr("tag" if ref.startswith("refs/tags/") else "branch"))
+    expr = expr.replace("github.ref", repr(ref))
     expr = re.sub(r"!(?!=)", " not ", expr).replace("&&", " and ").replace("||", " or ")
     try:
         return bool(eval(expr, {"__builtins__": {}}, {"R": results or {}, "SWITCH": switch, "ACTOR": actor, "True": True}))  # noqa: S307 - the repo's own expression
@@ -138,7 +142,7 @@ def test_every_win_release_job_is_off_when_the_switch_is_off(name: str) -> None:
         for switch in ("", "off", "false", "0"):
             for combo in itertools.product(_RESULTS, repeat=len(needed)):
                 for actor in ("Hellblazer", "someone-else"):
-                    assert _eval_if(job["if"], switch=switch, actor=actor, results=dict(zip(needed, combo))) is False, (
+                    assert _eval_if(job["if"], rehearsal=job_id == "rehearse-held-windows", switch=switch, actor=actor, results=dict(zip(needed, combo))) is False, (
                         f"{name}:{job_id} would run with NX_WINDOWS_RELEASE_LEGS={switch!r}, actor={actor!r}, "
                         f"needs={dict(zip(needed, combo))}: it would queue for a runner that is not there"
                     )
@@ -150,7 +154,7 @@ def test_every_win_release_job_can_run_when_the_switch_is_on_so_the_off_check_is
     owner as actor and every needed job green, each of these jobs is enabled."""
     for job_id, job in _win_jobs(name).items():
         ok = {n: "success" for n in _needs(job)}
-        assert _eval_if(job["if"], switch="on", results=ok) is True, f"{name}:{job_id} cannot run even with the switch on"
+        assert _eval_if(job["if"], rehearsal=job_id == "rehearse-held-windows", switch="on", results=ok) is True, f"{name}:{job_id} cannot run even with the switch on"
 
 
 @pytest.mark.parametrize("name", WINDOWS_WORKFLOWS)
@@ -159,7 +163,7 @@ def test_every_win_release_job_is_off_for_anyone_but_the_owner_even_with_the_swi
     Evaluated: switch on, every needed job green, a different actor -> the job does not run."""
     for job_id, job in _win_jobs(name).items():
         ok = {n: "success" for n in _needs(job)}
-        assert _eval_if(job["if"], switch="on", actor="someone-else", results=ok) is False, (
+        assert _eval_if(job["if"], rehearsal=job_id == "rehearse-held-windows", switch="on", actor="someone-else", results=ok) is False, (
             f"{name}:{job_id} runs on {LABEL} for an actor who is not the owner"
         )
 
@@ -173,7 +177,7 @@ def test_the_evaluator_itself_tells_a_guarded_if_from_a_broken_one() -> None:
     assert _eval_if(good, switch="on", actor="other", results=ok) is False
     assert _eval_if(good, switch="on", results={"a": "failure"}) is False
     with pytest.raises(AssertionError, match="cannot evaluate"):
-        _eval_if("${{ github.event_name == 'push' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}", switch="off")
+        _eval_if("${{ github.unsupported == 'push' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}", switch="off")
 
 
 def test_the_label_is_a_bare_custom_label_never_an_array_or_self_hosted() -> None:

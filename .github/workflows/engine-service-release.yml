@@ -51,6 +51,11 @@ name: Engine Service Native Release
 on:
   workflow_dispatch:
     inputs:
+      rehearse_held:
+        description: Build held PG packages on develop with ephemeral keys and no publication
+        type: boolean
+        required: false
+        default: false
       mac_runner:
         description: >-
           Runner label for the mac-arm64 legs. Default is lab-mac-m, the lab
@@ -82,6 +87,7 @@ jobs:
   # artifact with -Pprebuilt-jooq and need no Docker — which unblocks mac-arm64
   # (GH macOS runners have no Docker). nexus-f6j31.
   jooq-codegen:
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') }}
     name: jOOQ codegen (linux, Docker)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -148,7 +154,7 @@ jobs:
     outputs:
       mode: ${{ steps.policy.outputs.mode }}
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/engine-service-v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/engine-service-v')
     timeout-minutes: 10
     steps:
       # nexus-3wh8d.28: a tag whose tree carries a changeset listed in scripts/release-holds.txt gets no release,
@@ -1064,7 +1070,7 @@ jobs:
     # the Actions-artifact dev path); if it fails outright, this job's `if:`
     # below blocks rather than uploading into a void.
     needs: create-release
-    if: ${{ !cancelled() && needs.create-release.result != 'failure' }}
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') && !cancelled() && needs.create-release.result != 'failure' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -1101,7 +1107,8 @@ jobs:
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
       #   bash git curl tar shasum: checkout, source fetch, digests
       #   make cc and the Homebrew bison/flex kegs: scripts/build_pg_bundle.sh
-      - name: Host binaries present (labrun-owz)
+      - &held-mac-probe
+        name: Host binaries present (labrun-owz)
         if: runner.environment == 'self-hosted'
         shell: bash
         env:
@@ -1157,7 +1164,7 @@ jobs:
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
         env:
           MANYLINUX_IMAGE: ${{ matrix.target.image }}
-        run: |
+        run: &held-unix-build |
           set -euo pipefail
           bundle="$GITHUB_WORKSPACE/bundle"
           mkdir -p "$bundle"
@@ -1178,7 +1185,7 @@ jobs:
           fi
 
       - name: Package .txz
-        run: |
+        run: &held-unix-package |
           set -euo pipefail
           bundle="$GITHUB_WORKSPACE/bundle"
           mkdir -p dist
@@ -1403,7 +1410,7 @@ jobs:
     name: Build + sign + publish PG bundle ${{ matrix.variant }} (windows-x64)
     runs-on: win-release
     needs: create-release
-    if: ${{ !cancelled() && github.actor == 'Hellblazer' && needs.create-release.result != 'failure' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') && !cancelled() && github.actor == 'Hellblazer' && needs.create-release.result != 'failure' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1460,7 +1467,7 @@ jobs:
 
       - name: Build PG + pgvector bundle (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
-        run: |
+        run: &held-win-build |
           & $env:PYTHON scripts\build_pg_bundle_windows.py build --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Refresh the VC++ runtime from the current redist (cache hit only)
@@ -1469,11 +1476,11 @@ jobs:
           & $env:PYTHON scripts\build_pg_bundle_windows.py refresh-runtime --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Verify the bundle layout
-        run: |
+        run: &held-win-verify |
           & $env:PYTHON scripts\build_pg_bundle_windows.py verify --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Package .txz
-        run: |
+        run: &held-win-package |
           & $env:PYTHON scripts\build_pg_bundle_windows.py package --prefix "$env:GITHUB_WORKSPACE\bundle" --out-dir dist
 
       - name: Give the candidate a distinct archive and checksum
@@ -1746,3 +1753,60 @@ jobs:
     uses: ./.github/workflows/engine-bundle-canary.yml
     with:
       tag: ${{ github.ref_name }}
+
+  # Three independent builds plus the installer alias, per platform.
+  rehearse-held:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer'
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0"]
+        target:
+          - { arch: linux-amd64, runner: ubuntu-latest, image: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { arch: linux-arm64, runner: ubuntu-24.04-arm, image: "quay.io/pypa/manylinux_2_28_aarch64" }
+          - { arch: mac-arm64, runner: lab-mac-m, image: "" }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - *held-mac-probe
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/rehearse_held_pg.py configure ${{ matrix.target.arch }} "${{ matrix.variant }}"
+      - env:
+          MANYLINUX_IMAGE: ${{ matrix.target.image }}
+        run: *held-unix-build
+      - run: *held-unix-package
+      - run: python3 scripts/rehearse_held_pg.py stage ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
+  rehearse-held-windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer' && vars.NX_WINDOWS_RELEASE_LEGS == 'on'
+    permissions:
+      contents: read
+    runs-on: win-release
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0"]
+    env:
+      PG_BUNDLE_RUNNER: win-release
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/resolve-windows-python
+      - run: |
+          & $env:PYTHON scripts/rehearse_held_pg.py configure windows-x64 "${{ matrix.variant }}"
+      - run: *held-win-build
+      - run: *held-win-verify
+      - run: *held-win-package
+      - run: |
+          & $env:PYTHON scripts/rehearse_held_pg.py stage windows-x64 "${{ matrix.variant }}"
