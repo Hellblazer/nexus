@@ -1330,7 +1330,7 @@ jobs:
       - name: Upload Actions artifact (always — dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.ASSET }}
+          name: ${{ env.PG_ARTIFACT || env.ASSET }}
           path: dist/*
           retention-days: 14
           if-no-files-found: error
@@ -1538,7 +1538,7 @@ jobs:
       - name: Upload Actions artifact (always; dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ matrix.variant == '19.0/1.0.0' && 'nexus-pg-windows-x64' || env.ASSET }}
+          name: ${{ env.PG_ARTIFACT || env.ASSET }}
           path: dist/*
           retention-days: 14
           if-no-files-found: error

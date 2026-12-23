@@ -418,7 +418,7 @@ def test_the_engine_job_takes_the_pg_bundle_from_this_runs_artifact_not_a_rebuil
         s for s in _doc(RELEASE)["jobs"]["build-publish-pg-bundle-windows"]["steps"]
         if str(s.get("uses", "")).startswith("actions/upload-artifact@")
     )
-    assert pg_upload["with"]["name"] == "${{ matrix.variant == '19.0/1.0.0' && 'nexus-pg-windows-x64' || env.ASSET }}"
+    assert pg_upload["with"]["name"] == "${{ env.PG_ARTIFACT || env.ASSET }}"
     assert _doc(RELEASE)["jobs"]["build-publish-pg-bundle-windows"]["env"]["ASSET"] == "nexus-pg-windows-x64"
     leg = steps[_step_index(steps, "./.github/actions/windows-engine-leg")]
     assert leg["with"]["pg-archive"] == f"{download['with']['path']}/nexus-pg-windows-x64.txz"

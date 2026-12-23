@@ -9,7 +9,9 @@ role; and the probe route the script requests is the route the checker looks for
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -69,7 +71,8 @@ def test_the_artifact_names_the_job_downloads_are_the_names_the_build_jobs_uploa
     assert jobs["build-publish-pg-bundle"]["env"]["ASSET"] == "nexus-pg-${{ matrix.target.arch }}"
     for name in ("build-publish", "build-publish-pg-bundle"):
         uploads = [s for s in jobs[name]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact")]
-        assert any(u["with"]["name"] == "${{ env.ASSET }}" for u in uploads), name
+        expected = "${{ env.ASSET }}" if name == "build-publish" else "${{ env.PG_ARTIFACT || env.ASSET }}"
+        assert any(u["with"]["name"] == expected for u in uploads), name
 
 
 def test_the_script_boots_both_shapes_and_hands_each_log_to_the_checker_with_both_secrets() -> None:
@@ -102,7 +105,6 @@ def test_the_labels_the_script_probes_are_the_labels_the_checker_is_given() -> N
 
 def _pack_like_the_release(tmp_path: Path) -> Path:
     """A txz packed the way build-publish-pg-bundle packs it: tar -cJf -C <parent> <basename>, top directory kept."""
-    import subprocess
 
     bundle = tmp_path / "src" / "pgsql"
     (bundle / "bin").mkdir(parents=True)
@@ -117,7 +119,6 @@ def _pack_like_the_release(tmp_path: Path) -> Path:
 def test_the_script_finds_the_bundle_root_in_the_release_layout(tmp_path):
     """The release keeps the bundle's top directory, so initdb is three levels below the extraction dir; a lookup
     that stops at two finds nothing and fails the job on every tag (review of 9a334f58c)."""
-    import subprocess
 
     txz = _pack_like_the_release(tmp_path)
     out = tmp_path / "x"
@@ -131,7 +132,6 @@ def test_the_script_finds_the_bundle_root_in_the_release_layout(tmp_path):
 
 
 def test_the_script_fails_loud_on_a_bundle_with_no_initdb(tmp_path):
-    import subprocess
 
     empty = tmp_path / "src" / "pgsql" / "lib"
     empty.mkdir(parents=True)
@@ -147,8 +147,6 @@ def test_the_script_fails_loud_on_a_bundle_with_no_initdb(tmp_path):
 def test_the_failure_printout_numbers_every_citable_line_and_replaces_both_passwords(tmp_path):
     """The checker cites a failing line by number and never quotes it (CodeQL alert 62), so the smoke's printout
     must show that line under the same number, redacted, even when it is far above the last 40 lines."""
-    import os
-    import subprocess
 
     lines = ["noise"] * 100
     lines[2] = "INFO event=data_move_libraries_failed library=ddl_utils error=auth failed for adm1nPW"

@@ -19,6 +19,9 @@ def configure(arch: str, pair: str, output: Path) -> None:
     name = filename(arch, pair)
     version, vector = pair.split("/")
     with output.open("a", encoding="utf-8") as env:
+        if pair == "19.0/1.0.0":
+            # The native smoke consumers download the platform artifact by its stable name.
+            env.write(f"PG_ARTIFACT=nexus-pg-{arch}\n")
         env.write(f"ASSET={name[:-4]}\nPG_VERSION={version}\nPGVECTOR_VERSION=v{vector}\nPG_BACKGROUND_VERSION=v2.0.5\n")
 
 

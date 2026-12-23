@@ -19,6 +19,8 @@ def test_variants(tmp_path: Path, arch: str, pair: str) -> None:
     output = tmp_path / "env"
     held_pg.configure(arch, pair, output)
     env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    artifact = env.pop("PG_ARTIFACT", env["ASSET"])
+    assert artifact == ("nexus-pg-" + arch if pair.startswith("19.") else pg.filename(arch, pair)[:-4])
     assert env == {"PG_VERSION": pair.split("/")[0], "PGVECTOR_VERSION": "v" + pair.split("/")[1],
                    "PG_BACKGROUND_VERSION": "v2.0.5", "ASSET": pg.filename(arch, pair)[:-4]}
     if arch == "windows-x64":
@@ -179,3 +181,20 @@ def test_windows_archive_upload(variant: str) -> None:
         if name != default:
             expected.extend(f"dist/{name}{suffix}" for suffix in (".manifest.json", ".manifest.json.sigstore.json"))
     assert [arg.replace(chr(92), "/") for arg in json.loads(result.stdout)] == expected
+
+
+@pytest.mark.parametrize("arch", ["linux-arm64", "linux-amd64"])
+def test_linux_held_smoke_finds_one_qualified_artifact(tmp_path: Path, arch: str) -> None:
+    jobs = yaml.safe_load((Path(held_pg.__file__).parents[1] / ".github/workflows/engine-service-release.yml").read_text())["jobs"]
+    consumer = jobs["smoke-native-data-move"]
+    name = next(s["with"]["name"] for s in consumer["steps"] if s.get("with", {}).get("path") == "pgdist")
+    wanted = name.replace("${{ matrix.arch }}", arch)
+    assets = {}
+    for index, pair in enumerate(pg.PAIRS):
+        output = tmp_path / str(index)
+        held_pg.configure(arch, pair, output)
+        env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        artifact = env.get("PG_ARTIFACT", env["ASSET"])
+        assert artifact not in assets
+        assets[artifact] = pair
+    assert assets[wanted] == "19.0/1.0.0"
