@@ -418,7 +418,7 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void resumeBeforeThePostCallReadDoesNotFailTheMove() throws Exception {
         var clock = new MutableClock();
-        String label = "t-paused-retry";
+        String label = "t-resume-before-read";
         registerFaulty(label, 20);
         fault("40001", 0);
         var w = workerOn(clock);
