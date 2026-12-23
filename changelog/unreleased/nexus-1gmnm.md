@@ -9,4 +9,8 @@
   shows as its UUID with an outcome or an exception class. Still shown, because they name no file: an external-embedder refusal
   and its remedy, page-gap numbers, the kind of a MinerU stop and its remedy, a failed catalog stamp, page coverage not checked,
   and where sensitive routing sent the text. Its other lines are not, the stripped-text warning and the `--force` hint among them.
-  `--dry-run` leaves its path out. A process that was already running, such as a MinerU server, is outside this. (nexus-1gmnm)
+  The run-end summary of degraded or unextracted page numbers lists it too, by UUID. `--dry-run` leaves its path out. A process
+  that was already running, such as a MinerU server, is outside this. (nexus-1gmnm)
+- **When `nx dt capture` creates a record and indexing it then fails, the recovery note keeps the flags.** It says to give `nx dt
+  index` the same indexing flags, and adds `--dt-content` for a web capture. The old note dropped `--sensitive` and
+  `--collection`. (nexus-1gmnm)

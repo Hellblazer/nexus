@@ -54,6 +54,13 @@ def _no_subject_row(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_devonthink(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here may reach the DEVONthink running on this machine: an unfaked record-facts read dials
+    it. A test that needs facts fakes ``_dt_call`` or ``_dt_record_facts`` itself."""
+    monkeypatch.setattr("nexus.commands.dt._dt_call", lambda tool, args: None)
+
+
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()

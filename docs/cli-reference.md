@@ -681,7 +681,8 @@ with its `--ack-external-embedder` remedy, page-gap numbers and
 (never the worker's stderr line), a failed catalog stamp, page coverage not
 checked, and the collection that sensitive routing chose. The record's other
 lines are not repeated, the stripped-text warning and the `--force` hint among
-them. In a run with such a record, the details of catalog write warnings and of
+them. The run-end summary of degraded or unextracted page numbers lists such a
+record too, by UUID. In a run with such a record, the details of catalog write warnings and of
 `--enrich` are not shown, and `--dry-run` prints no path for it. Where a closing
 message would name a log event that such a record did not write, it says to
 repeat the command in a terminal.

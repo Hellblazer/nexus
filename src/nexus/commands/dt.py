@@ -2167,7 +2167,8 @@ def capture_cmd(
         # Surface the recovery path before propagating.
         click.echo(
             f"Note: DEVONthink record {uuid} was captured but indexing failed. "
-            f"Recover with: nx dt index --uuid {uuid}",
+            f"Recover with: nx dt index --uuid {uuid}{'' if file_backed else ' --dt-content'}, with the same "
+            "indexing flags you gave capture (--sensitive and --collection among them).",
             err=True,
         )
         raise

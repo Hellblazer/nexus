@@ -15,7 +15,8 @@ its UUID with ``indexed``, ``skipped``, ``failed``, ``not attempted`` or an exce
 it says only what is built from numbers, collection names, tumblers and fixed text: an external-embedder
 refusal and its remedy, page-gap numbers, the kind and exit status of a MinerU stop with its remedy
 (never the worker's stderr), a failed catalog stamp, page coverage not checked, and the collection
-sensitive routing chose. The record's other lines are not repeated.
+sensitive routing chose. The record's other lines are not repeated. The run-end summary of degraded or
+unextracted page numbers lists such a record too, by UUID.
 
 Not covered: a process that was already running before the record (a MinerU server), a write to the
 terminal by any other way than those descriptors, and text that native code buffers itself and writes
