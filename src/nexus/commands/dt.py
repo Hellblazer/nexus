@@ -27,7 +27,7 @@ import structlog
 
 import nexus.devonthink as dt_mod
 from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, open_cmd, path_cmd
-from nexus.commands.dt_cmds.withhold import RunOutput, dry_run_lines
+from nexus.commands.dt_cmds.withhold import RERUN, FileFree, RunOutput, dry_run_lines
 from nexus.config import DEFAULT_EXTRACTOR, EXTRACTOR_CHOICES, get_pdf_extractor, resolve_extractor
 from nexus.devonthink import DTNotAvailableError, DtRecord, _is_darwin
 from nexus.sensitive_write import ack_help, resolve_sensitive_collection, sensitive_help, sensitive_write_kwargs
@@ -233,8 +233,7 @@ def _fail_record_on_mineru_stop(
         "dt_index_mineru_stop", uuid=uuid, error_type=type(exc).__name__, detail=detail,
     )
     failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-    name, detail, remedy = output.mineru_stop(uuid, path, exc, detail, remedy)
-    return stop or _DtMineruStop(name, what, detail, remedy)
+    return stop or _DtMineruStop(output.stop_name(uuid, path), what, detail, remedy)
 
 
 def _index_record(
@@ -1300,8 +1299,9 @@ def index_cmd(
                     dt_collection = _resolve_dt_collection(collection, corpus, ext)
                     if rec_sensitive:
                         try:
-                            dt_collection = resolve_sensitive_collection(
+                            asked, dt_collection = dt_collection, resolve_sensitive_collection(
                                 dt_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
+                            output.routed(uuid, asked, dt_collection, ack=ack_external_embedder)
                         except RuntimeError as exc:
                             failed.append((uuid, path, str(exc)))
                             errored_failed += 1
@@ -1414,8 +1414,9 @@ def index_cmd(
             resolved_collection = _resolve_dt_collection(collection, corpus, ext)
             if rec_sensitive:
                 try:
-                    resolved_collection = resolve_sensitive_collection(
+                    asked, resolved_collection = resolved_collection, resolve_sensitive_collection(
                         resolved_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
+                    output.routed(uuid, asked, resolved_collection, ack=ack_external_embedder)
                 except RuntimeError as exc:
                     failed.append((uuid, path, str(exc)))
                     errored_failed += 1
@@ -1571,6 +1572,7 @@ def index_cmd(
                     else "is excluded from AI in DEVONthink, so DEVONthink's MCP refuses to report its page count"
                 )
                 click.echo(f"  page coverage not checked: {uuid} {why}")
+                output.note(uuid, "page coverage not checked")
             elif ext == ".pdf" and chunks:
                 facts = _dt_record_facts(uuid) if pages_seen is not None else None
                 if pages_seen is None or facts is None or facts["page_count"] <= 0:
@@ -1605,12 +1607,15 @@ def index_cmd(
                             detail += "Re-run with --extractor mineru, or --allow-page-gap to accept."
                         if allow_page_gap:
                             page_gap_allowed += 1
+                            output.note(uuid, "page gap allowed: missing pages "
+                                        f"{', '.join(str(n) for n in missing)} of {facts['page_count']}")
                             click.echo(f"  page gap allowed: {uuid}\t{Path(path).name}: {detail}")
                         else:
                             coverage_failed += 1
-                            failed.append((uuid, path, detail))
+                            failed.append((uuid, path, FileFree(detail)))
             if not stamped:
                 stamp_failed += 1
+                output.note(uuid, "catalog stamp failed")
                 continue
             if link_semantic and _link_semantic_record(uuid):
                 linked += 1
@@ -1628,8 +1633,13 @@ def index_cmd(
     # change and raises, and the indexing above is already done, so the failure
     # is a warning here, the summary below is still printed, and the remaining
     # collections are still tried.
+    for line in output.closing_lines():
+        click.echo(line)
     if enrich and touched_collections:
         from nexus.commands.enrich import run_bib_enrichment  # noqa: PLC0415 — deferred to avoid circular import (commands.enrich)
+
+        if output.withholds_any:
+            click.echo("Bibliographic enrichment details not shown: this run has a withheld record.")
 
         for coll in sorted(touched_collections):
             click.echo(f"\nEnriching bibliographic metadata: {coll}")
@@ -1714,7 +1724,12 @@ def index_cmd(
         click.echo("\nNot attempted:")
         for uuid, path, why in not_attempted:
             click.echo(output.line(uuid, path, why))
-    if stamp_failed:
+    if stamp_failed and output.withholds_any:
+        click.echo(
+            "Some records were indexed but their catalog entry still carries source_uri=file://… instead of "
+            f"x-devonthink-item://<UUID>: {RERUN}."
+        )
+    elif stamp_failed:
         click.echo(
             "Some records were indexed but their catalog entry still "
             "carries source_uri=file://… instead of x-devonthink-item://"
@@ -1775,16 +1790,14 @@ def index_cmd(
             ),
         )
     if catalog_problems:
-        if output.withholds_any:
-            click.echo(
-                "Catalog write problems were reported; their details are not shown because this run has a "
-                "withheld record.")
         # nexus-tp8yk D2b: mirrors commands/index.py's index_repo_cmd — a
         # completion refusal, a manifest write failure, or an identity
         # drop used to leave rc=0. Refusal != unconfirmed: a pre-fence
         # engine's None sentinel still warns at rc 0, untouched by this
         # bead — only a POSITIVE engine verdict or a write/identity
         # failure fails the run.
+        if output.withholds_any:  # its message sends the reader to WARNING lines that were not printed
+            raise click.ClickException(f"one or more records had catalog write problems this run; {RERUN}.")
         raise_identity_drop_exception(subject="record")
     if unexpected_failed or errored_failed or all_unextracted_failed or mineru_stop is not None:
         parts = []
@@ -1794,19 +1807,18 @@ def index_cmd(
                 + (f"; {len(not_attempted)} PDF record(s) not attempted." if not_attempted else ".")
             )
         if unexpected_failed:
-            parts.append(
-                f"{unexpected_failed} record(s) failed with an unexpected error (see Failures above; "
-                "the 'dt_index_unexpected_error' log event carries the traceback)."
-            )
+            pointer = output.pointer("the 'dt_index_unexpected_error' log event carries the traceback")
+            parts.append(f"{unexpected_failed} record(s) failed with an unexpected error (see Failures above; {pointer}).")
         if all_unextracted_failed:
+            pointer = output.pointer("the 'dt_index_failed' log event names each")
             parts.append(
                 f"{all_unextracted_failed} record(s) had every page unextracted: MinerU failed on all of "
-                "them (see Failures above; the 'dt_index_failed' log event names each)."
+                f"them (see Failures above; {pointer})."
             )
         if errored_failed:
+            pointer = output.pointer("the 'dt_index_failed' log event names each")
             parts.append(
-                f"{errored_failed} record(s) failed with RuntimeError or ImportError (see Failures "
-                "above; the 'dt_index_failed' log event names each)."
+                f"{errored_failed} record(s) failed with RuntimeError or ImportError (see Failures above; {pointer})."
             )
         raise click.ClickException(
             " ".join(parts) + " The other records were indexed; the failed ones are retried by the next run."

@@ -240,7 +240,7 @@ def test_a_step_after_the_records_is_silent_when_one_is_withheld(monkeypatch, tm
         assert "did not run (indexing is unaffected): ClickException" in result.stderr
     else:
         assert result.exit_code != 0
-        assert "Catalog write problems were reported" in result.output
+        assert "had catalog write problems this run; details are withheld under Claude Code" in result.stderr
 
 
 @pytest.mark.parametrize("error", [RuntimeError, ValueError, OSError])
@@ -371,6 +371,170 @@ def test_the_closing_error_of_a_mineru_stop_names_no_file(monkeypatch, tmp_path,
     result = _run()
 
     assert result.exit_code != 0
-    assert f"Stopped: MinerU failed systemically on {UUID_A} (MineruSystemicFailure)" in result.output
+    assert f"Stopped: MinerU failed systemically on {UUID_A} (failure class timeout)" in result.output
     assert f"  {UUID_B}: not attempted" in result.output.splitlines()
     _assert_nameless(_said(result), SECRET)
+
+
+RERUN = "details are withheld under Claude Code; rerun `nx dt index --uuid <UUID>` in a terminal"
+NOT_SHOWN = "Details of 1 withheld record(s) are not shown under Claude Code; a terminal run shows them."
+
+
+def _pdf_stack(monkeypatch) -> None:
+    from nexus import pdf_stack
+
+    monkeypatch.setattr(pdf_stack, "ensure_or_exit", lambda *a, **k: None)
+    monkeypatch.setattr(pdf_stack, "refuse_bad_mineru_bounds", lambda *a, **k: None)
+
+
+def _raising(exc: Exception):
+    def behaviour(uuid, path):
+        raise exc
+
+    return behaviour
+
+
+def _failures():
+    from nexus.pdf_extractor import AllPagesUnextractedError
+
+    return {
+        "errored": (RuntimeError("x"), "dt_index_failed"),
+        "unexpected": (ValueError("x"), "dt_index_unexpected_error"),
+        "all_unextracted": (AllPagesUnextractedError("x", total_pages=2), "dt_index_failed"),
+    }
+
+
+@pytest.mark.parametrize("kind", ["errored", "unexpected", "all_unextracted"])
+def test_the_closing_error_points_at_no_log_event_that_was_not_written(monkeypatch, tmp_path, catalog, kind):
+    error, event = _failures()[kind]
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True))
+    _indexer(monkeypatch, _raising(error))
+
+    withheld = _run()
+    _terminal(monkeypatch)
+    seen = _run("--sensitive")
+
+    assert RERUN in withheld.stderr and event not in _said(withheld), _said(withheld)
+    assert f"'{event}' log event" in seen.stderr and RERUN not in _said(seen), _said(seen)
+    assert withheld.output.count(NOT_SHOWN) == 1 and NOT_SHOWN not in seen.output
+
+
+def test_a_failed_catalog_stamp_is_on_the_records_line_and_points_at_a_rerun(monkeypatch, tmp_path, catalog):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True))
+    _indexer(monkeypatch, lambda uuid, path: (False, 1))
+
+    result = _run()
+
+    assert f"  {UUID_A}: indexed (catalog stamp failed)" in result.output.splitlines(), _said(result)
+    assert RERUN in result.output and "dt_stamp_" not in _said(result), _said(result)
+
+
+VOYAGE_DOCS = "docs__withhold__voyage-context-3__v1"
+
+
+@pytest.mark.parametrize("ack", [False, True], ids=["routed", "acknowledged"])
+def test_where_a_withheld_record_went_is_said_once(monkeypatch, tmp_path, catalog, ack):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path)),
+             DtRecord(UUID_B, _secret_path(tmp_path, name="Other")))
+    went_to: list[str] = []
+
+    monkeypatch.setattr(dtcmd, "_index_record", lambda uuid, path, **kw: went_to.append(kw["collection"]) or (True, 1))
+    args = ["dt", "index", "--uuid", UUID_A, "--collection", VOYAGE_DOCS, "--sensitive"]
+
+    result = CliRunner().invoke(main, [*args, "--ack-external-embedder"] if ack else args)
+
+    assert result.exit_code == 0, _said(result)
+    target = went_to[0]
+    lines = [ln for ln in _said(result).splitlines() if ln.startswith("sensitive: ") and target in ln]
+    assert len(lines) == 1, _said(result)
+    assert ("acknowledged" in lines[0]) is ack and (target == VOYAGE_DOCS) is ack, (target, lines)
+
+
+def test_a_refused_external_embedder_keeps_its_remedy(monkeypatch, tmp_path, catalog):
+    from nexus.sensitive_write import ExternalEmbedderRefusedError
+
+    refusal = "a --sensitive index refused: document 1.2.3 is in a Voyage collection. Pass --ack-external-embedder."
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True))
+    _indexer(monkeypatch, _raising(ExternalEmbedderRefusedError(refusal)))
+
+    result = _run("--ack-external-embedder")
+
+    assert f"  {UUID_A}: ExternalEmbedderRefusedError: {refusal}" in result.output.splitlines(), _said(result)
+    _assert_nameless(_said(result), SECRET)
+
+
+@pytest.mark.parametrize("allow", [False, True], ids=["gap_fails", "gap_allowed"])
+def test_a_page_gap_of_a_withheld_record_keeps_its_numbers(monkeypatch, tmp_path, catalog, allow):
+    _pdf_stack(monkeypatch)
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path, ".pdf")))
+    _indexer(monkeypatch, lambda uuid, path: (True, 1, [1]))
+    monkeypatch.setattr(dtcmd, "_dt_record_facts", lambda uuid: {"name": SECRET, "page_count": 3})
+    monkeypatch.setattr(dtcmd, "_stamp_page_gap", lambda uuid, missing: True)
+
+    result = _run("--sensitive", *(["--allow-page-gap"] if allow else []))
+
+    line = next((ln for ln in result.output.splitlines() if ln.startswith(f"  {UUID_A}: ")), "")
+    if allow:
+        assert line == f"  {UUID_A}: indexed (page gap allowed: missing pages 2, 3 of 3)", _said(result)
+    else:
+        assert "1 of 3 pages" in line and "missing pages 2, 3" in line and "--allow-page-gap" in line, _said(result)
+    _assert_nameless(_said(result), SECRET)
+
+
+def test_a_mineru_stop_of_a_withheld_record_keeps_its_reason_and_remedy(monkeypatch, tmp_path, catalog):
+    from nexus.pdf_extractor import MineruSystemicFailure, mineru_stop_reason
+
+    _pdf_stack(monkeypatch)
+    error = MineruSystemicFailure("timeout", "", [1, 2], f"{SECRET}.pdf")
+    what, detail, remedy = mineru_stop_reason(error)
+    path = _secret_path(tmp_path, ".pdf")
+    _records(monkeypatch, DtRecord(UUID_A, path, excluded=True), DtRecord(UUID_B, path, excluded=True))
+    _indexer(monkeypatch, _raising(error))
+
+    result = _run()
+
+    assert f"Stopped: {what} on {UUID_A} ({detail})" in result.output, _said(result)
+    assert remedy in result.output
+    _assert_nameless(_said(result), SECRET)
+
+
+def test_enrich_says_its_details_are_not_shown(monkeypatch, tmp_path, catalog):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True))
+    _indexer(monkeypatch, lambda uuid, path: (True, 1))
+    monkeypatch.setattr("nexus.commands.enrich.run_bib_enrichment", lambda *a, **k: click.echo("enriched"))
+
+    result = _run("--enrich")
+
+    assert "enrichment details not shown" in result.output and "enriched\n" not in result.output, _said(result)
+
+
+def test_an_interrupt_during_a_withheld_record_stays_an_interrupt_and_names_nothing(monkeypatch, tmp_path, catalog):
+    path = _secret_path(tmp_path)
+    _records(monkeypatch, DtRecord(UUID_A, path, excluded=True))
+    _indexer(monkeypatch, _raising(KeyboardInterrupt(f"interrupted in {path}")))
+    disabled_before = logging.root.manager.disable
+
+    result = CliRunner().invoke(
+        main, ["dt", "index", "--uuid", UUID_A, "--collection", BGE_DOCS], standalone_mode=False)
+
+    assert isinstance(result.exception, click.Abort), repr(result.exception)
+    _assert_nameless(_said(result) + "".join(traceback.format_exception(result.exception)), SECRET)
+    assert logging.root.manager.disable == disabled_before
+
+
+def test_a_catalog_that_fails_only_for_the_file_identity_still_withholds(monkeypatch, tmp_path, catalog):
+    def by_source_uri(uri):
+        if uri.startswith("file://"):
+            raise OSError("catalog unreachable")
+        return None
+
+    catalog.by_source_uri = by_source_uri
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path)))
+    _indexer(monkeypatch, lambda uuid, path: (True, 1))
+
+    for extra in ([], ["--dry-run"]):
+        result = _run(*extra)
+
+        assert result.exit_code == 0, _said(result)
+        assert "File names are not shown for some records" in result.output, _said(result)
+        _assert_nameless(_said(result), SECRET)

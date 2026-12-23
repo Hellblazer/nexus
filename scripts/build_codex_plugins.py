@@ -415,6 +415,14 @@ RULES: list[tuple[str, str, object]] = [
     ("llm-backend-bare", r"`?claude -p`?", "headless LLM"),
     ("claude-code-in-claude-code", r"in Claude Code its full name is `([^`]+)`", r"its full name is `\1`"),
     ("claude-code-mcp", r"in Claude Code look at `/mcp`", "look at `/mcp`"),
+    # ``nx dt path`` refuses by the Claude Code markers alone, so the rename below would promise Codex a
+    # refusal it does not get (nexus-1gmnm)
+    ("dt-path-refusal",
+     r"The command refuses a record excluded from AI, or a sensitive document, only when Claude Code runs it; "
+     r"there the refusal is final\. When it says it could not check, retry later\. In both cases do not look for "
+     r"the file another way\.",
+     "Under Codex the command does not refuse. A printed path is not permission to read a record excluded from AI "
+     "in DEVONthink, or a sensitive one."),
     ("claude-code", r"Claude Code", "Codex"),
     # -- Claude's scheduled-session and CI vocabulary, and the word "slash command" for a command skill
     ("ccr-agent-list", r", CCR remote agent", ""),
