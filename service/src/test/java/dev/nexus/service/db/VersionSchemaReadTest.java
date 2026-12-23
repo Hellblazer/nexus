@@ -3,6 +3,7 @@
 package dev.nexus.service.db;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.db.ScriptedConnections.Script;
 import dev.nexus.service.db.ScriptedConnections.Scripted;
 import dev.nexus.service.http.VersionHandler;
@@ -14,13 +15,17 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntFunction;
 
@@ -29,8 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-lyfv5: {@code /version}'s schema identity. A read that worked is kept for the life of the process. One that
- * failed is answered from for thirty seconds and then read again, by one request at a time, so no request but that
- * one waits on the pool (nexus-hubc0). A dead pooled connection is not a failure.
+ * failed is answered from for thirty seconds and then read again, by one request at a time, so once there is a
+ * result no request but that one waits on the pool (nexus-hubc0). Until there is one, a request joins the read in
+ * flight. A dead pooled connection is not a failure.
  */
 class VersionSchemaReadTest {
 
@@ -187,15 +193,104 @@ class VersionSchemaReadTest {
         assertThat(script.borrowed).as("the failed read and the slow one").hasSize(2);
     }
 
-    @Test
-    void aRequestDuringTheFirstReadIsToldOneIsRunning() throws Exception {
+    // ── before there is any result ─────────────────────────────────────────
+
+    /** A request on its own thread, followed until it is waiting or has answered. */
+    private static final class Caller {
+        final FutureTask<Long> task;
+        final Thread thread;
+
+        Caller(VersionHandler handler) {
+            task = new FutureTask<>(handler::schemaChangesetCount);
+            thread = new Thread(task);
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        /** Whether it is waiting, as opposed to having answered without waiting. */
+        boolean waits() throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline) {
+                if (task.isDone()) return false;
+                if (thread.getState() == Thread.State.TIMED_WAITING) return true;
+                Thread.sleep(1);
+            }
+            return false;
+        }
+
+        Long answer() throws Exception {
+            return task.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** Two first requests at once: the second waits for the first one's read, and both answer with its outcome. */
+    private static Script twoFirstRequests(Scripted connection, Long outcome) throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var script = new Script(slowAt(0, entered, release, n -> journal()));
+        var script = new Script(slowAt(0, entered, release, n -> connection));
+        var handler = handler(script, new Ticking());
+        try {
+            var first = new Caller(handler);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            var second = new Caller(handler);
+            assertThat(second.waits()).as("the second waits for the read in flight").isTrue();
 
-        String body = askedDuringASlowRead(handler(script, new Ticking()), entered, release);
+            release.countDown();
 
-        assertThat(body).contains("schema read in progress").doesNotContain(SEVEN);
-        assertThat(script.borrowed).hasSize(1);
+            assertThat(first.answer()).isEqualTo(outcome);
+            assertThat(second.answer()).isEqualTo(outcome);
+            assertThat(script.borrowed).as("one read").hasSize(1);
+            return script;
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void twoFirstRequestsShareOneSuccessfulRead() throws Exception {
+        twoFirstRequests(journal(), 7L);
+    }
+
+    @Test
+    void twoFirstRequestsShareOneFailedRead() throws Exception {
+        twoFirstRequests(refused(), null);
+    }
+
+    @Test
+    void theWaitForTheFirstReadIsBoundedByTheConnectionTimeout() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var borrows = new AtomicInteger();
+        var pool = new HikariDataSource() {
+            @Override public Connection getConnection() throws SQLException {
+                borrows.incrementAndGet();
+                entered.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new SQLException("released", "42501");
+            }
+        };
+        pool.setConnectionTimeout(250);
+        var handler = new VersionHandler(pool, null, new Ticking());
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/version", handler);
+        server.start();
+        try {
+            var first = new Caller(handler);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            String body = version(server);
+
+            assertThat(body).contains("the schema read did not finish within 250 ms").doesNotContain("in progress");
+            assertThat(borrows).hasValue(1);
+            release.countDown();
+            assertThat(first.answer()).isNull();
+        } finally {
+            release.countDown();
+            server.stop(0);
+        }
     }
 }

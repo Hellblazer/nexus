@@ -5,6 +5,7 @@ package dev.nexus.service.http;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import dev.nexus.service.db.LostConnectionRetry;
+import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.vectors.EmbedderRouter;
 import org.jooq.Field;
 import org.jooq.SQLDialect;
@@ -23,7 +24,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Properties;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -986,7 +991,8 @@ public final class VersionHandler implements HttpHandler {
 
     private final Clock clock;
     private volatile SchemaIdentity schemaIdentity;
-    private final AtomicBoolean schemaReading = new AtomicBoolean();
+    /** The read in flight, or null: one at a time. */
+    private final AtomicReference<CompletableFuture<SchemaIdentity>> schemaRead = new AtomicReference<>();
 
     /** Whether {@code held} is still the answer: a success, or a failure inside its window. */
     private boolean current(SchemaIdentity held) {
@@ -996,10 +1002,11 @@ public final class VersionHandler implements HttpHandler {
     /**
      * The changelog identity: read until one read succeeds, then kept for the life of the process.
      *
-     * <p>One request reads at a time, and no other waits for it: a request that arrives during a read gets the
-     * last failure, or before there is one, a note that the read is running. So an exhausted or unreachable
-     * database holds at most one {@code /version} request for the pool's connection timeout, once per
-     * {@link #SCHEMA_RETRY_AFTER_MS} (nexus-hubc0). A dead pooled connection is not a failure: the read is run
+     * <p>One request reads at a time. Once a read has returned, no other request waits for the next one: it gets
+     * the last failure. So an exhausted or unreachable database holds at most one {@code /version} request for the
+     * pool's connection timeout, once per {@link #SCHEMA_RETRY_AFTER_MS} (nexus-hubc0). Before any read has
+     * returned there is nothing to answer with, so a request waits for the one in flight, no longer than the
+     * connection timeout, and answers with its outcome. A dead pooled connection is not a failure: the read is run
      * again on another (nexus-lyfv5).
      */
     private SchemaIdentity schemaIdentity() {
@@ -1007,20 +1014,41 @@ public final class VersionHandler implements HttpHandler {
         if (current(held)) {
             return held;
         }
-        if (!schemaReading.compareAndSet(false, true)) {
-            return held != null ? held : new SchemaIdentity(null, 0, "schema read in progress", 0);
+        var mine = new CompletableFuture<SchemaIdentity>();
+        var running = schemaRead.compareAndExchange(null, mine);
+        if (running != null) {
+            return held != null ? held : join(running);
         }
         try {
-            held = schemaIdentity;   // a read may have finished between the look and the flag
-            if (current(held)) {
-                return held;
-            }
-            SchemaIdentity fresh = readSchemaIdentity();
-            schemaIdentity = fresh;
-            return fresh;
+            held = schemaIdentity;   // a read may have finished between the look and the claim
+            SchemaIdentity result = current(held) ? held : readSchemaIdentity();
+            schemaIdentity = result;
+            mine.complete(result);
+            return result;
+        } catch (Throwable t) {
+            mine.completeExceptionally(t);   // whoever joined must not be left waiting
+            throw t;
         } finally {
-            schemaReading.set(false);
+            schemaRead.set(null);
         }
+    }
+
+    /** The outcome of the read in flight, or a failure of this request's own if it outlasts the connection timeout. */
+    private SchemaIdentity join(CompletableFuture<SchemaIdentity> running) {
+        long boundMs = TenantScope.connectionTimeoutMs(dataSource);
+        String error;
+        try {
+            return running.get(boundMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            error = "the schema read did not finish within " + boundMs + " ms";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            error = "interrupted while waiting for the schema read";
+        } catch (ExecutionException e) {
+            error = String.valueOf(e.getCause());
+        }
+        log.warn("event=version_schema_read_not_joined error={}", error);
+        return new SchemaIdentity(null, 0, error, clock.millis());
     }
 
     private SchemaIdentity readSchemaIdentity() {

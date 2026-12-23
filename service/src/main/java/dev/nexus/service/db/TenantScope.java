@@ -116,7 +116,7 @@ public final class TenantScope {
      * wait here and the request ledger's lease margin (RDR-222: the lease covers two of these waits, not the
      * third a lost connection's second borrow can add) cannot drift apart (nexus-yye8l.20).
      */
-    static long connectionTimeoutMs(DataSource dataSource) {
+    public static long connectionTimeoutMs(DataSource dataSource) {
         if (dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari && hikari.getConnectionTimeout() > 0) {
             return hikari.getConnectionTimeout();
         }

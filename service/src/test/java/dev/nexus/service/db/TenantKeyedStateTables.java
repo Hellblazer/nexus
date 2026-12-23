@@ -528,7 +528,7 @@ final class TenantKeyedStateTables {
             "StatusHandler.testTenantResetRoute",
             "VersionHandler.embedPosture",
             "VersionHandler.schemaIdentity",
-            "VersionHandler.schemaReading"   // the one-read-at-a-time flag for schemaIdentity
+            "VersionHandler.schemaRead"   // the schemaIdentity read in flight, so there is one at a time
         )) {
             notKeyed.put(f, CONFIG);
         }
