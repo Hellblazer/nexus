@@ -813,3 +813,50 @@ def test_wait_idle_records_progress_and_survives_a_failed_read(monkeypatch: pyte
         _mod.wait_idle(object(), lambda: 1, 0.0, samples, _mod.IdleRule(60.0, 1 << 20), 25.0, "new engine (upgrade)")
     assert [(x.status_read, x.moves_active) for x in samples] == [(True, True), (False, False)]
     assert samples[0].moves_progress == ((_CHUNKS, 5, 860),)
+
+
+# ── nexus-svzp2: a resume boot that never reached idle, and the restart leg's wait ──
+
+
+def test_a_resume_boot_that_raised_is_unmeasured_not_unadopted(monkeypatch: pytest.MonkeyPatch,
+                                                              tmp_path: Path) -> None:
+    upgrade = {"label": "upgrade", "reached_ready": True, "restarted_mid_queue_s": 40.0, "restart_lsn": "0/10",
+               "pci_builds": _FIRST, "index_backends_after_stop": [{"pid": 12}],
+               "phases": {"migrate": {"wal_bytes": 3}, "ready": {"wal_bytes": 4}}}
+    real_boot_new = _mod.boot_new
+
+    def boot_with_a_resume_that_times_out(inst, a, env, rep) -> None:  # noqa: ANN001
+        def measure(_inst, _a, _env, label: str, _base: str) -> dict:  # noqa: ANN001
+            if label == "resume":
+                raise _mod.HarnessError("new engine (resume) never reached idle within the max wait")
+            return dict(upgrade)
+
+        monkeypatch.setattr(_mod, "measure_boot", measure)
+        a._before = {}  # noqa: SLF001 - build_old_state, stubbed here, is what sets it
+        real_boot_new(inst, a, env, rep)
+
+    rc, _, report = _main_with_stubbed_boots(monkeypatch, tmp_path, ["--restart-mid-queue", "3"],
+                                             boot_new=boot_with_a_resume_that_times_out)
+    assert report["resume"] == {"finished_before_restart": ["pci_a"], "in_flight_at_restart": ["pci_c"],
+                                "resume_ok": None,
+                                "resume_why": ["second boot did not reach idle; adoption not measured"]}
+    assert "never adopted" not in json.dumps(report)
+    assert rc == 2 and report["verdict"] == "error" and "never reached idle" in report["error"]
+
+
+@pytest.mark.parametrize(("argv", "max_wait", "warns"), [
+    ([], 2400.0, False),
+    (["--restart-mid-queue", "3"], 7200.0, False),
+    (["--restart-mid-queue", "3", "--max-wait", "1000"], 1000.0, True),
+    (["--restart-mid-queue", "3", "--max-wait", "7200"], 7200.0, False),
+    (["--max-wait", "1000"], 1000.0, False),
+])
+def test_the_max_wait_default_follows_the_leg(argv: list[str], max_wait: float, warns: bool,
+                                              monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                              capsys: pytest.CaptureFixture[str]) -> None:
+    got: dict = {}
+    rc, _, _ = _main_with_stubbed_boots(monkeypatch, tmp_path, argv,
+                                        boot_new=lambda _i, a, _e, _r: got.update(max_wait=a.max_wait))
+    assert rc == 0 and got["max_wait"] == max_wait
+    err = capsys.readouterr().err
+    assert ("below the 7200 s recommended" in err) is warns

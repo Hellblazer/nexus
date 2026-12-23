@@ -275,7 +275,7 @@ ssh "$H-test" 'cd ~/src/nexus-wt/engine-cut-'"$TAG"'-C && uv sync -q && NX_BUILD
 
 `NX_GATE_JAR_CACHE=off` makes each leg build its own jar: the gate-jar cache keys on build inputs, so it can hand back a jar stamped with another commit whose build inputs match (on 0.1.202 leg A the tag commit differed from the cached one only in `service/src/test`), and the leg's jar-identity check refuses that jar with exit 2.
 
-Legs B and C pass `--max-wait 7200`. Since the bundle refresh lets the data moves run (nexus-c3y18.12, 2026-12-18), leg B's resume boot took 2,862 s to reach idle, most of it autovacuum on the 215k-row chunks partition, and the 2,400 s default ends the leg with exit 2.
+Legs B and C pass `--max-wait 7200`, which is also the script's default for a `--restart-mid-queue` leg (other legs default to 2,400 s). Since the bundle refresh lets the data moves run (nexus-c3y18.12, 2026-12-18), leg B's resume boot took 2,862 s to reach idle, most of it autovacuum on the 215k-row chunks partition, and a 2,400 s wait ends the leg with exit 2.
 
 Start each leg as a background command (`run_in_background`) with its output
 redirected to a file: the ssh session holds until the leg exits, so the session is woken

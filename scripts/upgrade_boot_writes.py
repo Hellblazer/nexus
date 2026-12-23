@@ -65,7 +65,8 @@ Restart leg. ``--restart-mid-queue K`` stops the upgrade boot once its Kth ``pci
 supervisor and engine; ``with-pg``: PG down too). A build is (index, backend pid): the same pair after the
 restart is a kept build, a new pid is a rebuild. With PG up the pass rule wants nothing killed, rebuilt or
 built twice and every kept build adopted (``pci_anchor_adopted``); with PG down, each in-flight index
-rebuilt exactly once.
+rebuilt exactly once. A second boot that raised before idle leaves the resume unmeasured (``resume_ok`` null, exit
+2). ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise.
 
 Bounds: ``--ceiling-boot`` gates the upgrade boot's migrate + ready WAL (``boot_wal_bytes``; the release gate
 is 64 MiB, accepted by Sam 2026-11-10) and ``--ceiling-reboot`` a plain same-version reboot's migrate + ready
@@ -131,6 +132,10 @@ REPO = Path(__file__).resolve().parent.parent
 PCI_BUILD_MIN_ROWS = 20_000
 #: Per-collection index names (PciCatalog.PREFIX); every other hnsw index is a partition leaf's.
 PCI_PREFIX = "pci_"
+#: ``--max-wait`` when not given. A ``--restart-mid-queue`` leg gets the longer one: its resume boot took 2,862 s
+#: to reach idle on the leg B fixture, most of it autovacuum (nexus-c3y18.12, nexus-svzp2).
+DEFAULT_MAX_WAIT_S: float = 2400.0
+RESTART_LEG_MAX_WAIT_S: float = 7200.0
 #: The tenant a local install writes as (HttpCatalogClient logs tenant=default).
 LOCAL_TENANT = "default"
 
@@ -413,16 +418,24 @@ def build_timeline(samples: list[Sample]) -> list[dict]:
 
 
 def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[str], mode: str,
-                    after_stop_pids: set[int] | None = None) -> dict:
+                    after_stop_pids: set[int] | None = None, second_measured: bool = True) -> dict:
     """What a mid-queue restart did to the PCI queue. A build is identified by (index, backend pid): the
     same pid on both sides of the restart means the CREATE INDEX CONCURRENTLY kept running through it (it
     cannot be resumed, only kept); a new pid for an index the first boot finished or lost is a rebuild.
     ``after_stop_pids`` are the CREATE INDEX backends pg_stat_activity still showed after the stop: a build
     whose pid is among them was kept even when it finished before the second boot's first sample, as long
-    as no other pid built that index afterwards."""
+    as no other pid built that index afterwards.
+
+    ``second_measured`` is False when the second boot raised instead of reaching idle: it recorded no builds and
+    no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
     after_stop_pids = after_stop_pids or set()
     done = {b["index"] for b in first if b["left_progress"]}
     lost = {(b["index"], b["pid"]) for b in first if not b["left_progress"]}
+    in_flight = sorted({n for n, _ in lost})
+    if not second_measured:
+        # Every rule below would read the second boot's missing records as findings.
+        return {"finished_before_restart": sorted(done), "in_flight_at_restart": in_flight,
+                "resume_ok": None, "resume_why": ["second boot did not reach idle; adoption not measured"]}
     first_pids = {(b["index"], b["pid"]) for b in first}
     new_builds = [b for b in second if (b["index"], b["pid"]) not in first_pids]
     survived = sorted({n for n, pid in lost
@@ -432,7 +445,6 @@ def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[s
     pids: dict[str, set[int]] = {}
     for b in first + second:
         pids.setdefault(b["index"], set()).add(b["pid"])
-    in_flight = sorted({n for n, _ in lost})
     killed = sorted(set(in_flight) - set(survived))
     built_twice = sorted(n for n, ps in pids.items() if len(ps) > 1)
     adopted = {n for n in survived if any(f"index={n}" in ln or n in ln for ln in adopted_lines)}
@@ -1480,7 +1492,8 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
         if label == "resume":
             rep.resume = resume_analysis(first.get("pci_builds", []), second.get("pci_builds", []),
                                          second.get("_adopted_lines", []), a.restart_mode,
-                                         {x["pid"] for x in first.get("index_backends_after_stop") or []})
+                                         {x["pid"] for x in first.get("index_backends_after_stop") or []},
+                                         second_measured="harness_error" not in second)
         second.pop("_adopted_lines", None)
     rep.hnsw_after = last.get("hnsw", 0)
     rep.pci_after = last.get("pci", 0)
@@ -1589,7 +1602,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ceiling-reboot", type=int, default=None,
                     help="fail (exit 1, reboot-over-ceiling) when the same-version reboot's migrate + ready WAL exceeds "
                          "this; refused with --restart-mid-queue (a resume boot is never gated) and --no-second-boot")
-    ap.add_argument("--max-wait", type=float, default=2400.0, help="seconds each boot may take to reach idle")
+    ap.add_argument("--max-wait", type=float, default=None,
+                    help=f"seconds each boot may take to reach idle (default {DEFAULT_MAX_WAIT_S:.0f}; "
+                         f"{RESTART_LEG_MAX_WAIT_S:.0f} with --restart-mid-queue)")
     ap.add_argument("--data-move-sleep-ms", type=int, default=0, metavar="MS",
                     help="NX_DATA_MOVE_SLEEP_MS for the new engine's boots: the pause after every data-move chunk, "
                          "overriding each move's registered sleep_ms (0 to 60000; default 0, so the moves finish "
@@ -1647,6 +1662,11 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--prepare-only needs --work, the directory the old state is left in")
     if a.rows < PCI_BUILD_MIN_ROWS or a.control_rows >= PCI_BUILD_MIN_ROWS:
         ap.error(f"--rows must be >= {PCI_BUILD_MIN_ROWS} and --control-rows below it (the engine default)")
+    if a.max_wait is None:
+        a.max_wait = RESTART_LEG_MAX_WAIT_S if a.restart_mid_queue else DEFAULT_MAX_WAIT_S
+    elif a.restart_mid_queue and a.max_wait < RESTART_LEG_MAX_WAIT_S:
+        log(f"warning: --max-wait {a.max_wait:.0f} is below the {RESTART_LEG_MAX_WAIT_S:.0f} s recommended for a "
+            f"--restart-mid-queue leg; a resume boot that outlasts it ends the leg with exit 2")
     a.new_jar = a.new_jar or default_jar()
     if not a.prepare_only and (a.new_jar is None or not a.new_jar.is_file()):
         ap.error("no engine jar: build one (scripts/mvnw-leased.sh -q -DskipTests package) or pass --new-jar")
