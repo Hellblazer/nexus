@@ -56,6 +56,7 @@ final class CallConnection implements AutoCloseable {
     private final String applicationName;
     /** The statement in flight, for {@link #cancel} from another thread; null between runs. */
     private volatile Statement running;
+    private boolean returnedPaused;
     /** Set first by {@link #cancel}: a statement about to start sees it and does not start. */
     private volatile boolean cancelled;
     private volatile boolean closed;
@@ -152,16 +153,23 @@ final class CallConnection implements AutoCloseable {
      * already holds keeps the count it stored, {@link DataMoveRuns#setThreads}), and returns when the run has done every chunk (or
      * was cancelled in dml_utils, which returns without raising).
      *
+     * @return true when the coordinator reported a pause, even if an operator already resumed the run
      * @throws SQLException what the CALL raised; the caller classifies it. SQLSTATE 57014 when the connection was
      *                      cancelled or closed before the CALL started
      */
-    void call(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize, int sleepMs,
+    boolean call(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize, int sleepMs,
               int threads) throws SQLException {
         try {
             EntryPoint entryPoint = EntryPoint.installed(ctx, "dml_utils").orElseThrow(() -> new SQLException(
                 MovePreflight.missingEntryPointReason(Optional.empty()), "42883"));
+            // A later paused_at read races resume_migration_run. Capture the coordinator's
+            // own pause notice on this CALL, regardless of the login's message threshold.
+            returnedPaused = false;
+            ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("client_min_messages"),
+                DSL.val("notice"), DSL.inline(false))).fetchOne();
             new CommittingProcedure(entryPoint, sqlText, drivingSchema, drivingTable, runLabel, chunkSize, sleepMs, threads)
                 .execute(callConfiguration);
+            return returnedPaused;
         } catch (DataAccessException e) {
             SQLException cause = e.getCause(SQLException.class);
             throw cause != null ? cause : new SQLException(e.getMessage(), e.sqlState(), e);
@@ -243,6 +251,22 @@ final class CallConnection implements AutoCloseable {
             if (cancelled || closed) {
                 throw new DataAccessException("the call connection was cancelled before the CALL started",
                     new SQLException("the call connection was cancelled before the CALL started", QUERY_CANCELED));
+            }
+        }
+
+        @Override
+        public void executeEnd(ExecuteContext c) {
+            try {
+                for (var w = c.statement().getWarnings(); w != null; w = w.getNextWarning()) {
+                    // Both coordinate_migration_chunks and prepare_partition_wise_execution use this suffix.
+                    if (w instanceof org.postgresql.util.PSQLWarning notice
+                            && notice.getServerErrorMessage().getMessage().endsWith(
+                                "; resume it with dml_utils.resume_migration_run")) {
+                        returnedPaused = true;
+                    }
+                }
+            } catch (SQLException e) {
+                throw new DataAccessException("could not read migration coordinator notices", e);
             }
         }
 

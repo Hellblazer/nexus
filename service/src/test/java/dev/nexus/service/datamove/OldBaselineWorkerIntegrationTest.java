@@ -78,7 +78,11 @@ class OldBaselineWorkerIntegrationTest extends DataMoveIntegrationBase {
             .isNotEmpty().doesNotContain("max_retries");
 
         register("azcro-w", "plain_rows", 500, 0);
-        assertThat(cycle(installer)).as("the pass ran the move, not blocked it").isEqualTo(1);
+        try (var w = worker(installer, null, new DataMoveFailureHandler(adminConnection, "old-baseline",
+                java.time.Clock.systemUTC(), java.time.Duration.ofSeconds(5)), MoveFinisher.RUNS_ONLY)) {
+            assertThat(w.runCycle()).isOne();
+            assertThat(w.states().state("azcro-w").orElseThrow().kind()).isEqualTo(MoveStates.Kind.RUNS_COMPLETE);
+        }
 
         var end = progress("azcro-w");
         assertThat(end.total()).isPositive();

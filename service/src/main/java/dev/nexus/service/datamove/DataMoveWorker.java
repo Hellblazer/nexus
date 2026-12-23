@@ -1143,6 +1143,7 @@ public final class DataMoveWorker implements AutoCloseable {
             conn.cancel();
             return stoppedPass(move, "the worker is stopped");
         }
+        boolean returnedPaused;
         try {
             if (tenant != null) {
                 conn.useTenant(tenant);
@@ -1154,7 +1155,7 @@ public final class DataMoveWorker implements AutoCloseable {
                 beforeCall.run();
             }
             try (var watch = new RunProgressWatch(admin, conn, runLabel, existing, progressLimit.plusMillis(sleepMs), stallCancel)) {
-                conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
+                returnedPaused = conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
             }
         } catch (SQLException e) {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
@@ -1193,7 +1194,7 @@ public final class DataMoveWorker implements AutoCloseable {
                 errorMark, null, "run " + runLabel + " missing or replaced after CALL; investigate before resuming");
         }
         if (after.completedAt() == null) {
-            if (existing != null && !after.paused()) {
+            if (existing != null && !returnedPaused) {
                 return fail(move, ctx, FailureHandler.Stage.PASS, runLabel, drivingSchema, drivingTable, tenant,
                     errorMark, null, "recovery CALL for " + runLabel + " returned without completing; investigate before resuming");
             }
@@ -1217,7 +1218,9 @@ public final class DataMoveWorker implements AutoCloseable {
 
     private boolean verifiedRun(DataMove move, DSLContext ctx, DataMoveRuns.ActiveRun run, String label,
                                 String schema, String table, String tenant) {
-        if (DataMoveRuns.reconciled(ctx, run.runId())) {
+        boolean legacy = installer.status().state() == DmlUtilsInstaller.State.DEFERRED
+            && EntryPoint.installed(ctx, "dml_utils").orElseThrow() == EntryPoint.RUN_MIGRATION_CHUNKS_COMMITTING;
+        if (DataMoveRuns.reconciled(ctx, run.runId(), legacy)) {
             return true;
         }
         return fail(move, ctx, FailureHandler.Stage.PASS, label, schema, table, tenant, 0, null,

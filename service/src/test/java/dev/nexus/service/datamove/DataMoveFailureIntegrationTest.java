@@ -403,10 +403,40 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
         ctx().select(DSL.function(DSL.name("dml_utils", "pause_migration_run"), Long.class, DSL.val(label))).fetch();
         clock.advance(Duration.ofSeconds(30));
         assertThat(w.runCycle()).isOne();
-        assertThat(DataMoveRuns.activeRun(ctx(), label).paused()).isTrue();
+        assertThat(ctx().fetchExists(table("dml_utils_data", "migration_run"),
+            DSL.field(DSL.name("run_id"), Long.class).eq(id).and(DSL.field(DSL.name("paused_at")).isNotNull()))).isTrue();
         assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.BLOCKED);
         assertThat(failedAt(row(label))).isNull();
         ctx().select(DSL.function(DSL.name("dml_utils", "resume_migration_run"), Long.class, DSL.val(label))).fetch();
+        clock.advance(Duration.ofMinutes(2));
+        assertThat(w.runCycle()).isOne();
+        assertThat(DataMoveRuns.activeRun(ctx(), label).runId()).isEqualTo(id);
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.RUNS_COMPLETE);
+        assertEveryRowMovedOnce("tenant_plain", 150);
+    }
+
+    @Test
+    void resumeBeforeThePostCallReadDoesNotFailTheMove() throws Exception {
+        var clock = new MutableClock();
+        String label = "t-paused-retry";
+        registerFaulty(label, 20);
+        fault("40001", 0);
+        var w = workerOn(clock);
+        assertThat(w.runCycle()).isOne();
+        assertThat(last(row(label))).contains("40001");
+        clearFault();
+        long id = DataMoveRuns.activeRun(ctx(), label).runId();
+        w.beforeCallHook = () -> ctx().select(DSL.function(DSL.name("dml_utils", "pause_migration_run"), Long.class, DSL.val(label))).fetch();
+        w.afterCallHook = () -> ctx().select(DSL.function(DSL.name("dml_utils", "resume_migration_run"),
+            Long.class, DSL.val(label))).fetch();
+        clock.advance(Duration.ofSeconds(30));
+        assertThat(w.runCycle()).isOne();
+        assertThat(ctx().fetchExists(table("dml_utils_data", "migration_run"),
+            DSL.field(DSL.name("run_id"), Long.class).eq(id).and(DSL.field(DSL.name("paused_at")).isNotNull()))).isFalse();
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.BLOCKED);
+        assertThat(failedAt(row(label))).isNull();
+        w.beforeCallHook = null;
+        w.afterCallHook = null;
         clock.advance(Duration.ofMinutes(2));
         assertThat(w.runCycle()).isOne();
         assertThat(DataMoveRuns.activeRun(ctx(), label).runId()).isEqualTo(id);
