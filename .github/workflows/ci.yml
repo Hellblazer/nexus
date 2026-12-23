@@ -1293,7 +1293,12 @@ jobs:
         # /dev/shm, charged to the 18 GB cap. A later cluster start under 512 MiB of
         # headroom waits 45 s and then fails with SubstrateRootExhausted rather than
         # spilling to disk (measured shard peak 13.7 GB, about 4.7 GB of margin).
+        # MEASUREMENT (Sam 2026-12-23, option 1, lighter shards so ten fit on chas):
+        # NX_TEST_PG_ROOT=default keeps the clusters and basetemp on the starting
+        # tempdir ($RUNNER_TEMP, disk), off the grant. Draft PR only; T2
+        # nexus/sam-choice-lighter-shards-2026-12-23.
         env:
+          NX_TEST_PG_ROOT: default
           UV_PROJECT_ENVIRONMENT: ${{ steps.sharedvenv.outputs.venv || format('{0}/.venv', github.workspace) }}
           # With the shared venv uv must not sync: the shared packages are invisible to its scan
           # and a sync would install them all into the thin venv. '0', never '': uv rejects an
