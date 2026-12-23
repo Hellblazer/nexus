@@ -1302,15 +1302,9 @@ def install_pg_bundle(
         asset, digest, asset_url = _fetch_verified(tag, name, tmp, checker)
 
         dest = pg_bundle_dest(config_dir, platform_tag=platform_tag)
-        if not (dest.is_file() and compute_sha256(dest) == digest):
-            _atomic_copy(asset, dest, executable=False)  # a tarball, not an executable
-
-    provenance = _provenance(tag, name, digest, asset_url, installed_by)
-    try:
-        _atomic_write_json(config_dir / "service" / _PG_SIDECAR_NAME, provenance)
-    except OSError as exc:
-        # The bundle is verified + atomically placed; the sidecar is informational.
-        _log.warning("service_pg_bundle_sidecar_write_failed", error=str(exc))
+        from nexus.daemon.pg_bundle_refresh import place_verified_archive  # noqa: PLC0415 - deferred import
+        provenance = _provenance(tag, name, digest, asset_url, installed_by)
+        place_verified_archive(config_dir, asset, dest, provenance)
 
     _log.info(
         "service_pg_bundle_installed",

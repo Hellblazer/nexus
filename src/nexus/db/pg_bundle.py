@@ -192,16 +192,97 @@ def cluster_major(config_dir: Path) -> int | None:
         recorded = _read_credentials(config_dir / CREDENTIALS_FILENAME).get("PG_DATA", "")
         if recorded:
             pgdata = Path(recorded)
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         pass
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PgBundleSwapRefused(f"Cannot locate PG_DATA from {config_dir / CREDENTIALS_FILENAME}: {exc}") from exc
+    return _data_major(pgdata)
+
+
+def _data_major(pgdata: Path) -> int | None:
+    marker = pgdata / "PG_VERSION"
     try:
-        head = (pgdata / "PG_VERSION").read_text(encoding="utf-8").strip().split(".", 1)[0]
-    except (OSError, UnicodeDecodeError):
+        text = marker.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        if not marker.is_symlink() and not (pgdata / "global" / "pg_control").exists():
+            return None
+        raise PgBundleSwapRefused(f"Missing cluster marker {marker}.") from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PgBundleSwapRefused(f"Unreadable cluster marker {marker}: {exc}") from exc
+    if not re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]+)?", text):
+        raise PgBundleSwapRefused(f"Invalid PostgreSQL version in {marker}.")
+    return int(text.split(".", 1)[0])
+
+
+def _check_archive_override(config_dir: Path) -> None:
+    """An explicit archive may name the active package, never silently select another."""
+    override = os.environ.get(BUNDLE_ENV, "").strip()
+    if not override:
+        return
+    marker = bundle_extract_root(config_dir) / _EXTRACT_MARKER
+    archive = Path(override)
+    try:
+        recorded = marker.read_text(encoding="utf-8")
+        if recorded == _archive_identity(archive) or recorded == _legacy_archive_identity(archive):
+            return
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PgBundleSwapRefused(f"Cannot verify {BUNDLE_ENV} against the retained PostgreSQL 17: {exc}") from exc
+    raise PgBundleSwapRefused(f"{BUNDLE_ENV} conflicts with the retained PostgreSQL 17 package. Fix or unset it.")
+
+
+def retained_pg17(config_dir: Path) -> Path | None:
+    """Keep an existing PG17 pair through ordinary upgrades, including its recovery archive.
+
+    Leave the pg_background repair path available for older installs. The major guard
+    still applies there, even before a download can replace the recovery files.
+    """
+    if cluster_major(config_dir) != 17:
         return None
-    return int(head) if head.isascii() and head.isdigit() else None
+    override = os.environ.get("NEXUS_PG_BIN", "").strip()
+    if override:
+        bins = Path(override)
+    else:
+        bins = extracted_bin_dir(config_dir)
+        if bins is None or not bundle_has_pg_background(bundle_extract_root(config_dir)):
+            return None
+    if not PgBinaries.from_dir(bins).all_present() or bundle_major(bins) != 17:
+        return None
+    _check_archive_override(config_dir)
+    return bins
 
 
-def _refuse_unsafe_swap(old_root: Path, new_root: Path) -> None:
+def binaries_for_start(config_dir: Path, pgdata: Path) -> PgBinaries:
+    """Validate the selected binaries against the actual data path before changing its config."""
+    from nexus.db.pg_provision import discover_pg_binaries, refuse_cluster_below_floor  # noqa: PLC0415 - deferred import
+
+    refuse_cluster_below_floor(pgdata)
+    version = _data_major(pgdata)
+    if version is None:
+        return discover_pg_binaries()
+    if version == 17 and is_bundle_extracted(bundle_extract_root(config_dir)):
+        _check_archive_override(config_dir)
+    bins = discover_pg_binaries(config_dir)
+    major = bundle_major(bins.bin_dir)
+    if major is None or version != major:
+        raise PgBundleMajorChangeError(
+            f"The data directory {pgdata} is PostgreSQL {version}, but {bins.bin_dir} "
+            f"{'reports no version' if major is None else 'is PostgreSQL ' + str(major)}. "
+            "Restore matching PostgreSQL binaries or correct NEXUS_PG_BIN before starting."
+        )
+    return bins
+
+
+def _vector_default(root: Path) -> str | None:
+    """Read the package version without starting a backend or changing the extension."""
+    for background in pg_background_control_files(root):
+        control = background.with_name("vector.control")
+        if control.is_file():
+            match = re.search(r"(?m)^\s*default_version\s*=\s*'([^']+)'", control.read_text(encoding="utf-8"))
+            return match.group(1) if match else None
+    return None
+
+
+def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
     """Raise a :class:`PgBundleSwapRefused` when swapping the tree at *old_root* for the staged
     *new_root* could strand the install.
 
@@ -226,6 +307,23 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path) -> None:
                 f"{'reports no version' if new is None else 'is PostgreSQL ' + str(new)}: not swapped. "
                 "A data directory belongs to the major version that made it, and a bundle swap moves no "
                 "data, so a major change needs pg_upgrade or a dump and restore first."
+            )
+    if reference == 17 and not is_bundle_extracted(old_root):
+        # A cache rebuild must recover the original pair first. With no live
+        # control file, a matching archive digest proves the extension bytes.
+        from nexus.daemon.binary_install import pg_bundle_dest  # noqa: PLC0415 - deferred import
+
+        recovery = pg_bundle_dest(old_root.parent)
+        if recovery.exists() and _archive_identity(recovery) != identity:
+            raise PgBundleSwapRefused(
+                f"Restore PostgreSQL 17 and its pgvector package from {recovery} before replacing the bundle."
+            )
+    if reference == 17 and is_bundle_extracted(old_root):
+        existing = _vector_default(old_root)
+        if existing is None or existing != _vector_default(new_root):
+            raise PgBundleSwapRefused(
+                "The PostgreSQL 17 repair must retain the installed pgvector version. "
+                "Restore the matching package before applying a separate extension upgrade."
             )
     if bundle_has_pg_background(old_root) and not bundle_has_pg_background(new_root):
         _log.warning("pg_bundle_downgrade_refused", extract_root=str(old_root))
@@ -444,6 +542,12 @@ def extract_bundle(
             # and the next call stages afresh anyway.
             shutil.rmtree(staging, ignore_errors=True)
             raise
+    elif cluster_major(extract_root.parent) is not None:
+        # A lost extraction cache does not make the cluster a fresh install.
+        staging = _stage(archive, extract_root, identity)
+        if extract_root.exists():
+            shutil.rmtree(extract_root)
+        replace_with_retry(staging, extract_root, platform=platform)
     else:
         # Nothing usable is present, so extracting in place risks nothing.
         _extract_and_validate(archive, extract_root)
@@ -468,7 +572,7 @@ def _stage(archive: Path, extract_root: Path, identity: str) -> Path:
         if not (marker.is_file() and marker.read_text(encoding="utf-8") == identity):
             shutil.rmtree(staging, ignore_errors=True)
             _extract_and_validate(archive, staging)
-        _refuse_unsafe_swap(extract_root, staging)  # before anything is stopped
+        _refuse_unsafe_swap(extract_root, staging, identity)  # before anything is stopped
         _write_marker(staging, identity)  # last: the marker says the tree was proven
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -483,6 +587,8 @@ def prestage_bundle(archive: Path, extract_root: Path) -> bool:
     (nothing extracted yet, or the same bytes). Raises what the swap guards raise
     (:class:`PgBundleSwapRefused`) and what extraction raises."""
     if not is_bundle_extracted(extract_root):
+        if cluster_major(extract_root.parent) is not None:
+            _stage(archive, extract_root, _archive_identity(archive))
         return False
     marker = extract_root / _EXTRACT_MARKER
     recorded = marker.read_text(encoding="utf-8") if marker.is_file() else ""
@@ -590,6 +696,8 @@ def ensure_pg_bundle(
     instead. Idempotent: a second call after a successful extract is a cheap
     no-op.
     """
+    if retained := retained_pg17(config_dir):
+        return retained
     archive = locate_bundle_archive(search_dirs=search_dirs)
     if archive is None:
         return None

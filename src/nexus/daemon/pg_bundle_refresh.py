@@ -164,18 +164,51 @@ def _pinned_bundle_in_place(config_dir: Path, tag: str) -> bool:
     return isinstance(meta, dict) and meta.get("tag") == tag and marker == f"sha256={meta.get('sha256')}\n"
 
 
-def _placed_archive(config_dir: Path, tag: str) -> Path | None:
-    """The archive already placed for *tag* (the sidecar names the tag and the digest it was verified with, and the
-    file still has that digest), or ``None``. A refused or deferred refresh re-checks it without downloading again."""
-    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> None:
+    """Check the staged candidate before replacing either recovery file.
+
+    Keep at most one refused download beside the active archive, outside the
+    installer's search path. A later refresh must run the guard again.
+    """
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred import
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred import
 
     try:
-        meta = json.loads((config_dir / "service" / binary_install._PG_SIDECAR_NAME).read_text(encoding="utf-8"))  # noqa: SLF001
-        archive = binary_install.pg_bundle_dest(config_dir)
-        if meta.get("tag") == tag and archive.is_file() and binary_install.compute_sha256(archive) == meta.get("sha256"):
-            return archive
-    except (OSError, ValueError, AttributeError):
-        pass
+        pg_bundle.prestage_bundle(archive, pg_bundle.bundle_extract_root(config_dir))
+    except pg_bundle.PgBundleSwapRefused:
+        rejected = dest.parent / "pg-refused"
+        if archive.parent == rejected:
+            raise
+        try:
+            binary_install._atomic_copy(archive, rejected / dest.name, executable=False)
+            binary_install._atomic_write_json(rejected / binary_install._PG_SIDECAR_NAME, provenance)
+        except OSError as exc:
+            _log.warning("pg_bundle_refusal_cache_failed", error=str(exc))
+        raise
+    if not (dest.is_file() and binary_install.compute_sha256(dest) == provenance["sha256"]):
+        binary_install._atomic_copy(archive, dest, executable=False)
+    try:
+        binary_install._atomic_write_json(dest.parent / binary_install._PG_SIDECAR_NAME, provenance)
+    except OSError as exc:
+        _log.warning("service_pg_bundle_sidecar_write_failed", error=str(exc))
+
+
+def _placed_archive(config_dir: Path, tag: str) -> Path | None:
+    """Reuse a verified download. A previously refused candidate must qualify before placement."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+
+    dest = binary_install.pg_bundle_dest(config_dir)
+    for parent in (dest.parent, dest.parent / "pg-refused"):
+        try:
+            meta = json.loads((parent / binary_install._PG_SIDECAR_NAME).read_text(encoding="utf-8"))
+            archive = parent / dest.name
+            if meta.get("tag") != tag or binary_install.compute_sha256(archive) != meta.get("sha256"):
+                continue
+        except (OSError, ValueError, AttributeError):
+            continue
+        if archive != dest:
+            place_verified_archive(config_dir, archive, dest, meta)
+        return dest
     return None
 
 
@@ -195,8 +228,12 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     prep = PreparedBundle(tag=tag)
-    if not refresh_applicable(config_dir):
-        prep.done = BundleRefresh()
+    try:
+        if not refresh_applicable(config_dir) or pg_bundle.retained_pg17(config_dir):
+            prep.done = BundleRefresh()
+            return prep
+    except pg_bundle.PgBundleSwapRefused as exc:
+        prep.done = BundleRefresh(problem=str(exc))
         return prep
     root = pg_bundle.bundle_extract_root(config_dir)
     prep.lacked = not pg_bundle.bundle_has_pg_background(root)

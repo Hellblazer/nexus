@@ -1399,18 +1399,19 @@ def _install_binary_steps(
         pg_bundle_dest,
     )
     from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
-    from nexus.db.pg_bundle import PgBundleSwapRefused  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.db.pg_bundle import PgBundleSwapRefused, retained_pg17  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     from nexus.daemon.replace_guard import ReplaceBlockedError  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import lzma  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import tarfile  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
 
     click.echo(f"Resolving {asset_name()} from release {tag}…")
     try:
+        retained = retained_pg17(config_dir) if want_pg_bundle else None
         dest, prov = install_binary(
             tag, config_dir, installed_by=installed_by,
             quiesce=shared.guard("engine"), skip_if_current=True,
         )
-    except (BinaryVerificationError, ReplaceBlockedError) as exc:
+    except (BinaryVerificationError, ReplaceBlockedError, PgBundleSwapRefused) as exc:
         # The stop that frees the engine files (RDR-224, nexus-f9bgu.20) can refuse;
         # its message is meant to be printed as it stands, naming the session or the
         # file and the remedy.
@@ -1426,6 +1427,9 @@ def _install_binary_steps(
     click.echo(f"  sha256:  {prov['sha256'][:16]}…")
     click.echo(f"  signature: verified (keyless Sigstore, {prov['source_url']})")
 
+    if retained:
+        click.echo(f"Keeping PostgreSQL 17 at {retained} and its recovery files.")
+        return
     if want_pg_bundle:
         click.echo(f"\nResolving {pg_bundle_asset_name()} from release {tag}…")
 
@@ -1438,14 +1442,8 @@ def _install_binary_steps(
             click.echo(f"  sha256:  {pg_prov['sha256'][:16]}…")
             click.echo("  signature: verified (keyless Sigstore)")
 
-        # nexus-f9bgu.56: the daemon finds PostgreSQL only in the extracted tree
-        # (pg_bundle.extracted_bin_dir), so an archive that is only placed is
-        # never used: a restart kept the old PostgreSQL, and a box whose
-        # extracted tree was gone stayed unstartable. extract_bundle is a no-op
-        # for an archive with the bytes already extracted; a different one is
-        # staged first and swapped in under the same stop as the engine.
-        # nexus-f3yqd.2.23: engine convergence takes this same call, so the two
-        # paths cannot drift.
+        # The daemon uses only the extracted tree. Stage a different archive
+        # before replacement and share the engine stop with the bundle swap.
         try:
             _pg_archive, _pg_prov, pg_bin = install_and_extract_pg_bundle(
                 tag, config_dir, installed_by=installed_by,
@@ -1469,7 +1467,7 @@ def _install_binary_steps(
             sys.exit(2)
         except PgBundleSwapRefused as exc:
             # Refused for what the bundles are, not for a failure: repeating the command gives the same answer.
-            click.echo(f"Error: the PostgreSQL bundle archive installed ({pg_bundle_dest(config_dir)}), {exc}", err=True)
+            click.echo(f"Error: {exc}", err=True)
             sys.exit(2)
         except (RuntimeError, OSError, tarfile.TarError, lzma.LZMAError) as exc:
             if not downloaded:

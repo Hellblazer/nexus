@@ -484,8 +484,8 @@ def test_a_pinned_bundle_without_pg_background_is_reported_and_not_downloaded_ag
 
 
 def test_a_swap_that_drops_pg_background_is_refused(world):
-    world.install_old(background=True, variant="old")
-    world.ship(background=False, variant="downgrade")
+    world.install_old(background=True, variant="old", cluster="19", pg_version="19.0")
+    world.ship(background=False, variant="downgrade", pg_version="19.0")
 
     actions, _i, _c = _converge(world, engine="older")
 
