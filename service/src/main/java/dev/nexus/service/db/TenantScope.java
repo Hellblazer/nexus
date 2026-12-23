@@ -38,7 +38,8 @@ import java.util.function.Function;
  *   <li>Execute {@code SELECT set_config(?, ?, true)} with both the GUC name and the
  *       tenant bound as parameters (injection-safe; nexus-4okz4 increment 4 — the name
  *       was concatenated pre-increment-4 on a since-corrected belief that set_config
- *       could not bind it).</li>
+ *       could not bind it). If this or step 2 finds the connection lost (nexus-lyfv5), it is
+ *       discarded and steps 1 to 3 run again on another; nothing from step 4 on is ever repeated.</li>
  *   <li>Pass the stamped connection to the caller as a {@link DSLContext}.</li>
  *   <li>Commit on success, rollback on exception.</li>
  *   <li>Restore {@code autoCommit=true} and return the connection to the pool.</li>
@@ -250,6 +251,9 @@ public final class TenantScope {
      * way it was when it was computed after the stamp; if it throws, the transaction is rolled back and the
      * connection returned like any {@code work} failure. The tenant is stamped first in the statement and
      * the batch's settings follow in the order they were added.
+     *
+     * <p>{@code settings} is called once per borrow-and-stamp attempt, so a second time when the first
+     * connection turned out to be lost (nexus-lyfv5): it must be safe to repeat.
      */
     public <T> T withTenant(String tenant, java.util.function.Consumer<PgSession.GucBatch> settings,
                             Function<DSLContext, T> work) {
@@ -304,34 +308,28 @@ public final class TenantScope {
                               Function<DSLContext, T> work) {
         Connection conn = null;
         try {
-            conn = dataSource.getConnection();
-            // Mandatory: SET LOCAL is a no-op outside a transaction.
-            // Pool default is autoCommit=true; we toggle to false for the txn.
-            conn.setAutoCommit(false);
-
-            // Hand stamped context to caller — the ONLY DSLContext path
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            StrictWriterCensus.install(ctx);   // off unless -Dnexus.writer.census is set (RDR-229 P3.5a)
-            ExecuteListenerSeam.apply(ctx);    // a test's statement listener (RDR-264 Step 4); empty in production
-
-            // Stamp the GUC via the set_config(...) FUNCTION (nexus-4okz4 increment 4):
-            // unlike the `SET LOCAL x = y` STATEMENT syntax (which cannot bind the
-            // setting name — no parameter placeholder is legal there), set_config is a
-            // regular SQL function and ALL THREE arguments bind, including the name —
-            // PgSession.setLocal already established this exact idiom for the same
-            // function. The PERMITTED_GUCS allowlist check above stays as defense in
-            // depth (a programming-error guard, not an injection necessity now that the
-            // name is bound rather than concatenated).
-            // nexus-u9zkn: the stamp is the first read of the borrow and runs before any path sets its
-            // statement bound, so it gets its own network bound, removed again before the work runs.
-            // nexus-wym0l: the caller's own settings ride in the same statement as the stamp. The batch binds
-            // the stamp's network bound around that one statement, then the caller's statement bound when it
-            // set one, else none (see GucBatch#apply).
-            PgSession.GucBatch batch = PgSession.gucBatch(ctx).stamp(gucName, tenant);
-            if (settings != null) {
-                settings.accept(batch);
+            // nexus-lyfv5: HikariCP hands out a connection returned within its alive-bypass window without
+            // validating it, so a backend that has gone since shows up at the stamp, the first traffic on it.
+            // Borrow-and-stamp is retried then; work has not started, so nothing of the caller's runs twice.
+            DSLContext ctx;
+            for (int attempt = 1; ; attempt++) {
+                // A borrow failure is never retried: it has already waited the whole connection timeout.
+                conn = dataSource.getConnection();
+                try {
+                    ctx = stampedContext(conn, tenant, gucName, settings);   // the ONLY DSLContext path
+                    break;
+                } catch (SQLException | RuntimeException e) {
+                    if (attempt >= maxStampAttempts() || !isLostConnection(e)) {
+                        throw e;
+                    }
+                    log.warn("event=tenant_scope_stale_connection_retry tenant={} guc={} attempt={} error=\"{}\"",
+                        tenant, gucName, attempt, e.getMessage());
+                    rollback(conn);
+                    release(conn, tenant);
+                    conn = null;
+                    softEvictPool();   // the other idle connections most likely went the same way
+                }
             }
-            batch.apply(conn);
 
             T result = work.apply(ctx);
 
@@ -349,29 +347,127 @@ public final class TenantScope {
             throw e;  // propagate caller exception unchanged
         } finally {
             if (conn != null) {
-                // Two independent try-catch blocks so conn.close() is ALWAYS attempted
-                // even if setAutoCommit throws (e.g. dead PG connection).
-                try {
-                    conn.setAutoCommit(true);  // restore pool default before return
-                } catch (SQLException e) {
-                    log.warn("event=restore_autocommit_failed tenant={}", tenant);
-                }
-                try {
-                    conn.close();  // returns connection to HikariCP pool
-                } catch (SQLException e) {
-                    log.warn("event=connection_close_failed tenant={}", tenant);
-                }
+                release(conn, tenant);
             }
         }
     }
 
+    /**
+     * Open the transaction on {@code conn} and stamp it: the tenant, then the caller's own settings, in one
+     * statement. Everything here is repeatable on another connection, which is what the retry in
+     * {@link #stampAndRun} relies on.
+     */
+    private static DSLContext stampedContext(Connection conn, String tenant, String gucName,
+                                             java.util.function.Consumer<PgSession.GucBatch> settings)
+            throws SQLException {
+        // Mandatory: SET LOCAL is a no-op outside a transaction.
+        // Pool default is autoCommit=true; we toggle to false for the txn.
+        conn.setAutoCommit(false);
+
+        DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+        StrictWriterCensus.install(ctx);   // off unless -Dnexus.writer.census is set (RDR-229 P3.5a)
+        ExecuteListenerSeam.apply(ctx);    // a test's statement listener (RDR-264 Step 4); empty in production
+
+        // Stamp the GUC via the set_config(...) FUNCTION (nexus-4okz4 increment 4):
+        // unlike the `SET LOCAL x = y` STATEMENT syntax (which cannot bind the
+        // setting name — no parameter placeholder is legal there), set_config is a
+        // regular SQL function and ALL THREE arguments bind, including the name —
+        // PgSession.setLocal already established this exact idiom for the same
+        // function. The PERMITTED_GUCS allowlist check above stays as defense in
+        // depth (a programming-error guard, not an injection necessity now that the
+        // name is bound rather than concatenated).
+        // nexus-u9zkn: the stamp is the first read of the borrow and runs before any path sets its
+        // statement bound, so it gets its own network bound, removed again before the work runs.
+        // nexus-wym0l: the caller's own settings ride in the same statement as the stamp. The batch binds
+        // the stamp's network bound around that one statement, then the caller's statement bound when it
+        // set one, else none (see GucBatch#apply).
+        PgSession.GucBatch batch = PgSession.gucBatch(ctx).stamp(gucName, tenant);
+        if (settings != null) {
+            settings.accept(batch);
+        }
+        batch.apply(conn);
+        return ctx;
+    }
+
+    /**
+     * How many times one call may borrow and stamp. A Hikari pool is soft-evicted after a lost connection,
+     * which leaves no older connection to borrow, so one retry is enough. Any other DataSource gives no such
+     * handle: a full pool of dead connections plus one.
+     */
+    private int maxStampAttempts() {
+        return dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari && hikari.getHikariPoolMXBean() != null
+            ? 2
+            : poolSize + 1;
+    }
+
+    private void softEvictPool() {
+        if (dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari) {
+            var pool = hikari.getHikariPoolMXBean();
+            if (pool != null) {
+                pool.softEvictConnections();
+            }
+        }
+    }
+
+    /**
+     * Whether {@code failure} says the server side of the connection is gone: SQLSTATE class 08, or
+     * 57P01/57P02/57P03 (admin shutdown, crash shutdown, cannot connect now), anywhere in the cause chain.
+     * A socket read timeout also arrives as 08006 and is excluded: the stamp has a network bound
+     * (nexus-u9zkn), and a second attempt against a silent peer would wait it out again.
+     */
+    private static boolean isLostConnection(Throwable failure) {
+        boolean lost = false;
+        int depth = 0;
+        for (Throwable t = failure; t != null && depth < 16; t = t.getCause(), depth++) {
+            if (t instanceof java.net.SocketTimeoutException) {
+                return false;
+            }
+            if (t instanceof SQLException sql && sql.getSQLState() != null) {
+                String state = sql.getSQLState();
+                lost |= state.startsWith("08")
+                    || state.equals("57P01") || state.equals("57P02") || state.equals("57P03");
+            }
+        }
+        return lost;
+    }
+
+    /**
+     * True for a connection with nothing left to undo: HikariCP's proxy once it has evicted a broken
+     * connection (every transaction call on it then throws "Connection is closed").
+     */
+    private static boolean isClosed(Connection conn) {
+        try {
+            return conn.isClosed();
+        } catch (SQLException e) {
+            return false;   // unknown: let the caller's own call report what is wrong
+        }
+    }
+
     private void rollback(Connection conn) {
-        if (conn != null) {
+        if (conn != null && !isClosed(conn)) {
             try {
                 conn.rollback();
             } catch (SQLException e) {
                 log.error("event=rollback_failed", e);
             }
+        }
+    }
+
+    /** Restore the pool default and return {@code conn}. */
+    private void release(Connection conn, String tenant) {
+        // Two independent try-catch blocks so conn.close() is ALWAYS attempted
+        // even if setAutoCommit throws (e.g. dead PG connection).
+        if (!isClosed(conn)) {
+            try {
+                conn.setAutoCommit(true);  // restore pool default before return
+            } catch (SQLException e) {
+                log.warn("event=restore_autocommit_failed tenant={}", tenant);
+            }
+        }
+        try {
+            conn.close();  // returns connection to HikariCP pool
+        } catch (SQLException e) {
+            log.warn("event=connection_close_failed tenant={}", tenant);
         }
     }
 
