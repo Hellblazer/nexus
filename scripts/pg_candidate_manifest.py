@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 PAIRS = ("17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0")
+#: The pair a held release also ships under the unversioned installer name, ``nexus-pg-<arch>.txz``.
+DEFAULT_PAIR = "19.0/1.0.0"
 SUFFIX = {"mac-arm64": ".dylib", "linux-amd64": ".so", "linux-arm64": ".so", "windows-x64": ".dll"}
 MODULES = ("vector", "pg_background", "pg_trgm")
 

@@ -12,14 +12,14 @@ import sys
 from pathlib import Path
 
 from engine_qualification import candidate
-from pg_candidate_manifest import filename, inventory, verify_signature
+from pg_candidate_manifest import DEFAULT_PAIR, filename, inventory, verify_signature
 
 
 def configure(arch: str, pair: str, output: Path) -> None:
     name = filename(arch, pair)
     version, vector = pair.split("/")
     with output.open("a", encoding="utf-8") as env:
-        if pair == "19.0/1.0.0":
+        if pair == DEFAULT_PAIR:
             # The native smoke consumers download the platform artifact by its stable name.
             env.write(f"PG_ARTIFACT=nexus-pg-{arch}\n")
         env.write(f"ASSET={name[:-4]}\nPG_VERSION={version}\nPGVECTOR_VERSION=v{vector}\nPG_BACKGROUND_VERSION=v2.0.5\n")
@@ -38,7 +38,7 @@ def stage_windows(root: Path, pair: str) -> None:
 
 def stage_default(root: Path, arch: str) -> None:
     """Publish the checked PG19 bytes twice. Cosign binds the blob, not its filename."""
-    archive = root / filename(arch, "19.0/1.0.0")
+    archive = root / filename(arch, DEFAULT_PAIR)
     default = root / f"nexus-pg-{arch}.txz"
     data = archive.read_bytes()
     signature = Path(str(archive) + ".sigstore.json").read_bytes()
@@ -62,7 +62,7 @@ def sign(root: Path, arch: str, pair: str, tag: str, commit: str) -> None:
     verify_signature(manifest, tag)
     if manifest.read_bytes() != blob or inventory(archive, arch, pair, tag, commit) != blob:
         raise ValueError("candidate changed while signing")
-    if pair == "19.0/1.0.0":
+    if pair == DEFAULT_PAIR:
         stage_default(root, arch)
 
 

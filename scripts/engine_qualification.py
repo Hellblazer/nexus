@@ -22,11 +22,16 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(f"Release held: {message}")
 
 
-def candidate(tag: str) -> bool:
+def held_tags() -> list[str]:
+    """The tags registered in the policy file beside this script."""
     tags = [line.strip() for line in POLICY.read_text().splitlines()
             if line.strip() and not line.startswith("#")]
     require(all(re.fullmatch(r"engine-service-v\d+\.\d+\.\d+", name) for name in tags), "invalid tag policy")
-    return tag in tags
+    return tags
+
+
+def candidate(tag: str) -> bool:
+    return tag in held_tags()
 
 
 def gh(*args: str) -> bytes:
@@ -72,10 +77,9 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
     assets = manifest["assets"]
     for arch in pg.SUFFIX:
         engine = "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
-        if tag == "engine-service-v1.0.0":
-            # The installer consumes the unversioned asset. Qualify those exact bytes.
-            require(assets[f"nexus-pg-{arch}.txz"] == assets[pg.filename(arch, "19.0/1.0.0")],
-                    f"{arch} default archive differs from the qualified PostgreSQL 19 archive")
+        # Every held release: the installer consumes the unversioned asset. Qualify those exact bytes.
+        require(assets[f"nexus-pg-{arch}.txz"] == assets[pg.filename(arch, pg.DEFAULT_PAIR)],
+                f"{arch} default archive differs from the qualified PostgreSQL 19 archive")
         rows = manifest[arch]
         require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
         for version in pg.PAIRS:

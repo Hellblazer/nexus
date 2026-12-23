@@ -15,7 +15,7 @@ from tests.test_windows_release_legs_workflow import _eval_if
 
 from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
 
-TAG = "engine-service-v1.0.0"
+TAG = "engine-service-v1.0.1"
 WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 
 
@@ -119,6 +119,8 @@ def test_ephemeral_signing(tmp_path, pair):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     side.write_text(f"{digest}  {archive.name}", encoding="ascii")
     rehearsal.stage(tmp_path, ARCH, pair, SHA)
+    # The rehearsal names the newest registered hold, the next tag that can be cut.
+    assert json.loads(Path(str(archive) + ".manifest.json").read_bytes())["tag"] == TAG
     assert len(list(tmp_path.iterdir())) == (8 if pair.startswith("19.") else 5)
     assert not list(tmp_path.glob("*.key"))
 

@@ -14,8 +14,10 @@ from pathlib import Path
 
 import held_pg
 import pg_candidate_manifest as pg
+from engine_qualification import held_tags
 
-TAG = "engine-service-v1.0.0"
+# The newest registered hold. A failed candidate keeps its line, and its tag name is already used.
+TAG = max(held_tags(), key=lambda tag: tuple(map(int, tag.removeprefix("engine-service-v").split("."))))
 
 
 def _check(path: Path) -> str:
@@ -45,7 +47,7 @@ def stage(root: Path, arch: str, pair: str, sha: str) -> None:
         files = [archive, manifest]
         for file in files:
             run("dgst", "-sha256", "-sign", key, "-out", str(file) + ".sigstore.json", file)
-        if pair == "19.0/1.0.0":
+        if pair == pg.DEFAULT_PAIR:
             held_pg.stage_default(root, arch)
             default = root / f"nexus-pg-{arch}.txz"
             if _check(default) != digest:

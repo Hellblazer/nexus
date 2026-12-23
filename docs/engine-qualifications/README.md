@@ -75,13 +75,39 @@ The existing canary follows successful publication. A changed artifact
 invalidates the evidence. For a partial upload, expired rerun window or
 a rebuild, obtain approval for a fresh tag and repeat qualification.
 
+## A candidate that fails qualification
+
+A held tag is never moved or rebuilt. Leave its draft unpublished, do not
+rerun its promotion job and commit no `manifest.json` or `approval.json`
+for it. Keep its line in the policy file, with a comment giving the reason,
+the evidence records and the successor.
+
+The fixes go into a new commit under a new tag. Register that tag in the
+reviewed tree before the operator authorizes it, and authorize it
+separately. Everything is per tag. The successor needs its own draft, its
+own full qualification under `docs/engine-qualifications/<tag>/` and its own
+release decision. Records from the failed tag cannot promote it. GitHub
+allows a failed job to be rerun for up to 30 days after the run's first
+start, and each tag's run has its own 30 days.
+
+| Tag | State |
+|---|---|
+| `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
+| `engine-service-v1.0.1` | Registered. Not tagged. |
+
+Tools that take the previous engine tag from git count an unpublished tag.
+For v1.0.1 they start from `engine-service-v1.0.0`. No file under
+`service/src/main` differs between v0.1.218 and v1.0.0, so that range omits
+no engine code. `check_engine_release_floor.py` also reads the v1.0.0 tag as
+published: until a later engine is published and pinned, its pin check fails.
+
 ## Candidate archives and runtime evidence (RDR-272)
 
 Before tagging, enable the Windows release legs. A held release needs all four
 platforms. Each platform builds three pairs from source without using the ordinary cache.
 The PG 19 job copies the verified archive and its detached signature to the
 installer filenames and writes a checksum naming the installer download.
-For engine-service-v1.0.0 the release gate requires the installer digest on
+For every held tag the release gate requires the installer digest on
 every platform to equal the corresponding PG 19 inventory digest. The tag workflow signs and
 verifies the archives and separate inventories. The complete draft has 96
 assets, including the 36 ordinary assets and five files for each added pair.
@@ -126,11 +152,11 @@ This comparison relies on the operator to establish probe provenance.
 Local fixture signatures cannot qualify a release.
 
 
-## Pre-tag checks for engine-service-v1.0.0
+## Pre-tag checks for a held candidate
 
-Keep the default switch off develop until the release owner finishes any
-remaining 0.1.x cuts. Run the hold and wire checks again at the freeze SHA.
-A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
+These apply to engine-service-v1.0.1. The PostgreSQL 19 default is on
+develop, so any tag cut from develop carries it. Run the hold and wire checks
+again at the freeze SHA. A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
 
 - Provision a new configuration and verify PG 19.0, vector 1.0.0 and the
   pg_background worker. Test relocation and physical GIN integrity.
