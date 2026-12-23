@@ -1811,6 +1811,9 @@ jobs:
       - run: *held-win-package
       - run: |
           & $env:PYTHON scripts/rehearse_held_pg.py stage windows-x64 "${{ matrix.variant }}"
+      - name: Stop stray engine and Postgres processes (always)
+        if: always()
+        uses: ./.github/actions/windows-job-cleanup
 
   held-result:
     if: always() && github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer'
