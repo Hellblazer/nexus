@@ -20,7 +20,7 @@ def status(rig: Rig) -> dict:
     result = CliRunner().invoke(main, ["daemon", "service", "pg-upgrade", "--status", "--config-dir", str(rig.cfg)])
     assert result.exit_code == 0, result.output
     assert PASSWORD not in result.output
-    return json.loads(result.output)
+    return json.loads(result.stdout)
 
 
 @pytest.mark.parametrize("fallback", [True, False])
@@ -149,7 +149,7 @@ def test_offline_even_on_first_run_after_upgrade(
     monkeypatch.setattr("nexus.upgrade_finish.check_version_transition", converge)
     result = CliRunner().invoke(main, [*route, "--status", "--config-dir", str(rig.cfg)])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["state"] == "unknown"
+    assert json.loads(result.stdout)["state"] == "unknown"
     assert not calls and stamp.read_text() == "1.0.0"
     rig.run()
     assert calls, "ordinary commands still run version convergence"
