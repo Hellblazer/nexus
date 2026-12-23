@@ -65,9 +65,10 @@ Restart leg. ``--restart-mid-queue K`` stops the upgrade boot once its Kth ``pci
 supervisor and engine; ``with-pg``: PG down too). A build is (index, backend pid): the same pair after the
 restart is a kept build, a new pid is a rebuild. With PG up the pass rule wants nothing killed, rebuilt or
 built twice and every kept build adopted (``pci_anchor_adopted``); with PG down, each in-flight index
-rebuilt exactly once. A second boot that never reached idle leaves the resume unmeasured (``resume_ok`` null): exit
-2 when it raised, 1 (``boot-failed``) when it never reached ready. ``--max-wait`` defaults to 7200 s on this leg,
-2400 s otherwise.
+rebuilt exactly once. A second boot whose measurement did not finish leaves the resume unmeasured (``resume_ok``
+null): exit 2 when it raised a harness error (the wait for idle ran out, for one), 1 (``boot-failed``) when it never
+reached ready, the wait for ``/health`` running out included, and 1 (``data-move-never-finished``) on a stuck data
+move. ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise.
 
 Bounds: ``--ceiling-boot`` gates the upgrade boot's migrate + ready WAL (``boot_wal_bytes``; the release gate
 is 64 MiB, accepted by Sam 2026-11-10) and ``--ceiling-reboot`` a plain same-version reboot's migrate + ready
@@ -427,8 +428,9 @@ def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[s
     whose pid is among them was kept even when it finished before the second boot's first sample, as long
     as no other pid built that index afterwards.
 
-    ``second_measured`` is False when the second boot never reached idle (it raised, or ended without reaching
-    ready): it recorded no builds and no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
+    ``second_measured`` is False when the second boot's measurement did not finish: it raised a harness error
+    (exit 2) or a stuck data move (exit 1), or it ended without reaching ready (``boot-failed``, exit 1). It gave
+    no builds and no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
     after_stop_pids = after_stop_pids or set()
     done = {b["index"] for b in first if b["left_progress"]}
     lost = {(b["index"], b["pid"]) for b in first if not b["left_progress"]}
@@ -436,7 +438,7 @@ def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[s
     if not second_measured:
         # Every rule below would read the second boot's missing records as findings.
         return {"finished_before_restart": sorted(done), "in_flight_at_restart": in_flight,
-                "resume_ok": None, "resume_why": ["second boot did not reach idle; adoption not measured"]}
+                "resume_ok": None, "resume_why": ["second boot did not finish being measured; adoption not measured"]}
     first_pids = {(b["index"], b["pid"]) for b in first}
     new_builds = [b for b in second if (b["index"], b["pid"]) not in first_pids]
     survived = sorted({n for n, pid in lost
@@ -822,9 +824,9 @@ class Report:
     rows_per_collection: int
     collections: dict[str, int] = field(default_factory=dict)
     hnsw_before: int = 0
-    hnsw_after: int = 0
+    hnsw_after: int | None = None    # None: the last boot was not measured
     pci_before: int = 0
-    pci_after: int = 0
+    pci_after: int | None = None
     hnsw_rebuilt: list[str] = field(default_factory=list)
     hnsw_new: list[str] = field(default_factory=list)
     rot: dict[str, dict] = field(default_factory=dict)
@@ -1479,6 +1481,9 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
             base = first.get("restart_lsn") or inst.checkpoint_lsn()
             second = measure_boot(inst, a, env, label, base)
         except DataMoveNeverFinished:
+            if label == "resume":   # the red is the stuck move; the report must still say the resume was not measured
+                rep.resume = resume_analysis(first.get("pci_builds", []), [], [], a.restart_mode,
+                                             second_measured=False)
             raise
         except HarnessError as exc:
             # A failure of the second boot is its own result; it never overwrites the first boot's.
@@ -1496,8 +1501,8 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
                                          {x["pid"] for x in first.get("index_backends_after_stop") or []},
                                          second_measured=bool(second.get("reached_ready")))
         second.pop("_adopted_lines", None)
-    rep.hnsw_after = last.get("hnsw", 0)
-    rep.pci_after = last.get("pci", 0)
+    rep.hnsw_after = last.get("hnsw")
+    rep.pci_after = last.get("pci")
 
 
 def jar_identity(jar: Path | None) -> str | None:
@@ -1667,7 +1672,7 @@ def main(argv: list[str] | None = None) -> int:
         a.max_wait = RESTART_LEG_MAX_WAIT_S if a.restart_mid_queue else DEFAULT_MAX_WAIT_S
     elif a.restart_mid_queue and a.max_wait < RESTART_LEG_MAX_WAIT_S:
         log(f"warning: --max-wait {a.max_wait:.0f} is below the {RESTART_LEG_MAX_WAIT_S:.0f} s recommended for a "
-            f"--restart-mid-queue leg; a resume boot that outlasts it ends the leg with exit 2")
+            f"--restart-mid-queue leg; a resume boot that outlasts it fails the leg")
     a.new_jar = a.new_jar or default_jar()
     if not a.prepare_only and (a.new_jar is None or not a.new_jar.is_file()):
         ap.error("no engine jar: build one (scripts/mvnw-leased.sh -q -DskipTests package) or pass --new-jar")
@@ -1718,6 +1723,7 @@ def main(argv: list[str] | None = None) -> int:
             rep.verdict = "boot-failed"
             rep.error = f"boots that never reached ready: {failed}"
             rc = 1
+        # resume_ok null (unmeasured) is kept out of this only by the raise and the boot-failed branch above.
         elif rep.resume and not rep.resume["resume_ok"]:
             rep.verdict = "restart-red"
             rc = 1
