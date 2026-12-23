@@ -1,4 +1,5 @@
 name: Engine Service Native Release
+run-name: ${{ inputs.rehearse_held && 'Held PG rehearsal' || 'Engine Service Native Release' }} · ${{ github.ref_name }}
 
 # RDR-157 P2 / beads nexus-vwvv5.6 + nexus-6o0bc.
 #
@@ -1810,3 +1811,15 @@ jobs:
       - run: *held-win-package
       - run: |
           & $env:PYTHON scripts/rehearse_held_pg.py stage windows-x64 "${{ matrix.variant }}"
+
+  held-result:
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer'
+    permissions: {}
+    needs: [rehearse-held, rehearse-held-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all four platforms including Windows
+        run: |
+          set -euo pipefail
+          test "${{ needs.rehearse-held.result }}" = success
+          test "${{ needs.rehearse-held-windows.result }}" = success

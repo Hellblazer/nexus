@@ -121,3 +121,45 @@ def test_ephemeral_signing(tmp_path, pair):
     rehearsal.stage(tmp_path, ARCH, pair, SHA)
     assert len(list(tmp_path.iterdir())) == (8 if pair.startswith("19.") else 5)
     assert not list(tmp_path.glob("*.key"))
+
+
+def test_complete_rehearsal_requires_both_matrices():
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert "Held PG rehearsal" in doc["run-name"]
+    jobs = doc["jobs"]
+    gate = jobs["held-result"]
+    assert set(gate["needs"]) == {"rehearse-held", "rehearse-held-windows"}
+    assert "always()" in gate["if"]
+    assert _eval_if(gate["if"], switch="off", rehearsal=True)
+    assert not _eval_if(gate["if"], switch="on", rehearsal=False)
+    assert not _eval_if(gate["if"], switch="on", rehearsal=True, ref="refs/tags/" + TAG)
+    for leg in gate["needs"]:
+        runs = [s.get("run", "") for s in jobs[leg]["steps"]]
+        assert sum("rehearse_held_pg.py stage " in run for run in runs) == 1
+        assert sum("rehearse_held_pg.py configure " in run for run in runs) == 1
+    step, = gate["steps"]
+    for posix, windows in [("success", "success"), ("success", "skipped"), ("failure", "success"),
+                           ("skipped", "success"), ("success", "cancelled")]:
+        command = step["run"].replace("${{ needs.rehearse-held.result }}", posix)
+        command = command.replace("${{ needs.rehearse-held-windows.result }}", windows)
+        if os.name != "nt":
+            result = subprocess.run(["bash", "-e", "-c", command], timeout=10)
+            assert (result.returncode == 0) == (posix == windows == "success")
+
+
+def test_signature_damage_rejected(tmp_path, monkeypatch):
+    root = tmp_path / "dist"
+    root.mkdir()
+    pair = "19.0/1.0.0"
+    archive = build(root, pair)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    Path(str(archive) + ".sha256").write_text(f"{digest}  {archive.name}", encoding="ascii")
+    original = rehearsal.held_pg.stage_default
+
+    def corrupt(directory, arch):
+        original(directory, arch)
+        (directory / f"nexus-pg-{arch}.txz.sigstore.json").write_bytes(b"damaged")
+
+    monkeypatch.setattr(rehearsal.held_pg, "stage_default", corrupt)
+    with pytest.raises(subprocess.CalledProcessError):
+        rehearsal.stage(root, ARCH, pair, SHA)

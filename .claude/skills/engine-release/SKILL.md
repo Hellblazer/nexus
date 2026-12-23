@@ -201,8 +201,12 @@ Two more things must hold, and neither can be read from the variable:
   run 44528101260). A non-tag ref runs every Windows step except sign, the GitHub Release upload and
   promote, so this is the only run that exercises the release workflow's own Windows
   jobs before the tag (the rehearsal cannot: it is not allowed to trigger release
-  jobs). Read the run's conclusion once:
-  `gh run list --workflow=engine-service-release.yml --event=workflow_dispatch --branch=develop --limit 5 --json conclusion,headSha,createdAt`.
+  jobs). A dispatch named "Held PG rehearsal" exercises only PG bundles.
+  For Step 3f leave `rehearse_held` false. Require successful native engine
+  jobs on Windows, Linux arm64 and amd64, and macOS arm64 in the same run.
+  Read the run's conclusion once:
+  `gh run list --workflow=engine-service-release.yml --event=workflow_dispatch --branch=develop --limit 5 --json databaseId,displayTitle,conclusion,headSha,createdAt`.
+  Check the selected jobs with `gh run view <run-id> --json jobs --jq '.jobs[] | [.name,.conclusion]'`.
   Record the run id in the cut's bead.
 
 After the cut publishes (Step 4), confirm it carries them:
