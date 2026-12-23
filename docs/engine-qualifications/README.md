@@ -69,3 +69,28 @@ GitHub does not give this script a transactional compare-and-publish.
 The existing canary follows successful publication. A changed artifact
 invalidates the evidence. For a partial upload, expired rerun window or
 a rebuild, obtain approval for a fresh tag and repeat qualification.
+
+## Candidate archive rehearsal (RDR-272)
+
+This check is separate from promotion. It neither registers a held tag nor
+changes ordinary release assets. Use an isolated directory for each platform
+(`linux-arm64`, `linux-amd64`, `mac-arm64`, `windows-x64`). Supply the
+expected tag and full source commit from the reviewed build record.
+
+Run `uv run python scripts/pg_candidate_manifest.py DIR --arch ARCH --tag TAG --commit SHA --inventory PAIR`
+once per pair (`17.12/0.8.7`, `17.12/1.0.0`, `19.0/1.0.0`). The input
+name follows `nexus-pg-ARCH-pgVERSION-vectorVECTOR-pgbg2.0.5.txz`.
+The command creates an adjacent `.txz.manifest.json` exclusively. It records
+the archive, server and module hashes. Each manifest requires a detached
+`.txz.manifest.json.sigstore.json` bundle from the engine release workflow
+on that exact tag. Production signing and promotion integration remain pending.
+
+After relocation, use a fresh backend for each pair. Verify the runtime
+versions and identify its mapped files before hashing them. Keep the
+measurements independent of the manifests. In a JSON object keyed by pair,
+give each pair exactly four keys, `postgres`, `vector`, `pg_background`
+and `pg_trgm`, with values of the form `sha256:<64 lowercase hex digits>`.
+Replace `--inventory PAIR` with `--check-loaded measurements.json` to verify
+all three signatures with cosign and compare each inventory and measurement.
+This comparison relies on the operator to establish probe provenance.
+Local fixture signatures cannot qualify a release.
