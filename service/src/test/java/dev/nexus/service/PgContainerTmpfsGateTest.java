@@ -338,6 +338,13 @@ class PgContainerTmpfsGateTest {
                     new java.net.URL[] {out.toUri().toURL()}, PgContainerTmpfsGateTest.class.getClassLoader())) {
                 Class<?> runner = loader.loadClass("JooqCodegen");
                 assertThat(runner.getClassLoader()).as("the runner class is the freshly compiled one").isSameAs(loader);
+                // Qualification must never write to the caller's stamped Maven output.
+                var run = runner.getDeclaredMethod("run", String[].class);
+                run.setAccessible(true);
+                String[] args = {"src/build/jooq/jooq-main.xml", out.toString(),
+                    "db/changelog/db.changelog-master.xml", "src/main/resources", "1.0.0-pg19"};
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> run.invoke(null, (Object) args))
+                    .hasRootCauseMessage("Qualification requires '-' for output");
                 java.lang.reflect.Method factory = runner.getDeclaredMethod("newContainer");
                 factory.setAccessible(true);
                 try (PostgreSQLContainer<?> c = (PostgreSQLContainer<?>) factory.invoke(null)) {
@@ -435,5 +442,20 @@ class PgContainerTmpfsGateTest {
     void stripComments_handlesAHugeLiteralWithoutOverflowingTheStack() {
         String big = "x".repeat(200_000);
         assertThat(stripComments("String a = \"" + big + "\"; // gone")).isEqualTo("String a = \"" + big + "\"; ");
+    }
+
+    @Test
+    void qualificationUsesDistinctPinnedIndexesAndRejectsUnknownPairs() {
+        var images = new java.util.HashSet<String>();
+        for (String pair : List.of("0.8.7-pg17", "1.0.0-pg17", "1.0.0-pg19")) {
+            String image = dev.nexus.build.PgContainerRecipe.imageFor(pair);
+            assertThat(image).matches(".+@sha256:[0-9a-f]{64}");
+            assertThat(images.add(image)).isTrue();
+            if (pair.equals("0.8.7-pg17")) {
+                assertThat(image).isEqualTo(PgContainerHelper.IMAGE);
+            }
+        }
+        org.assertj.core.api.Assertions.assertThatIllegalArgumentException().isThrownBy(
+            () -> dev.nexus.build.PgContainerRecipe.imageFor("pg17"));
     }
 }

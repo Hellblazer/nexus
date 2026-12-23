@@ -7,7 +7,7 @@
 #
 # Env (optional):
 #   NX_DB_URL / NX_DB_USER / NX_DB_PASS  — point at an existing Postgres.
-#       When unset, a throwaway pgvector/pgvector:pg17 container is started.
+#       When unset, a throwaway pinned pgvector container is started.
 #   BIN  — path to the native binary (default: target/nexus-service)
 #   NATIVE_SMOKE_ONLY=completion  — stop after the boot, the migration check and the RDR-229
 #       completion check (ci.yml's PR trip-wire, nexus-clfse.4), booted in the cloud shape (dummy
@@ -126,7 +126,7 @@ if [ -z "${NX_DB_URL:-}" ]; then
   PGPORT=$(python3 -c "import socket;s=socket.socket();s.bind(('',0));print(s.getsockname()[1]);s.close()")
   start_pg() {
     _bounded 600 docker run -d --name "$PGNAME" -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus \
-      -e POSTGRES_PASSWORD=nexus -p "127.0.0.1:${PGPORT}:5432" pgvector/pgvector:pg17 >/dev/null 2>"$SMOKE_TMP/pg-run.err"
+      -e POSTGRES_PASSWORD=nexus -p "127.0.0.1:${PGPORT}:5432" pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd >/dev/null 2>"$SMOKE_TMP/pg-run.err"
     local rc=$?
     cat "$SMOKE_TMP/pg-run.err" >&2
     return "$rc"

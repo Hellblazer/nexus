@@ -60,7 +60,7 @@ import static dev.nexus.service.jooq.nexus.Tables.SERVICE_TOKENS;
  * service test suite.  Each test class creates its own container via {@link #start()}
  * (PER_CLASS lifecycle mirrors the previous EmbeddedPostgres.builder().start() pattern).
  *
- * <p>The image is {@code pgvector/pgvector:pg17} declared compatible with {@code postgres},
+ * <p>The image is the pinned PostgreSQL 17 base from {@link PgContainerRecipe#IMAGE} declared compatible with {@code postgres},
  * which allows PostgreSQLContainer to perform its normal wait-strategy and connection
  * checks.  The container runs stock PostgreSQL 17 with the pgvector extension available
  * but not yet loaded — {@code CREATE EXTENSION vector} lands in a later bead (nexus-mf447).

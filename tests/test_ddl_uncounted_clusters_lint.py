@@ -841,3 +841,10 @@ def test_the_converted_fixtures_tear_down_through_the_shared_helper() -> None:
             assert stops and all(any(k.arg == "remove_dir" for k in n.keywords) for n in stops), (
                 f"{rel}: a provision() cluster is stopped at <config_dir>/postgres but config_dir (its credentials) must go too"
             )
+
+
+def test_digest_pins_do_not_hide_postgres_cluster_starts() -> None:
+    digest = "a" * 64
+    assert sites.sh_sites(f"docker run pgvector/pgvector@sha256:{digest}") == ["sh_docker_run"]
+    assert sites.sh_sites(f"docker run postgres:17@sha256:{digest}") == ["sh_docker_run"]
+    assert sites.sh_sites(f"docker run alpine@sha256:{digest}") == []

@@ -108,7 +108,7 @@ gate_jar_cache_unshare "$REPO/service/target/nexus-service-1.0-SNAPSHOT.jar"
 _bounded 60 docker network create "$NET" >/dev/null
 _bounded 600 docker run -d --name "$PG" --network "$NET" \
   -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus -e POSTGRES_PASSWORD=nexus \
-  pgvector/pgvector:pg17 >/dev/null
+  pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd >/dev/null
 echo "waiting for pg..."
 # 90 attempts: 90 s when docker answers, about 9 min at most when every exec hangs to its 5 s bound.
 for _ in $(seq 1 90); do _bounded 5 docker exec "$PG" pg_isready -U nexus >/dev/null 2>&1 && break; sleep 1; done

@@ -101,16 +101,21 @@ DEFAULT_PG_BACKGROUND_VERSION = "v2.0.4"
 #: not (``git ls-remote https://github.com/pgvector/pgvector refs/tags/v0.8.7`` on
 #: 2026-11-15, replacing v0.8.2's pin of 2026-10-05). A version not listed here is refused:
 #: moving a pin is one reviewed line, never an environment variable.
+# Additional qualification sources measured 2026-12-23, same pins as build_pg_bundle.sh.
 PINNED_PG_SHA256: dict[str, str] = {
+    "17.12": "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55",
+    "19.0": "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d",
     "17.5": "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8",
 }
 PINNED_PGVECTOR_COMMITS: dict[str, str] = {
+    "v1.0.0": "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc",
     "v0.8.7": "f37c13f68b57d2c3472b2214fbcff699d6d34876",
 }
 #: ``git ls-remote https://github.com/vibhorkum/pg_background refs/tags/v2.0.4`` on 2026-11-10
 #: (release published 2026-09-28; scripts/build_pg_bundle.sh pins the same commit).
 PINNED_PG_BACKGROUND_COMMITS: dict[str, str] = {
     "v2.0.4": "c1db2540408ce4626ea21bc97572ff43b1a19ff3",
+    "v2.0.5": "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93",
 }
 
 ARCH = "windows-x64"

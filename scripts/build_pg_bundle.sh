@@ -123,11 +123,34 @@ install_prereqs() {
 configure_flags=( "--prefix=${BUNDLE_PREFIX}"
                   --without-icu --without-zlib --without-readline --without-openssl )
 
+# SHA-256 of the upstream tarballs and Git tag targets measured 2026-12-23.
+# Keep the Windows builder in sync. Qualification adds choices, never changes the defaults.
+source_pin() {
+    case "$1" in
+        pg:17.5) echo "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8" ;;
+        pg:17.12) echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55" ;;
+        pg:19.0) echo "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d" ;;
+        pgvector:v0.8.7) echo "f37c13f68b57d2c3472b2214fbcff699d6d34876" ;;
+        pgvector:v1.0.0) echo "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc" ;;
+        *) echo "FATAL: no source pin for $1" >&2; return 1 ;;
+    esac
+}
+
 build_pg() {
-    local njobs target
+    local njobs target want actual
+    want="$(source_pin "pg:$PG_VERSION")" || return 1
     log "build PostgreSQL ${PG_VERSION} -> ${BUNDLE_PREFIX} (${uname_s})"
     cd "$WORK_DIR"
     curl -fsSL "https://ftp.postgresql.org/pub/source/v${PG_VERSION}/postgresql-${PG_VERSION}.tar.bz2" -o pg.tar.bz2
+    if command -v sha256sum >/dev/null; then
+        actual="$(sha256sum pg.tar.bz2)"
+    else
+        actual="$(shasum -a 256 pg.tar.bz2)"
+    fi
+    if [ "${actual%% *}" != "$want" ]; then
+        echo "FATAL: PostgreSQL $PG_VERSION source mismatch: $actual expected $want" >&2
+        return 1
+    fi
     tar -xjf pg.tar.bz2
     cd "postgresql-${PG_VERSION}"
 
@@ -153,10 +176,17 @@ build_pg() {
 }
 
 build_pgvector() {
+    local want actual
+    want="$(source_pin "pgvector:$PGVECTOR_VERSION")" || return 1
     log "build pgvector ${PGVECTOR_VERSION} against ${BUNDLE_PREFIX}/bin/pg_config"
     cd "$WORK_DIR"
     git clone --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git
     cd pgvector
+    actual="$(git rev-parse HEAD)"
+    if [ "$actual" != "$want" ]; then
+        echo "FATAL: pgvector $PGVECTOR_VERSION source mismatch: $actual expected $want" >&2
+        return 1
+    fi
     # OPTFLAGS="" — a DISTRIBUTED bundle must never carry the builder's CPU
     # ISA. pgvector's stock Makefile defaults OPTFLAGS to -march=native, so
     # the built vector.so executes only on CPUs at least as capable as the
@@ -176,6 +206,7 @@ build_pgvector() {
 pg_background_pinned_commit() {
     case "$1" in
         v2.0.4) echo "c1db2540408ce4626ea21bc97572ff43b1a19ff3" ;;
+        v2.0.5) echo "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93" ;;
         *) return 1 ;;
     esac
 }

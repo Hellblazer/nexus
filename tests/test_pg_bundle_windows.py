@@ -1232,8 +1232,8 @@ def test_refresh_refuses_an_unsigned_runtime_and_writes_no_notice(tmp_path: Path
 
 def test_the_pins_are_the_measured_literals() -> None:
     # PG 17.5's sha256 measured 2026-10-05; pgvector v0.8.7's commit by git ls-remote 2026-11-15 (nexus-4lnn1.1.10)
-    assert bw.PINNED_PG_SHA256 == {"17.5": "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8"}
-    assert bw.PINNED_PGVECTOR_COMMITS == {"v0.8.7": "f37c13f68b57d2c3472b2214fbcff699d6d34876"}
+    assert bw.PINNED_PG_SHA256["17.5"] == "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8"
+    assert bw.PINNED_PGVECTOR_COMMITS["v0.8.7"] == "f37c13f68b57d2c3472b2214fbcff699d6d34876"
     assert bw.DEFAULT_PG_VERSION in bw.PINNED_PG_SHA256 and bw.DEFAULT_PGVECTOR_VERSION in bw.PINNED_PGVECTOR_COMMITS
     host = bw.Host(runner=bw.Runner())
     assert host.pg_sha256_pins == bw.PINNED_PG_SHA256 and host.pgvector_commit_pins == bw.PINNED_PGVECTOR_COMMITS

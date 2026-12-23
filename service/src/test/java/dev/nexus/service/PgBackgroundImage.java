@@ -32,8 +32,8 @@ import java.util.HexFormat;
  * them is a new tag and a rebuild; an image with that tag is never rebuilt.
  *
  * <p><b>What is pinned, and what is not:</b> the pg_background source is (fetched by commit, and the build refuses
- * any other). The Debian packages it compiles against (compiler, {@code postgresql-server-dev-17}) and the base
- * image behind the tag {@link PgContainerRecipe#IMAGE} are not, so two hosts can build different bytes from one
+ * any other). The base image uses an index digest. The Debian compiler and {@code postgresql-server-dev-17}
+ * packages can still change, so two hosts can build different bytes from one
  * source. A host whose tag exists keeps what it built.
  *
  * <p><b>Concurrency:</b> a JVM builds it once ({@code synchronized}), and the JVMs on one host (surefire forks, a

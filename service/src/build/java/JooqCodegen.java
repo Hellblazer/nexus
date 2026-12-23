@@ -36,7 +36,10 @@ import java.util.logging.Level;
  *   java -classpath &lt;test classpath&gt; JooqCodegen.java &lt;generator.xml&gt; &lt;target dir&gt; &lt;master changelog&gt; &lt;changelog root&gt;[,&lt;root&gt;...]
  * </pre>
  *
- * <p>It starts a throwaway pgvector/pgvector:pg17 container, applies the master changelog (resolved against the
+ * <p>For a qualification run use "-" instead of a target directory and append the pair (e.g. 1.0.0-pg19).
+ * The output goes into a fresh temporary directory, never Maven's stamped source tree.
+ *
+ * <p>It starts a throwaway digest-pinned pgvector container, applies the master changelog (resolved against the
  * changelog roots, in order, like the testcontainers-jooq-codegen-maven-plugin 0.0.4 it replaces), and runs jOOQ's
  * GenerationTool with the generator section of {@code generator.xml} against it, writing into the target
  * directory. Any failure prints its cause and exits non-zero, so Maven fails the build.
@@ -81,12 +84,15 @@ public final class JooqCodegen {
     }
 
     private static int run(String[] args) throws Exception {
-        if (args.length != 4) {
-            System.err.println("usage: JooqCodegen.java <generator.xml> <target dir> <master changelog> <changelog root>[,<root>...]");
+        if (args.length != 4 && args.length != 5) {
+            System.err.println("usage: JooqCodegen.java <generator.xml> <target dir> <master changelog> <changelog root>[,<root>...] [qualification-pair]");
             return 2;
         }
         Path generator = Path.of(args[0]).toAbsolutePath();
-        Path target = Path.of(args[1]).toAbsolutePath();
+        boolean qualification = args.length == 5;
+        if (qualification && !args[1].equals("-")) {
+            throw new IllegalArgumentException("Qualification requires '-' for output");
+        }
         String master = args[2];
         List<Path> roots = new ArrayList<>();
         for (String r : args[3].split(",")) {
@@ -111,13 +117,19 @@ public final class JooqCodegen {
 
         quietLogging();
         long start = System.nanoTime();
-        try (PostgreSQLContainer<?> pg = newContainer()) {
+        try (PostgreSQLContainer<?> pg = !qualification ? newContainer()
+                : PgContainerRecipe.newContainer("JooqCodegen", args[4])) {
             Thread stopOnSignal = new Thread(pg::stop, "jooq-codegen-container-stop");
             Runtime.getRuntime().addShutdownHook(stopOnSignal);
             pg.start();
             long started = System.nanoTime();
             migrate(pg, master, roots);
             long migrated = System.nanoTime();
+            if (qualification) {
+                verifyPair(pg, args[4]);
+            }
+            Path target = qualification ? Files.createTempDirectory("jooq-" + args[4] + "-")
+                : Path.of(args[1]).toAbsolutePath();
             generate(pg, generator, target);
             long done = System.nanoTime();
             System.out.printf("JooqCodegen: %s -> %s (container %d ms, changelog %d ms, jOOQ %d ms)%n",
@@ -130,6 +142,26 @@ public final class JooqCodegen {
     /** The recipe's container, without the DDL counter. PgContainerTmpfsGateTest compiles this and holds the result to the test factory's. */
     static PostgreSQLContainer<?> newContainer() {
         return PgContainerRecipe.newContainer("JooqCodegen");
+    }
+
+    private static void verifyPair(PostgreSQLContainer<?> pg, String expected) throws Exception {
+        // The test-only changelog need not install vector. Check the default available to it in that case.
+        try (var connection = DriverManager.getConnection(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword());
+             var sql = connection.createStatement();
+             var rows = sql.executeQuery("""
+                 SELECT coalesce(installed_version, default_version) || '-pg' ||
+                        (current_setting('server_version_num')::int / 10000), current_setting('data_directory')
+                 FROM pg_available_extensions WHERE name = 'vector'
+                 """)) {
+            if (!rows.next() || !expected.equals(rows.getString(1))
+                    || !PgContainerRecipe.PGDATA.equals(rows.getString(2))) {
+                throw new IllegalStateException("Wrong database pair or data directory for " + expected);
+            }
+        }
+        var mount = pg.execInContainer("stat", "-f", "-c", "%T", PgContainerRecipe.PGDATA);
+        if (mount.getExitCode() != 0 || !"tmpfs".equals(mount.getStdout().strip())) {
+            throw new IllegalStateException("Expected tmpfs for " + expected);
+        }
     }
 
     private static void migrate(PostgreSQLContainer<?> pg, String master, List<Path> roots) throws Exception {

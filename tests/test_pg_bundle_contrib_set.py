@@ -15,6 +15,7 @@ postgresql.conf.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -255,8 +256,8 @@ def test_a_tag_that_resolves_to_another_commit_is_refused_before_make(tmp_path: 
 
 @_needs_bash
 def test_a_version_without_a_pin_is_refused_before_it_is_cloned(tmp_path: Path) -> None:
-    proc = _run_build_pg_background(tmp_path, "v2.0.5", PINNED_HEAD)
-    assert proc.returncode == 1 and "no pinned commit for pg_background v2.0.5" in proc.stderr
+    proc = _run_build_pg_background(tmp_path, "v0.0.0", PINNED_HEAD)
+    assert proc.returncode == 1 and "no pinned commit for pg_background v0.0.0" in proc.stderr
     assert not (tmp_path / "work" / "pg_background").exists(), "nothing was cloned"
 
 
@@ -268,3 +269,62 @@ def test_an_upgrade_script_ending_at_the_default_version_is_enough(tmp_path: Pat
     (ext / "pg_trgm--3.1.sql").rename(ext / "pg_trgm--3.0--3.1.sql")
     proc = _verify(root)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@_needs_bash
+def test_qualification_worker_builds_only_from_the_reviewed_commit(tmp_path: Path) -> None:
+    commit = "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93"
+    result = _run_build_pg_background(tmp_path, "v2.0.5", commit)
+    assert result.returncode == 0, result.stderr
+    assert "install" in result.stdout
+    assert bw.PINNED_PG_BACKGROUND_COMMITS["v2.0.5"] == commit
+
+
+@_needs_bash
+@pytest.mark.parametrize("component", ["pg", "pgvector"])
+@pytest.mark.parametrize("trusted", [True, False])
+def test_only_trusted_sources_reach_extract_or_compile(tmp_path: Path, component: str, trusted: bool) -> None:
+    text = SH.read_text()
+    script = """set -euo pipefail
+WORK_DIR="$PWD"
+BUNDLE_PREFIX="$PWD/install"
+PG_VERSION=17.12
+PGVECTOR_VERSION=v1.0.0
+uname_s=Linux
+log() { :; }
+curl() { echo fixture >pg.tar.bz2; }
+tar() { echo EXTRACTED; exit 73; }
+git() { case "$1" in clone) mkdir pgvector ;; rev-parse) echo "$FAKE_HEAD" ;; esac; }
+make() { echo COMPILED; exit 74; }
+"""
+    head = bw.PINNED_PGVECTOR_COMMITS["v1.0.0"] if trusted else "f" * 40
+    script += f"FAKE_HEAD={head}\n"
+    lookup = _function(text, "source_pin")
+    if trusted and component == "pg":
+        # Exercise the real file hash without downloading a PostgreSQL tarball in a unit test.
+        lookup = lookup.replace(bw.PINNED_PG_SHA256["17.12"], hashlib.sha256(b"fixture\n").hexdigest())
+    script += lookup
+    script += _function(text, "build_" + component) + "build_" + component
+    proc = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+    if trusted:
+        code, marker = (73, "EXTRACTED") if component == "pg" else (74, "COMPILED")
+        assert proc.returncode == code and marker in proc.stdout, proc.stderr
+        return
+    assert proc.returncode == 1 and "source mismatch" in proc.stderr
+    assert "EXTRACTED" not in proc.stdout and "COMPILED" not in proc.stdout
+
+
+def test_qualification_sources_match_measured_upstream_bytes() -> None:
+    assert bw.PINNED_PG_SHA256["17.12"] == "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55"
+    assert bw.PINNED_PG_SHA256["19.0"] == "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d"
+    assert bw.PINNED_PGVECTOR_COMMITS["v1.0.0"] == "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc"
+
+
+@_needs_bash
+def test_both_builders_select_the_same_sources() -> None:
+    lookup = _function(SH.read_text(), "source_pin") + 'source_pin "$1"'
+    for name, pins in (("pg", bw.PINNED_PG_SHA256), ("pgvector", bw.PINNED_PGVECTOR_COMMITS)):
+        for version, pin in pins.items():
+            proc = subprocess.run(["bash", "-c", lookup, "--", f"{name}:{version}"],
+                                  capture_output=True, text=True, timeout=10, check=True)
+            assert proc.stdout.strip() == pin
