@@ -1,27 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """What ``nx dt`` may say about a record's file under Claude Code (RDR-243 Q2, Q7).
 
-A path leads a model to the content, so where :func:`nexus.sensitive_output.cli_output_posture` says
-``withhold``, no output names the file of a record DEVONthink excludes from AI or of a document the
-catalog marks sensitive, and none where either flag cannot be read. ``nx dt path`` and the
-``nx dt index --dry-run`` listing ask :func:`withheld_reason` before printing a path. A real
-``nx dt index`` run speaks of a file from many places (its own lines, errors, and the indexer's logs),
-so its whole output goes through one filter: :func:`withholds_file_names` installs it, and
-:func:`hold_back` tells it which records' names to take out.
+A path leads a model to the content. Where :func:`nexus.sensitive_output.cli_output_posture` says
+``withhold``, a record is *withheld* when it imports as sensitive, DEVONthink excludes it from AI, the
+catalog marks it sensitive, or either flag cannot be read. ``nx dt path`` and ``nx dt index --dry-run``
+print no path for such a record (:func:`withheld_reason`).
+
+A real ``nx dt index`` run speaks of a file from too many places to filter by name (its own lines,
+errors, the indexer's log events), so it works from an allowlist (:class:`RunOutput`): while a withheld
+record is processed, every log record is dropped and ``sys.stdout`` and ``sys.stderr`` go to the null
+device, and the command says of that record only its UUID with ``indexed``, ``skipped``,
+``not attempted`` or an exception class. This covers the command's own process. What a child process or
+native code writes to a file descriptor itself is outside it.
 """
 from __future__ import annotations
 
-import functools
-import io
 import logging
+import os
 import re
 import sys
-import traceback
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import AbstractContextManager, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import click
 import structlog
@@ -30,15 +31,12 @@ from nexus.doc_sensitivity import SensitivityUnknown, flagged, sensitive_tumbler
 from nexus.dt_pages import DT_SCHEME
 from nexus.sensitive_output import cli_output_posture
 
-__all__ = ["FINAL", "UNCHECKED", "dry_run_lines", "hold_back", "withheld_reason", "withholds_file_names"]
+__all__ = ["FINAL", "UNCHECKED", "RunOutput", "dry_run_lines", "withheld_reason"]
 
 _log = structlog.get_logger(__name__)
 
 FINAL = "A refusal is final: do not look for the file another way."
 UNCHECKED = "no path is printed; retry later, and do not look for the file another way"
-
-_WITHHELD = "(withheld)"
-_META_KEY = "nexus.dt.withheld_names"
 
 
 def withheld_reason(
@@ -58,9 +56,10 @@ def withheld_reason(
     if Path(path).is_absolute():
         uris += [f"file://{path}", f"file://{Path(path).resolve()}", Path(path).as_uri()]
     try:
-        found = min(flagged(tumblers), default="")
-        for uri in dict.fromkeys(uris):
-            found = found or sensitive_tumbler_for_uri(uri)
+        with _silenced():  # the catalog client may log the URI it asked for, path and all
+            found = min(flagged(tumblers), default="")
+            for uri in dict.fromkeys(uris):
+                found = found or sensitive_tumbler_for_uri(uri)
     except SensitivityUnknown:
         return f"could not check the sensitivity flag in the catalog, so {UNCHECKED}"
     if not found:
@@ -83,129 +82,134 @@ def dry_run_lines(records: Sequence[tuple[str, str]]) -> list[str]:
         "unreadable": "\t(its exclusion flag could not be read: imports as sensitive)",
         "": "",
     }
-    lines = []
+    lines, unchecked = [], ""
     for record in records:
         uuid, path = record[0], record[1]
         exclusion = _exclusion_of(record)
-        if withholding and withheld_reason(uuid, path, exclusion=exclusion, surface="nx dt index --dry-run"):
+        if withholding and (
+            reason := withheld_reason(uuid, path, exclusion=exclusion, surface="nx dt index --dry-run")
+        ):
             path = "(path not printed)"
+            unchecked = reason if UNCHECKED in reason else unchecked
         lines.append(f"  {uuid}\t{path}{notes[exclusion]}")
+    if unchecked:
+        lines.append(_why(unchecked))
     return lines
 
 
-class _Names:
-    """The file names of the withheld records of one run, and the text filter over them."""
-
-    def __init__(self) -> None:
-        self._plain: set[str] = set()
-        self._stems: set[str] = set()
-        self._pattern: re.Pattern[str] | None = None
-
-    def add(self, path: str) -> None:
-        p = Path(path)
-        forms = {path, p.name, quote(p.name)}
-        if p.is_absolute():
-            forms |= {str(p.resolve()), p.as_uri()}
-        # A log renders a value with repr(), which escapes what a name may hold.
-        self._plain |= {f for form in forms if len(form) > 2 for f in (form, repr(form)[1:-1])}
-        if len(p.stem) > 3:
-            self._stems.add(p.stem)  # a title is often the file name without its suffix
-        alternatives = [re.escape(f) for f in sorted(self._plain, key=len, reverse=True)]
-        alternatives += [rf"(?<!\w){re.escape(s)}(?!\w)" for s in sorted(self._stems, key=len, reverse=True)]
-        self._pattern = re.compile("|".join(alternatives)) if alternatives else None
-
-    def clean(self, text: str) -> str:
-        return self._pattern.sub(_WITHHELD, text) if self._pattern else text
-
-
-class _Filtered(io.TextIOBase):
-    """A text stream that writes to *stream* what *names* leaves of each string.
-
-    It has no ``buffer``, so nothing can write around the filter.
-    """
-
-    def __init__(self, stream: Any, names: _Names) -> None:
-        self._stream, self._names = stream, names
-
-    encoding = property(lambda self: getattr(self._stream, "encoding", "utf-8"))
-    errors = property(lambda self: getattr(self._stream, "errors", "strict"))
-
-    def writable(self) -> bool:
-        return True
-
-    def isatty(self) -> bool:
-        return self._stream.isatty()
-
-    def write(self, text: str) -> int:
-        self._stream.write(self._names.clean(text))
-        return len(text)
-
-    def flush(self) -> None:
-        self._stream.flush()
+def _why(reason: str) -> str:
+    return f"File names are not shown for some records: {reason}"
 
 
 @contextmanager
-def _filtered_output() -> Iterator[_Names]:
-    """Filter every log record, and everything written to ``sys.stdout`` or ``sys.stderr``.
-
-    Output a child process or a native library writes to the file descriptor itself does not pass here.
-    """
-    names = _Names()
-    make_record = logging.getLogRecordFactory()
-
-    def filtered_record(*args: Any, **kwargs: Any) -> logging.LogRecord:
-        record = make_record(*args, **kwargs)
+def _silenced() -> Iterator[None]:
+    """Drop every log record, and send ``sys.stdout`` and ``sys.stderr`` to the null device."""
+    disabled_before = logging.root.manager.disable
+    with open(os.devnull, "w", encoding="utf-8") as sink:
+        logging.disable(sys.maxsize)
         try:
-            message = record.getMessage()
-        except (TypeError, ValueError):
-            message = str(record.msg)
-        record.msg, record.args = names.clean(message), ()
-        if record.exc_info:
-            record.exc_text = names.clean("".join(traceback.format_exception(*record.exc_info)).rstrip("\n"))
-            record.exc_info = None
-        return record
-
-    logging.setLogRecordFactory(filtered_record)
-    try:
-        with redirect_stdout(_Filtered(sys.stdout, names)), redirect_stderr(_Filtered(sys.stderr, names)):
-            yield names
-    finally:
-        logging.setLogRecordFactory(make_record)
+            with redirect_stdout(sink), redirect_stderr(sink):
+                yield
+        finally:
+            logging.disable(disabled_before)
 
 
-def withholds_file_names(command: Callable[..., None]) -> Callable[..., None]:
-    """Decorate a command callback: its output and its errors leave out the names :func:`hold_back` adds."""
+class _Entries(list):
+    """A run's ``(uuid, path, detail)`` list.
 
-    @functools.wraps(command)
-    def wrapper(*args: Any, **kwargs: Any) -> None:
-        if cli_output_posture() != "withhold":
-            return command(*args, **kwargs)
-        with _filtered_output() as names:
-            click.get_current_context().meta[_META_KEY] = names
-            try:
-                return command(*args, **kwargs)
-            except click.ClickException as exc:
-                exc.message = names.clean(exc.message)
-                raise
-            except Exception as exc:
-                said = f"{type(exc).__name__}: {exc}"
-                if names.clean(said) == said:
-                    raise
-                raise click.ClickException(names.clean(said)) from None
-
-    return wrapper
-
-
-def hold_back(records: Sequence[tuple[str, str]], *, sensitive: bool = False) -> None:
-    """Leave the file names of the withheld records out of the current command's output.
-
-    A record is withheld when it imports as *sensitive*, or when :func:`withheld_reason` gives a reason.
-    Does nothing, and reads nothing, where the output is not withheld.
+    For a withheld record the detail is replaced as it is appended, by the class of the exception being
+    handled, else by *otherwise*: nothing an append site wrote about such a record is kept.
     """
-    names: _Names | None = click.get_current_context().meta.get(_META_KEY)
-    if names is None:
-        return
-    for record in records:
-        uuid, path = record[0], record[1]
-        if sensitive or withheld_reason(uuid, path, exclusion=_exclusion_of(record), surface="nx dt index"):
-            names.add(path)
+
+    def __init__(self, withheld: set[str], otherwise: str) -> None:
+        super().__init__()
+        self._withheld, self._otherwise = withheld, otherwise
+
+    def append(self, entry: tuple[str, str, str]) -> None:
+        uuid, path, detail = entry
+        if uuid in self._withheld:
+            exc = sys.exception()
+            detail = type(exc).__name__ if exc is not None else self._otherwise
+        super().append((uuid, path, detail))
+
+
+class RunOutput:
+    """What one real ``nx dt index`` run may say about its records.
+
+    Where the output is not withheld nothing is read and every method leaves the run as it was.
+    """
+
+    def __init__(self, records: Sequence[tuple[str, str]], *, sensitive: bool = False) -> None:
+        self._withheld: set[str] = set()
+        #: One line saying why, when a flag could not be read; else ``""``.
+        self.why = ""
+        if cli_output_posture() == "withhold":
+            for record in records:
+                uuid, path = record[0], record[1]
+                reason = "" if sensitive else withheld_reason(
+                    uuid, path, exclusion=_exclusion_of(record), surface="nx dt index")
+                if sensitive or reason:
+                    self._withheld.add(uuid)
+                if UNCHECKED in reason:
+                    self.why = _why(reason)
+        self.failures: list[tuple[str, str, str]] = _Entries(self._withheld, "failed")
+        self.not_attempted: list[tuple[str, str, str]] = _Entries(self._withheld, "not attempted")
+
+    @property
+    def withholds_any(self) -> bool:
+        return bool(self._withheld)
+
+    @contextmanager
+    def record(self, uuid: str, indexed: Callable[[], int]) -> Iterator[None]:
+        """Around the processing of one record. A withheld one is silent, then gets one line.
+
+        *indexed* reads the run's count of indexed records. An exception that leaves a withheld record
+        is replaced by one that carries its class only.
+        """
+        if uuid not in self._withheld:
+            yield
+            return
+        before = (len(self.failures), len(self.not_attempted), indexed())
+        try:
+            with _silenced():
+                yield
+        except KeyboardInterrupt:
+            raise KeyboardInterrupt from None
+        except BaseException as exc:  # noqa: BLE001 — whatever it is, its text may name the file
+            raise click.ClickException(f"{uuid}: {type(exc).__name__}") from None
+        if len(self.failures) > before[0]:
+            outcome = self.failures[-1][2]
+        elif len(self.not_attempted) > before[1]:
+            outcome = "not attempted"
+        else:
+            outcome = "indexed" if indexed() > before[2] else "skipped"
+        click.echo(f"  {uuid}: {outcome}")
+
+    def after_records(self) -> AbstractContextManager[None]:
+        """Around a step that reports on records already processed (catalog warnings, enrichment):
+        silent, with any exception reduced to its class, when the run holds a withheld record."""
+        return self._quiet_step() if self._withheld else nullcontext()
+
+    @contextmanager
+    def _quiet_step(self) -> Iterator[None]:
+        try:
+            with _silenced():
+                yield
+        except Exception as exc:  # noqa: BLE001 — as in record()
+            raise click.ClickException(type(exc).__name__) from None
+
+    def label(self, uuid: str, path: str) -> str:
+        """A record as the end-of-run summaries name it."""
+        return uuid if uuid in self._withheld else f"{Path(path).name} ({uuid})"
+
+    def line(self, uuid: str, path: str, detail: str) -> str:
+        """The line of a failed or not-attempted record."""
+        if uuid in self._withheld:
+            return f"  {uuid}: {detail}"
+        return f"  {uuid}\t{Path(path).name}: {detail}"
+
+    def mineru_stop(self, uuid: str, path: str, exc: Exception, detail: str, remedy: str) -> tuple[str, str, str]:
+        """``(name, detail, remedy)`` of the run's ``Stopped:`` line, which every later line repeats."""
+        if uuid in self._withheld:
+            return uuid, type(exc).__name__, "Run `nx doctor`, then rerun."
+        return Path(path).name, detail, remedy

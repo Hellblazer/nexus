@@ -207,7 +207,7 @@ DOCUMENT_TOOLS = ["search_metadata_scoped", "search_graph_hop", "search_aspect_s
 @pytest.mark.parametrize("tool", DOCUMENT_TOOLS)
 def test_a_scoped_search_names_the_route_once_per_devonthink_pdf(tool):
     catalog = _Catalog(ENTRIES.values())
-    rows = [_row("1.2.1", 0.1), _row("1.3.1", 0.2), _row("1.3.2", 0.3)]
+    rows = [_row("1.2.1", 0.1), _row("1.3.1", 0.2), _row("1.3.2", 0.3), _row("1.2.1", 0.4)]  # one document twice
 
     out = _scoped(tool, rows, catalog)
 

@@ -670,9 +670,14 @@ marks sensitive (or whose flag it cannot read), because the path leads to the
 content. A refusal is final. When a flag could not be checked, the message says
 so and asks you to retry later. In a terminal the path prints.
 
-`nx dt index` follows the same rule when Claude Code starts it: for an excluded
-or sensitive record, no output names the file, neither the command's lines and
-errors nor the indexer's log events.
+`nx dt index` follows the same rule when Claude Code starts it. While it
+processes a record that is excluded or sensitive (or whose flag it cannot read),
+it drops every log event and every write to its standard output and error, and
+then reports that record by its UUID alone, as `indexed`, `skipped`, `failed`,
+`not attempted` or an exception class. In a run with such a record, the details
+of catalog write warnings and of `--enrich` are dropped too, and `--dry-run`
+prints no path for it. This covers the command's own process. What a child
+process or native code writes to a file descriptor itself is outside it.
 
 Exit codes:
 

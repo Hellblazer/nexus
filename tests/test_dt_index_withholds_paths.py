@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Under Claude Code, ``nx dt index`` names no file of an excluded or sensitive record (nexus-1gmnm).
 
-A path leads a model to the content, so every route out counts: the command's own lines, the errors it
-raises, its log events, and whatever the indexer below it logs or prints about the file. The records
-are fakes; the per-record indexer (``nexus.commands.dt._index_record``) is faked to speak of the file
-the way the real pipeline can.
+A path leads a model to the content. While such a record is processed every log record and every write
+to ``sys.stdout`` and ``sys.stderr`` is dropped, and the command says of it only its UUID with an
+outcome or an exception class. The records are fakes; the per-record indexer
+(``nexus.commands.dt._index_record``) is faked to speak of the file the way the real pipeline can.
 """
 from __future__ import annotations
 
 import logging
 import sys
+import traceback
+import unicodedata
 import warnings
 
 import click
@@ -40,7 +42,8 @@ class _Catalog:
     def by_source_uri(self, uri: str):
         self.reads += 1
         if self.down:
-            raise OSError("catalog unreachable")
+            structlog.get_logger("nexus.catalog.client").warning("catalog_request_failed", uri=uri)
+            raise OSError(f"catalog unreachable for {uri}")
         if uri in self.sensitive:
             return type("Entry", (), {"tumbler": "1.2.3", "sensitive": True, "alias_of": ""})()
         return None
@@ -67,10 +70,10 @@ def _terminal(monkeypatch) -> None:
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
 
 
-def _secret_path(tmp_path, suffix: str = ".md") -> str:
+def _secret_path(tmp_path, suffix: str = ".md", name: str = SECRET) -> str:
     folder = tmp_path / "Inbox.dtBase2" / "Files.noindex"
     folder.mkdir(parents=True, exist_ok=True)
-    p = folder / f"{SECRET}{suffix}"
+    p = folder / f"{name}{suffix}"
     p.write_text("body")
     return str(p)
 
@@ -89,6 +92,10 @@ def _run(*extra: str):
 
 def _said(result) -> str:
     return result.output + result.stderr
+
+
+def _assert_nameless(said: str, name: str) -> None:
+    assert name not in said and "Files.noindex" not in said, said
 
 
 def _noisy(uuid: str, path: str) -> None:
@@ -143,8 +150,97 @@ def test_a_real_run_names_no_file(monkeypatch, tmp_path, catalog, why, chunks):
     result = _run(*args)
 
     assert result.exit_code == 0, _said(result)
-    assert SECRET not in _said(result)
-    assert "indexer_probe" in _said(result)  # the event is kept; only the name is taken out
+    _assert_nameless(_said(result), SECRET)
+    assert "indexer_probe" not in _said(result)
+    assert f"  {UUID_A}: {'indexed' if chunks else 'skipped'}" in result.output.splitlines()
+
+
+#: Names a filter over the output would have to recognise in escaped or decomposed forms.
+NAMES = {
+    "apostrophe": "Zanzibar's notes",
+    "nbsp": "Zanzibar\u00a0notes",
+    "narrow_nbsp": "Zanzibar\u202fnotes",
+    "backslash": "Zanzibar\\notes",
+    "nfd": unicodedata.normalize("NFD", "Zanzibar r\u00e9vis\u00e9"),
+    "plain": "Zanzibar notes",
+}
+
+
+@pytest.mark.parametrize("why", ["excluded", "sensitive_row", "unreadable"])
+@pytest.mark.parametrize("name", NAMES.values(), ids=NAMES.keys())
+def test_an_indexer_error_and_its_traceback_name_no_file(monkeypatch, tmp_path, catalog, name, why):
+    record, args = WHY[why](_secret_path(tmp_path, name=name), catalog)
+    _records(monkeypatch, record)
+
+    def behaviour(uuid, path):
+        try:
+            raise OSError(f"cannot read {path}")
+        except OSError as exc:
+            structlog.get_logger("nexus.doc_indexer").warning("indexer_probe", error=str(exc), exc_info=True)
+            logging.getLogger("third.party").warning("could not open %r", path, exc_info=True)
+            raise
+
+    _indexer(monkeypatch, behaviour)
+
+    result = _run(*args)
+
+    assert result.exit_code != 0
+    _assert_nameless(_said(result), "Zanzibar")
+    assert f"  {UUID_A}: OSError" in result.output.splitlines(), _said(result)
+
+
+def test_a_record_named_like_the_command_leaves_the_summary_and_uuid_intact(monkeypatch, tmp_path, catalog):
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path, name="index"), excluded=True))
+    _indexer(monkeypatch, lambda uuid, path: (True, 3))
+
+    result = _run()
+
+    assert result.exit_code == 0, _said(result)
+    assert f"  {UUID_A}: indexed" in result.output.splitlines(), _said(result)
+    assert "Indexed 1 record(s) (0 skipped)." in result.output.splitlines(), _said(result)
+    assert "index.md" not in _said(result)
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["run", "dry_run"])
+def test_an_unreachable_catalog_says_once_why_names_are_not_shown(monkeypatch, tmp_path, catalog, extra):
+    catalog.down = True
+    _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path)),
+             DtRecord(UUID_B, _secret_path(tmp_path, name="Other")))
+    _indexer(monkeypatch, lambda uuid, path: (True, 1))
+
+    result = _run(*extra)
+
+    assert result.exit_code == 0, _said(result)
+    assert result.output.count("File names are not shown for some records") == 1, _said(result)
+    assert "could not check the sensitivity flag in the catalog" in result.output
+    _assert_nameless(_said(result), SECRET)
+
+
+@pytest.mark.parametrize("step", ["enrich", "catalog_warning"])
+def test_a_step_after_the_records_is_silent_when_one_is_withheld(monkeypatch, tmp_path, catalog, step):
+    path = _secret_path(tmp_path)
+    _records(monkeypatch, DtRecord(UUID_A, path, excluded=True))
+    _indexer(monkeypatch, lambda uuid, path: (True, 1))
+
+    def speak(*args, **kwargs):
+        _noisy(UUID_A, path)
+        if step == "enrich":
+            raise click.ClickException(f"cannot enrich {path}")
+        return True
+
+    target = ("nexus.commands.enrich.run_bib_enrichment" if step == "enrich"
+              else "nexus.commands._helpers.emit_identity_drop_summary")
+    monkeypatch.setattr(target, speak)
+
+    result = _run("--enrich") if step == "enrich" else _run()
+
+    _assert_nameless(_said(result), SECRET)
+    if step == "enrich":
+        assert result.exit_code == 0, _said(result)
+        assert "did not run (indexing is unaffected): ClickException" in result.stderr
+    else:
+        assert result.exit_code != 0
+        assert "Catalog write problems were reported" in result.output
 
 
 @pytest.mark.parametrize("error", [RuntimeError, ValueError, OSError])
@@ -159,7 +255,8 @@ def test_a_failed_record_names_no_file(monkeypatch, tmp_path, catalog, error):
     result = _run()
 
     assert result.exit_code != 0
-    assert SECRET not in _said(result) and UUID_A in result.output
+    _assert_nameless(_said(result), SECRET)
+    assert f"  {UUID_A}: {error.__name__}" in result.output.splitlines(), _said(result)
 
 
 def test_a_run_level_error_names_no_file(monkeypatch, tmp_path, catalog):
@@ -168,15 +265,15 @@ def test_a_run_level_error_names_no_file(monkeypatch, tmp_path, catalog):
     _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True))
 
     def behaviour(uuid, path):
-        raise NexusError(f"the service refused {path}")
+        raise NexusError(f"the service refused {path}") from OSError(path)
 
     _indexer(monkeypatch, behaviour)
 
-    result = _run()
+    result = CliRunner().invoke(
+        main, ["dt", "index", "--uuid", UUID_A, "--collection", BGE_DOCS], standalone_mode=False)
 
-    assert result.exit_code != 0
-    assert SECRET not in _said(result) + repr(result.exception)
-    assert "the service refused" in _said(result)
+    assert result.exception.message == f"{UUID_A}: NexusError"
+    _assert_nameless(_said(result) + "".join(traceback.format_exception(result.exception)), SECRET)
 
 
 def test_a_non_file_record_that_is_skipped_names_no_file(monkeypatch, tmp_path, catalog):
@@ -185,7 +282,8 @@ def test_a_non_file_record_that_is_skipped_names_no_file(monkeypatch, tmp_path, 
     result = _run()
 
     assert result.exit_code == 0, _said(result)
-    assert SECRET not in _said(result) and "1 skipped" in result.output
+    _assert_nameless(_said(result), SECRET)
+    assert f"  {UUID_A}: skipped" in result.output.splitlines() and "1 skipped" in result.output
 
 
 def test_a_plain_record_beside_a_withheld_one_keeps_its_name(monkeypatch, tmp_path, catalog):
@@ -194,13 +292,21 @@ def test_a_plain_record_beside_a_withheld_one_keeps_its_name(monkeypatch, tmp_pa
     _records(monkeypatch, DtRecord(UUID_A, _secret_path(tmp_path), excluded=True), DtRecord(UUID_B, str(plain)))
 
     def behaviour(uuid, path):
+        structlog.get_logger("nexus.doc_indexer").warning("indexer_probe", record=uuid)
         raise RuntimeError("extraction failed")
 
     _indexer(monkeypatch, behaviour)
+    disabled_before = logging.root.manager.disable
 
     result = _run()
 
-    assert "Garden notes.md" in result.output and SECRET not in _said(result)
+    assert f"  {UUID_B}\tGarden notes.md: RuntimeError: extraction failed" in result.output.splitlines()
+    assert f"  {UUID_A}: RuntimeError" in result.output.splitlines()
+    _assert_nameless(_said(result), SECRET)
+    # logging is back on for the record after the withheld one, and only for it
+    assert "indexer_probe" in _said(result) and UUID_A not in "".join(
+        ln for ln in _said(result).splitlines() if "indexer_probe" in ln)
+    assert logging.root.manager.disable == disabled_before
 
 
 def test_the_unchanged_line_is_the_uuid_alone(monkeypatch, tmp_path, catalog):
@@ -248,7 +354,7 @@ def test_an_unreadable_exclusion_flag_logs_no_path(monkeypatch, tmp_path, catalo
 
 
 def test_the_closing_error_of_a_mineru_stop_names_no_file(monkeypatch, tmp_path, catalog):
-    """click prints the run's closing error after the command has returned, so the message itself is cleaned."""
+    """click prints the run's closing error after the command has returned, and it names the stopping record."""
     from nexus import pdf_stack
     from nexus.pdf_extractor import MineruSystemicFailure
 
@@ -265,5 +371,6 @@ def test_the_closing_error_of_a_mineru_stop_names_no_file(monkeypatch, tmp_path,
     result = _run()
 
     assert result.exit_code != 0
-    assert "Stopped:" in result.output and "not attempted" in result.output
-    assert SECRET not in _said(result), _said(result)
+    assert f"Stopped: MinerU failed systemically on {UUID_A} (MineruSystemicFailure)" in result.output
+    assert f"  {UUID_B}: not attempted" in result.output.splitlines()
+    _assert_nameless(_said(result), SECRET)
