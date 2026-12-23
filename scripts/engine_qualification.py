@@ -72,6 +72,10 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
     assets = manifest["assets"]
     for arch in pg.SUFFIX:
         engine = "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
+        if tag == "engine-service-v1.0.0":
+            # The installer consumes the unversioned asset. Qualify those exact bytes.
+            require(assets[f"nexus-pg-{arch}.txz"] == assets[pg.filename(arch, "19.0/1.0.0")],
+                    f"{arch} default archive differs from the qualified PostgreSQL 19 archive")
         rows = manifest[arch]
         require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
         for version in pg.PAIRS:

@@ -13,7 +13,7 @@ import pg_candidate_manifest as pg
 
 from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
 
-TAG = "engine-service-v0.1.999"
+TAG = "engine-service-v1.0.0"
 SHA = "a" * 40
 DIGEST = "sha256:" + "1" * 64
 WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
@@ -25,6 +25,7 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
     "no_decision", "wrong_decision", "stale_decision", "replaced",
     "missing_evidence", "blank_evidence", "failed_trials", "dispatch", "published", "ok", "other_id",
     "wrong_draft", "wrong_live_id", "tag_moved", "blank_record", "uploading", "no_matrix",
+    *(f"divergent_default_{arch}" for arch in pg.SUFFIX),
     *(f"omit_{key}" for key in ("database", "modules", "recovery", "service", "search", "indexes")),
 ])
 def test_held_draft(tmp_path: Path, failure: str) -> None:
@@ -34,7 +35,7 @@ def test_held_draft(tmp_path: Path, failure: str) -> None:
     release_id = 107 if failure == "other_id" else 42
     should_publish = failure in ("ok", "other_id")
     work, sha = tmp_path, SHA
-    if should_publish:
+    if should_publish or failure.startswith("divergent_default_"):
         work, sha = _checkout(tmp_path, [*files, ".github/workflows/engine-service-release.yml"])
     for path in files:
         target = tmp_path / path
@@ -95,6 +96,8 @@ case "$1 $2" in"""))
                 assets[asset + suffix] = DIGEST
             row.update(inventory=inventory, loaded={"postgres": DIGEST, **inventory["modules"]},
                        engine=assets[engine])
+        if failure != f"divergent_default_{arch}":
+            assets[f"nexus-pg-{arch}.txz"] = assets[pg.filename(arch, "19.0/1.0.0")]
     if failure == "missing_platform":
         del manifest["mac-arm64"]
     if failure == "missing_amcheck":
@@ -104,7 +107,7 @@ case "$1 $2" in"""))
     if failure == "wrong_worker":
         row["loaded"]["pg_background"] = "sha256:" + "2" * 64
     if failure == "wrong_archive":
-        assets[asset] = DIGEST
+        assets[asset] = assets[f"nexus-pg-{arch}.txz"] = DIGEST
     if failure == "wrong_inventory":
         assets[asset + ".manifest.json"] = DIGEST
     if failure == "missing_sidecar":
@@ -159,6 +162,11 @@ case "$1 $2" in"""))
                             capture_output=True, text=True, timeout=20, check=False)
     if failure == "second_read_changed":
         assert "draft bytes changed" in result.stderr
+    if failure == "wrong_archive":
+        assert "does not match signed inventory" in result.stderr
+    if failure.startswith("divergent_default_"):
+        arch = failure.removeprefix("divergent_default_")
+        assert f"{arch} default archive differs" in result.stderr
     if should_publish or failure == "missing":
         report = json.loads((tmp_path / "summary").read_text().split("```json\n")[1].split("\n```")[0])
         assert report == {"tag": TAG, "commit": sha, "draft": release_id, "assets": assets}
@@ -170,6 +178,16 @@ case "$1 $2" in"""))
         assert edits == [f"api repos/owner/repo/releases/{release_id} -X PATCH -F draft=false --silent"]
     assert len(edits) == int(should_publish), result
     assert (result.returncode == 0) == should_publish, result.stderr
+
+
+@pytest.mark.parametrize(("tag", "mode"), [(TAG, "held"), ("engine-service-v0.1.218", "ordinary")])
+def test_release_policy_from_checkout(tmp_path: Path, tag: str, mode: str) -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    step = next(s for s in jobs["create-release"]["steps"] if s.get("id") == "policy")
+    output = tmp_path / "output"
+    env = dict(os.environ, GITHUB_REF_NAME=tag, GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME="push")
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=SCRIPT.parents[1], env=env, check=True, timeout=20)
+    assert output.read_text().strip() == f"mode={mode}"
 
 
 @pytest.mark.parametrize(("listed", "event", "mode"), [
