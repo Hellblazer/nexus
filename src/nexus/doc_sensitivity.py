@@ -199,8 +199,14 @@ def sensitive_tumbler_for_uri(uri: str, *, cat: Any = None) -> str:
         entry = cat.by_source_uri(uri)
     except Exception as exc:  # noqa: BLE001 — see flagged()
         raise SensitivityUnknown(f"{type(exc).__name__}: {exc}"[:300]) from exc
-    if entry is not None and _entry_flag(entry):
-        return str(getattr(entry, "tumbler", "") or "")
+    if entry is None:
+        return ""
+    tumbler = str(getattr(entry, "tumbler", "") or "")
+    if _entry_flag(entry):
+        return tumbler
+    # A merged duplicate answers with its own row; flagged() follows alias_of to the canonical's flag.
+    if getattr(entry, "alias_of", "") and flagged([tumbler], cat=cat):
+        return tumbler
     return ""
 
 

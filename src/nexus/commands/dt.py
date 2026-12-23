@@ -26,7 +26,7 @@ import click
 import structlog
 
 import nexus.devonthink as dt_mod
-from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, open_cmd, path_cmd
+from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, dry_run_lines, open_cmd, path_cmd
 from nexus.config import DEFAULT_EXTRACTOR, EXTRACTOR_CHOICES, get_pdf_extractor, resolve_extractor
 from nexus.devonthink import DTNotAvailableError, DtRecord, _is_darwin
 from nexus.sensitive_write import ack_help, resolve_sensitive_collection, sensitive_help, sensitive_write_kwargs
@@ -1158,9 +1158,7 @@ def index_cmd(
 
     if dry_run:
         click.echo(f"Would index {len(records)} record(s):")
-        for rec in records:
-            note = "\t(excluded from AI in DEVONthink: imports as sensitive)" if getattr(rec, "excluded", False) else ""
-            click.echo(f"  {rec[0]}\t{rec[1]}{note}")
+        click.echo("\n".join(dry_run_lines(records)))
         return
 
     # nexus-2k66t.4.2: a PDF record needs the PDF stack. Settled once, before
@@ -1880,7 +1878,7 @@ def incorporate_cmd(uuid: str) -> None:
     """
     if not _is_darwin():
         raise click.ClickException("DEVONthink integration is macOS-only")
-    if not _UUID_RE.match(uuid):
+    if not _UUID_RE.fullmatch(uuid):
         raise click.ClickException(
             "argument must be a DEVONthink record UUID "
             "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B)."
@@ -1931,13 +1929,13 @@ def highlights_cmd(tumbler_or_uuid: str) -> None:
     ``document_highlights`` T2 table populated by ``nx dt index --highlights``.
     This is a pure T2 read — DEVONthink need not be running.
     """
-    if not (_UUID_RE.match(tumbler_or_uuid) or _TUMBLER_RE.match(tumbler_or_uuid)):
+    if not (_UUID_RE.fullmatch(tumbler_or_uuid) or _TUMBLER_RE.fullmatch(tumbler_or_uuid)):
         raise click.ClickException(
             "argument is neither a tumbler (e.g. 1.2.3) nor a UUID.",
         )
     store = _open_highlights_store()
     try:
-        if _UUID_RE.match(tumbler_or_uuid):
+        if _UUID_RE.fullmatch(tumbler_or_uuid):
             rec = store.get_by_source_uri(f"x-devonthink-item://{tumbler_or_uuid}")
         else:
             rec = store.get(tumbler_or_uuid)

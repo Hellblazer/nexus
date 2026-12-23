@@ -58,6 +58,7 @@ __all__ = [
     "_dt_selection",
     "_dt_smart_group_records",
     "_dt_tag_records",
+    "_dt_uuids_for_path",
     "_dt_uuid_record",
     "_is_darwin",
     "_run_osascript",
@@ -144,6 +145,23 @@ def _dt_is_running() -> bool:
     """Whether DEVONthink is running. ``application id ... is running`` does not launch it, unlike ``tell``."""
     _require_darwin()
     return _run_osascript('application id "DNtp" is running', timeout=10).strip() == "true"
+
+
+def _dt_uuids_for_path(path: str) -> list[str]:
+    """The UUIDs of the records whose file is *path*, across every open database. Read only."""
+    _require_darwin()
+    script = (
+        'tell application id "DNtp"\n'
+        '  set theOutput to ""\n'
+        '  repeat with theDb in databases\n'
+        f'    repeat with theRecord in (lookup records with path "{_applescript_escape(path)}" in theDb)\n'
+        '      set theOutput to theOutput & (uuid of theRecord) & linefeed\n'
+        '    end repeat\n'
+        '  end repeat\n'
+        '  return theOutput\n'
+        'end tell'
+    )
+    return [line.strip() for line in _run_osascript(script, timeout=30).splitlines() if line.strip()]
 
 
 # ── Output parser ────────────────────────────────────────────────────────────

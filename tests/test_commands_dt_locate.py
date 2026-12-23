@@ -8,6 +8,7 @@ at ``make_catalog_reader``. Nothing here needs macOS or DEVONthink.
 """
 from __future__ import annotations
 
+import subprocess
 import pytest
 from click.testing import CliRunner
 
@@ -308,6 +309,7 @@ class _DtBoundary:
         self.detail = f"DEVONthink record {UUID!r} not found"
         self.resolved: list[str] = []
         self.scripts: list[str] = []
+        self.found_by_path: list[str] = [UUID]
 
 
 class _Catalog:
@@ -322,6 +324,15 @@ class _Catalog:
             raise OSError("catalog unreachable")
         return next((e for e in self.entries.values() if e.source_uri == uri), None)
 
+    def resolve(self, tumbler: str, *, follow_alias: bool = True) -> "_FakeEntry | None":
+        entry = self.entries.get(tumbler)
+        if entry is not None and follow_alias and entry.alias_of:
+            return self.entries.get(entry.alias_of)
+        return entry
+
+    def by_doc_id(self, tumbler: str) -> "_FakeEntry | None":
+        return self.entries.get(tumbler)
+
     def resolve_many(self, tumblers: list[str]) -> dict:
         if self.down:
             raise OSError("catalog unreachable")
@@ -331,9 +342,12 @@ class _Catalog:
         pass
 
 
-def _entry(tumbler: str, *, source_uri: str = DT_URI, sensitive: bool = False) -> "_FakeEntry":
-    entry = _FakeEntry(meta={}, source_uri=source_uri)
-    entry.tumbler, entry.sensitive, entry.alias_of = tumbler, sensitive, ""
+def _entry(
+    tumbler: str, *, source_uri: str = DT_URI, sensitive: bool = False, alias_of: str = "", meta: dict | None = None,
+    file_path: str = "",
+) -> "_FakeEntry":
+    entry = _FakeEntry(meta=meta or {}, source_uri=source_uri)
+    entry.tumbler, entry.sensitive, entry.alias_of, entry.file_path = tumbler, sensitive, alias_of, file_path
     return entry
 
 
@@ -358,6 +372,8 @@ def dt_app(monkeypatch, pdf) -> _DtBoundary:
         boundary.scripts.append(script)
         if script.endswith("is running"):
             return boundary.running + "\n"
+        if "lookup records with path" in script:
+            return "".join(u + "\n" for u in boundary.found_by_path)
         return boundary.excluded + "\n"
 
     setattr_in(monkeypatch, ("nexus.devonthink", "nexus.aspect_readers"), "sys.platform", "darwin")
@@ -373,7 +389,6 @@ def catalog(monkeypatch) -> _Catalog:
     # conftest fakes this seam to "nothing is sensitive" for every test; this file reads real flags.
     monkeypatch.setattr("nexus.doc_sensitivity._catalog_reader", lambda: cat)
     monkeypatch.setattr("nexus.catalog.resolve_tumbler", lambda _cat, t: (t, None) if t in cat.entries else (None, "nope"))
-    cat.resolve = cat.entries.get  # type: ignore[attr-defined]
     return cat
 
 
@@ -435,8 +450,9 @@ class TestDtPathPrintsTheFile:
 
         before = sorted(Path(pdf).parent.iterdir()), Path(pdf).stat().st_mtime_ns
 
-        _path(runner, UUID)
+        result = _path(runner, UUID)
 
+        assert result.exit_code == 0, result.output
         assert (sorted(Path(pdf).parent.iterdir()), Path(pdf).stat().st_mtime_ns) == before
 
 
@@ -499,7 +515,7 @@ class TestDtPathErrors:
     def test_a_catalog_uri_that_is_not_a_uuid_never_reaches_osascript(self, runner, dt_app, catalog, terminal):
         catalog.entries["1.2.3"] = _entry("1.2.3", source_uri='x-devonthink-item://"; do shell script "id')
 
-        _assert_refused(_path(runner, "1.2.3"), "not a DEVONthink record UUID")
+        _assert_refused(_path(runner, "1.2.3"), "is not a DEVONthink record UUID")
         assert dt_app.resolved == []
 
 
@@ -516,10 +532,9 @@ class TestDtPathDoesNotHandWithheldContentToAModel:
         assert pdf not in result.output
 
     def test_sensitive_row_found_by_the_file_uri(self, runner, dt_app, catalog, claude_code, pdf):
-        from pathlib import Path
+        catalog.entries["1.9.9"] = _entry("1.9.9", source_uri="file://" + pdf, sensitive=True)
 
-        catalog.entries["1.9.9"] = _entry("1.9.9", source_uri=Path(pdf).as_uri(), sensitive=True)
-
+        assert " " in pdf  # percent-encoding would spell this path differently
         _assert_refused(_path(runner, UUID), "sensitive")
 
     @pytest.mark.parametrize("mark", ["1", "?"])
@@ -539,3 +554,173 @@ class TestDtPathDoesNotHandWithheldContentToAModel:
         dt_app.excluded = "1"
 
         assert _path(runner, "1.2.3").stdout == pdf + "\n"
+
+    def test_alias_row_of_a_sensitive_document_is_refused(self, runner, dt_app, catalog, claude_code):
+        catalog.entries["1.2.3"] = _entry("1.2.3", alias_of="1.5.5")
+        catalog.entries["1.5.5"] = _entry("1.5.5", source_uri="file:///elsewhere.pdf", sensitive=True)
+
+        _assert_refused(_path(runner, UUID), "sensitive")
+
+    @pytest.mark.parametrize("source_uri", ["https://example.org/a.pdf", "file:///some/other/place.pdf"])
+    def test_tumbler_of_a_sensitive_document_is_refused_when_no_uri_leads_to_it(
+        self, runner, dt_app, catalog, claude_code, pdf, source_uri,
+    ):
+        catalog.entries["1.2.3"] = _entry("1.2.3", source_uri=source_uri, meta={"devonthink_uri": DT_URI}, sensitive=True)
+
+        result = _path(runner, "1.2.3")
+
+        _assert_refused(result, "sensitive")
+        assert pdf not in result.output
+
+    @pytest.mark.parametrize("claude", [True, False])
+    def test_an_excluded_directory_record_is_not_named(
+        self, runner, dt_app, catalog, monkeypatch, tmp_path, claude,
+    ):
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+        monkeypatch.setenv("CLAUDECODE", "1" if claude else "")
+        rtfd = tmp_path / "Salary review.rtfd"
+        rtfd.mkdir()
+        dt_app.path = str(rtfd)
+        dt_app.excluded = "1"
+
+        result = _path(runner, UUID)
+
+        _assert_refused(result, "excludes" if claude else "no file")
+        assert "Salary review" not in result.output
+
+    def test_an_unreadable_flag_names_no_path(self, runner, dt_app, catalog, claude_code, monkeypatch, pdf):
+        def boom(uri: str) -> None:
+            raise OSError(f"catalog failed while reading {uri} {pdf}")
+
+        monkeypatch.setattr(catalog, "by_source_uri", boom)
+
+        result = _path(runner, UUID)
+
+        _assert_refused(result, "sensitivity flag")
+        assert "A paper" not in result.output
+
+    @pytest.mark.parametrize("why", ["excluded", "sensitive", "unreadable"])
+    def test_every_refusal_says_it_is_final(self, runner, dt_app, catalog, claude_code, why):
+        if why == "excluded":
+            dt_app.excluded = "1"
+        elif why == "sensitive":
+            catalog.entries["1.2.3"] = _entry("1.2.3", sensitive=True)
+        else:
+            catalog.down = True
+
+        _assert_refused(_path(runner, UUID), "do not look for the file another way")
+
+
+class TestDtPathArguments:
+    def test_the_devonthink_item_url_is_accepted(self, runner, dt_app, catalog, terminal, pdf):
+        result = _path(runner, DT_URI)
+
+        assert result.stdout == pdf + "\n", result.output
+        assert dt_app.resolved == [UUID]
+
+    @pytest.mark.parametrize("ref", [UUID + "\n", "1.2.3\n", DT_URI + "\n", "x-devonthink-item://nope"])
+    def test_a_trailing_newline_or_a_bad_url_is_refused(self, runner, dt_app, catalog, terminal, ref):
+        catalog.entries["1.2.3"] = _entry("1.2.3")
+        catalog.entries["1.2.3\n"] = _entry("1.2.3\n")
+
+        result = _path(runner, ref)
+
+        assert result.exit_code != 0 and result.stdout == "", result.output
+        assert dt_app.resolved == []
+
+
+class TestDtPathOfADatabaseFileWithoutADtUri:
+    """A PDF indexed by its path inside a database (``nx index pdf``) has no DEVONthink URI; the record is found by path."""
+
+    DB = "/Users/x/Inbox.dtBase2/Files.noindex/pdf/34/A paper.pdf"
+
+    def _catalogued(self, catalog, **kw) -> None:
+        catalog.entries["1.2.3"] = _entry("1.2.3", source_uri="file://" + self.DB, **kw)
+
+    def test_the_record_is_looked_up_by_path(self, runner, dt_app, catalog, terminal, pdf):
+        self._catalogued(catalog)
+
+        result = _path(runner, "1.2.3")
+
+        assert result.stdout == pdf + "\n", result.output
+        assert dt_app.resolved == [UUID]
+        assert any(self.DB in s for s in dt_app.scripts)
+
+    def test_no_record_at_that_path(self, runner, dt_app, catalog, terminal):
+        self._catalogued(catalog)
+        dt_app.found_by_path = []
+
+        result = _path(runner, "1.2.3")
+
+        _assert_refused(result, "no DEVONthink record")
+        assert "A paper" not in result.output
+
+    def test_it_takes_the_same_refusals(self, runner, dt_app, catalog, claude_code):
+        self._catalogued(catalog, sensitive=True)
+
+        _assert_refused(_path(runner, "1.2.3"), "sensitive")
+
+
+class TestDtIndexDryRunPrintsNoWithheldPath:
+    """``nx dt index --uuid X --dry-run`` prints a path too, so it takes the same posture."""
+
+    def _dry_run(self, runner: CliRunner):
+        from nexus.cli import main
+
+        return runner.invoke(main, ["dt", "index", "--uuid", UUID, "--dry-run"])
+
+    @pytest.mark.parametrize("why", ["excluded", "sensitive", "unreadable"])
+    def test_under_claude_code(self, runner, dt_app, catalog, claude_code, pdf, why):
+        if why == "excluded":
+            dt_app.excluded = "1"
+        elif why == "sensitive":
+            catalog.entries["1.2.3"] = _entry("1.2.3", sensitive=True)
+        else:
+            catalog.down = True
+
+        result = self._dry_run(runner)
+
+        assert result.exit_code == 0, result.output
+        assert UUID in result.output and "path not printed" in result.output
+        assert "A paper" not in result.output
+
+    def test_a_plain_record_and_a_terminal_print_the_path(self, runner, dt_app, catalog, monkeypatch, pdf):
+        monkeypatch.setenv("CLAUDECODE", "1")
+        assert pdf in self._dry_run(runner).output
+
+        monkeypatch.delenv("CLAUDECODE")
+        monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+        dt_app.excluded = "1"
+        assert pdf in self._dry_run(runner).output
+
+class TestDtPathFailuresSayNothingAboutTheFile:
+    """An osascript failure's own text carries the whole script, and the path lookup's script holds the file path."""
+
+    DB = "/Users/x/Inbox.dtBase2/Files.noindex/pdf/34/Salary review.pdf"
+
+    @pytest.mark.parametrize("error", ["called", "timeout", "quoting"])
+    def test_a_failed_lookup_names_no_path(self, runner, dt_app, catalog, claude_code, monkeypatch, error):
+        catalog.entries["1.2.3"] = _entry("1.2.3", source_uri="file://" + self.DB, sensitive=True)
+
+        def osascript(script: str, timeout: int) -> str:
+            if script.endswith("is running"):
+                return "true\n"
+            if error == "timeout":
+                raise subprocess.TimeoutExpired(["osascript", "-e", script], timeout)
+            stderr = f"execution error: cannot look up {self.DB} (-1728)" if error == "quoting" else ""
+            raise subprocess.CalledProcessError(1, ["osascript", "-e", script], stderr=stderr)
+
+        monkeypatch.setattr("nexus.devonthink._run_osascript", osascript)
+
+        result = _path(runner, "1.2.3")
+
+        _assert_refused(result, "could not ask DEVONthink")
+        assert "Salary review" not in result.output
+
+    def test_an_error_without_a_path_is_shown(self, runner, dt_app, catalog, terminal, monkeypatch):
+        def osascript(script: str, timeout: int) -> str:
+            raise subprocess.CalledProcessError(1, ["osascript", "-e", script], stderr="Not authorized (-1743)")
+
+        monkeypatch.setattr("nexus.devonthink._run_osascript", osascript)
+
+        _assert_refused(_path(runner, UUID), "(-1743)")

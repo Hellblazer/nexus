@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""``nx dt open`` and ``nx dt path``: the verbs that take one record reference, a tumbler or a DEVONthink UUID.
+"""``nx dt open`` and ``nx dt path``: the verbs that take one record reference (a tumbler, a DEVONthink UUID or its URL).
 
 ``path`` exists so a reader that takes a file path (an agent's file-read tool with a page range,
 for one) can look at the pages of an indexed PDF where it lies, inside DEVONthink's database
 package. It only reads.
+
+A path leads to content, so under Claude Code (:func:`nexus.sensitive_output.cli_output_posture`)
+no path is printed for a record DEVONthink excludes from AI or a document the catalog marks
+sensitive, here or in ``nx dt index --dry-run`` (:func:`dry_run_lines`).
 
 ``nexus.commands.dt`` registers both verbs on the ``nx dt`` group.
 """
@@ -12,6 +16,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import click
@@ -20,59 +25,29 @@ import structlog
 import nexus.aspect_readers as _aspect_readers
 import nexus.devonthink as dt_mod
 from nexus.devonthink import DTNotAvailableError, _is_darwin
-from nexus.doc_sensitivity import SensitivityUnknown, is_sensitive, sensitive_tumbler_for_uri
+from nexus.doc_sensitivity import SensitivityUnknown, flagged, sensitive_tumbler_for_uri
+from nexus.dt_pages import DT_SCHEME as _DT_SCHEME
+from nexus.dt_pages import database_pdf_of
+from nexus.dt_pages import select_dt_uri as _select_dt_uri_from_entry
 from nexus.sensitive_output import cli_output_posture
 
 _log = structlog.get_logger(__name__)
 
-_DT_SCHEME = "x-devonthink-item://"
-
 # DT records use canonical 8-4-4-4-12 hex UUIDs; tumblers are
 # dot-separated decimal numbers (e.g. ``1.2.3``). The two shapes are
 # disjoint — UUIDs have hyphens, tumblers have dots — so a single regex
-# pair classifies the argument unambiguously.
+# pair classifies the argument unambiguously. Use ``fullmatch``.
 _UUID_RE = re.compile(
-    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
 )
-_TUMBLER_RE = re.compile(r"^\d+(\.\d+)+$")
+_TUMBLER_RE = re.compile(r"\d+(\.\d+)+")
+
+_FINAL = "A refusal is final: do not look for the file another way."
 
 
-def _select_dt_uri_from_entry(entry: object) -> str | None:
-    """Pick the ``x-devonthink-item://`` URI off a catalog entry.
-
-    Pure function over an entry-shaped object (anything exposing
-    ``meta`` and ``source_uri``). Resolution order mirrors the
-    substrate at ``catalog._resolve_via_devonthink``:
-
-    1. ``meta.devonthink_uri`` if it starts with ``x-devonthink-item://``
-       (the canonical reverse-lookup recorded on entries that came in
-       via DEVONthink, e.g. anything indexed via ``nx dt index``).
-    2. ``source_uri`` if it starts with ``x-devonthink-item://``
-       (entries registered with a DT identity from the start).
-    3. ``None`` otherwise — caller decides how to surface this.
-
-    Extracted from :func:`_resolve_dt_uri_from_tumbler` so the
-    selection rule is unit-testable without standing up a Catalog
-    fixture.
-    """
-    meta = getattr(entry, "meta", {}) or {}
-    if isinstance(meta, dict):
-        dt_uri = meta.get("devonthink_uri", "")
-        if isinstance(dt_uri, str) and dt_uri.startswith(_DT_SCHEME):
-            return dt_uri
-    source_uri = getattr(entry, "source_uri", "")
-    if isinstance(source_uri, str) and source_uri.startswith(_DT_SCHEME):
-        return source_uri
-    return None
-
-
-def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
-    """Return the ``x-devonthink-item://`` URI for a tumbler, or
-    ``None`` when the entry exists but carries no DT URI.
-
-    Catalog plumbing only — the URI-selection rule lives in
-    :func:`_select_dt_uri_from_entry`.
+def _catalog_entry(tumbler: str) -> object:
+    """The catalog entry of *tumbler*.
 
     Raises:
         click.ClickException: when the tumbler doesn't resolve to any
@@ -95,7 +70,7 @@ def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
         entry = cat.resolve(t)
         if entry is None:
             raise click.ClickException(f"tumbler not found: {tumbler}")
-        return _select_dt_uri_from_entry(entry)
+        return entry
     finally:
         # CatalogDB owns the SQLite connection + WAL lock; close it
         # explicitly so back-to-back CliRunner invocations (and any
@@ -105,22 +80,26 @@ def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
         cat.close()
 
 
-def _dt_uri_for(tumbler_or_uuid: str) -> str:
-    """The ``x-devonthink-item://`` URI the argument names.
+def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
+    """Return the ``x-devonthink-item://`` URI for a tumbler, or ``None`` when the entry carries none."""
+    return _select_dt_uri_from_entry(_catalog_entry(tumbler))
 
-    A UUID is converted directly (no catalog read); a tumbler is resolved through the catalog.
-    """
-    if _UUID_RE.match(tumbler_or_uuid):
-        return f"{_DT_SCHEME}{tumbler_or_uuid}"
-    if _TUMBLER_RE.match(tumbler_or_uuid):
-        uri = _resolve_dt_uri_from_tumbler(tumbler_or_uuid)
-        if uri is None:
-            raise click.ClickException(f"no DEVONthink URI for tumbler {tumbler_or_uuid}")
-        return uri
-    raise click.ClickException(
+
+def _not_a_reference() -> click.ClickException:
+    return click.ClickException(
         "argument is neither a tumbler (e.g. 1.2.3) nor a UUID "
-        "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B).",
+        "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B) nor its x-devonthink-item:// URL.",
     )
+
+
+def _given_uri(ref: str) -> str:
+    """The URI a UUID or an ``x-devonthink-item://`` URL names (no catalog read), or ``""``."""
+    uuid = ref.removeprefix(_DT_SCHEME)
+    if _UUID_RE.fullmatch(uuid):
+        return f"{_DT_SCHEME}{uuid}"
+    if ref.startswith(_DT_SCHEME):
+        raise _not_a_reference()
+    return ""
 
 
 def _require_macos() -> None:
@@ -129,57 +108,61 @@ def _require_macos() -> None:
 
 
 def _ask_failed(exc: Exception) -> click.ClickException:
-    detail = (getattr(exc, "stderr", None) or "").strip() or str(exc)
+    # Never str(exc) of a subprocess error: it renders the whole script, and the script that looks a
+    # record up by its file holds the path. An AppleScript message that quotes a path is dropped too.
+    if isinstance(exc, DTNotAvailableError):
+        detail = str(exc)
+    else:
+        detail = (getattr(exc, "stderr", None) or "").strip()
+        if not detail or "/" in detail:
+            detail = type(exc).__name__
     return click.ClickException(f"could not ask DEVONthink: {detail}")
 
 
-def _record_file(uuid: str) -> str:
-    """The absolute path of the record's file, read from DEVONthink's ``path`` property."""
-    try:
-        # Asked first because `tell application` would launch DEVONthink.
-        if not dt_mod._dt_is_running():
-            raise click.ClickException("DEVONthink is not running. Open it and retry.")
-        path, detail = _aspect_readers._devonthink_resolver_default(uuid)
-    except (DTNotAvailableError, OSError, subprocess.SubprocessError) as exc:
-        raise _ask_failed(exc) from exc
-    if path is None:
-        raise click.ClickException(f"no file path for DEVONthink record {uuid}: {detail}")
-    # A record without a file (a group, a bookmark) reports an empty path or "missing value".
-    if not (Path(path).is_absolute() and Path(path).is_file()):
-        raise click.ClickException(f"DEVONthink record {uuid} has no file to read (it reports {path!r})")
-    return path
+def _require_running() -> None:
+    # Asked without launching: `tell application` would start DEVONthink.
+    if not dt_mod._dt_is_running():
+        raise click.ClickException("DEVONthink is not running. Open it and retry.")
 
 
-def _refuse_withheld(uuid: str, path: str, tumbler: str) -> None:
-    """Under Claude Code, refuse the path of a record whose content must not reach a model (RDR-243 Q2, Q7).
+def _withheld_reason(
+    uuid: str, path: str, *, excluded: bool, tumblers: Sequence[str] = (), surface: str = "nx dt path",
+) -> str:
+    """Why the path of this record must not reach a model (RDR-243 Q2, Q7), or ``""``.
 
-    The path is a way to the content: whoever gets it can read the file into the model. So a record
-    DEVONthink excludes from AI, and a document the catalog marks sensitive, are refused, and so is
-    one whose flag cannot be read. In a terminal the path prints.
+    A record DEVONthink excludes from AI, a document the catalog marks sensitive, and one whose flag
+    cannot be read. The record can be catalogued under its DEVONthink identity (in either case) or as
+    a plain file, whose URI the indexer writes raw (``"file://" + path``), never percent-encoded.
     """
-    if cli_output_posture() != "withhold":
-        return
-    try:
-        excluded = dt_mod._dt_record_excluded(uuid)
-    except (DTNotAvailableError, OSError, subprocess.SubprocessError) as exc:
-        raise _ask_failed(exc) from exc
     if excluded:
-        raise click.ClickException(
-            f"DEVONthink excludes record {uuid} from AI: its path is not printed under Claude Code",
-        )
-    # The record can be catalogued under its DEVONthink identity (in either case) or as a plain file.
-    uris = (f"{_DT_SCHEME}{uuid}", f"{_DT_SCHEME}{uuid.lower()}", Path(path).as_uri())
+        return f"DEVONthink excludes record {uuid} from AI"
+    uris = [f"{_DT_SCHEME}{uuid.upper()}", f"{_DT_SCHEME}{uuid.lower()}"]
+    if Path(path).is_absolute():
+        uris += [f"file://{path}", f"file://{Path(path).resolve()}", Path(path).as_uri()]
     try:
-        found = tumbler if is_sensitive(tumbler) else ""
-        for uri in uris:
+        found = min(flagged(tumblers), default="")
+        for uri in dict.fromkeys(uris):
             found = found or sensitive_tumbler_for_uri(uri)
-    except SensitivityUnknown as exc:
-        raise click.ClickException(f"{exc}: the path is not printed under Claude Code") from exc
-    if found:
-        _log.info("sensitive_document_refused", tumbler=found, surface="nx dt path")
-        raise click.ClickException(
-            f"document {found} is sensitive: its path is not printed under Claude Code",
-        )
+    except SensitivityUnknown:
+        return "could not read the sensitivity flag from the catalog"
+    if not found:
+        return ""
+    _log.info("sensitive_document_refused", tumbler=found, surface=surface)
+    return f"document {found} is sensitive"
+
+
+def dry_run_lines(records: Sequence[tuple[str, str]]) -> list[str]:
+    """The record lines of ``nx dt index --dry-run``, without the paths :func:`_withheld_reason` holds back."""
+    withholding = cli_output_posture() == "withhold"
+    lines = []
+    for rec in records:
+        uuid, path = rec[0], rec[1]
+        excluded = getattr(rec, "excluded", False)
+        note = "\t(excluded from AI in DEVONthink: imports as sensitive)" if excluded else ""
+        if withholding and _withheld_reason(uuid, path, excluded=excluded, surface="nx dt index --dry-run"):
+            path = "(path not printed: excluded or sensitive)"
+        lines.append(f"  {uuid}\t{path}{note}")
+    return lines
 
 
 @click.command("open")
@@ -187,10 +170,10 @@ def _refuse_withheld(uuid: str, path: str, tumbler: str) -> None:
 def open_cmd(tumbler_or_uuid: str) -> None:
     """Open a record in DEVONthink by tumbler or UUID.
 
-    A UUID-shaped argument (``8-4-4-4-12`` hex) is converted directly
-    to ``x-devonthink-item://<UUID>`` — no catalog hit, no osascript.
-    A tumbler (e.g. ``1.2.3``) is resolved through the catalog,
-    preferring ``meta.devonthink_uri`` and falling back to
+    A UUID-shaped argument (``8-4-4-4-12`` hex), or its
+    ``x-devonthink-item://`` URL, is used directly — no catalog hit,
+    no osascript. A tumbler (e.g. ``1.2.3``) is resolved through the
+    catalog, preferring ``meta.devonthink_uri`` and falling back to
     ``source_uri`` when the entry was registered with a DT identity.
     """
     # Platform gate fires before any branch-specific work so non-darwin
@@ -200,7 +183,14 @@ def open_cmd(tumbler_or_uuid: str) -> None:
     # catalog errors (uninitialized, not-found) ahead of the real
     # diagnostic.
     _require_macos()
-    subprocess.run(["open", _dt_uri_for(tumbler_or_uuid)], check=True)  # noqa: S603,S607
+    uri = _given_uri(tumbler_or_uuid)
+    if not uri:
+        if not _TUMBLER_RE.fullmatch(tumbler_or_uuid):
+            raise _not_a_reference()
+        uri = _resolve_dt_uri_from_tumbler(tumbler_or_uuid)
+        if uri is None:
+            raise click.ClickException(f"no DEVONthink URI for tumbler {tumbler_or_uuid}")
+    subprocess.run(["open", uri], check=True)  # noqa: S603,S607
 
 
 @click.command("path")
@@ -213,10 +203,38 @@ def path_cmd(tumbler_or_uuid: str) -> None:
     DEVONthink's database: never write, move or rename anything there.
     """
     _require_macos()
-    # Upper case is DEVONthink's own form, and the one the catalog stores.
-    uuid = _dt_uri_for(tumbler_or_uuid).removeprefix(_DT_SCHEME).upper()
-    if not _UUID_RE.match(uuid):
-        raise click.ClickException(f"{uuid!r} (from {tumbler_or_uuid}) is not a DEVONthink record UUID")
-    path = _record_file(uuid)
-    _refuse_withheld(uuid, path, tumbler_or_uuid if _TUMBLER_RE.match(tumbler_or_uuid) else "")
+    uri, database_file, tumblers = _given_uri(tumbler_or_uuid), "", ()
+    if not uri:
+        if not _TUMBLER_RE.fullmatch(tumbler_or_uuid):
+            raise _not_a_reference()
+        entry = _catalog_entry(tumbler_or_uuid)
+        tumblers = (tumbler_or_uuid, str(getattr(entry, "tumbler", "") or ""))
+        uri = _select_dt_uri_from_entry(entry)
+        database_file = "" if uri else database_pdf_of(entry)
+        if not (uri or database_file):
+            raise click.ClickException(f"no DEVONthink URI for tumbler {tumbler_or_uuid}")
+    try:
+        _require_running()
+        if uri:
+            uuid = uri.removeprefix(_DT_SCHEME)
+        else:
+            uuid = next(iter(dt_mod._dt_uuids_for_path(database_file)), "")
+            if not uuid:
+                raise click.ClickException(f"no DEVONthink record for the file of tumbler {tumbler_or_uuid}")
+        if not _UUID_RE.fullmatch(uuid):
+            raise click.ClickException(f"the DEVONthink URI of tumbler {tumbler_or_uuid} is not a DEVONthink record UUID")
+        uuid = uuid.upper()  # DEVONthink's own form, and the one the catalog stores
+        path, detail = _aspect_readers._devonthink_resolver_default(uuid)
+        if path is None:
+            raise click.ClickException(f"no file path for DEVONthink record {uuid}: {detail}")
+        # Refused before anything about the file is said: a path names the record even in an error.
+        if cli_output_posture() == "withhold":
+            excluded = dt_mod._dt_record_excluded(uuid)
+            if reason := _withheld_reason(uuid, path, excluded=excluded, tumblers=tumblers):
+                raise click.ClickException(f"{reason}: its path is not printed under Claude Code. {_FINAL}")
+    except (DTNotAvailableError, OSError, subprocess.SubprocessError) as exc:
+        raise _ask_failed(exc) from exc
+    # A record without a file (a group, a bookmark) reports an empty path or "missing value".
+    if not (Path(path).is_absolute() and Path(path).is_file()):
+        raise click.ClickException(f"DEVONthink record {uuid} has no file to read")
     click.echo(path)

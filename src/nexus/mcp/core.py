@@ -57,6 +57,7 @@ from nexus.sensitive_output import (
     stub_line as _stub_line,
     withheld_note as _withheld_note,
 )
+from nexus.dt_pages import DT_PDF_KEY, is_dt_pdf, pages_line
 from nexus.filters import parse_where_str as _parse_where_str
 from nexus.config import load_config
 from nexus.hook_registry import HookRegistry as _HookRegistry, LockedHookRegistry as _LockedHookRegistry, install_default_hooks as _install_default_hooks
@@ -3851,6 +3852,7 @@ def _search_render(
         lines: list[str] = [reader_instruction(sensitive_shown=posture.shown_sensitive)]
         current_cluster: str | None = None
         _tainted_headers = _headers_naming_withheld_rows(page, posture)
+        _pages_named: set[str] = set()  # nexus-1gmnm: one route line per DEVONthink PDF
         for _idx, r in enumerate(page):
             if posture.withheld(_idx):
                 # RDR-243 Phase 3: the hit's slot holds one line and nothing else of it (no cluster label, title,
@@ -3896,6 +3898,11 @@ def _search_render(
             if r.metadata.get("also_in"):  # GH #1524: the same chunk, in the other collections
                 note_line += f"\n  also in: {', '.join(r.metadata['also_in'])}"
             badge = f" {_SENSITIVE_BADGE}" if posture.flagged(_idx) else ""
+            _doc = r.metadata.get("doc_id", "")
+            if r.metadata.get(DT_PDF_KEY) and not posture.flagged(_idx) and _doc not in _pages_named:
+                _pages_named.add(_doc)
+                if _pages := pages_line(_doc):
+                    note_line += f"\n  {_pages}"
             # nexus-2k66t.6 (1a): a short chunk id store_get_many resolves, so the hit is fetchable without a
             # structured re-run.
             # The row id is what store_get_many looks up; the metadata chash only when the id is not a full chash.
@@ -5710,6 +5717,8 @@ def query(
                     lines_svc.append(f"   {_note_svc}")
                 if chunk_count_svc:
                     lines_svc.append(f"   [{chunk_count_svc} chunks]")
+                if is_dt_pdf(entry_svc) and not posture_svc.flagged(i - 1) and (_pages := pages_line(tumbler_str)):
+                    lines_svc.append(f"   {_pages}")
                 lines_svc.append(f"   {collection_svc}")
                 if row.get("also_in"):
                     _ids_svc = row.get("also_in_ids") or []
@@ -5927,6 +5936,7 @@ def query(
                     "also_in": list(meta.get("also_in", [])),
                     "also_in_ids": list(meta.get("also_in_ids", [])),
                     "marks": [],
+                    "pages_of": meta.get("doc_id", "") if meta.get(DT_PDF_KEY) else "",
                 }
             elif r.hybrid_score > docs[doc_key]["hybrid_score"]:
                 # Better matching chunk — update snippet
@@ -6000,6 +6010,8 @@ def query(
                 lines.append(f"   {_note}")
             if tech_parts:
                 lines.append(f"   [{' · '.join(tech_parts)}]")
+            if not posture_q.flagged(i - 1) and (_pages := pages_line(d["pages_of"])):
+                lines.append(f"   {_pages}")
             lines.append(f"   {d['collection']}")
             if d.get("also_in"):
                 _ids = d.get("also_in_ids") or []
