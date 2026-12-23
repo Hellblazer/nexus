@@ -11,6 +11,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import pg_candidate_manifest as pg
+from tests._module_seam import setattr_in
 
 SHA = "b" * 40
 TAG = "engine-service-v1.0.0"
@@ -156,7 +157,7 @@ def test_cli_rejects_conflicting_measurements(tmp_path: Path, duplicate: str) ->
 
 def test_cosign_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
-    monkeypatch.setattr(subprocess, "run", lambda args, **options: calls.append((args, options)))
+    setattr_in(monkeypatch, pg, "subprocess.run", lambda args, **options: calls.append((args, options)))
     path = tmp_path / "manifest"
     pg.verify_signature(path, TAG)
     (args, options), = calls
