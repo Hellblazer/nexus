@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -20,8 +21,8 @@ _EXTENSIONS = ("vector", "pg_background", "pg_trgm")
 
 
 def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
-    """``initdb``, start, ``CREATE EXTENSION``, stop, under *work_dir*. Raises when any step fails; either way the
-    server it started is stopped and what it wrote is removed."""
+    """``initdb``, start, ``CREATE EXTENSION``, stop, under *work_dir*. Raises when any step fails, with what the tool
+    said; either way the server it started is stopped and what it wrote is removed."""
     root = Path(tempfile.mkdtemp(prefix="pg-probe-", dir=work_dir))
     pgdata = root / "data"
     user = pp.bootstrap_superuser()
@@ -44,5 +45,9 @@ def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
                 pp._run(  # noqa: SLF001 - a server that never started makes this a no-op
                     [str(bins.pg_ctl), "-D", str(pgdata), "-m", "immediate", "stop"], check=False, timeout=60,
                 )
+    except subprocess.CalledProcessError as exc:  # its own text is the argument list, not the reason
+        said = exc.stderr or exc.output or ""
+        said = said.decode("utf-8", "replace") if isinstance(said, bytes) else said
+        raise RuntimeError(f"{Path(exc.cmd[0]).stem} failed (exit {exc.returncode}): {said.strip()[-600:]}") from exc
     finally:
         shutil.rmtree(root, ignore_errors=True)
