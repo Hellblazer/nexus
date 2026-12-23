@@ -282,10 +282,13 @@ _VECTOR_CONTROL = Path("bundle/share/postgresql/extension/vector.control")
 
 
 @pytest.mark.parametrize("route", ["converge", "install"])
-def test_an_old_pg17_bundle_is_refreshed_to_a_newer_vector_patch(world, route):
-    """nexus-lyfv5: the 0.1.156 bundle (pgvector 0.8.2, no pg_background) to the 0.1.217 one (0.8.7, with it)."""
-    world.install_old(background=False, variant="old", vector="0.8.2")
-    world.ship(background=True, variant="new", vector="0.8.7")
+@pytest.mark.parametrize(("installed", "incoming"), [
+    ("0.8.2", "0.8.7"),   # the 0.1.156 bundle (no pg_background) to the 0.1.217 one
+    ("0.8.7", "0.8.10"),  # patch numbers compare as numbers, not as text
+])
+def test_an_old_pg17_bundle_is_refreshed_to_a_newer_vector_patch(world, route, installed, incoming):
+    world.install_old(background=False, variant="old", vector=installed)
+    world.ship(background=True, variant="new", vector=incoming)
 
     if route == "converge":
         actions, _install, _cycle = _converge(world, engine="older")
@@ -294,7 +297,7 @@ def test_an_old_pg17_bundle_is_refreshed_to_a_newer_vector_patch(world, route):
         pg_bundle_refresh.install_and_extract_pg_bundle(_PINNED_TAG, world.cfg, installed_by="test", quiesce=None)
 
     assert world.has_background()
-    assert "0.8.7" in (world.root / _VECTOR_CONTROL).read_text(encoding="utf-8")
+    assert f"'{incoming}'" in (world.root / _VECTOR_CONTROL).read_text(encoding="utf-8")
     assert world.marker() == pg_bundle._archive_identity(world.shipped)
     assert binary_install.pg_bundle_dest(world.cfg).read_bytes() == world.shipped.read_bytes()
 
@@ -306,6 +309,7 @@ def test_an_old_pg17_bundle_is_refreshed_to_a_newer_vector_patch(world, route):
     ("0.7.4", "0.8.7"),  # another release line
     ("0.8.2", None),     # unreadable incoming version
     (None, "0.8.7"),     # unreadable installed version
+    (None, None),        # two unreadable versions are not "the same version"
 ])
 def test_a_pg17_refresh_refuses_any_other_vector_change(world, installed, incoming):
     world.install_old(background=False, variant="old", vector=installed)

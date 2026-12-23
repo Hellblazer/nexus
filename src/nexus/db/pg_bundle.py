@@ -336,7 +336,11 @@ def _keeps_vector_line(installed: str | None, incoming: str | None) -> bool:
     """True when *incoming* is the installed pgvector version, or a newer patch of its major.minor.
 
     A newer patch is the ordinary forward refresh (0.8.2 to 0.8.7, nexus-lyfv5). Another line (0.8 to 1.0 is
-    RDR-272's separate, fenced extension upgrade), an older patch or a version that cannot be read is not."""
+    RDR-272's separate, fenced extension upgrade), an older patch or a version that cannot be read is not.
+
+    A newer patch is safe because pgvector's 0.8.x upgrade scripts (``vector--0.8.x--0.8.y.sql``) add no SQL objects,
+    only COMMENTs, so a catalog left at the older version declares the same objects as the newer one. That is a fact
+    about the 0.8 line: admitting a change of line later needs its own check of that line's scripts."""
     if installed is None or incoming is None:
         return False
     if installed == incoming:
