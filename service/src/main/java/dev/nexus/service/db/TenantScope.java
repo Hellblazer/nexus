@@ -113,8 +113,8 @@ public final class TenantScope {
     /**
      * The longest {@code dataSource} makes a caller wait for a connection: the Hikari pool's configured
      * connection timeout, else {@link #DEFAULT_TIMEOUT_MS}. The one place this is read, so the admission
-     * wait here and the request ledger's lease margin (RDR-222: the lease covers two of these waits)
-     * cannot drift apart (nexus-yye8l.20).
+     * wait here and the request ledger's lease margin (RDR-222: the lease covers two of these waits, not the
+     * third a lost connection's second borrow can add) cannot drift apart (nexus-yye8l.20).
      */
     static long connectionTimeoutMs(DataSource dataSource) {
         if (dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari && hikari.getConnectionTimeout() > 0) {
@@ -312,7 +312,7 @@ public final class TenantScope {
             // connection. Borrow-and-stamp is retried then; work has not started, so nothing runs twice.
             var borrowed = LostConnectionRetry.borrow(dataSource, poolSize, "tenant_scope",
                 c -> stampedContext(c, tenant, gucName, settings),   // the ONLY DSLContext path
-                c -> LostConnectionRetry.discard(c, "tenant_scope"));
+                c -> LostConnectionRetry.discard(c, "tenant_scope", tenant));
             conn = borrowed.connection();
             DSLContext ctx = borrowed.value();
 
@@ -324,15 +324,15 @@ public final class TenantScope {
 
         } catch (SQLException e) {
             log.error("event=tenant_scope_sql_error tenant={} guc={}", tenant, gucName, e);
-            LostConnectionRetry.rollback(conn, "tenant_scope");
+            LostConnectionRetry.rollback(conn, "tenant_scope", tenant);
             throw new RuntimeException("SQL error in tenant scope for tenant: " + tenant, e);
         } catch (RuntimeException e) {
             log.debug("event=tenant_scope_rollback tenant={} guc={} reason={}", tenant, gucName, e.getMessage());
-            LostConnectionRetry.rollback(conn, "tenant_scope");
+            LostConnectionRetry.rollback(conn, "tenant_scope", tenant);
             throw e;  // propagate caller exception unchanged
         } finally {
             if (conn != null) {
-                LostConnectionRetry.release(conn, "tenant_scope");
+                LostConnectionRetry.release(conn, "tenant_scope", tenant);
             }
         }
     }

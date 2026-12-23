@@ -67,7 +67,8 @@ final class KeyedSweep {
      * optimisation, not a correctness step: the RDR's backstop for a missed marker is the lease expiry, so the
      * row simply reads {@code in_flight} until the lease lapses and then {@code rolled_back}. A healthy marker
      * takes milliseconds; one that has to wait for an admission permit or a connection (up to two pool waits,
-     * ~60 s, behind an exhausted pool) is abandoned after this, and the error response goes out without it.
+     * ~60 s, behind an exhausted pool, and a third after a lost connection) is abandoned after this, and the
+     * error response goes out without it.
      */
     static final long FAIL_MARKER_WAIT_MS = 2_000L;
 

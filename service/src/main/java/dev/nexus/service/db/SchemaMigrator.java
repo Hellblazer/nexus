@@ -900,7 +900,7 @@ public final class SchemaMigrator {
      * that alters a leaf queues behind an in-flight {@code CREATE INDEX CONCURRENTLY}, and the build waits for the
      * walk's transactions in turn; ending the build's session settles it. Terminate, never cancel: a cancel ends the
      * statement, not the pass, and the pass would start its next build in the middle of the walk. Ending the session
-     * ends the pass ({@code PciBuilderSession} reads {@code 57P01} and {@code 08xxx} as the end of the pass) and
+     * ends the pass ({@code PciBuilderSession} reads any {@code LostConnectionRetry#isLostConnectionState} as the end of the pass) and
      * releases the builder's advisory lock, so no later build starts; the interrupted build leaves an INVALID index
      * that a later pass drops and rebuilds.
      *

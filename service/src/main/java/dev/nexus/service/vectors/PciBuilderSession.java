@@ -53,7 +53,7 @@ import java.util.Set;
  * predicate) after it connects and again before every statement. If the migrator holds it the pass ends its DDL,
  * logs {@code event=pci_ddl_skipped reason=migration_in_progress} and closes. A migration that starts between the
  * check and the statement terminates the builder backend once it holds its lock ({@code SchemaMigrator.migrate},
- * nexus-43ulx.17): the next statement fails with {@code 57P01} or {@code 08xxx}, which ends the pass
+ * nexus-43ulx.17): the next statement fails with a lost-connection state ({@code LostConnectionRetry#isLostConnectionState}), which ends the pass
  * ({@link DdlOutcome#FAILED}), so no later build in it starts. The shutdown hook does not end the backend
  * (nexus-f3yqd): a build in flight finishes in Postgres, and its session keeps the builder lock until it does.
  *
@@ -224,7 +224,7 @@ public final class PciBuilderSession {
         /** The statement, or a check before it, failed; see the log. A failed build may leave an INVALID index. */
         FAILED,
         /**
-         * The builder's backend was ended or the connection was lost ({@code 57P01}: a schema migration terminated
+         * The builder's backend was ended or the connection was lost ({@code 57P0x}: a schema migration or a server shutdown terminated
          * it; {@code 08xxx}: the network, or the engine's process going away). The pass is over. Unlike {@link #FAILED} this
          * says nothing about the statement: the same build may succeed on the next pass, so a caller that backs off
          * failing builds must not charge it.

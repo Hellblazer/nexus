@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,12 +37,33 @@ final class ScriptedConnections {
         SQLException atLaterStatement;
         SQLException atCommit;
         SQLException atBegin;
+        /** Thrown by rollback, by the autocommit restore and by close. */
+        SQLException atCleanup;
+        /** The SQL of every statement executed on this connection, in order. */
+        final List<String> statements = new ArrayList<>();
+        /** Column values of the one row every query returns; null for no rows. */
+        Object[] oneRow;
+        /** The string and object parameters bound on this connection, in order. */
+        final List<Object> bound = new ArrayList<>();
         int executions;
         private boolean evicted;
         private boolean autoCommit = true;
 
         static Scripted healthy() {
             return new Scripted();
+        }
+
+        static Scripted answering(Object... columns) {
+            var s = new Scripted();
+            s.oneRow = columns;
+            return s;
+        }
+
+        /** The first statement answers; every later one is {@code e}. */
+        static Scripted failingLaterStatement(SQLException e) {
+            var s = new Scripted();
+            s.atLaterStatement = e;
+            return s;
         }
 
         static Scripted failingFirstStatement(SQLException e) {
@@ -56,8 +78,9 @@ final class ScriptedConnections {
             throw e;
         }
 
-        private Object execute(Class<?> returnType) throws SQLException {
+        private Object execute(Class<?> returnType, String sql) throws SQLException {
             executions++;
+            statements.add(sql);
             SQLException failure = executions == 1 ? atFirstStatement : atLaterStatement;
             if (failure != null) {
                 fail(failure);
@@ -67,28 +90,47 @@ final class ScriptedConnections {
 
         Connection connection() {
             Object noRows = proxy(ResultSet.class, (proxy, method, args) -> defaultValue(method.getReturnType()));
-            Object statement = proxy(PreparedStatement.class, (proxy, method, args) -> switch (method.getName()) {
-                case "execute", "executeQuery", "executeUpdate" -> execute(method.getReturnType());
-                case "getResultSet" -> noRows;
-                case "getUpdateCount" -> -1;
-                default -> defaultValue(method.getReturnType());
-            });
+            java.util.function.Function<String, InvocationHandler> statement = prepared -> (proxy, method, args) ->
+                switch (method.getName()) {
+                    case "execute", "executeQuery", "executeUpdate" ->
+                        execute(method.getReturnType(), prepared != null ? prepared : (String) args[0]);
+                    case "getResultSet" -> oneRow != null ? row(oneRow)
+                        : prepared != null && prepared.startsWith("select exists") ? row(new Object[] {false}) : noRows;
+                    case "getUpdateCount" -> -1;
+                    case "setString", "setObject" -> {
+                        bound.add(args[1]);
+                        yield null;
+                    }
+                    default -> defaultValue(method.getReturnType());
+                };
             return (Connection) proxy(Connection.class, (proxy, method, args) -> {
                 switch (method.getName()) {
                     case "prepareStatement":
-                        return statement;
+                        return proxy(PreparedStatement.class, statement.apply((String) args[0]));
+                    case "createStatement":
+                        return proxy(Statement.class, statement.apply(null));
+                    case "setReadOnly":
+                        calls.add("setReadOnly(" + args[0] + ")");
+                        refuseIfEvicted();
+                        return null;
                     case "isClosed":
                         return evicted;
                     case "getAutoCommit":
                         return autoCommit;
                     case "close":
                         calls.add("close");
+                        if (atCleanup != null) {
+                            throw atCleanup;
+                        }
                         return null;
                     case "setAutoCommit":
                         calls.add("setAutoCommit(" + args[0] + ")");
                         refuseIfEvicted();
                         if (Boolean.FALSE.equals(args[0]) && atBegin != null) {
                             fail(atBegin);
+                        }
+                        if (Boolean.TRUE.equals(args[0]) && atCleanup != null) {
+                            throw atCleanup;
                         }
                         autoCommit = (Boolean) args[0];
                         return null;
@@ -102,10 +144,24 @@ final class ScriptedConnections {
                     case "rollback":
                         calls.add("rollback");
                         refuseIfEvicted();
+                        if (atCleanup != null) {
+                            throw atCleanup;
+                        }
                         return null;
                     default:
                         return defaultValue(method.getReturnType());
                 }
+            });
+        }
+
+        private static Object row(Object[] columns) {
+            var read = new AtomicInteger();
+            return proxy(ResultSet.class, (proxy, method, args) -> switch (method.getName()) {
+                case "next" -> read.getAndIncrement() == 0;
+                case "getString", "getObject" -> columns[(int) args[0] - 1];
+                case "getInt" -> Integer.parseInt(columns[(int) args[0] - 1].toString());
+                case "getLong" -> Long.parseLong(columns[(int) args[0] - 1].toString());
+                default -> defaultValue(method.getReturnType());
             });
         }
 

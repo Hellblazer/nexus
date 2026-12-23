@@ -798,12 +798,13 @@ public final class TokenStore {
         } else {
             return Optional.empty();  // not found, already revoked, bootstrap, or ambiguous
         }
-        int updated = dsl().update(SERVICE_TOKENS)
+        // Once: a second run finds the token already revoked and would report that nothing was.
+        int updated = LostConnectionRetry.writeOnce(dataSource, "token_revoke", ctx -> ctx.update(SERVICE_TOKENS)
             .set(SERVICE_TOKENS.REVOKED_AT,
                  OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))
             .where(SERVICE_TOKENS.TOKEN_HASH.eq(hash))
             .and(SERVICE_TOKENS.REVOKED_AT.isNull())
-            .execute();
+            .execute());
         if (updated == 0) {
             return Optional.empty();  // raced to revoked between SELECT and UPDATE
         }
@@ -868,7 +869,8 @@ public final class TokenStore {
         String hash = TokenHashing.sha256Hex(raw);
         OffsetDateTime expiresAt =
             OffsetDateTime.ofInstant(clock.instant().plusSeconds(ttlSeconds), ZoneOffset.UTC);
-        dsl().insertInto(SESSION_TOKENS)
+        // Safe to repeat: the upsert writes the hash and expiry computed above, whatever it finds.
+        LostConnectionRetry.repeatable(dataSource, "session_token_mint", () -> dsl().insertInto(SESSION_TOKENS)
             .columns(SESSION_TOKENS.SESSION_TOKEN_HASH, SESSION_TOKENS.TENANT_ID,
                      SESSION_TOKENS.SESSION_ID, SESSION_TOKENS.EXPIRES_AT)
             .values(hash, tenant, sessionId, expiresAt)
@@ -876,7 +878,7 @@ public final class TokenStore {
             .doUpdate()
             .set(SESSION_TOKENS.SESSION_TOKEN_HASH, hash)
             .set(SESSION_TOKENS.EXPIRES_AT, expiresAt)
-            .execute();
+            .execute());
         log.info("event=session_token_minted tenant={} session={}",
             dev.nexus.service.http.LogText.mdcValue(tenant), dev.nexus.service.http.LogText.mdcValue(sessionId));
         return new IssuedToken(raw, hash);
@@ -892,10 +894,12 @@ public final class TokenStore {
         if (tenant == null || tenant.isBlank() || sessionId == null || sessionId.isBlank()) {
             return 0;
         }
-        int deleted = dsl().deleteFrom(SESSION_TOKENS)
+        // Once: a second run would report 0 for a close that happened, or delete a token minted in between.
+        int deleted = LostConnectionRetry.writeOnce(dataSource, "session_token_close", ctx -> ctx
+            .deleteFrom(SESSION_TOKENS)
             .where(SESSION_TOKENS.TENANT_ID.eq(tenant))
             .and(SESSION_TOKENS.SESSION_ID.eq(sessionId))
-            .execute();
+            .execute());
         log.info("event=session_token_closed tenant={} session={} deleted={}",
                  dev.nexus.service.http.LogText.mdcValue(tenant),
                  dev.nexus.service.http.LogText.mdcValue(sessionId), deleted);

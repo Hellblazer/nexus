@@ -54,10 +54,10 @@ public final class InstallPingRepository implements InstallPingSink {
         return DSL.using(dataSource, SQLDialect.POSTGRES);
     }
 
-    /** Not retried on a lost connection: a second insert after an applied first one is a second ping row. */
+    /** Run once: a second insert after an applied first one is a second ping row ({@code writeOnce}). */
     @Override
     public void record(Ping ping) {
-        dsl().insertInto(INSTALL_PINGS)
+        LostConnectionRetry.writeOnce(dataSource, "install_ping", ctx -> ctx.insertInto(INSTALL_PINGS)
              .set(INSTALL_PINGS.INSTALL_ID, ping.installId())
              .set(INSTALL_PINGS.CLIENT_VERSION, ping.clientVersion())
              .set(INSTALL_PINGS.MODE, ping.mode())
@@ -66,7 +66,7 @@ public final class InstallPingRepository implements InstallPingSink {
              .set(INSTALL_PINGS.PYTHON, ping.python())
              .set(INSTALL_PINGS.SOURCE_HASH, ping.sourceHash())
              .set(INSTALL_PINGS.RECEIVED_AT, OffsetDateTime.now(clock).withOffsetSameInstant(ZoneOffset.UTC))
-             .execute();
+             .execute());
     }
 
     /** Distinct install ids seen within the trailing {@code window}. The active-user number. */

@@ -179,6 +179,28 @@ class TenantScopeStaleConnectionTest {
     }
 
     @Test
+    void theCleanupWarningsNameTheTenant() {
+        var broken = Scripted.healthy();
+        broken.atCleanup = sqlState("42501");
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(LostConnectionRetry.class);
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            catchThrowable(() -> scope(Script.of(broken)).withTenant("tenant-7", ctx -> {
+                throw new IllegalStateException("the work failed");
+            }));
+        } finally {
+            logger.detachAppender(logs);
+        }
+
+        assertThat(logs.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+            .anyMatch(m -> m.startsWith("event=rollback_failed") && m.contains("tenant=tenant-7"))
+            .anyMatch(m -> m.startsWith("event=restore_autocommit_failed") && m.contains("tenant=tenant-7"))
+            .anyMatch(m -> m.startsWith("event=connection_close_failed") && m.contains("tenant=tenant-7"));
+    }
+
+    @Test
     void aHikariPoolIsSoftEvictedBeforeTheRetry() {
         var script = Script.of(Scripted.failingFirstStatement(sqlState("57P01")));
         var ds = new ScriptedHikari(script);

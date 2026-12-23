@@ -216,6 +216,52 @@ class LostConnectionRetryTest {
         assertThat(borrows).hasValue(1);
     }
 
+    // ── writeOnce: a probe, then the write, once ───────────────────────────
+
+    @Test
+    void writeOnceRunsTheWriteOnAConnectionThatJustAnswered() {
+        var script = Script.oneDeadConnection();
+        var runs = new AtomicInteger();
+
+        int out = LostConnectionRetry.writeOnce(script.dataSource(), "test", ctx -> runs.incrementAndGet());
+
+        assertThat(out).isEqualTo(1);
+        assertThat(script.borrowed).hasSize(2);
+        assertThat(script.borrowed.get(1).statements).singleElement().asString().startsWith("select 1");
+        assertThat(script.borrowed.get(1).calls).containsExactly("setAutoCommit(true)", "close");
+    }
+
+    @Test
+    void writeOnceDoesNotRunAWriteAgain() {
+        var script = Script.of(Scripted.failingLaterStatement(sqlState("08006")));
+        var runs = new AtomicInteger();
+
+        Throwable failure = catchThrowable(() -> LostConnectionRetry.writeOnce(script.dataSource(), "test", ctx -> {
+            runs.incrementAndGet();
+            return ctx.selectOne().fetch();
+        }));
+
+        assertThat(statesIn(failure)).contains("08006");
+        assertThat(runs).hasValue(1);
+        assertThat(script.borrowed).hasSize(1);
+        assertThat(script.borrowed.get(0).calls).contains("close");
+    }
+
+    @Test
+    void writeOnceReportsAFailedBorrowAsJooqDoes() {
+        var ds = (DataSource) ScriptedConnections.proxy(DataSource.class, (proxy, method, args) -> {
+            if (method.getName().equals("getConnection")) {
+                throw new SQLTransientConnectionException("Connection is not available");
+            }
+            return ScriptedConnections.defaultValue(method.getReturnType());
+        });
+
+        Throwable failure = catchThrowable(() -> LostConnectionRetry.writeOnce(ds, "test", ctx -> 1));
+
+        assertThat(failure).isInstanceOf(DataAccessException.class)
+            .hasCauseInstanceOf(SQLTransientConnectionException.class);
+    }
+
     // ── transaction: retried only while the work has not started ───────────
 
     private static final Consumer<DSLContext> PROBE = ctx -> ctx.selectOne().fetch();

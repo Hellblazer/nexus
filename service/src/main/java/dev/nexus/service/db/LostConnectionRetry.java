@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,11 +28,12 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>{@link #borrow}: ready a connection (begin, stamp) before any of the caller's work;</li>
  *   <li>{@link #repeatable}: an operation that is safe to run again in full, a read or an idempotent write;</li>
+ *   <li>{@link #writeOnce}: a write that must not run twice, on a connection that has just answered a probe;</li>
  *   <li>{@link #transaction}: a transaction whose first statement is a setting, retried while the work has
  *       not started.</li>
  * </ul>
- * A single autocommit write that is not idempotent fits none of these: once the connection is lost, whether
- * the server applied it is unknown.
+ * A connection lost while a write that is not idempotent is running leaves no retry: whether the server applied
+ * it is unknown.
  *
  * <p>A Hikari pool gets one retry, since soft eviction leaves no older connection to borrow. Any other
  * DataSource gives no such handle, so it is bounded at one more than the pool size.
@@ -62,6 +64,17 @@ public final class LostConnectionRetry {
             || sqlState.equals("57P01") || sqlState.equals("57P02") || sqlState.equals("57P03"));
     }
 
+    /** Whether a lost-connection SQLSTATE appears anywhere in {@code failure}'s cause chain. */
+    public static boolean reportsLostConnection(Throwable failure) {
+        int depth = 0;
+        for (Throwable t = failure; t != null && depth < 16; t = t.getCause(), depth++) {
+            if (t instanceof SQLException sql && isLostConnectionState(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether {@code failure} is worth a fresh connection: a lost-connection SQLSTATE anywhere in its cause
      * chain, and neither of the two waits that report one too. A socket read timeout arrives as 08006, and a
@@ -69,17 +82,13 @@ public final class LostConnectionRetry {
      * that timed out carries the last connect failure's state, and has already waited the connection timeout.
      */
     public static boolean isLostConnection(Throwable failure) {
-        boolean lost = false;
         int depth = 0;
         for (Throwable t = failure; t != null && depth < 16; t = t.getCause(), depth++) {
             if (t instanceof SocketTimeoutException || t instanceof SQLTransientConnectionException) {
                 return false;
             }
-            if (t instanceof SQLException sql) {
-                lost |= isLostConnectionState(sql.getSQLState());
-            }
         }
-        return lost;
+        return reportsLostConnection(failure);
     }
 
     /** {@link #borrow(DataSource, int, String, Preparation, Consumer)} with the default pool size and discard. */
@@ -113,6 +122,31 @@ public final class LostConnectionRetry {
                     discard.accept(conn);
                 }
             }
+        }
+    }
+
+    /**
+     * Run a write that must not run twice: borrow a connection, have it answer {@code SELECT 1}, then run
+     * {@code write} on it once. A pooled connection that is already dead fails the probe and is replaced; nothing
+     * after the probe is retried. One round trip more than the write alone.
+     *
+     * @throws DataAccessException as jOOQ throws it for a borrow of its own, when no connection can be had
+     */
+    public static <T> T writeOnce(DataSource dataSource, String site, Function<DSLContext, T> write) {
+        Borrowed<DSLContext> probed;
+        try {
+            probed = borrow(dataSource, TenantScope.DEFAULT_POOL_SIZE, site, conn -> {
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                ctx.selectOne().fetch();
+                return ctx;
+            }, conn -> release(conn, site));   // autocommit: there is nothing to roll back
+        } catch (SQLException e) {
+            throw new DataAccessException("could not borrow a connection for " + site, e);
+        }
+        try {
+            return write.apply(probed.value());
+        } finally {
+            release(probed.connection(), site);
         }
     }
 
@@ -176,44 +210,58 @@ public final class LostConnectionRetry {
 
     /** Roll back, restore autocommit and return {@code conn}. */
     static void discard(Connection conn, String site) {
-        rollback(conn, site);
-        release(conn, site);
+        discard(conn, site, null);
+    }
+
+    /** As {@link #discard(Connection, String)}, naming the tenant in any warning. */
+    static void discard(Connection conn, String site, String tenant) {
+        rollback(conn, site, tenant);
+        release(conn, site, tenant);
     }
 
     /** Roll {@code conn} back, unless there is nothing left to roll back on. */
-    static void rollback(Connection conn, String site) {
+    static void rollback(Connection conn, String site, String tenant) {
         if (conn != null && !isClosed(conn)) {
             try {
                 conn.rollback();
             } catch (SQLException e) {
-                log.error("event=rollback_failed site={}", site, e);
+                log.error("event=rollback_failed site={} tenant={}", site, orDash(tenant), e);
             }
         }
     }
 
     /** Restore the pool default and return {@code conn}. */
     static void release(Connection conn, String site) {
+        release(conn, site, null);
+    }
+
+    /** As {@link #release(Connection, String)}, naming the tenant in any warning. */
+    static void release(Connection conn, String site, String tenant) {
         // Two independent try-catch blocks so conn.close() is ALWAYS attempted
         // even if setAutoCommit throws (e.g. dead PG connection).
         if (!isClosed(conn)) {
             try {
                 conn.setAutoCommit(true);  // restore pool default before return
             } catch (SQLException e) {
-                log.warn("event=restore_autocommit_failed site={}", site);
+                log.warn("event=restore_autocommit_failed site={} tenant={}", site, orDash(tenant));
             }
         }
         try {
             conn.close();  // returns connection to HikariCP pool
         } catch (SQLException e) {
-            log.warn("event=connection_close_failed site={}", site);
+            log.warn("event=connection_close_failed site={} tenant={}", site, orDash(tenant));
         }
+    }
+
+    private static String orDash(String tenant) {
+        return tenant == null ? "-" : tenant;
     }
 
     /**
      * True for a connection with nothing left to undo: HikariCP's proxy once it has evicted a broken
      * connection (every transaction call on it then throws "Connection is closed").
      */
-    private static boolean isClosed(Connection conn) {
+    static boolean isClosed(Connection conn) {
         try {
             return conn.isClosed();
         } catch (SQLException e) {

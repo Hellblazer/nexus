@@ -14,15 +14,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
+import static dev.nexus.service.db.ScriptedConnections.sqlState;
 import static dev.nexus.service.db.ScriptedConnections.statesIn;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * nexus-lyfv5: the code that borrows from the pool without going through {@link TenantScope}. Each site gets
- * one dead connection; the ones whose whole operation can be run again succeed on a second borrow, and the
- * single autocommit writes, whose outcome is unknown once the connection is lost, fail as before.
+ * one dead connection; the ones whose whole operation can be run again succeed on a second borrow, and a write
+ * that must not run twice is preceded by a probe that finds the dead connection, then runs exactly once.
  */
 class LostConnectionSitesTest {
 
@@ -117,20 +119,95 @@ class LostConnectionSitesTest {
         retried(script);
     }
 
-    // ── single autocommit writes: not retried ──────────────────────────────
+    // ── single writes that leave the same rows when repeated ───────────────
 
     @Test
-    void aSingleAutocommitWriteIsNotRetried() {
-        var session = Script.oneDeadConnection();
-        Throwable issued = catchThrowable(() -> tokens(session).issueSessionToken("t1", "s1", 60));
-        assertThat(statesIn(issued)).contains("57P01");
-        assertThat(session.borrowed).hasSize(1);
+    void aSessionMintIsRetriedWithTheValuesItComputedBefore() {
+        var script = Script.oneDeadConnection();
 
-        var ping = Script.oneDeadConnection();
-        Throwable recorded = catchThrowable(() -> new InstallPingRepository(ping.dataSource(), CLOCK)
-            .record(new InstallPingRepository.Ping(new UUID(0, 1), "1.0.0", "local", "linux", "x86_64", "3.12")));
-        assertThat(statesIn(recorded)).contains("57P01");
-        assertThat(ping.borrowed).hasSize(1);
+        var issued = tokens(script).issueSessionToken("t1", "s1", 60);
+
+        retried(script);
+        var first = script.borrowed.get(0).bound;
+        assertThat(script.borrowed.get(1).bound).as("the same hash and expiry").isEqualTo(first)
+            .contains(issued.tokenHash());
+    }
+
+    // ── single writes whose second run would change the outcome ────────────
+
+    /** Each write, by the statement verb it sends. */
+    private record SingleWrite(String verb, Consumer<Script> run) {
+    }
+
+    private static final String SELECTOR = "abcdef012345";
+
+    /** The revocation selects its match first, on a connection of its own. */
+    private static final List<SingleWrite> SINGLE_WRITES = List.of(
+        new SingleWrite("delete", script -> tokens(script).closeSession("t1", "s1")),
+        new SingleWrite("insert", script -> new InstallPingRepository(script.dataSource(), CLOCK)
+            .record(new InstallPingRepository.Ping(new UUID(0, 1), "1.0.0", "local", "linux", "x86_64", "3.12"))),
+        new SingleWrite("update", script -> tokens(script).revokeToken(SELECTOR)));
+
+    /** A script for {@code write}: what it reads first, then {@code connection}, then healthy ones. */
+    private static Script scripted(SingleWrite write, ScriptedConnections.Scripted connection) {
+        return write.verb().equals("update")
+            ? Script.of(ScriptedConnections.Scripted.answering(SELECTOR), connection)
+            : Script.of(connection);
+    }
+
+    private static long ran(Script script, String verb) {
+        return script.borrowed.stream().flatMap(c -> c.statements.stream())
+            .filter(sql -> sql.startsWith(verb)).count();
+    }
+
+    @Test
+    void aSingleWriteIsServedAfterADeadConnection() {
+        for (SingleWrite write : SINGLE_WRITES) {
+            var script = scripted(write, ScriptedConnections.Scripted.failingFirstStatement(sqlState("57P01")));
+
+            write.run().accept(script);
+
+            assertThat(ran(script, write.verb())).as(write.verb()).isEqualTo(1);
+            var dead = script.borrowed.get(write.verb().equals("update") ? 1 : 0);
+            assertThat(dead.statements).as("only the probe reached the dead connection: %s", write.verb())
+                .singleElement().asString().startsWith("select 1");
+        }
+    }
+
+    @Test
+    void aSingleWriteThatLosesItsConnectionIsNotRunAgain() {
+        for (SingleWrite write : SINGLE_WRITES) {
+            var script = scripted(write, ScriptedConnections.Scripted.failingLaterStatement(sqlState("08006")));
+
+            Throwable failure = catchThrowable(() -> write.run().accept(script));
+
+            assertThat(statesIn(failure)).as(write.verb()).contains("08006");
+            assertThat(ran(script, write.verb())).as("%s ran", write.verb()).isEqualTo(1);
+        }
+    }
+
+    // ── the inserts behind a transaction's setup ───────────────────────────
+
+    @Test
+    void aTokenInsertThatLosesItsConnectionIsNotRunAgain() {
+        var script = Script.of(ScriptedConnections.Scripted.failingLaterStatement(sqlState("08006")));
+
+        Throwable failure = catchThrowable(() -> tokens(script).issueToken("t1", "label", null));
+
+        assertThat(statesIn(failure)).contains("08006");
+        assertThat(ran(script, "insert")).isEqualTo(1);
+        assertThat(script.borrowed).hasSize(1);
+    }
+
+    @Test
+    void anIdentityTokenInsertThatLosesItsConnectionIsNotRunAgain() {
+        var script = Script.of(ScriptedConnections.Scripted.failingLaterStatement(sqlState("08006")));
+
+        Throwable failure = catchThrowable(() -> tokens(script).identityTokens().issue("t1", "i1", 1, null));
+
+        assertThat(statesIn(failure)).contains("08006");
+        assertThat(ran(script, "insert")).isEqualTo(1);
+        assertThat(script.borrowed).hasSize(1);
     }
 
     // ── the other repositories ─────────────────────────────────────────────

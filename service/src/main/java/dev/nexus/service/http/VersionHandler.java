@@ -970,17 +970,16 @@ public final class VersionHandler implements HttpHandler {
     private volatile SchemaIdentity schemaIdentity;
 
     /**
-     * Read the changelog identity at most once per process.
+     * Read the changelog identity until one read succeeds, then keep it for the life of the process.
      *
      * <p>Double-checked on a volatile field: a benign race can run the read
      * twice on first contact, which is harmless (it is idempotent and the
      * values are identical). Deliberately NOT synchronized — a lock here would
      * reintroduce exactly the head-of-line blocking this change removes.
      *
-     * <p>A failed read is memoized too. The alternative — retrying per request —
-     * would restore the unbounded pool wait on precisely the boxes where the
-     * pool is already in trouble, which is the failure mode being fixed. The
-     * error text still reaches the response, so the condition stays visible.
+     * <p>A failed read is not kept (nexus-lyfv5): one dead pooled connection at first contact would otherwise
+     * blank the identity until a restart. So until a read succeeds, each {@code /version} request reads again and
+     * can wait on the pool for its connection timeout. The error text reaches that request's response.
      */
     private SchemaIdentity schemaIdentity() {
         SchemaIdentity cached = schemaIdentity;
@@ -1012,7 +1011,9 @@ public final class VersionHandler implements HttpHandler {
             error = e.getMessage();
         }
         SchemaIdentity fresh = new SchemaIdentity(latestId, count, error);
-        schemaIdentity = fresh;
+        if (error == null) {
+            schemaIdentity = fresh;
+        }
         return fresh;
     }
 
@@ -1037,8 +1038,8 @@ public final class VersionHandler implements HttpHandler {
             HttpUtil.send(exchange, 405, "{\"error\":\"method not allowed\"}");
             return;
         }
-        // nexus-hubc0: the schema identity is read ONCE and memoized, so no
-        // /version request ever waits on the connection pool.
+        // nexus-hubc0: the schema identity is memoized once read, so after that no
+        // /version request waits on the connection pool.
         //
         // This used to open a pooled connection per request. HikariCP's own
         // connectionTimeout is 30s, so under indexing load /version could block

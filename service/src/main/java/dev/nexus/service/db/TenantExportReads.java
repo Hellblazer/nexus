@@ -642,16 +642,18 @@ public final class TenantExportReads {
             // nexus-csayy.9. The eviction above already took the connection out of the pool's accounting.
             return;
         }
-        try {
-            conn.rollback();
-        } catch (SQLException e) {
-            log.warn("event=export_read_rollback_failed error={}", e.getMessage());
-        }
-        try {
-            conn.setReadOnly(false);
-            conn.setAutoCommit(true);
-        } catch (SQLException e) {
-            log.warn("event=export_read_restore_failed error={}", e.getMessage());
+        if (!LostConnectionRetry.isClosed(conn)) {   // a connection the pool evicted has nothing left to undo
+            try {
+                conn.rollback();
+            } catch (SQLException e) {
+                log.warn("event=export_read_rollback_failed error={}", e.getMessage());
+            }
+            try {
+                conn.setReadOnly(false);
+                conn.setAutoCommit(true);
+            } catch (SQLException e) {
+                log.warn("event=export_read_restore_failed error={}", e.getMessage());
+            }
         }
         try {
             conn.close();

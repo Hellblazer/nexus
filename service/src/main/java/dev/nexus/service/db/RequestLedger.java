@@ -213,6 +213,10 @@ public final class RequestLedger {
      * plus two pool waits ({@link TenantScope#withTenant} first waits up to the connection
      * timeout for an admission permit, then {@code getConnection} can wait the same again), plus
      * {@link #LEASE_SLACK_MS}. A keyed sweep on the default pool: 25 s + 2 x 30 s + 10 s = 95 s.
+     *
+     * <p>There is a third wait this does not cover (nexus-lyfv5): an attempt whose first connection was dead
+     * borrows a second one ({@link LostConnectionRetry}). If that waits the lease out, {@code commitMarker} refuses
+     * on the lapsed lease, so the attempt rolls back rather than applying twice.
      */
     public long leaseMs(long attemptBoundMs) {
         return attemptBoundMs + 2 * connectionTimeoutMs + LEASE_SLACK_MS;
