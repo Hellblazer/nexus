@@ -34,6 +34,14 @@ class Observation:
         self._lock = threading.Lock()
         self._warned = False
 
+    @property
+    def operation(self) -> str:
+        return self.fields["operation"]
+
+    @property
+    def unavailable(self) -> bool:
+        return self._warned
+
     def start(self) -> None:
         self.publish("moving")
         try:
@@ -56,9 +64,13 @@ class Observation:
         with self._lock:
             stamp = int(time.time()) if now is None else now
             self.fields.setdefault("started", stamp)
+            if phase in {"interrupted", "followup_failed"}:
+                self.fields["last_phase"] = self.fields.get("phase")
             self.fields.update(phase=phase, changed=stamp, heartbeat=stamp)
             if target is not None:
                 self.fields["target_major"] = target
+            if phase == "complete":
+                self.fields.pop("evidence", None)
             if evidence is not None:
                 self.fields["evidence"] = str(evidence)
             self._write()
@@ -81,6 +93,9 @@ class Observation:
                     with contextlib.suppress(OSError):
                         temp.unlink()
         except OSError:
+            # Do not leave an older operation looking successful on a full volume.
+            with contextlib.suppress(OSError):
+                self.path.unlink()
             if not self._warned:
                 _LOG.warning("pg_upgrade_observation_unavailable")
                 self._warned = True
@@ -99,7 +114,7 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
         if not isinstance(row, dict) or not re.fullmatch("[0-9a-f]{32}", row["operation"]):
             return unknown
         phase = row["phase"]
-        if phase not in _PHASES | _DONE:
+        if phase not in _PHASES | _DONE or row.get("last_phase") not in _PHASES | {None}:
             return unknown
         if any(type(row[k]) is not int for k in ("started", "changed", "heartbeat", "source_major")):
             return unknown
@@ -119,9 +134,11 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
     if state == "active":
         action = "Wait. Check private upgrade logs for actual progress."
     elif phase == "complete":
-        action = "Verify service health and data before retiring the original."
+        action = "Match the operation ID to the apply output and verify service health and data. Keep both roots."
+    elif row.get("last_phase") in {"extensions", "analyze", "starting_service"}:
+        action = "Check service state and reconcile writes and extension updates before resuming maintenance."
     end = row["heartbeat"] if done else stamp
-    return dict(unknown, state=state, operation=row["operation"], phase=phase, next_action=action,
+    return dict(unknown, state=state, operation=row["operation"], phase=phase, last_phase=row.get("last_phase"), next_action=action,
                 source_major=row["source_major"], target_major=row["target_major"], evidence=row.get("evidence"),
                 elapsed_s=end - row["started"], phase_age_s=end - row["changed"], heartbeat_age_s=age,
                 progress="unmeasured")

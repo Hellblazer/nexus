@@ -5237,7 +5237,8 @@ It is the scripted form of "A local cluster older than PostgreSQL 17" in
 
 Use `--status` during an apply or after an interruption, with the same config directory.
 It reads the last local observation without contacting the service. Match the operation ID
-and check the phase, elapsed seconds and age of the last heartbeat. A heartbeat every ten
+to the one printed by `--apply`. Ignore any other record. Check the current or interrupted
+phase, elapsed seconds and age of the last heartbeat. A heartbeat every ten
 seconds shows only that the reporting thread ran. It cannot measure copy progress.
 After thirty seconds without one, treat the observation as stale. A missing or invalid
 record gives unknown status. The legacy repair command cannot attest writer fencing or

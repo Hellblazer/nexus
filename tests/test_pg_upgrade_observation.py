@@ -127,3 +127,62 @@ def test_status_cannot_request_mutation(rig: Rig) -> None:
     result = rig.run("--apply", "--status")
     assert result.exit_code == 2 and rig.snapshot() == before
     assert not rig.log_lines()
+
+
+def test_offline_even_on_first_run_after_upgrade(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    stamp = rig.cfg / "last_seen_version"
+    stamp.write_text("1.0.0")
+    calls = []
+
+    def converge(*args, **kwargs):
+        calls.append(args)
+        stamp.write_text("changed")
+
+    monkeypatch.setattr("nexus.upgrade_finish.check_version_transition", converge)
+    assert status(rig)["state"] == "unknown"
+    assert not calls and stamp.read_text() == "1.0.0"
+    rig.run()
+    assert calls, "ordinary commands still run version convergence"
+
+
+def test_observation_failure_cannot_reuse_prior_completion(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    prior = Observation(rig.cfg, 16, 17)
+    prior.publish("complete")
+    previous = status(rig)["operation"]
+
+    def full(*args, **kwargs):
+        raise OSError(28, PASSWORD)
+
+    setattr_in(monkeypatch, "nexus.db.pg_upgrade_status", "os.replace", full)
+    result = rig.run("--apply", fail="pg_upgrade")
+    assert "Operation ID" in result.output and previous not in result.output
+    assert "status unavailable" in result.output
+    assert status(rig)["state"] == "unknown"
+    rig.assert_original_restored()
+
+
+def test_interrupted_extension_maintenance_reports_evidence(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = upgrade.ClusterUpgrade._step
+
+    def interrupt(self, what, *args, **kwargs):
+        if what.startswith("psql"):
+            raise KeyboardInterrupt
+        return original(self, what, *args, **kwargs)
+
+    monkeypatch.setattr(upgrade.ClusterUpgrade, "_step", interrupt)
+    result = rig.run("--apply")
+    assert result.exit_code != 0
+    row = status(rig)
+    assert row["phase"] == "interrupted" and row["last_phase"] == "extensions"
+    assert row["operation"] in result.output
+    assert row["evidence"] in result.output
+    assert "reconcile" in result.output and "extension" in row["next_action"]
+    assert not rig.calls("vacuumdb")
+
+
+def test_unconfirmed_shutdown_points_at_target(rig: Rig) -> None:
+    result = rig.run("--apply", fail="pg_upgrade,new_stop_noop")
+    assert "ROLLBACK INCOMPLETE" in result.output
+    row = status(rig)
+    assert row["evidence"] == str(rig.pgdata)
+    assert (rig.pgdata / "pg_upgrade_output.d/log.txt").is_file()

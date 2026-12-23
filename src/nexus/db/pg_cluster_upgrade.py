@@ -378,7 +378,7 @@ def plan_lines(plan: UpgradePlan) -> list[str]:
         "  5. pg_upgrade --check, then the real pg_upgrade (the password, "
         + ("from pg_credentials, " if plan.password else "none recorded, ")
         + "goes in the child's environment only)",
-        f"     any failure from step 3 on: stop the child and any server it started, remove the new {plan.pgdata}, "
+        f"     on copy failure: confirm shutdown and preserve logs or set aside the new {plan.pgdata} before "
         f"mv {plan.pgdata_old} back",
         "  6. nx daemon service start",
         "  7. psql -f update_extensions.sql (when pg_upgrade wrote one; it says whether it found one), then "
@@ -668,7 +668,7 @@ class ClusterUpgrade:
             problems = [f"the follow-up steps stopped on {type(exc).__name__}"]
         except BaseException as exc:
             self.say(f"interrupted ({exc}). {self._in_place_text(workdir)}\n"
-                     "Start the service (`nx daemon service start`) and run vacuumdb --all --analyze-in-stages by hand.")
+                     "Check service state and reconcile writes and extension updates before resuming maintenance.")
             raise
         if problems:
             self._obs.publish("followup_failed", evidence=workdir)
@@ -713,8 +713,11 @@ class ClusterUpgrade:
         if os.path.lexists(p.pgdata_old):
             raise PgUpgradeRefused(f"{_old_dir_text(p.pgdata, p.pgdata_old)}\n{_NOT_MOVED}")
         try:
+            self.say(f"Operation ID: {self._obs.operation}. Ignore status for any other operation.")
             with _signals_blocked():
                 self._obs.start()
+            if self._obs.unavailable:
+                self.say("Upgrade status unavailable. An older observation may remain. Keep both roots until verified.")
             os.rename(p.pgdata, p.pgdata_old)
         except OSError as exc:
             raise PgUpgradeFailed(f"could not move {p.pgdata} to {p.pgdata_old} ({exc.strerror}). {_NOT_MOVED}") from None
@@ -765,6 +768,7 @@ class ClusterUpgrade:
         logs = p.pgdata / "pg_upgrade_output.d"
         kept = f" Work directory kept: {workdir}\n{_WORKDIR_HASH_NOTE}"
         if running:
+            self._obs.publish("rollback", evidence=p.pgdata)
             stops = "; ".join(f"`{ctl} -D {data} -m fast stop`" for ctl, data in running)
             where = " and ".join(str(data) for _, data in running)
             return (
@@ -845,7 +849,7 @@ class ClusterUpgrade:
         psql_argv = [str(p.new_bins.psql), "-w", *host, "-d", "postgres", "-f", str(update)] if update else None
         vacuum_argv = [str(p.vacuumdb), "-w", *host, "--all", "--analyze-in-stages"]
         # The password lives only in each child's env below; the service starts from a clean one.
-        self._obs.publish("starting_service")
+        self._obs.publish("starting_service", evidence=workdir)
         self.say("starting the storage service")
         if self._service("start") != 0:
             by_hand = [shlex.join(a) for a in (psql_argv, vacuum_argv) if a]
