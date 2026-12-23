@@ -332,7 +332,8 @@ def smoke(
         started = True
         step("pg_ctl start", f"ok in {time.monotonic() - t0:.1f}s, output in {ctl_out.name}")
 
-        step("server", sql("SELECT version()").splitlines()[0])
+        server = sql("SELECT version()").splitlines()[0]
+        step("server", server)
 
         sql("CREATE EXTENSION vector")
         got = sql("SELECT extversion FROM pg_extension WHERE extname='vector'")
@@ -345,6 +346,11 @@ def smoke(
         if sql("SELECT similarity('night','nacht') > 0") != "t":
             raise SmokeError("pg_trgm similarity() did not return a positive score")
         step("pg_trgm", trgm)
+        if server.startswith("PostgreSQL 19."):
+            probe = Path(__file__).with_name("pg19_gin_probe.sql").read_text(encoding="utf-8")
+            if sql(probe) != "gin_index_check passed":
+                raise SmokeError("gin_index_check did not confirm a physical check")
+            step("gin_index_check", "amcheck 1.5")
 
         # nexus-f3yqd.2: a background worker really runs. CREATE EXTENSION loads the DLL; the
         # launch starts a dynamic bgworker (no shared_preload_libraries) whose SELECT 1 comes back.

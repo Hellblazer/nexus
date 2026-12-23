@@ -82,12 +82,13 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
             require(row["result"] == "pass" and row["engine"] == assets[engine],
                     f"{arch} {pair} failed or used different engine bytes")
             loaded = row["loaded"]
-            require(set(loaded) == {"postgres", *pg.MODULES}
+            modules = pg.modules_for(version)
+            require(set(loaded) == {"postgres", *modules}
                     and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in loaded.values()),
                     f"{arch} {pair} incomplete runtime probes")
             inventory = {"tag": tag, "commit": sha, "arch": arch, "pair": version, "pg_background": "2.0.5",
                          "asset": asset, "digest": assets[asset], "postgres": loaded["postgres"],
-                         "modules": {name: loaded[name] for name in pg.MODULES}}
+                         "modules": {name: loaded[name] for name in modules}}
             encoded = (json.dumps(inventory, sort_keys=True, separators=(",", ":")) + "\n").encode()
             require(row["inventory"] == inventory and
                     assets[asset + ".manifest.json"] == "sha256:" + hashlib.sha256(encoded).hexdigest(),

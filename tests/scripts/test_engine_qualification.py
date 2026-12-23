@@ -20,7 +20,7 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 
 
 @pytest.mark.parametrize("failure", [
-    "second_read_changed", "missing_platform", "wrong_worker", "wrong_archive", "wrong_inventory", "missing_sidecar", "wrong_engine", "no_windows", "stale_report",
+    "second_read_changed", "missing_platform", "missing_amcheck", "wrong_amcheck", "wrong_worker", "wrong_archive", "wrong_inventory", "missing_sidecar", "wrong_engine", "no_windows", "stale_report",
     "missing", "failed", "incomplete", "wrong_bytes", "wrong_commit", "no_review",
     "no_decision", "wrong_decision", "stale_decision", "replaced",
     "missing_evidence", "blank_evidence", "failed_trials", "dispatch", "published", "ok", "other_id",
@@ -86,7 +86,7 @@ case "$1 $2" in"""))
             row = platform.setdefault(label, {"result": "pass", "evidence": dict(rows["17/0.8.7"].get("evidence", {}))})
             asset = pg.filename(arch, pair)
             archive = "sha256:" + hashlib.sha256(asset.encode()).hexdigest()
-            inventory = {"asset": asset, "digest": archive, "postgres": DIGEST, "modules": dict.fromkeys(pg.MODULES, DIGEST),
+            inventory = {"asset": asset, "digest": archive, "postgres": DIGEST, "modules": dict.fromkeys((*pg.MODULES, "amcheck") if pair.startswith("19.") else pg.MODULES, DIGEST),
                          "arch": arch, "pair": pair, "tag": TAG, "commit": sha, "pg_background": "2.0.5"}
             digest = hashlib.sha256((json.dumps(inventory, sort_keys=True, separators=(",", ":")) + "\n").encode())
             assets[asset] = archive
@@ -97,6 +97,10 @@ case "$1 $2" in"""))
                        engine=assets[engine])
     if failure == "missing_platform":
         del manifest["mac-arm64"]
+    if failure == "missing_amcheck":
+        del row["loaded"]["amcheck"]
+    if failure == "wrong_amcheck":
+        row["loaded"]["amcheck"] = "sha256:" + "8" * 64
     if failure == "wrong_worker":
         row["loaded"]["pg_background"] = "sha256:" + "2" * 64
     if failure == "wrong_archive":

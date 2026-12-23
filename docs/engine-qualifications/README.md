@@ -105,8 +105,18 @@ confirm the signature checks and the fresh-session measurement provenance.
 After relocation, use a fresh backend for each pair. Verify the runtime
 versions and identify its mapped files before hashing them. Keep the
 measurements independent of the manifests. In a JSON object keyed by pair,
-give each pair exactly four keys, `postgres`, `vector`, `pg_background`
-and `pg_trgm`, with values of the form `sha256:<64 lowercase hex digits>`.
+give both PG 17 pairs exactly four keys, `postgres`, `vector`, `pg_background`
+and `pg_trgm`. PG 19 requires a fifth key, `amcheck`. In a disposable PG 19
+backend with `pg_trgm` installed, run `scripts/pg19_gin_probe.sql` with
+`psql -X -v ON_ERROR_STOP=1`. Measure the mapped library in that same
+backend before disconnecting. The probe must print `gin_index_check passed`
+and rolls back its fixture. Exercise a vector operator, trigram similarity
+and a background worker in that backend too. Installing extensions through
+a different connection does not load their modules in the measured session. Record the
+physical checks for every migrated GIN index separately in the indexes
+evidence. A synthetic index alone cannot qualify a migration.
+
+Use values of the form `sha256:<64 lowercase hex digits>`.
 Replace `--inventory PAIR` with `--check-loaded measurements.json` to verify
 all three signatures with cosign and compare each inventory and measurement.
 This comparison relies on the operator to establish probe provenance.

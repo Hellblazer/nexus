@@ -173,6 +173,10 @@ build_pg() {
     # does NOT build contrib — the bundle would be missing pg_trgm and the full
     # migration would fail.
     make -s -C contrib/pg_trgm install >/dev/null
+    # PG 19's physical GIN check lives in amcheck 1.5. Keep PG 17 unchanged.
+    if [ "${PG_VERSION%%.*}" = 19 ]; then
+        make -s -C contrib/amcheck install >/dev/null
+    fi
 }
 
 build_pgvector() {
@@ -448,6 +452,15 @@ verify_and_mark() {
         test -n "$ver" || { echo "${ctl}.control names no default_version"; exit 1; }
         has_default_script "${sharedir}/extension" "$ctl" "$ver" || { echo "missing a ${ctl}--${ver}.sql (or ${ctl}--*--${ver}.sql) script in ${sharedir}/extension"; ls -la "${sharedir}/extension"; exit 1; }
     done
+    if [ "${PG_VERSION:-}" = 19.0 ]; then
+        local ext="${sharedir}/extension" script
+        test -s "${pkglib}/amcheck.${vector_lib##*.}" || { echo "missing amcheck library"; exit 1; }
+        test -s "$ext/amcheck.control" && [ "$(control_default_version "$ext/amcheck.control")" = 1.5 ] ||
+            { echo "missing amcheck.control or unexpected default version"; exit 1; }
+        for script in 1.0 1.0--1.1 1.1--1.2 1.2--1.3 1.3--1.4 1.4--1.5; do
+            test -s "$ext/amcheck--$script.sql" || { echo "missing amcheck--$script.sql"; exit 1; }
+        done
+    fi
     # Licence notices (install_licenses): the PostgreSQL License needs one in every copy.
     for lic in licenses/postgresql-COPYRIGHT.txt licenses/pgvector-LICENSE.txt licenses/pg_background-LICENSE.txt THIRD-PARTY-NOTICES.txt; do
         test -f "${BUNDLE_PREFIX}/${lic}" || { echo "missing ${BUNDLE_PREFIX}/${lic}"; exit 1; }

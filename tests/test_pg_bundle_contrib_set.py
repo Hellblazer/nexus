@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import build_pg_bundle_windows as bw
-from tests.test_pg_bundle_windows import LISTING_20, stage_bundle
+from tests.test_pg_bundle_windows import LISTING_20, FakeSmokeRunner, _smoke, sm, stage_bundle
 
 REPO = Path(__file__).resolve().parent.parent
 SH = REPO / "scripts" / "build_pg_bundle.sh"
@@ -79,10 +79,10 @@ def _stage(root: Path) -> Path:
     return root
 
 
-def _verify(root: Path) -> subprocess.CompletedProcess[str]:
+def _verify(root: Path, pg_version: str = "17.5") -> subprocess.CompletedProcess[str]:
     script = (
         "set -euo pipefail\n"
-        f'BUNDLE_PREFIX="{root}"\nuname_s="$(uname -s)"\nlog() {{ echo "=== $* ==="; }}\n'
+        f'PG_VERSION="{pg_version}"\nBUNDLE_PREFIX="{root}"\nuname_s="$(uname -s)"\nlog() {{ echo "=== $* ==="; }}\n'
         + _function(SH.read_text(), "control_default_version")
         + _function(SH.read_text(), "has_default_script")
         + _function(SH.read_text(), "verify_and_mark")
@@ -367,3 +367,39 @@ def test_worker_compilation_matches_postgres_c_standard(version: str) -> None:
     assert ("/std:c11" in cmd[:cmd.index("/link")]) == (version == "19.0")
     if version == "17.5":
         assert cmd == bw.pg_background_cl_cmd(Path("worker"), dirs)
+
+
+@_needs_bash
+def test_pg19_refuses_missing_gin_checker(tmp_path: Path) -> None:
+    root = _stage(tmp_path / "bundle")
+    assert _verify(root).returncode == 0
+    missing = _verify(root, "19.0")
+    assert missing.returncode != 0 and "amcheck" in missing.stdout + missing.stderr
+    lib = "amcheck.dylib" if sys.platform == "darwin" else "amcheck.so"
+    (root / "lib/postgresql" / lib).write_bytes(b"checker")
+    ext = root / "share/postgresql/extension"
+    (ext / "amcheck.control").write_text("default_version = '1.5'\n")
+    (ext / "amcheck--1.0.sql").write_text("base")
+    for i in range(5):
+        (ext / f"amcheck--1.{i}--1.{i+1}.sql").write_text("upgrade")
+    assert _verify(root, "19.0").returncode == 0
+    (ext / "amcheck--1.2--1.3.sql").unlink()
+    assert _verify(root, "19.0").returncode != 0
+
+
+@pytest.mark.parametrize("broken", ["", "error", "empty"])
+def test_windows_pg19_checks_physical_gin(tmp_path: Path, broken: str) -> None:
+    class Pg19(FakeSmokeRunner):
+        def capture(self, argv, *, env):
+            if "SELECT version()" in argv[-1]:
+                return 0, "PostgreSQL 19.0, compiled by Visual C++"
+            if "gin_index_check" in argv[-1] and broken != "error":
+                return 0, "" if broken else "gin_index_check passed"
+            return super().capture(argv, env=env)
+
+    runner = Pg19(fail_query="gin_index_check" if broken == "error" else None)
+    if broken:
+        with pytest.raises(sm.SmokeError, match="gin_index_check"):
+            _smoke(tmp_path, runner, windows=False)
+    else:
+        assert any("gin_index_check" in line for line in _smoke(tmp_path, runner, windows=False))

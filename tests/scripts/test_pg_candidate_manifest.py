@@ -18,7 +18,7 @@ TAG = "engine-service-v1.0.0"
 ARCH = "linux-arm64"
 
 
-def build(root: Path, pair: str, *, duplicate: bool = False) -> Path:
+def build(root: Path, pair: str, *, duplicate: bool = False, omit: str = "") -> Path:
     version, vector = pair.split("/")
     archive = root / pg.filename(ARCH, pair)
     header = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0"
@@ -31,6 +31,12 @@ def build(root: Path, pair: str, *, duplicate: bool = False) -> Path:
             f"1. PostgreSQL {version}: test\n2. pgvector v{vector}: test\n3. pg_background v2.0.5: test\n"
         ).encode(),
     }
+    if version == "19.0":
+        files["lib/postgresql/amcheck.so"] = header + b"amcheck"
+        for name in ["amcheck.control", "amcheck--1.0.sql", *(f"amcheck--1.{i}--1.{i+1}.sql" for i in range(5))]:
+            files["share/postgresql/extension/" + name] = b"default_version = '1.5'" if name.endswith(".control") else b"sql"
+        if omit:
+            del files[omit]
     with tarfile.open(archive, "w:xz") as tar:
         for name, data in files.items():
             member = tarfile.TarInfo("bundle/" + name)
@@ -168,3 +174,22 @@ def test_cosign_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "https://github.com/Hellblazer/nexus/.github/workflows/engine-service-release.yml@refs/tags/" + TAG
     )
     assert args[args.index("--certificate-oidc-issuer") + 1] == "https://token.actions.githubusercontent.com"
+
+
+@pytest.mark.parametrize("missing", [
+    "lib/postgresql/amcheck.so",
+    "share/postgresql/extension/amcheck.control",
+    "share/postgresql/extension/amcheck--1.0.sql",
+    "share/postgresql/extension/amcheck--1.2--1.3.sql",
+    "share/postgresql/extension/amcheck--1.4--1.5.sql",
+])
+def test_no_partial_amcheck_installation(tmp_path: Path, missing: str) -> None:
+    pair = "19.0/1.0.0"
+    with pytest.raises(ValueError, match="incomplete"):
+        pg.inventory(build(tmp_path, pair, omit=missing), ARCH, pair, TAG, SHA)
+
+
+@pytest.mark.parametrize("pair", pg.PAIRS)
+def test_amcheck_is_bound_only_on_19(tmp_path: Path, pair: str) -> None:
+    inventory = json.loads(pg.inventory(build(tmp_path, pair), ARCH, pair, TAG, SHA))
+    assert ("amcheck" in inventory["modules"]) == pair.startswith("19.")

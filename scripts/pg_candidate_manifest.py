@@ -21,6 +21,11 @@ SUFFIX = {"mac-arm64": ".dylib", "linux-amd64": ".so", "linux-arm64": ".so", "wi
 MODULES = ("vector", "pg_background", "pg_trgm")
 
 
+def modules_for(pair: str) -> tuple[str, ...]:
+    """PG 17 keeps its existing inventory. Physical GIN verification starts at PG 19."""
+    return (*MODULES, "amcheck") if pair.startswith("19.") else MODULES
+
+
 def filename(arch: str, pair: str) -> str:
     if arch not in SUFFIX or pair not in PAIRS:
         raise ValueError("unsupported platform or database pair")
@@ -57,7 +62,12 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
     version, vector = pair.split("/")
     server = "bin/postgres.exe" if arch == "windows-x64" else "bin/postgres"
     files = {server: "postgres", "THIRD-PARTY-NOTICES.txt": "versions"}
-    for module in MODULES:
+    modules = modules_for(pair)
+    if "amcheck" in modules:
+        # Require the pinned extension's entire path from its base script to 1.5.
+        for name in ("amcheck.control", "amcheck--1.0.sql", *(f"amcheck--1.{i}--1.{i+1}.sql" for i in range(5))):
+            files[f"share/postgresql/extension/{name}"] = name
+    for module in modules:
         for lib in ("lib", "lib/postgresql"):
             files[f"{lib}/{module}{SUFFIX[arch]}"] = module
     hashes = {}
@@ -82,7 +92,10 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
                     for name, want in (("PostgreSQL", version), ("pgvector", "v" + vector), ("pg_background", "v2.0.5")):
                         if re.findall(rf"^\d+\. {name} ([^:]+):", data.decode(), re.M) != [want]:
                             raise ValueError(f"unexpected {name} version")
-                elif _platform(data) != arch:
+                elif key == "amcheck.control":
+                    if re.findall(r"^\s*default_version\s*=\s*'([^']+)'", data.decode(), re.M) != ["1.5"]:
+                        raise ValueError("unexpected amcheck version")
+                elif not key.endswith(".sql") and _platform(data) != arch:
                     raise ValueError(f"wrong architecture for {key}")
                 hashes[key] = "sha256:" + hashlib.sha256(data).hexdigest()
         stream.seek(0)
@@ -92,7 +105,7 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
         raise ValueError("incomplete bundle")
     record = {"tag": tag, "commit": commit, "arch": arch, "pair": pair, "pg_background": "2.0.5",
               "asset": archive.name, "digest": "sha256:" + digest, "postgres": hashes["postgres"],
-              "modules": {k: hashes[k] for k in MODULES}}
+              "modules": {k: hashes[k] for k in modules}}
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 

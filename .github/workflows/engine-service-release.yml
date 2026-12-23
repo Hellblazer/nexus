@@ -1274,6 +1274,11 @@ jobs:
           # cache-hit path has no other executable proof of the contrib set.
           env -u LD_LIBRARY_PATH "$root/bin/psql" -h "$sock" -p 59987 -U "$(id -un)" -d postgres -c \
             "CREATE EXTENSION IF NOT EXISTS pg_trgm" >/dev/null
+          if [ "${PG_VERSION%%.*}" = 19 ]; then
+            gin_result="$(env -u LD_LIBRARY_PATH "$root/bin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$sock" -p 59987 -U "$(id -un)" -d postgres \
+              -f "$GITHUB_WORKSPACE/scripts/pg19_gin_probe.sql")"
+            [ "$gin_result" = "gin_index_check passed" ] || { echo "::error::physical GIN check missing"; exit 1; }
+          fi
           # nexus-f3yqd.2: the same for pg_background (dml_utils runs its chunks in a
           # background worker). CREATE FUNCTION ... LANGUAGE C dlopens the module, so
           # this fails on a missing or unloadable pg_background library.
