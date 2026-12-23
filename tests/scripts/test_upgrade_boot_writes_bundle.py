@@ -150,16 +150,16 @@ def test_an_archive_of_another_tag_than_the_one_asked_for_is_a_harness_error(
 
 def test_a_pg17_old_install_is_checked_against_the_release_its_bundle_comes_from(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # nexus-lyfv5: past 1.0.0 a PostgreSQL 17 install takes engine-service-v1.0.0's bundle, not the pin's.
-    monkeypatch.setattr(engine_version, "REQUIRED_ENGINE_VERSION", (1, 0, 1))
+    # nexus-lyfv5: past 1.0.0 a PostgreSQL 17 install takes the held tag engine-service-v1.0.1's bundle, not the pin's.
+    monkeypatch.setattr(engine_version, "REQUIRED_ENGINE_VERSION", (1, 0, 2))
     (tmp_path / "postgres").mkdir()
     (tmp_path / "postgres" / "PG_VERSION").write_text("17\n", encoding="utf-8")
     _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
     events: list[str] = []
-    _fake_refresh(monkeypatch, tmp_path, events, laid_tag="engine-service-v1.0.0")
+    _fake_refresh(monkeypatch, tmp_path, events, laid_tag="engine-service-v1.0.1")
     rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
     _mod.refresh_old_bundle(_Inst(tmp_path, events), _args(), {}, rep)
-    assert rep.bundle_refresh["tag"] == "engine-service-v1.0.1" and rep.bundle_refresh["ran"] is True
+    assert rep.bundle_refresh["tag"] == "engine-service-v1.0.2" and rep.bundle_refresh["ran"] is True
 
 
 def test_an_install_with_no_sidecar_after_the_refresh_is_not_taken_for_the_asked_tag(
