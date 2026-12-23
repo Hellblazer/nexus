@@ -279,10 +279,11 @@ def check_pg17_override(config_dir: Path, pgdata: Path | None = None) -> None:
 
 
 def retained_pg17(config_dir: Path) -> Path | None:
-    """Keep an existing PG17 pair through ordinary upgrades, including its recovery archive.
+    """The existing PG17 pair that ``nx init`` (:func:`ensure_pg_bundle`) keeps instead of extracting an archive.
 
-    Leave the pg_background repair path available for older installs. The major guard
-    still applies there, even before a download can replace the recovery files.
+    A tree without pg_background is not kept: it takes the archive found, under the swap guard. The refresh paths
+    (``nx upgrade``, ``install-binary``) keep the same pair unless a newer PostgreSQL 17 bundle replaces it
+    (``nexus.daemon.pg_bundle_refresh.kept_pg17``).
     """
     if cluster_major(config_dir) != 17:
         return None
@@ -298,6 +299,27 @@ def retained_pg17(config_dir: Path) -> Path | None:
         return None
     _check_archive_override(config_dir)
     return bins
+
+
+def override_held_pg17(config_dir: Path) -> Path | None:
+    """The PostgreSQL 17 binaries an operator's override holds, which a refresh leaves alone; ``None`` when the refresh
+    may replace the managed tree (nexus-lyfv5). Raises ``PgBundleSwapRefused`` on a conflicting override.
+
+    ``NEXUS_PG_BUNDLE`` naming the extracted tree's archive holds it: replacing the tree would make that override
+    conflict at the next start. With no extracted tree it is the recovery input, and the swap guard judges it. A
+    ``NEXUS_PG_BIN`` outside the managed tree that :func:`check_pg17_override` accepts holds it too."""
+    if cluster_major(config_dir) != 17:
+        return None
+    managed = bundle_bin_dir(bundle_extract_root(config_dir))
+    bin_override = os.environ.get("NEXUS_PG_BIN", "").strip()
+    if bin_override:
+        check_pg17_override(config_dir)
+    if os.environ.get(BUNDLE_ENV, "").strip() and is_bundle_extracted(bundle_extract_root(config_dir)):
+        _check_archive_override(config_dir)
+        return Path(bin_override) if bin_override else managed
+    if bin_override and Path(bin_override).resolve() != managed.resolve():
+        return Path(bin_override)
+    return None
 
 
 def binaries_for_start(config_dir: Path, pgdata: Path) -> PgBinaries:

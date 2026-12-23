@@ -2330,11 +2330,11 @@ def converge_engine(
             got_s = f"{got_s} unverified"
 
     if status.converged and integrity is not None and integrity.ok:
-        # nexus-f3yqd.2.23: the engine is right; the PG bundle may predate pg_background.
+        # nexus-f3yqd.2.23: the engine is right; the PG bundle may be behind (no pg_background, old PG17).
         from nexus.daemon.binary_install import PINNED_SERVICE_TAG as _bundle_tag  # noqa: PLC0415 — deferred, CLI startup cost
-        from nexus.daemon.pg_bundle_refresh import refresh_when_pg_background_is_missing  # noqa: PLC0415 — deferred, CLI startup cost
+        from nexus.daemon.pg_bundle_refresh import refresh_outdated_bundle  # noqa: PLC0415 — deferred, CLI startup cost
 
-        bundle_actions = refresh_when_pg_background_is_missing(
+        bundle_actions = refresh_outdated_bundle(
             _bundle_tag, config_dir, dry_run=dry_run, acquire=acquire, unattended=unattended,
         )
         # nexus-4yf4u: the DISK is right — is the PROCESS? A correct on-disk

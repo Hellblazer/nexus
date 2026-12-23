@@ -1069,7 +1069,10 @@ def refresh_old_bundle(inst: Install, a: argparse.Namespace, env: dict[str, str]
     if result.get("problem") or not after["pg_background"]:
         raise HarnessError(f"the bundle refresh to {tag} did not give the old install pg_background "
                            f"({result.get('problem') or 'no problem reported'}); before {before}, after {after}")
-    if after["archive_tag"] != tag:
+    from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 - the harness imports nexus only here
+
+    source_tag = bundle_source(inst.config_dir, tag).tag  # a PostgreSQL 17 install takes 1.0.0's bundle (nexus-lyfv5)
+    if after["archive_tag"] != source_tag:
         raise HarnessError(f"the bundle refresh asked for {tag} but the install's archive sidecar names "
                            f"{after['archive_tag']!r}; before {before}, after {after}")
     if wal != 0:

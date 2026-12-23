@@ -56,6 +56,7 @@ from nexus.daemon.binary_lifecycle import (
     WINDOWS_RUNTIME_DLLS,
     well_known_binary_path,
 )
+from nexus.daemon.pg_bundle_source import install_pg_bundle  # re-exported: callers and tests look for it here
 from nexus.daemon.replace_guard import place_set_with_rollback, replace_with_retry
 from nexus.db.pg_bundle import current_platform_tag
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
@@ -1269,50 +1270,6 @@ def _fetch_verified(
     digest = verify_sha256(asset, sha_sidecar)
     verify_signature(asset, bundle, checker=checker)
     return asset, digest, asset_url
-
-
-def install_pg_bundle(
-    tag: str,
-    config_dir: Path,
-    *,
-    installed_by: str = "",
-    checker: _SignatureChecker | None = None,
-    download_dir: Path | None = None,
-    platform_tag: str | None = None,
-) -> tuple[Path, dict]:
-    """Download, verify, and atomically place the PG bundle for *tag*.
-
-    Same two fail-closed gates and sigstore pin as :func:`install_binary`
-    (one verified seam, RDR-161 Open Question 2). Places
-    ``nexus-pg-<platform>.txz`` at ``<config_dir>/service/`` with a provenance
-    sidecar. Returns ``(installed_path, provenance)``.
-
-    An archive already in place with the same bytes is left alone (nexus-86aaz):
-    a fresh copy of identical bytes would carry a new mtime for no reason. The
-    sidecar is written either way.
-    """
-    _validate_tag(tag)
-    name = pg_bundle_asset_name(platform_tag)
-
-    with tempfile.TemporaryDirectory(
-        dir=str(download_dir) if download_dir else None, prefix="nx_install_pgbundle_"
-    ) as td:
-        tmp = Path(td)
-        asset, digest, asset_url = _fetch_verified(tag, name, tmp, checker)
-
-        dest = pg_bundle_dest(config_dir, platform_tag=platform_tag)
-        from nexus.daemon.pg_bundle_refresh import place_verified_archive  # noqa: PLC0415 - deferred import
-        provenance = _provenance(tag, name, digest, asset_url, installed_by)
-        place_verified_archive(config_dir, asset, dest, provenance)
-
-    _log.info(
-        "service_pg_bundle_installed",
-        dest=str(dest),
-        tag=tag,
-        asset=name,
-        sha256=digest[:12],
-    )
-    return dest, provenance
 
 
 # ── VC++ runtime for the client's extension modules (nexus-lqjll) ───────────

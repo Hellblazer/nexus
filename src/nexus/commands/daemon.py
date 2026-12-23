@@ -1395,18 +1395,17 @@ def _install_binary_steps(
         BinaryVerificationError,
         asset_name,
         install_binary,
-        pg_bundle_asset_name,
-        pg_bundle_dest,
     )
-    from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
-    from nexus.db.pg_bundle import PgBundleSwapRefused, retained_pg17  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle, kept_pg17  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.db.pg_bundle import PgBundleSwapRefused  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     from nexus.daemon.replace_guard import ReplaceBlockedError  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import lzma  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import tarfile  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
 
     click.echo(f"Resolving {asset_name()} from release {tag}…")
     try:
-        retained = retained_pg17(config_dir)
+        retained = kept_pg17(config_dir, tag)
         dest, prov = install_binary(
             tag, config_dir, installed_by=installed_by,
             quiesce=shared.guard("engine"), skip_if_current=True,
@@ -1431,13 +1430,14 @@ def _install_binary_steps(
         click.echo(f"Keeping PostgreSQL 17 at {retained} and its recovery files.")
         return
     if want_pg_bundle:
-        click.echo(f"\nResolving {pg_bundle_asset_name()} from release {tag}…")
+        source = bundle_source(config_dir, tag)  # a PostgreSQL 17 install takes another asset from 1.0.0 (nexus-lyfv5)
+        click.echo(f"\nResolving {source.asset} from release {source.tag}…")
 
         downloaded: list[Path] = []  # the download stage's OSError is not an extraction failure
 
         def _echo_installed(pg_dest: Path, pg_prov: dict) -> None:
             downloaded.append(pg_dest)
-            click.echo(f"Installed {pg_prov['asset']} ({tag})")
+            click.echo(f"Installed {pg_prov['asset']} ({source.tag})")
             click.echo(f"  -> {pg_dest}")
             click.echo(f"  sha256:  {pg_prov['sha256'][:16]}…")
             click.echo("  signature: verified (keyless Sigstore)")
@@ -1473,7 +1473,7 @@ def _install_binary_steps(
             if not downloaded:
                 raise  # the download stage, as before: not an extraction failure
             click.echo(
-                f"Error: the PostgreSQL bundle archive installed ({pg_bundle_dest(config_dir)}), but "
+                f"Error: the PostgreSQL bundle archive was downloaded ({downloaded[0]}), but "
                 f"extracting it failed: {exc}\nRe-run `nx daemon service "
                 "install-binary <tag>` to retry; the installed PostgreSQL in use "
                 "is unchanged.",

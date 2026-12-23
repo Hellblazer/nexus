@@ -6,6 +6,7 @@ imports by name."""
 from __future__ import annotations
 
 import hashlib
+import shutil
 import sys
 import tarfile
 from contextlib import ExitStack
@@ -17,6 +18,7 @@ import pytest
 from click.testing import CliRunner
 
 import nexus.commands.upgrade as up
+from nexus import engine_version
 from nexus.cli import main
 import nexus.bounded_subprocess as bs
 from nexus.daemon import binary_install as b
@@ -42,7 +44,7 @@ def _older_version_str() -> str:
 
 def _txz(
     dest_dir: Path, name: str, *, background: bool, pg_version: str = "17.5", variant: str = "",
-    pg_ctl_body: str | None = None, vector: str | None = "0.8.0",
+    pg_ctl_body: str | None = None, vector: str | None = "0.8.0", pgbg: str = "1.0",
 ) -> Path:
     """A tiny bundle shaped like the real artifact: bin/ stubs, the relocation marker and,
     when *background* is set, the pg_background control file where the real bundle has it
@@ -62,7 +64,7 @@ def _txz(
         f"default_version = '{vector}'\n" if vector is not None else "comment = 'no version'\n", encoding="utf-8",
     )
     if background:
-        (ext / "pg_background.control").write_text("default_version = '1.0'\n", encoding="utf-8")
+        (ext / "pg_background.control").write_text(f"default_version = '{pgbg}'\n", encoding="utf-8")
     (bundle / "lib").mkdir()
     if variant:
         (bundle / "share" / "VARIANT").write_text(variant + "\n", encoding="utf-8")
@@ -124,6 +126,8 @@ class _World:
         self.stack = _Stack()
         self.events = self.stack.events  # the stack's effects and the downloads, in order
         self.downloads: list[str] = []
+        self.fetched: list[tuple[str, str]] = []  # (release tag, asset) of each download
+        self.variants: dict[str, Path] = {}  # release assets published beside the default bundle
         self.download_error: Exception | None = None
         self.shipped: Path | None = None
         monkeypatch.setattr(rq, "default_ops", self.stack.ops)
@@ -134,12 +138,18 @@ class _World:
 
     def _fetch(self, tag, name, tmp, checker):
         self.downloads.append(name)
+        self.fetched.append((tag, name))
         self.events.append("download")
         if self.download_error is not None:
             raise self.download_error
-        assert self.shipped is not None, "the test shipped no release bundle"
+        source = self.variants.get(name)
+        if source is None:
+            if name != b.pg_bundle_asset_name():
+                raise b.BinaryVerificationError(f"the test release {tag} publishes no {name}")
+            assert self.shipped is not None, "the test shipped no release bundle"
+            source = self.shipped
         asset = tmp / name
-        asset.write_bytes(self.shipped.read_bytes())
+        asset.write_bytes(source.read_bytes())
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()
         return asset, digest, f"https://example.invalid/{tag}/{name}"
 
@@ -161,7 +171,11 @@ class _World:
             (self.cfg / "postgres" / "PG_VERSION").write_text(cluster + "\n", encoding="utf-8")
 
     def ship(self, **kw) -> None:
+        shutil.rmtree(self.release / "_stage_nexus-pg-release.txz", ignore_errors=True)  # a second release
         self.shipped = _txz(self.release, "nexus-pg-release.txz", **kw)
+
+    def ship_variant(self, name: str, **kw) -> None:
+        self.variants[name] = _txz(self.release, name, **kw)
 
     def has_background(self) -> bool:
         return (self.root / _CONTROL).is_file()
@@ -175,8 +189,14 @@ def world(tmp_path, monkeypatch) -> _World:
     return _World(tmp_path, monkeypatch)
 
 
-def _converged(cfg: Path, *, version: str = _REQUIRED_STR) -> dict:
+def _pin_now() -> tuple[int, ...]:
+    """The pin at call time: a test may move it."""
+    return engine_version.REQUIRED_ENGINE_VERSION
+
+
+def _converged(cfg: Path, *, version: str | None = None) -> dict:
     """A receipt backed by a real binary on disk: the box is converged."""
+    version = version or ".".join(str(p) for p in _pin_now())
     binary = b.well_known_binary_path(cfg)  # nexus-service.exe on Windows
     binary.parent.mkdir(parents=True, exist_ok=True)
     payload = b"native-engine-image"
@@ -194,7 +214,7 @@ def _converge(world: _World, *, engine: str = "converged", local: bool = True, *
             patch("nexus.upgrade_finish._poison_probe", return_value=PoisonProbe()), \
             patch("nexus.daemon.binary_install.install_binary", install), \
             patch("nexus.upgrade_finish.run_bounded", cycle), \
-            patch("nexus.upgrade_finish._running_engine", return_value=_RunningEngine(up=True, version=REQUIRED_ENGINE_VERSION)):
+            patch("nexus.upgrade_finish._running_engine", return_value=_RunningEngine(up=True, version=_pin_now())):
         actions = converge_engine(world.cfg, **kw)
     return actions, install, cycle
 
@@ -225,7 +245,7 @@ def _nx_upgrade(world: _World, monkeypatch, *args: str, engine: str = "converged
             ("nexus.upgrade_finish._poison_probe", {"return_value": PoisonProbe()}),
             ("nexus.daemon.binary_install.install_binary", {"new": install}),
             ("nexus.upgrade_finish.run_bounded", {"new": cycle}),
-            ("nexus.upgrade_finish._running_engine", {"return_value": _RunningEngine(up=True, version=REQUIRED_ENGINE_VERSION)}),
+            ("nexus.upgrade_finish._running_engine", {"return_value": _RunningEngine(up=True, version=_pin_now())}),
             ("nexus.commands.self_cmd.repair_uv_takeover", {"return_value": []}),
             ("nexus.upgrade_ladder.preconditions._plan_library_report", {"return_value": PreconditionReport(
                 name="plan-library", applicable=False, current=True, detail="stubbed")}),

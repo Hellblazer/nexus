@@ -14,8 +14,19 @@ Two things live here:
   download and the staging extraction finish before anything stops.
 * the convergence leg, which runs when the box is local, runs an extracted bundle and either the
   engine changes (:func:`refresh_bundle_alongside_engine`) or the engine is already the pinned one and
-  the bundle lacks pg_background (:func:`refresh_when_pg_background_is_missing`). A failure leaves
-  the old bundle in place and is reported, never raised.
+  the bundle is behind (:func:`refresh_outdated_bundle`: it lacks pg_background, or a PostgreSQL 17
+  install does not hold the bundle it takes). A failure leaves the old bundle in place and is
+  reported, never raised.
+
+Which release asset is taken is :func:`nexus.daemon.pg_bundle_source.bundle_source`'s answer, not always the asked
+tag's default: from engine-service-v1.0.0 a PostgreSQL 17 install takes that release's PostgreSQL 17 variant, with or
+without pg_background, unless :func:`kept_pg17` keeps it (an override holds it, or its pgvector is on a newer line than
+the variant's). Below 1.0.0 a PostgreSQL 17 tree with pg_background is kept. On PostgreSQL 17 the swap keeps pgvector
+on its installed release line (the same major.minor, no older patch).
+
+The recovery pair (the archive and its sidecar under ``<config>/service/``) changes only once the tree on disk is the
+new archive: until then the download waits in ``service/pg-pending/``, so a refresh that fails or is never applied
+leaves the running package with its own receipt.
 
 This is a binary swap. No user data is rewritten: a data directory made by PostgreSQL 17 starts
 under any other 17 bundle, and :func:`nexus.db.pg_bundle.extract_bundle` refuses a swap across a
@@ -31,6 +42,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+
+from nexus.daemon.pg_bundle_source import bundle_source, replacement_outlook, sidecar_is_from
 
 _log = structlog.get_logger(__name__)
 
@@ -92,10 +105,41 @@ def swap_in_pg_bundle(
     archive: Path, config_dir: Path, quiesce: AbstractContextManager[object] | None,
 ) -> Path:
     """The extraction half: extract *archive* (a staged tree from ``pg_bundle.prestage_bundle`` is
-    reused) and swap it in under *quiesce*. Returns the ``bin/`` directory."""
+    reused) and swap it in under *quiesce*. Returns the ``bin/`` directory. A pending archive
+    becomes the recovery pair once the tree is made from it, also when something after the swap raises."""
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
-    return pg_bundle.extract_bundle(archive, pg_bundle.bundle_extract_root(config_dir), quiesce=quiesce)
+    try:
+        return pg_bundle.extract_bundle(archive, pg_bundle.bundle_extract_root(config_dir), quiesce=quiesce)
+    finally:
+        _promote_pending(archive, config_dir)
+
+
+#: Under ``<config>/service/``: a verified download waiting for its swap.
+_PENDING_DIR = "pg-pending"
+
+
+def _promote_pending(archive: Path, config_dir: Path) -> None:
+    """Make the pending pair the recovery pair when the extracted tree was made from it. Never raises: a failure
+    leaves the old pair, and the next refresh finds the pending archive and promotes it."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    if archive.parent.name != _PENDING_DIR:
+        return
+    sidecar = archive.parent / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
+    dest = binary_install.pg_bundle_dest(config_dir)
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        marker = pg_bundle.bundle_extract_root(config_dir) / pg_bundle._EXTRACT_MARKER  # noqa: SLF001
+        if marker.read_text(encoding="utf-8") != f"sha256={meta.get('sha256')}\n":
+            return
+        binary_install._atomic_copy(archive, dest, executable=False)  # noqa: SLF001
+        binary_install._atomic_write_json(dest.parent / binary_install._PG_SIDECAR_NAME, meta)  # noqa: SLF001
+        archive.unlink()
+        sidecar.unlink()
+    except (OSError, ValueError, AttributeError) as exc:
+        _log.warning("pg_bundle_pending_promotion_failed", archive=str(archive), error=str(exc))
 
 
 @dataclass(frozen=True)
@@ -151,21 +195,65 @@ def bundle_lacks_pg_background(config_dir: Path) -> bool:
 
 
 def _pinned_bundle_in_place(config_dir: Path, tag: str) -> bool:
-    """The extracted tree was made from the bundle of *tag* (the sidecar of the installed archive names
-    the tag, and the extraction marker names that archive's digest). Reads two small files."""
+    """The extracted tree was made from the bundle this install takes for *tag* (the sidecar of the installed archive
+    names its release and asset, and the extraction marker names that archive's digest). Reads small files."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     try:
         meta = json.loads((config_dir / "service" / binary_install._PG_SIDECAR_NAME).read_text(encoding="utf-8"))  # noqa: SLF001
         marker = (pg_bundle.bundle_extract_root(config_dir) / pg_bundle._EXTRACT_MARKER).read_text(encoding="utf-8")  # noqa: SLF001
-    except (OSError, ValueError):
+        source = bundle_source(config_dir, tag)
+    except (OSError, ValueError, pg_bundle.PgBundleSwapRefused):
         return False
-    return isinstance(meta, dict) and meta.get("tag") == tag and marker == f"sha256={meta.get('sha256')}\n"
+    return isinstance(meta, dict) and sidecar_is_from(meta, source) and marker == f"sha256={meta.get('sha256')}\n"
 
 
-def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> None:
-    """Check the staged candidate before replacing either recovery file.
+def kept_pg17(config_dir: Path, tag: str) -> Path | None:
+    """The PostgreSQL 17 binaries a refresh for *tag* leaves as they are; ``None`` when it may replace the tree.
+    Raises ``PgBundleSwapRefused`` on a conflicting override.
+
+    An override holds its package. A complete PostgreSQL 17 tree with pg_background is kept, unless *tag* gives it the
+    PostgreSQL 17 variant (1.0.0 and later), it was not made from that variant, and the variant's pgvector is on its
+    release line: then it moves to the variant. A newer pgvector (RDR-272's 1.0.0 on 17) stays."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    if held := pg_bundle.override_held_pg17(config_dir):
+        return held
+    bins = pg_bundle.retained_pg17(config_dir)
+    if bins is None:
+        return None
+    source = bundle_source(config_dir, tag)
+    if source.vector is None or _pinned_bundle_in_place(config_dir, tag):
+        return bins
+    installed = pg_bundle._vector_default(pg_bundle.bundle_extract_root(config_dir))  # noqa: SLF001 - the guard's own reading
+    return None if pg_bundle._keeps_vector_line(installed, source.vector) else bins  # noqa: SLF001 - the guard's own rule
+
+
+def bundle_outdated(config_dir: Path, tag: str) -> bool:
+    """A local install's extracted bundle is behind what *tag* gives it: it lacks pg_background, or it is a
+    PostgreSQL 17 install that moves to the PostgreSQL 17 variant (:func:`kept_pg17`)."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    if not refresh_applicable(config_dir):
+        return False
+    if bundle_lacks_pg_background(config_dir):
+        return True
+    try:
+        if pg_bundle.cluster_major(config_dir) != 17 or bundle_source(config_dir, tag).vector is None:
+            return False
+        if _pinned_bundle_in_place(config_dir, tag):
+            return False  # cheap, and first: kept_pg17 runs pg_ctl
+        return kept_pg17(config_dir, tag) is None
+    except pg_bundle.PgBundleSwapRefused:
+        return True  # the refresh refuses it too, and says why
+
+
+def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
+    """Check the staged candidate, then place it; returns where it now is.
+
+    While an extracted tree was made from other bytes and a recovery archive is in place, the candidate waits in
+    ``pg-pending/`` and that pair stays (:func:`swap_in_pg_bundle` promotes it). Otherwise it goes to *dest*.
 
     Keep at most one refused download beside the active archive, outside the
     installer's search path. A later refresh must run the guard again.
@@ -186,33 +274,43 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
             _log.warning("pg_bundle_refusal_cache_failed", error=str(exc))
         raise
     if not (dest.is_file() and binary_install.compute_sha256(dest) == provenance["sha256"]):
+        root = pg_bundle.bundle_extract_root(config_dir)
+        marker = root / pg_bundle._EXTRACT_MARKER  # noqa: SLF001
+        if dest.is_file() and pg_bundle.is_bundle_extracted(root) and marker.read_text(encoding="utf-8") != f"sha256={provenance['sha256']}\n":
+            pending = dest.parent / _PENDING_DIR / dest.name
+            binary_install._atomic_copy(archive, pending, executable=False)
+            binary_install._atomic_write_json(pending.parent / binary_install._PG_SIDECAR_NAME, provenance)
+            return pending
         binary_install._atomic_copy(archive, dest, executable=False)
     try:
         binary_install._atomic_write_json(dest.parent / binary_install._PG_SIDECAR_NAME, provenance)
     except OSError as exc:
         _log.warning("service_pg_bundle_sidecar_write_failed", error=str(exc))
+    return dest
 
 
 def _placed_archive(config_dir: Path, tag: str) -> Path | None:
-    """Reuse a verified download. A previously refused candidate must qualify before placement."""
+    """Reuse a verified download. A pending or previously refused candidate must qualify again."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
 
     dest = binary_install.pg_bundle_dest(config_dir)
-    for parent in (dest.parent, dest.parent / "pg-refused"):
+    source = bundle_source(config_dir, tag)
+    for parent in (dest.parent, dest.parent / _PENDING_DIR, dest.parent / "pg-refused"):
         try:
             meta = json.loads((parent / binary_install._PG_SIDECAR_NAME).read_text(encoding="utf-8"))
             archive = parent / dest.name
-            if meta.get("tag") != tag or binary_install.compute_sha256(archive) != meta.get("sha256"):
+            if not sidecar_is_from(meta, source) or binary_install.compute_sha256(archive) != meta.get("sha256"):
                 continue
         except (OSError, ValueError, AttributeError):
             continue
         if archive != dest:
-            place_verified_archive(config_dir, archive, dest, meta)
+            return place_verified_archive(config_dir, archive, dest, meta)
         return dest
     return None
 
 
-def _lacks_text(tag: str) -> str:
+def _lacks_text(config_dir: Path, tag: str) -> str:
+    tag = bundle_source(config_dir, tag).tag
     return (
         f"the PostgreSQL bundle of {tag} does not contain pg_background, so data moves stay blocked: the "
         "release's own bundle is missing it"
@@ -229,8 +327,13 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
 
     prep = PreparedBundle(tag=tag)
     try:
-        if not refresh_applicable(config_dir) or pg_bundle.retained_pg17(config_dir):
+        if not refresh_applicable(config_dir):
             prep.done = BundleRefresh()
+            return prep
+        if kept_pg17(config_dir, tag) is not None:
+            # An install held without pg_background is told why; any other kept install is as it should be.
+            lacks = bundle_lacks_pg_background(config_dir)
+            prep.done = BundleRefresh(problem=replacement_outlook(config_dir, tag)[1]) if lacks else BundleRefresh()
             return prep
     except pg_bundle.PgBundleSwapRefused as exc:
         prep.done = BundleRefresh(problem=str(exc))
@@ -238,7 +341,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
     root = pg_bundle.bundle_extract_root(config_dir)
     prep.lacked = not pg_bundle.bundle_has_pg_background(root)
     if prep.lacked and _pinned_bundle_in_place(config_dir, tag):
-        prep.done = BundleRefresh(problem=_lacks_text(tag))
+        prep.done = BundleRefresh(problem=_lacks_text(config_dir, tag))
         return prep
     key = (str(config_dir), tag)
     if key in _REFRESH_FAILURES:
@@ -255,7 +358,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         swaps = pg_bundle.prestage_bundle(archive, root)
         if swaps and prep.lacked and not pg_bundle.bundle_has_pg_background(pg_bundle.staging_dir(root)):
             pg_bundle.discard_staging(root)  # lacking for lacking: a restart of PostgreSQL for nothing
-            prep.done = BundleRefresh(problem=_lacks_text(tag))
+            prep.done = BundleRefresh(problem=_lacks_text(config_dir, tag))
             return prep
     except pg_bundle.PgBundleSwapRefused as exc:
         _log.warning("pg_bundle_refresh_refused", tag=tag, error=str(exc))
@@ -272,9 +375,9 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
 
 
 def _retry_text(config_dir: Path, tag: str) -> str:
-    """The command that retries a failed refresh: `nx upgrade` while the bundle lacks pg_background
+    """The command that retries a failed refresh: `nx upgrade` while the bundle is behind
     (the convergence leg fires on that), else the explicit install."""
-    if bundle_lacks_pg_background(config_dir):
+    if bundle_outdated(config_dir, tag):
         return "Run `nx upgrade` again to try again."
     return f"`nx daemon service install-binary {tag}` tries again."
 
@@ -304,7 +407,7 @@ def apply_refresh(
         return BundleRefresh(problem=str(exc), next_step=_retry_text(config_dir, prep.tag))
     refreshed = (marker.read_text(encoding="utf-8") if marker.is_file() else "") != before
     if (prep.lacked or refreshed) and not pg_bundle.bundle_has_pg_background(root):
-        return BundleRefresh(refreshed=False, problem=_lacks_text(prep.tag))
+        return BundleRefresh(refreshed=False, problem=_lacks_text(config_dir, prep.tag))
     return BundleRefresh(refreshed=refreshed)
 
 
@@ -350,14 +453,18 @@ def _hold_reason(config_dir: Path, unattended: bool) -> str | None:
 
 
 def _pending(config_dir: Path, tag: str, why: str) -> BundleRefresh:
-    """A bundle swap held back: said only when the bundle lacks pg_background (what the doctor row tracks)."""
-    if not bundle_lacks_pg_background(config_dir):
+    """A bundle swap held back: said only when the bundle is behind."""
+    if not bundle_outdated(config_dir, tag):
         return BundleRefresh()
+    swaps, words = replacement_outlook(config_dir, tag)
+    if not swaps:
+        return BundleRefresh(problem=words)  # no later run would swap it either
+    row = "; `nx doctor` has a PostgreSQL bundle row until then" if bundle_lacks_pg_background(config_dir) else ""
     return BundleRefresh(
         problem=f"held back: {why}",
         next_step=(
             "Run `nx upgrade` when the engine is idle (or "
-            f"`nx daemon service install-binary {tag}` to do it now); `nx doctor` has a PostgreSQL bundle row until then."
+            f"`nx daemon service install-binary {tag}` to do it now){row}."
         ),
     )
 
@@ -477,32 +584,49 @@ def engine_busy_reason(config_dir: Path, *, moves_can_run: bool = True) -> str |
     return None
 
 
-def refresh_when_pg_background_is_missing(
+def refresh_outdated_bundle(
     tag: str | None, config_dir: Path, *, dry_run: bool, acquire: bool, unattended: bool = False,
 ) -> list[str]:
-    """The convergence leg for an engine that is already the pinned one: a bundle without
-    pg_background is replaced. ``[]`` when there is nothing to do.
+    """The convergence leg for an engine that is already the pinned one: a bundle that is behind
+    (:func:`bundle_outdated`) is replaced. ``[]`` when there is nothing to do.
 
-    ``dry_run``, ``acquire=False`` (the report-only passes) and ``unattended`` say what is missing and
+    ``dry_run``, ``acquire=False`` (the report-only passes) and ``unattended`` say what is behind and
     change nothing: this leg stops PostgreSQL, which kills an index build in flight, so it never runs
     unprompted. It also defers while the engine reports boot work or an index build. Otherwise the
-    stack is stopped once for the swap and started again; a restart that fails is reported, never raised."""
-    if not bundle_lacks_pg_background(config_dir):
+    stack is stopped once for the swap and started again; a restart that fails is reported, never raised.
+    No text offers a swap that :func:`~nexus.daemon.pg_bundle_source.replacement_outlook` says will not happen."""
+    if not bundle_outdated(config_dir, tag or ""):
         return []
+    lacks = bundle_lacks_pg_background(config_dir)
+    behind = (
+        "the installed PostgreSQL bundle lacks pg_background" if lacks
+        else "the installed PostgreSQL 17 bundle is behind the one this release takes"
+    )
+    swaps, words = replacement_outlook(config_dir, tag or "")
+    blocked = (
+        f"NOTE: {behind} and `nx upgrade` cannot replace it: {words.rstrip('. ')}. "
+        + ("Data moves stay blocked; nothing was changed." if lacks else "Nothing was changed.")
+    )
     if dry_run:
-        return ["pending: the installed PostgreSQL bundle lacks pg_background; `nx upgrade` replaces it (it stops and restarts PostgreSQL and the storage service)"]
+        if not swaps:
+            return [blocked]
+        return [f"pending: {behind}; `nx upgrade` replaces it{words} (it stops and restarts PostgreSQL and the storage service)"]
     if not acquire or unattended:
+        if not swaps:
+            return [blocked]
         return [
-            "NOTE: the installed PostgreSQL bundle lacks pg_background, so data moves stay blocked. "
+            f"NOTE: {behind}{', so data moves stay blocked' if lacks else ''}. "
             "Nothing was changed. Run `nx upgrade` when you can spare a few minutes: it replaces the "
-            "bundle and restarts PostgreSQL and the storage service."
+            f"bundle{words} and restarts PostgreSQL and the storage service."
         ]
     if not tag:
-        return ["NOTE: the installed PostgreSQL bundle lacks pg_background and no pinned service tag is configured."]
-    busy = engine_busy_reason(config_dir, moves_can_run=False)  # this leg runs only for a bundle without pg_background
+        return [f"NOTE: {behind} and no pinned service tag is configured."]
+    busy = engine_busy_reason(config_dir, moves_can_run=not lacks)  # without pg_background no move can be running
     if busy:
+        if not swaps:
+            return [blocked]
         return [
-            f"NOTE: the PostgreSQL bundle lacks pg_background; replacing it is deferred: {busy}. Replacing it "
+            f"NOTE: {behind}; replacing it is deferred: {busy}. Replacing it "
             f"restarts PostgreSQL, which stops that work. Run `nx upgrade` again when the engine is idle, or "
             f"`nx daemon service install-binary {tag}` to do it now."
         ]
@@ -545,13 +669,19 @@ def check_pg_bundle(config_dir: Path | None = None) -> list[Any]:
         return []
     tag = "engine-service-v" + ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
     if _pinned_bundle_in_place(config_dir, tag):
+        tag = bundle_source(config_dir, tag).tag
         return [HealthResult(
             label="PostgreSQL bundle", ok=False, warn=True,
             detail="the extracted PostgreSQL bundle has no pg_background, and it is the one this release pins",
             fix_suggestions=[f"The release's own bundle ({tag}) is missing the extension: report it. Data moves stay blocked until a bundle has it"],
         )]
+    swaps, words = replacement_outlook(config_dir, tag)
+    fix = (
+        f"nx upgrade replaces the bundle{words} (it restarts PostgreSQL and the storage service; `nx upgrade --dry-run` lists it)"
+        if swaps else f"nx upgrade cannot replace it: {words.rstrip('. ')}. Data moves stay blocked"
+    )
     return [HealthResult(
         label="PostgreSQL bundle", ok=False, warn=True,
         detail="the extracted PostgreSQL bundle has no pg_background, so every registered data move stays blocked",
-        fix_suggestions=["nx upgrade replaces the bundle (it restarts PostgreSQL and the storage service; `nx upgrade --dry-run` lists it)"],
+        fix_suggestions=[fix],
     )]
