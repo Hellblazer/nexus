@@ -263,8 +263,8 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
                                   S.time.time() + S._cont().TTL_S)
     return (origin + f"Restart handoff for {S.label(s)} (coordinated restart; this session restarts with a fresh context "
             f"and is given the file you write). Write your continuation handoff now as the conexus continuation "
-            f"command does (run `nx command-context continuation --target {path}` for the working state; do its "
-            f"session-retro audits), save it to {path}, and do not invoke the conexus:continuation skill or command: "
+            f"command does (run `nx command-context continuation --target {path}` for the working state, and if nx "
+            f"refuses --target, run it without that flag; do its session-retro audits), save it to {path}, and do not invoke the conexus:continuation skill or command: "
             f"it names another file, and every session is writing one at once. Keep the whole file under {S._cont().FULL_DOCUMENT_CHARS - 500} "
             f"characters, so the new session gets all of it without reading the file. The file starts with these four lines exactly:\n"
             + "\n".join(header) + "\n"

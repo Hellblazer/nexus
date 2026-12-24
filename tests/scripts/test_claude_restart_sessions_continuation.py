@@ -133,7 +133,7 @@ def test_the_ask_gives_the_header_the_sections_and_the_last_line_and_fits_a_tupl
     for line in ("Continuation-Identity: i7", "Continuation-Generation: 3", f"Continuation-Nonce: {nonce}",
                  "Continuation-Expires: ", f"HANDOFF-COMPLETE i7 {nonce}",
                  f"nx command-context continuation --target {path}", "under 8500 characters",
-                 "do not invoke the conexus:continuation skill"):
+                 "do not invoke the conexus:continuation skill", "if nx refuses --target, run it without that flag"):
         assert line in ask
     assert "chmod" not in ask, "the script sets the mode; a chmod in the ask can stop a session on a permission prompt"
     assert all(h in ask for h in crs._cont().HEADINGS)
