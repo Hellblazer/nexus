@@ -397,7 +397,8 @@ def bundle_outdated(config_dir: Path, tag: str) -> bool:
     if swap_unproven(config_dir) or bundle_lacks_pg_background(config_dir):
         return True
     try:
-        if bundle_source(config_dir, tag).vector is None:  # set only for a PostgreSQL 17 data directory
+        # An older data directory takes the variant too, but its tree is left alone: pg-upgrade runs it as it is.
+        if pg_bundle.cluster_major(config_dir) != 17 or bundle_source(config_dir, tag).vector is None:
             return False
         if _pinned_bundle_in_place(config_dir, tag):
             return False  # cheap, and first: kept_pg17 runs pg_ctl
