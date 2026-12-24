@@ -80,8 +80,8 @@ async def refresh_session_token(
     (nexus-lyfv5). The OLD token usually still has about half its TTL, but
     not when the engine applied the mint and the reply was lost: that mint
     already replaced it, so it is dead, and the next T1 401 recovers through
-    ``_recover_t1_session``. Only cancellation (clean shutdown, see
-    ``_cancel_t1_session_refresh_task``) stops the loop.
+    ``nexus.mcp.core._recover_t1_session``. Only cancellation (clean shutdown, see
+    ``nexus.mcp.core._cancel_t1_session_refresh_task``) stops the loop.
     """
     failures = 0
     delay = interval

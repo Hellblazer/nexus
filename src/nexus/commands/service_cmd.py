@@ -9,10 +9,14 @@ thin client surface. Minted tokens are shown ONCE; only their hash is stored.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import click
 import httpx
 import structlog
 
+from nexus.db.resend_rules import request_never_ran
 from nexus.db.t2.http_token_store import HttpTokenStore
 
 _log = structlog.get_logger(__name__)
@@ -80,6 +84,20 @@ def _print_issued(result: dict[str, object]) -> None:
     click.echo(str(result["token"]))
 
 
+@contextmanager
+def _token_write(action: str) -> Iterator[None]:
+    """Say what to check when a token write's reply was lost. The client does not send it again (nexus-lyfv5)."""
+    try:
+        yield
+    except httpx.TransportError as exc:
+        if request_never_ran(exc):
+            raise
+        raise click.ClickException(
+            f"token {action}: outcome unknown, check nx service token list (the reply was lost: {type(exc).__name__})."
+            + ("" if action == "revoke" else " A new token's value cannot be shown again: revoke it and issue another.")
+        ) from exc
+
+
 @token_group.command("issue")
 @click.option("--tenant", required=True, help="Tenant to bind the token to.")
 @click.option("--label", default=None, help="Optional human-readable label.")
@@ -104,7 +122,7 @@ def _print_issued(result: dict[str, object]) -> None:
                    "'data' tokens are minted only by POST /v1/data-tokens/mint, never issued here.")
 def issue(tenant: str, label: str | None, ttl_seconds: int | None, scope: str | None) -> None:
     """Issue a new bound token for TENANT. Printed once; only the hash is stored."""
-    with HttpTokenStore() as store:
+    with HttpTokenStore() as store, _token_write("issue"):
         result = store.issue_token(tenant, label, ttl_seconds, scope)
     _log.info("service.token.issue", tenant=tenant, label=label, ttl_seconds=ttl_seconds,
               scope=scope)
@@ -130,7 +148,7 @@ def rotate(tenant: str, grace_seconds: int | None, scope: str | None) -> None:
     by rediscovering the lease the storage-service supervisor publishes; they do not need
     a restart and will not see 401s during the window.
     """
-    with HttpTokenStore() as store:
+    with HttpTokenStore() as store, _token_write("rotate"):
         try:
             result = store.rotate_token(tenant, grace_seconds, scope)
         except httpx.HTTPStatusError as exc:
@@ -160,7 +178,7 @@ def revoke(selector: str) -> None:
     cache is invalidated in-process). For any other reader, revocation propagates within
     the AuthFilter token-cache TTL bound (default 30s).
     """
-    with HttpTokenStore() as store:
+    with HttpTokenStore() as store, _token_write("revoke"):
         result = store.revoke_token(selector)
     if result.get("revoked"):
         _log.info("service.token.revoke", token_hash=result.get("token_hash"))
