@@ -94,11 +94,12 @@ class RestartAfterReplaceError(OSError):
 class PgSwap:
     """A PostgreSQL bundle swapped in under a quiesce that no server has started on yet. *keep* drops what it
     displaced and records the new one; *restore* puts the displaced one back. *previous_archive_kept* says whether
-    ``service/`` still holds the archive the displaced one was made from (asked before *restore* moves it)."""
+    ``service/`` still holds the archive the displaced one was made from, ``None`` when that cannot be told (asked
+    before *restore* moves it)."""
 
     keep: Callable[[], None]
     restore: Callable[[], None]
-    previous_archive_kept: Callable[[], bool]
+    previous_archive_kept: Callable[[], bool | None]
 
 
 @dataclass
@@ -437,15 +438,16 @@ def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool
             if interrupted:
                 raise exc from undo
             stop = "stop the stack (`nx daemon service stop --with-pg`)"
-            how = (
-                f"and its archive is still in service/: {stop}, remove pg-bundle/ and run `nx init`."
-                if archived else
-                f"and service/ has no archive of it: {stop}, move pg-bundle/ aside, rename pg-bundle.replaced to "
-                "pg-bundle and run `nx init`."
-            )
+            rename = f"{stop}, move pg-bundle/ aside, rename pg-bundle.replaced to pg-bundle and run `nx init`."
+            if archived:
+                how = f", and its archive is still in service/: {stop}, remove pg-bundle/ and run `nx init`."
+            elif archived is None:
+                how = f": {rename}"
+            else:
+                how = f", and service/ has no archive of it: {rename}"
             return (
                 f"{why} The previous bundle could not be put back ({str(undo).rstrip('. ')}); it is in "
-                f"pg-bundle.replaced under the config directory, {how}",
+                f"pg-bundle.replaced under the config directory{how}",
                 False,
             )
         if interrupted:

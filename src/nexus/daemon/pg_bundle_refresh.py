@@ -175,18 +175,35 @@ def _keep_previous(dest: Path, incoming_sha: object) -> bool:
     return True
 
 
-def set_aside_unproven_pair(config_dir: Path, rejected: str | None) -> None:
-    """Move to ``pg-pending`` a pair in the recovery place that the tree marked *rejected* was made from, when
-    PostgreSQL never started on that tree. A download goes there only when there was no pair to protect; it is a
-    candidate like any other, never a recovery pair, and never kept as a previous one. Never raises."""
+def _keep_waiting_download(pending: Path, incoming_sha: str) -> None:
+    """Before the archive of digest *incoming_sha* is written at *pending*: a different one waiting there moves beside
+    it, its receipt with it, under its own digest. Raises ``OSError``."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
 
+    if not pending.is_file() or (sha := binary_install.compute_sha256(pending)) == incoming_sha:
+        return
+    for waiting in (pending, pending.parent / binary_install._PG_SIDECAR_NAME):  # noqa: SLF001
+        if waiting.is_file():
+            os.replace(waiting, waiting.with_name(f"{waiting.stem}.{sha[:12]}{waiting.suffix}"))
+
+
+def set_aside_unproven_pair(config_dir: Path, rejected: str | None, fallback: str | None) -> None:
+    """Move to ``pg-pending`` a pair in the recovery place that the tree marked *rejected* was made from, when
+    PostgreSQL never started on that tree and the tree it falls back to (marker *fallback*) is provably made from other
+    bytes. A download goes to the recovery place only when there was no pair to protect; it is then a candidate like any
+    other, never a recovery pair or a previous one. A *fallback* marker that cannot say what it was made from leaves the
+    pair where it is: it may be the only copy that tree has. Never raises."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+
+    if fallback is None or not fallback.startswith("sha256=") or fallback == rejected:
+        return
     dest = binary_install.pg_bundle_dest(config_dir)
     try:
-        if not dest.is_file() or f"sha256={binary_install.compute_sha256(dest)}\n" != rejected:
+        if not dest.is_file() or f"sha256={(sha := binary_install.compute_sha256(dest))}\n" != rejected:
             return
         pending = dest.parent / _PENDING_DIR
         pending.mkdir(parents=True, exist_ok=True)
+        _keep_waiting_download(pending / dest.name, sha)
         os.replace(dest, pending / dest.name)
         receipt = dest.parent / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
         if receipt.is_file():
@@ -255,11 +272,21 @@ class BundleRefresh:
     notes: list[str] = field(default_factory=list)
     #: Nothing a later run does by itself: said as it stands.
     needs_human: str = ""
+    #: The tree a swap or a settle was about. Looked at when the result is said, after the stack has settled it.
+    tree: Path | None = None
 
     def lines(self) -> list[str]:
+        from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
         if self.needs_human:
             return [f"NEEDS HUMAN: {self.needs_human}"]
         said = [f"NOTE: {note}." for note in self.notes]
+        if (self.refreshed or self.settled) and self.tree is not None and pg_bundle.swap_is_unproven(self.tree):
+            return [
+                "NOTE: the new PostgreSQL bundle is in place but could not be marked as proven: the previous one is "
+                "kept, and the next `nx upgrade` checks it again.",
+                *said,
+            ]
         if self.settled:
             return ["finished the interrupted PostgreSQL bundle swap (the new bundle is kept)", *said]
         if self.refreshed:
@@ -435,8 +462,12 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
             extracted and paired and marker.read_text(encoding="utf-8") != f"sha256={provenance['sha256']}\n"
         ):
             if unproven:  # a pair made for that tree, with no earlier one, was never proven either
-                set_aside_unproven_pair(config_dir, marker.read_text(encoding="utf-8"))
+                set_aside_unproven_pair(
+                    config_dir, marker.read_text(encoding="utf-8"),
+                    pg_bundle._recorded_identity(pg_bundle._replaced_dir(root)),  # noqa: SLF001
+                )
             pending = dest.parent / _PENDING_DIR / dest.name
+            _keep_waiting_download(pending, provenance["sha256"])
             binary_install._atomic_copy(archive, pending, executable=False)
             binary_install._atomic_write_json(pending.parent / binary_install._PG_SIDECAR_NAME, provenance)
             return pending
@@ -565,7 +596,7 @@ def apply_refresh(
         except Exception as exc:  # noqa: BLE001 - "never raises": the tree stays marked, and the next run tries again
             _log.warning("pg_bundle_refresh_failed", tag=prep.tag, stage="settle", error=str(exc), exc_info=True)
             return BundleRefresh(problem=str(exc), next_step="Run `nx upgrade` again to try again.")
-        return BundleRefresh(settled=True, notes=notes)
+        return BundleRefresh(settled=True, notes=notes, tree=pg_bundle.bundle_extract_root(config_dir))
     assert prep.archive is not None
     root = pg_bundle.bundle_extract_root(config_dir)
     marker = root / pg_bundle._EXTRACT_MARKER  # noqa: SLF001 - the module's own marker
@@ -583,7 +614,7 @@ def apply_refresh(
     refreshed = (marker.read_text(encoding="utf-8") if marker.is_file() else "") != before
     if (prep.lacked or refreshed) and not pg_bundle.bundle_has_pg_background(root):
         return BundleRefresh(refreshed=False, problem=_lacks_text(config_dir, prep.tag), notes=notes)
-    return BundleRefresh(refreshed=refreshed, notes=notes)
+    return BundleRefresh(refreshed=refreshed, notes=notes, tree=root)
 
 
 def _new_bundle_did_not_start(config_dir: Path, tag: str, exc: RestartAfterReplaceError) -> BundleRefresh:
@@ -833,13 +864,14 @@ def refresh_outdated_bundle(
         if exc.bundle_not_started:
             return _new_bundle_did_not_start(config_dir, tag, exc).lines()
         done = result.lines() if result is not None else []
+        swapped = "swapped in" if swap_unproven(config_dir) else "refreshed"
         if exc.slow_start:  # the supervisor is alive and the engine has not answered yet: it may be migrating
             return done + [
-                f"NOTE: the PostgreSQL bundle was refreshed and the stack is still starting: {exc} "
+                f"NOTE: the PostgreSQL bundle was {swapped} and the stack is still starting: {exc} "
                 "Check `nx daemon service status` and `nx doctor`."
             ]
         return done + [
-            f"NEEDS HUMAN: the PostgreSQL bundle was refreshed but the stack could not be started again: {exc}"
+            f"NEEDS HUMAN: the PostgreSQL bundle was {swapped} but the stack could not be started again: {exc}"
         ]
     except Exception as exc:  # noqa: BLE001 - "never raises"
         _log.warning("pg_bundle_refresh_stack_failed", error=str(exc), exc_info=True)

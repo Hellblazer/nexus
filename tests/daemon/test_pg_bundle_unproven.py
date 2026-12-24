@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from nexus.daemon import binary_install, pg_bundle_refresh
+from nexus.daemon.replace_quiesce import RestartAfterReplaceError
 from nexus.db import pg_bundle
 from nexus.upgrade_ladder import preconditions
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
@@ -114,6 +115,128 @@ def test_a_third_archive_over_an_unproven_tree_never_keeps_the_unproven_pair(wor
         assert _pair(world)[0] == world.variants[_VARIANT].read_bytes()
     else:
         assert _tree_variant(world) == "old" and _no_recovery_pair(world)
+
+
+# ── An archive a tree can still need is not moved, and no download is written over ──
+
+_LEGACY_MARKER = "source=/x/nexus-pg.txz\n"  # a marker from before it recorded the archive's digest
+
+
+def _legacy_tree(world) -> None:
+    (world.root / pg_bundle._EXTRACT_MARKER).write_text(_LEGACY_MARKER, encoding="utf-8")
+
+
+def _extract_the_recovery_archive(world) -> str:
+    """``nx init``'s way: extract the archive under ``service/`` over the tree in place; returns the failed start."""
+    with pytest.raises(RestartAfterReplaceError) as failed:
+        pg_bundle.extract_bundle(binary_install.pg_bundle_dest(world.cfg), world.root)
+    return str(failed.value)
+
+
+def _downloads_under_service(world) -> set[bytes]:
+    return {path.read_bytes() for path in (world.cfg / "service").rglob("*.txz")}
+
+
+def test_putting_back_a_tree_made_from_the_same_bytes_leaves_its_archive_in_service(world, monkeypatch):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world, vector="0.8.7")
+    before = world.marker(), _pair(world)
+    _release(world)
+    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    _servers(world, monkeypatch, refuses=("old",))
+
+    said = _extract_the_recovery_archive(world)
+
+    assert (world.marker(), _pair(world)) == before, said
+    assert "recovery files were put back" in said, said
+
+
+def test_putting_back_a_legacy_marker_tree_leaves_the_archive_in_service(world, monkeypatch):
+    _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    before = _pair(world)
+    _legacy_tree(world)
+    _servers(world, monkeypatch, refuses=("old",))
+
+    said = _extract_the_recovery_archive(world)
+
+    assert world.marker() == _LEGACY_MARKER and _pair(world) == before, said
+
+
+def test_a_third_archive_does_not_delete_the_only_copy_of_a_legacy_trees_archive(world, monkeypatch):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    before = _pair(world)
+    _legacy_tree(world)
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as held:
+        _flag_cannot_be_removed(held)
+        pg_bundle.extract_bundle(binary_install.pg_bundle_dest(world.cfg), world.root)
+    _release(world)
+    _servers(world, monkeypatch, refuses=("pg17",))
+
+    _swap("install-seam", world, monkeypatch, tag)
+
+    assert world.marker() == _LEGACY_MARKER and _pair(world) == before
+
+
+def test_a_later_download_does_not_delete_the_one_waiting(world, monkeypatch):
+    tag = _unpaired_install(world, monkeypatch)
+    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    second = world.variants[_VARIANT].read_bytes()
+    shutil.rmtree(world.release / f"_stage_{_VARIANT}")
+    world.ship_variant(_VARIANT, background=True, pg_version="17.12", vector="0.8.7", variant="newer")
+    _servers(world, monkeypatch)
+
+    _swap("install-seam", world, monkeypatch, tag)
+
+    assert _tree_variant(world) == "newer" and second in _downloads_under_service(world)
+
+
+def test_setting_a_pair_aside_does_not_delete_the_download_waiting(world, monkeypatch):
+    tag = _unpaired_install(world, monkeypatch)
+    waiting = binary_install.pg_bundle_dest(world.cfg).parent / "pg-pending" / binary_install.pg_bundle_dest(world.cfg).name
+    waiting.parent.mkdir(parents=True)
+    waiting.write_bytes(b"an earlier download")
+    _servers(world, monkeypatch, refuses=("pg17",))
+
+    _leg(tag, world)
+
+    assert waiting.read_bytes() == world.variants[_VARIANT].read_bytes()
+    assert b"an earlier download" in _downloads_under_service(world)
+
+
+@pytest.mark.parametrize("route", ["converged", "engine-change"])
+@pytest.mark.parametrize("how", ["swap", "settle"])
+def test_a_tree_that_stays_unproven_is_not_reported_as_done(world, monkeypatch, route, how):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    if how == "settle":
+        _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    _servers(world, monkeypatch)
+
+    with monkeypatch.context() as held:
+        _flag_cannot_be_removed(held)
+        said = _run(route, world, monkeypatch, tag)
+
+    assert pg_bundle.swap_is_unproven(world.root)
+    assert "refreshed" not in said and "finished" not in said, said
+    assert "could not be marked as proven" in said, said
+
+
+def test_a_failed_put_back_of_a_legacy_tree_does_not_deny_the_archive_in_service(world, monkeypatch):
+    _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    before = _pair(world)
+    _legacy_tree(world)
+    _servers(world, monkeypatch, refuses=("old",), stop_fails_after_start=True)
+
+    said = _extract_the_recovery_archive(world)
+
+    assert _pair(world) == before and "could not be put back" in said, said
+    assert "has no archive" not in said, said
+    assert "rename pg-bundle.replaced to pg-bundle" in said, said
 
 
 # ── What is said about it ────────────────────────────────────────────────────

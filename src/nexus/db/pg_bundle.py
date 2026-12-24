@@ -765,25 +765,29 @@ def _hand_over_swap(
     def restore() -> None:
         if not backup.is_dir():  # before the tree in place is moved: with no previous one it is all there is
             raise RuntimeError(f"there is no previous bundle at {backup}")
-        rejected = _recorded_identity(extract_root)
+        rejected, fallback = _recorded_identity(extract_root), _recorded_identity(backup)  # both before they move
         failed = _failed_dir(extract_root)
         shutil.rmtree(failed, ignore_errors=True)
         replace_with_retry(extract_root, failed, platform=platform)
         replace_with_retry(backup, extract_root, platform=platform)
         shutil.rmtree(failed, ignore_errors=True)
-        set_aside_unproven_pair(extract_root.parent, rejected)
+        set_aside_unproven_pair(extract_root.parent, rejected, fallback)
 
-    def previous_archive_in_service() -> bool:
-        """The recovery archive in ``service/`` is the one the previous tree was made from: an install that had no
-        recovery pair before the swap has the new one there, or nothing."""
+    def previous_archive_in_service() -> bool | None:
+        """Whether the recovery archive in ``service/`` is the one the previous tree was made from. ``None`` when its
+        marker cannot tell: a legacy marker names a file's size and time, not its bytes."""
         from nexus.daemon.binary_install import pg_bundle_dest  # noqa: PLC0415 - deferred import
 
         recorded = _recorded_identity(backup)
         archive = pg_bundle_dest(extract_root.parent)
         try:
-            return recorded in (_archive_identity(archive), _legacy_archive_identity(archive))
-        except OSError:
+            if recorded in (_archive_identity(archive), _legacy_archive_identity(archive)):
+                return True
+        except FileNotFoundError:
             return False
+        except OSError:
+            return None
+        return False if recorded is not None and recorded.startswith("sha256=") else None
 
     if isinstance(state, QuiesceState):
         state.pg_swap = PgSwap(keep, restore, previous_archive_in_service)
