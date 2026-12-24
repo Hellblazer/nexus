@@ -301,6 +301,42 @@ def note_verification(name: str, s: dict, session_id: str) -> None:
         S.log(f"OK {name}: continuation verified; the text of {plan['path']} is in its context")
 
 
+def check_unavailable() -> str:
+    """"" when a restarted session's start check can run here; else why not.
+
+    It takes the installed conexus plugin's ``continuation-check`` hook and an nx that has that verb. Without both, a
+    fresh session is given nothing and left with a prompt about text it never got."""
+    try:
+        data = json.loads(S.INSTALLED.read_text(encoding="utf-8"))
+        entries = data.get("plugins", data).get(f"conexus@{S.MARKETPLACE}") or []
+        roots = [Path(e["installPath"]) for e in (entries if isinstance(entries, list) else [entries])]
+    except FileNotFoundError:
+        roots = []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return f"the installed plugins could not be read ({type(e).__name__})"
+    roots = [r for r in roots if r.is_dir()]
+    if not roots:
+        return "the conexus plugin is not installed"
+    for root in roots:
+        try:
+            hooks = (root / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        except OSError:
+            return f"{root}/hooks/hooks.json could not be read"
+        if '"continuation-check"' not in hooks:
+            return f"the installed conexus plugin ({root}) has no continuation-check hook"
+    nx = Path(S._nx_binary())
+    hook = str(nx.with_name("nx-hook")) if nx.parent != Path(".") else "nx-hook"
+    env = {k: v for k, v in os.environ.items() if k not in S._SESSION_ENV}
+    try:  # an empty payload is not a `startup`: the verb, where it exists, reads and says nothing
+        r = S.subprocess.run([hook, "continuation-check"], input="{}", capture_output=True, text=True, timeout=60,
+                             env=env)
+    except (OSError, S.subprocess.SubprocessError) as e:
+        return f"{hook} could not be run ({type(e).__name__})"
+    if r.returncode != 0 or "unknown verb" in r.stderr:
+        return f"the installed nx ({nx}) has no continuation-check hook"
+    return ""
+
+
 def _live_session_ids() -> set[str]:
     records = [S.read(p) or {} for p in S.SESSIONS.glob("*.json")]
     return {d.get("sessionId") for d in records if S.alive(int(d.get("pid", 0) or 0))}
@@ -332,6 +368,8 @@ def revive_plan(a: argparse.Namespace) -> int:
     for s in found:
         action, value = S._cont().reboot_action(s, S.continuations(), now=S.time.time(), plan_created=created,
                                               prompts_now=S.prompt_count(s["sessionId"]))
+        if action == "fresh" and (why := S.check_unavailable()):
+            action, value = "resume", why
         target = value if action in ("consumed", "successor") else s["sessionId"]
         if target in live or s["sessionId"] in live:
             S.log(f"SKIP {S.label(s)}: session {target[:8]} is already live")

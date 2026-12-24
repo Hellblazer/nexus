@@ -1787,6 +1787,7 @@ handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
 record_successor = _RC.record_successor
 identity_generation = _RC.identity_generation
+check_unavailable = _RC.check_unavailable
 finish_plan = _RC.finish_plan
 record_continuation = _RC.record_continuation
 arm_continuation = _RC.arm_continuation
@@ -3684,6 +3685,10 @@ def main() -> int:
             if not a.dry_run:
                 return 4
         print(MODE_LINES["fresh" if a.fresh else "resume"])
+        if a.fresh and not a.nx and (why := check_unavailable()):  # with --nx it is looked for after the install
+            log(f"ABORT: cannot start fresh: {why}; nothing asked, nothing restarted")
+            if not a.dry_run:
+                return EXIT_REFUSED
         if found and not a.no_ready_check:
             # The check before anything is installed or restarted. A dry run prints it and goes on.
             gate = go_gate(found, a.force, a.ready_max_age, caller_pane=caller_pane, dry_run=a.dry_run)
@@ -3796,6 +3801,9 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
             return hold_for_reboot(found, handoffs)
         if a.nx and not converge(a.nx, Path(a.repo), a.endpoint, False, False, install=True):
             log(f"=== ABORT: install failed after the handoffs; no session restarted (handoffs kept under {continuations()})")
+            return 2
+        if a.nx and (why := check_unavailable()):
+            log(f"=== ABORT: cannot start fresh: {why}; no session restarted (handoffs kept under {continuations()})")
             return 2
         if not a.fallback_resume:
             others = [s for s in others if s["sessionId"] in handoffs]

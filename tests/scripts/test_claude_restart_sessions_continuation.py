@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -477,6 +478,7 @@ def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
     crs, monkeypatch, tmp_path, meanwhile: str, expect: str,
 ) -> None:
     s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "check_unavailable", lambda: "")
     directory = tmp_path / "cfg" / "continuations" / "i7"
     if meanwhile == "edited":
         Path(path).write_text("changed", encoding="utf-8")
@@ -522,6 +524,7 @@ def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
 
 def _from_plan_box(crs, monkeypatch, tmp_path, sid: str = "new-sid") -> list[str]:
     """revive_plan() with no tmux: returns the launch lines; each launch registers session *sid*."""
+    monkeypatch.setattr(crs, "check_unavailable", lambda: "")
     windows: list[str] = []
     registered = {"sessionId": sid, "pid": 999, "kind": "interactive", "tmux": "vibes:@2.%9"}
 
@@ -593,6 +596,78 @@ def test_a_roll_records_the_successor_in_its_plan(crs, monkeypatch, tmp_path) ->
     monkeypatch.setattr(crs, "started_on", lambda *_a, **_k: True)
     assert crs.restart(s, path) is True
     assert json.loads(plan_file.read_text())["sessions"][0]["successor"] == {"sessionId": "new-sid", "generation": 4}
+
+
+def _installation(crs, monkeypatch, tmp_path, *, plugin: str = "both", nx: str = "has-verb") -> None:
+    """An installed conexus plugin and an nx beside a fake nx-hook, as :func:`check_unavailable` reads them."""
+    installed = tmp_path / "installed_plugins.json"
+    monkeypatch.setattr(crs, "INSTALLED", installed)
+    if plugin != "none":
+        root = tmp_path / "plugin" / "conexus" / "9.9.9"
+        (root / "hooks").mkdir(parents=True)
+        verb = "continuation-check" if plugin == "both" else "session-start"
+        (root / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"SessionStart": [{"args": [verb]}]}}))
+        installed.write_text(json.dumps({"plugins": {"conexus@nexus-plugins": [{"installPath": str(root)}]}}))
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    body = "#!/bin/sh\nexit 0\n" if nx == "has-verb" else (
+        "#!/bin/sh\necho \"nx-hook: unknown verb 'continuation-check' -- no hook\" >&2\nexit 0\n")
+    for name, text in (("nx", "#!/bin/sh\necho nx, version 9.9.9\n"), ("nx-hook", body)):
+        if not (name == "nx-hook" and nx == "no-nx-hook"):
+            (bindir / name).write_text(text)
+            (bindir / name).chmod(0o755)
+    monkeypatch.setenv("NX_RESTART_NX", str(bindir / "nx"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake nx-hook is a shell script")
+@pytest.mark.parametrize(("plugin", "nx", "why"), [
+    ("both", "has-verb", ""),
+    ("none", "has-verb", "the conexus plugin is not installed"),
+    ("old", "has-verb", "has no continuation-check hook"),
+    ("both", "old", "bin/nx) has no continuation-check hook"),
+    ("both", "no-nx-hook", "could not be run"),
+], ids=["runnable", "no-plugin", "old-plugin", "old-nx", "no-nx-hook"])
+def test_whether_the_start_check_can_run_is_read_from_what_is_installed(
+        crs, monkeypatch, tmp_path, plugin: str, nx: str, why: str) -> None:
+    _installation(crs, monkeypatch, tmp_path, plugin=plugin, nx=nx)
+    said = crs.check_unavailable()
+    assert (said == "") if not why else (why in said), said
+
+
+def test_a_fresh_roll_whose_check_cannot_run_is_refused_before_anything_is_asked(
+        crs, monkeypatch, tmp_path, capsys) -> None:
+    _installation(crs, monkeypatch, tmp_path, plugin="none")
+    monkeypatch.setattr(crs, "LAST_RUN", tmp_path / "last.json")
+    monkeypatch.setattr(crs, "sessions", lambda: [_session(tmp_path)])
+    monkeypatch.setattr(crs, "check_server", lambda found, quiet=False: (("/sock", 1), list(found), ""))
+    monkeypatch.setattr(crs, "write_handoffs", lambda *_a, **_k: pytest.fail("a session was asked"))
+    monkeypatch.setattr(crs, "tmux", lambda *a: pytest.fail(f"tmux {a}"))
+    monkeypatch.setattr(sys, "argv", ["claude-restart-sessions", "--fresh", "--no-update", "--no-ready-check"])
+    assert crs.main() == crs.EXIT_REFUSED
+    assert "ABORT: cannot start fresh: the conexus plugin is not installed" in _log(tmp_path)
+
+
+def test_with_an_install_the_check_is_looked_for_after_it_and_before_any_restart(crs, monkeypatch, tmp_path) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(crs, "_prune_handoffs_at_write", lambda: None)
+    monkeypatch.setattr(crs, "write_handoffs", lambda *_a, **_k: {"a": "/a.md"})
+    monkeypatch.setattr(crs, "converge", lambda *_a, **_k: order.append("install") or True)
+    monkeypatch.setattr(crs, "check_unavailable", lambda: order.append("look") or "the installed nx has no hook")
+    monkeypatch.setattr(crs, "run_when_idle", lambda *_a, **_k: pytest.fail("a session was restarted"))
+    a = argparse.Namespace(fresh=True, wait=1, handoff_timeout=1, nx="9.9.9", fallback_resume=True,
+                           handoffs_only=False, repo=str(tmp_path), endpoint="")
+    found = [{"sessionId": "a", "name": "alpha"}]
+    assert crs._roll(a, found, found, [], {"idle"}, None) == 2
+    assert order == ["install", "look"] and "cannot start fresh: the installed nx has no hook" in _log(tmp_path)
+
+
+def test_from_plan_resumes_where_the_check_cannot_run(crs, monkeypatch, tmp_path) -> None:
+    _s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
+    windows = _from_plan_box(crs, monkeypatch, tmp_path, sid="old-sid")
+    monkeypatch.setattr(crs, "check_unavailable", lambda: "the conexus plugin is not installed")
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    assert "--resume old-sid" in windows[0] and path not in windows[0]
+    assert "resuming, not fresh: the conexus plugin is not installed" in _log(tmp_path)
 
 
 def test_from_plan_refuses_a_plan_over_a_day_old(crs, monkeypatch, tmp_path) -> None:
