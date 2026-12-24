@@ -240,9 +240,12 @@ def test_a_lost_reply_says_the_outcome_is_unknown(monkeypatch: pytest.MonkeyPatc
     assert "nx service token list" in result.output
 
 
-def test_a_refused_connection_is_not_reported_as_an_unknown_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("never_sent", [httpx.ConnectError, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol])
+def test_a_request_that_never_left_is_not_reported_as_an_unknown_outcome(
+    monkeypatch: pytest.MonkeyPatch, never_sent: type[Exception],
+) -> None:
     def refused(*_args: object, **_kwargs: object) -> None:
-        raise httpx.ConnectError("connection refused")
+        raise never_sent("never left")
 
     monkeypatch.setattr(_FakeStore, "revoke_token", refused)
     result = _run(["token", "revoke", "abc123"])
