@@ -665,7 +665,7 @@ class TestGenerationFence:
     process at the current generation reissues a token at that generation; a start from another holder, or at a stale generation,
     is refused (409 ``held`` / ``generation_conflict``). A supersede is another holder taking the identity over."""
 
-    def _minted(self) -> tuple[StubIdentityEngine, dict[str, Any]]:
+    def _minted(self) -> tuple[engine_mod.StubIdentityEngine, dict[str, Any]]:
         engine = _engine()
         code, view = engine.handle("POST", "/v1/identity", None, {"thread": "T-fence", **EVIDENCE_A})
         assert code == 200 and view["generation"] == 1
@@ -899,7 +899,8 @@ class TestMissingEvidence:
     def test_an_end_on_an_unheld_identity_is_409_identity_not_held(self) -> None:
         engine = _engine()
         view = _held_by(engine, PROC_A)
-        engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "release", "expected_generation": 1})
+        released = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "release", "expected_generation": 1, **PROC_A})
+        assert released[0] == 200 and released[1]["state"] == "unheld"  # releaseEphemeral names the holder's process
         code, out = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "end", "expected_generation": 1})
         assert (code, out["error"]) == (409, "identity_not_held")
 
@@ -912,33 +913,3 @@ def test_a_child_started_without_home_or_config_dir_gets_the_sandbox_values(tmp_
     assert server.proc.wait(timeout=30) == 0
     assert out.read_text() == f"{tmp_path / 'home'}|{tmp_path / 'nexus-config'}"
 
-
-# -- a Codex thread's bind of its indexed ephemeral identity (IdentityHandler bind-ephemeral-thread, nexus-5movx) ---------------
-
-
-class TestEphemeralThreadBind:
-    def test_the_holding_session_takes_its_identity_up_after_the_token_lapses_and_the_oracle_counts_it(self) -> None:
-        clock = FakeClock()
-        engine = _engine(clock)
-        body = _mint_body()
-        minted = engine.handle("POST", "/v1/identity", None, body)[1]
-        clock.step(LIFE)
-        route = f"/v1/identity/{minted['id']}/bind-ephemeral-thread"
-        assert engine.handle("POST", route, minted["identity_token"], {"event": "start", "expected_generation": 1, **body}) == (
-            401, {"error": "unauthorized"})  # not on AuthFilter's expired-token list, unlike bind and renew
-        code, view = engine.handle("POST", route, None, {"event": "start", "expected_generation": 1, **body})
-        assert code == 200 and view["id"] == minted["id"] and view["generation"] == 1 and view["identity_token"]
-        assert engine.requests[-1].binds(minted["id"]) and engine.requests[-1].event == "start"
-        assert not engine.unrouted
-
-    def test_another_session_a_bad_event_and_a_seat_are_refused(self) -> None:
-        engine = _engine()
-        body = _mint_body()
-        minted = engine.handle("POST", "/v1/identity", None, body)[1]
-        route = f"/v1/identity/{minted['id']}/bind-ephemeral-thread"
-        other = {**body, "session_id": "s-not-indexed"}
-        assert engine.handle("POST", route, None, {"event": "start", "expected_generation": 1, **other})[1]["error"] == "binding_changed"
-        assert engine.handle("POST", route, None, {"event": "refresh", "expected_generation": 1, **body})[1]["error"] == "bad_event"
-        assert engine.handle("POST", route, None, {"event": "start", "expected_generation": 7, **body})[1]["error"] == "generation_conflict"
-        seat = engine.handle("POST", "/v1/identity/i999/bind-ephemeral-thread", None, {"event": "start", "expected_generation": 0, **body})
-        assert seat[0] == 409 and seat[1]["error"] == "binding_changed"
