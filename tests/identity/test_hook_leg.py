@@ -39,9 +39,10 @@ def _leg(world: World, pid: int, source: str, sid: str, *, env: dict | None = No
 
 
 def _sweep(world: World, started, client=None):
-    """The sweep the hook starts detached for *started*, run here as its child runs it."""
+    """The sweep the hook starts detached for *started*, run here as its child runs it, on the leg's clock (the bind
+    dated the token file's expiry by it)."""
     assert started.sweep_request is not None, "the leg asked for a sweep"
-    return run_sweep(client if client is not None else world.client, world.procs, started.sweep_request)
+    return run_sweep(client if client is not None else world.client, world.procs, started.sweep_request, now=_Time())
 
 
 def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_children(world: World) -> None:
