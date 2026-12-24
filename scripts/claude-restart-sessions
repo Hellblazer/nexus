@@ -1563,7 +1563,7 @@ def restart(s: dict, handoff: str = "") -> bool:
         time.sleep(1)
     if handoff:
         log(f"WARN {name}: relaunched fresh in {pane} but no session file appeared within 180s; "
-            f"check the pane and give it `cat {handoff}` yourself")
+            f"exit what runs in {pane}, then run: {relaunch_hint(s)}")
         raise RelaunchStalled(f"{name}: relaunched fresh in {pane}, no session file within 180s", s, pane)
     log(f"WARN {name}: relaunched in {pane} but no session file appeared within 60s; check the pane")
     raise RelaunchStalled(f"{name}: relaunched in {pane}, no session file within 60s", s, pane)
@@ -1801,6 +1801,7 @@ handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
 record_launch = _RC.record_launch
 record_successor = _RC.record_successor
+relaunch_hint = _RC.relaunch_hint
 tell_rejected = _RC.tell_rejected
 verified_tally = _RC.verified_tally
 identity_generation = _RC.identity_generation
@@ -2615,7 +2616,8 @@ def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = Fal
     why = (f"; it was launched with {DEV_CHANNEL_FLAG}, whose channel confirmation dialog is the likely cause "
            f"(press its key in {s['pane']})" if dev_dialog else "")
     log(f"WARN {name}: fresh as pid {d.get('pid')} ({sid[:8]}) but its transcript never recorded "
-        f"a first prompt naming {handoff}{why}; check {s['pane']} and give it `cat {handoff}` yourself")
+        f"a first prompt naming {handoff}{why}; if it cannot be let go on, exit what runs in {s['pane']}, then run: "
+        f"{relaunch_hint(s)}")
     return False
 
 

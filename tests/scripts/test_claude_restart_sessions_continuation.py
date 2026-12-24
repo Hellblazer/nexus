@@ -733,6 +733,33 @@ def test_a_launch_that_never_registers_is_still_counted_as_having_held_the_seat(
     with pytest.raises(crs.RelaunchStalled):
         crs.restart(s, _accepted(crs, s))
     assert _entry(plan_file)["launched"] == {"sessionId": "", "generation": 4}
+    said = _log(tmp_path)
+    assert f"claude-restart-sessions --from-plan {plan_file} --only wren" in said and "give it `cat" not in said
+
+
+def test_a_fresh_session_that_never_took_its_prompt_is_relaunched_through_the_check_not_by_hand(
+        crs, monkeypatch, tmp_path, held) -> None:
+    _restart_env(crs, monkeypatch, tmp_path)
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    monkeypatch.setattr(crs, "transcript_has", lambda *_a: False)
+    assert crs.restart(s, _accepted(crs, s)) is False
+    said = _log(tmp_path)
+    assert f"exit what runs in %1, then run: claude-restart-sessions --from-plan {plan_file} --only wren" in said
+    assert "give it `cat" not in said
+
+
+def test_an_unverified_launch_that_stalls_points_back_at_the_old_session(crs, monkeypatch, tmp_path, held) -> None:
+    """No identity or seat: there is no check to relaunch it through."""
+    held.clear()
+    _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "tmux", lambda *_a: None)
+    s = _session(tmp_path)
+    with pytest.raises(crs.RelaunchStalled):
+        crs.restart(s, _accepted(crs, s))
+    said = _log(tmp_path)
+    assert "claude --resume old-sid" in said and "give it `cat" not in said and "--from-plan" not in said
 
 
 def _installation(crs, monkeypatch, tmp_path, *, plugin: str = "both", nx: str = "has-verb") -> None:

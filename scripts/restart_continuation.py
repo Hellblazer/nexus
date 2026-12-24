@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 from pathlib import Path
 
 
@@ -297,6 +298,18 @@ def tell_rejected(s: dict, path: str, why: str, sender: str, ttl: int) -> str:
         return "typed"
     S.log(f"WARN {S.label(s)}: not told why its handoff was not accepted: unsent text in its prompt")
     return ""
+
+
+def relaunch_hint(s: dict) -> str:
+    """How the operator brings back a fresh start that did not take, without handing the file over by hand: the
+    plan's relaunch, which goes through the start check. A session no check can run for, or a run with no plan, has
+    only its old session to go back to."""
+    name = s.get("name")
+    if (s.get("continuation") or {}).get("armed") and S.PLAN_PATH:
+        return (f"claude-restart-sessions --from-plan {S.PLAN_PATH}"
+                + (f" --only {shlex.quote(name)}" if name else ""))
+    cwd = s.get("cwd")
+    return (f"cd {shlex.quote(cwd)} && " if cwd else "") + f"claude --resume {s['sessionId']}"
 
 
 def start_verdict(session_id: str, nonce: str) -> str | None:
