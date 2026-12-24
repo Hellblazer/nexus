@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which bundle a PostgreSQL 17 install takes once the pin reaches 1.0.0 or later (nexus-lyfv5).
 
-The first published held tag, engine-service-v1.0.1, publishes a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags publish only the
+The held tag intended to publish, engine-service-v1.0.1, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags publish only the
 default. A bundle swap never changes the major, so a PostgreSQL 17 install must take the variant of that one release.
 Every PostgreSQL 17 install moves to it, the ones that already have pg_background included (T2 ``nexus``
 ``sam-ruling-pg17-latest-bundle-2026-12-23``)."""
@@ -19,7 +19,7 @@ from click.testing import CliRunner
 from nexus import engine_version, upgrade_finish
 from nexus.commands.daemon import service_install_binary_cmd
 from nexus.commands.init import _select_bundled_pg
-from nexus.daemon import binary_install, pg_bundle_refresh, replace_quiesce
+from nexus.daemon import binary_install, pg_bundle_probe, pg_bundle_refresh, replace_quiesce
 from nexus.daemon.replace_quiesce import RestartAfterReplaceError, default_ops
 from nexus.db import pg_bundle, pg_provision
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
@@ -30,7 +30,7 @@ _SOURCE = "engine-service-v1.0.1"
 _ARCH = pg_bundle.current_platform_tag()
 _DEFAULT = f"nexus-pg-{_ARCH}.txz"
 _VARIANT = f"nexus-pg-{_ARCH}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
-_HELD = (1, 0, 1)  # the pin of the first published held tag
+_HELD = (1, 0, 1)  # the pin of the held tag intended to publish
 _real_busy = pg_bundle_refresh.engine_busy_reason  # the world fixture stubs the module attribute; this is the real one
 
 
@@ -455,9 +455,10 @@ def _old_tree_kept(world) -> Path:
 
 
 def _servers(world, monkeypatch, *, refuses: tuple[str, ...] = (), running: bool = True,
-             stop_fails_after_start: bool = False) -> list[tuple[str, tuple[bytes, bytes], bool]]:
+             stop_fails_after_start: bool = False, interrupts: tuple[str, ...] = ()) -> list[tuple[str, tuple[bytes, bytes], bool]]:
     """The stack's PostgreSQL: it refuses to start on a tree whose VARIANT is in *refuses*, its own cluster
-    (``start_pg``) or a trial one (``probe_pg``) alike. Returns what was on disk at each start: the tree's VARIANT, the
+    (``start_pg``) or a trial one (``probe_pg``) alike, and a tree whose variant is in *interrupts* gets a Ctrl-C
+    during that start. Returns what was on disk at each start: the tree's VARIANT, the
     recovery pair, and whether the displaced tree was still there."""
     seen: list = []
     real_ops = world.stack.ops
@@ -468,6 +469,8 @@ def _servers(world, monkeypatch, *, refuses: tuple[str, ...] = (), running: bool
         def _start(event):
             world.events.append(event)
             seen.append((_tree_variant(world), _pair(world), _old_tree_kept(world).is_dir()))
+            if _tree_variant(world) in interrupts:
+                raise KeyboardInterrupt
             if _tree_variant(world) in refuses:
                 raise RuntimeError("the server will not start")
 
@@ -549,6 +552,8 @@ def test_a_new_server_that_does_not_start_leaves_the_install_on_its_old_package(
     assert [s[0] for s in seen] == (["pg17", "old"] if running else ["pg17"]), seen
     assert running or _cluster_untouched(world), world.stops
     assert (world.marker(), _pair(world)) == before and _tree_variant(world) == "old"
+    if route in ("nx-upgrade", "engine-change", "converged"):  # a trial's log is not the install's pg.log
+        assert ("postgres/pg.log" in said) == running, said
     assert "'0.8.2'" in _control(world, "vector")
     assert not _old_tree_kept(world).exists() and not (world.root.parent / "pg-bundle.failed").exists()
     assert pg_bundle_refresh.bundle_outdated(world.cfg, tag), "still behind, so it stays visible"
@@ -790,3 +795,143 @@ def test_a_refresh_of_a_stopped_cluster_never_starts_it(world, monkeypatch):
     assert world.stops == ["stop_service", "probe_pg"], world.stops
     _assert_on_17_with_pg_background(world)
     assert not _old_tree_kept(world).exists() and _pair(world)[0] == world.variants[_VARIANT].read_bytes()
+
+
+# ── A swap that ends before the new tree is proven ───────────────────────────
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["during-the-start", "during-the-trial"])
+def test_an_interrupted_proof_puts_the_old_package_back(world, monkeypatch, running):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    before = world.marker(), _pair(world)
+    _servers(world, monkeypatch, interrupts=("pg17",), running=running)
+
+    with pytest.raises(KeyboardInterrupt):
+        _leg(tag, world)
+
+    assert (world.marker(), _pair(world)) == before and _tree_variant(world) == "old"
+    assert not _old_tree_kept(world).exists() and not (world.root.parent / "pg-bundle.failed").exists()
+    seen = _servers(world, monkeypatch, running=running)
+
+    _leg(tag, world)
+
+    assert [s[0] for s in seen] == ["pg17"], seen
+    _assert_on_17_with_pg_background(world)
+
+
+def _leave_an_unproven_tree(world, monkeypatch, tag: str, how: str) -> None:
+    """The new tree stays in place: the server started on it cannot be stopped, so the old one cannot be put back.
+    *how* the proof ended: a Ctrl-C, or a refusal to start."""
+    kw = {"interrupts": ("pg17",)} if how == "interrupted" else {"refuses": ("pg17",)}
+    _servers(world, monkeypatch, stop_fails_after_start=True, **kw)
+    if how == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            _leg(tag, world)
+    else:
+        said = "\n".join(_leg(tag, world))
+        assert "NEEDS HUMAN" in said and "nx init" in said, said
+    assert _tree_variant(world) == "pg17" and _old_tree_kept(world).is_dir()
+
+
+@pytest.mark.parametrize("starts", [True, False], ids=["it-starts", "it-does-not"])
+@pytest.mark.parametrize("how", ["interrupted", "refused"])
+@pytest.mark.parametrize("route", ["converged", "engine-change", "install-binary"])
+def test_a_tree_left_unproven_is_proven_or_undone_by_the_next_run(world, monkeypatch, route, how, starts):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    before = world.marker(), _pair(world)
+    _leave_an_unproven_tree(world, monkeypatch, tag, how)
+    assert _pair(world) == before[1]
+    assert pg_bundle_refresh.bundle_outdated(world.cfg, tag)
+    [row] = pg_bundle_refresh.check_pg_bundle(world.cfg)
+    assert "interrupted" in row.detail, row
+    world.events.clear()
+    seen = _servers(world, monkeypatch, refuses=() if starts else ("pg17",))
+
+    _swap(route, world, monkeypatch, tag)
+
+    assert seen and seen[0][:2] == ("pg17", before[1]), seen  # proven again, not taken as in place
+    if starts:
+        _assert_on_17_with_pg_background(world)
+        assert _pair(world)[0] == world.variants[_VARIANT].read_bytes()
+        assert not pg_bundle_refresh.bundle_outdated(world.cfg, tag)
+    else:
+        assert (world.marker(), _pair(world)) == before and _tree_variant(world) == "old"
+
+
+def test_another_archive_over_an_unproven_tree_falls_back_to_the_last_proven_one(world, monkeypatch):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    before = world.marker()
+    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    newer = _txz(world.release, "newer.txz", background=True, variant="newer", pg_version="17.12", vector="0.8.7")
+    _servers(world, monkeypatch, refuses=("newer",))
+
+    with pytest.raises(RestartAfterReplaceError):
+        pg_bundle.extract_bundle(newer, world.root)
+
+    assert world.marker() == before and _tree_variant(world) == "old"
+
+
+# ── The displaced recovery archive stays until the next swap ─────────────────
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["postgres-running", "postgres-stopped"])
+@pytest.mark.parametrize("route", ["converged", "engine-change", "install-binary"])
+def test_the_displaced_archive_is_kept_and_restores_the_old_package(world, monkeypatch, route, running):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    before = world.marker(), _pair(world)
+    _servers(world, monkeypatch, running=running)
+
+    said = _swap(route, world, monkeypatch, tag)
+
+    assert "service/pg-previous" in said and "nx init" in said, said
+    _assert_on_17_with_pg_background(world)
+    service = world.cfg / "service"
+    for kept in (service / "pg-previous").iterdir():  # by hand, as the message says
+        shutil.copy(kept, service / kept.name)
+    monkeypatch.setattr(replace_quiesce, "default_ops", world.stack.ops)
+    _cold_start(world, monkeypatch)
+    assert (world.marker(), _pair(world)) == before and _tree_variant(world) == "old"
+
+
+def test_a_half_saved_pair_does_not_overwrite_the_kept_archive(world, monkeypatch):
+    tag = _pin(monkeypatch, _HELD)
+    _installed_pair(world)
+    _release(world)
+    before = _pair(world)
+    real_write = binary_install._atomic_write_json
+    receipt = world.cfg / "service" / "nexus-pg.meta.json"
+
+    def _disk_full_at_the_receipt(path, payload, **kw):
+        if path == receipt:
+            raise OSError("disk full")
+        return real_write(path, payload, **kw)
+
+    monkeypatch.setattr(binary_install, "_atomic_write_json", _disk_full_at_the_receipt)
+    _leg(tag, world)
+    monkeypatch.setattr(binary_install, "_atomic_write_json", real_write)
+
+    _leg(tag, world)
+
+    previous = world.cfg / "service" / "pg-previous"
+    assert (previous / binary_install.pg_bundle_dest(world.cfg).name).read_bytes() == before[0]
+    assert (previous / "nexus-pg.meta.json").read_bytes() == before[1]
+
+
+def test_the_trial_start_uses_the_swapped_trees_binaries_whatever_the_override(world, monkeypatch, tmp_path):
+    _installed_pair(world)
+    other = pg_bundle.extract_bundle(_txz(world.release, "other.txz", background=True), tmp_path / "other")
+    monkeypatch.setenv("NEXUS_PG_BIN", str(other))
+    probed: list = []
+    monkeypatch.setattr(pg_bundle_probe, "probe_bundle", lambda bins, work_dir: probed.append(bins.bin_dir))
+
+    default_ops(world.cfg).probe_pg()
+
+    assert probed == [pg_bundle.bundle_bin_dir(world.root)]

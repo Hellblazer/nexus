@@ -86,6 +86,8 @@ class RestartAfterReplaceError(OSError):
     bundle_not_started: str = ""
     #: With ``bundle_not_started``: the previous bundle is back and everything this run had to start has started.
     recovered: bool = False
+    #: With ``bundle_not_started``: it was a trial cluster that did not start, so the install's ``pg.log`` says nothing.
+    trial: bool = False
 
 
 @dataclass
@@ -192,9 +194,12 @@ def default_ops(config_dir: Path) -> QuiesceOps:
 
     def probe_pg() -> None:
         from nexus.daemon.pg_bundle_probe import probe_bundle  # noqa: PLC0415 - deferred, heavy import
-        from nexus.db.pg_provision import discover_pg_binaries  # noqa: PLC0415 - deferred, heavy import
+        from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, heavy import
+        from nexus.db.pg_provision import PgBinaries  # noqa: PLC0415 - deferred, heavy import
 
-        probe_bundle(discover_pg_binaries(config_dir), config_dir)
+        # The swapped tree's own binaries: a NEXUS_PG_BIN override must not stand in for the thing being proven.
+        tree = pg_bundle.bundle_extract_root(config_dir)
+        probe_bundle(PgBinaries.from_dir(pg_bundle.bundle_bin_dir(tree)), config_dir)
 
     return QuiesceOps(stop_service, pg_running, stop_pg, start_pg, start_service, probe_pg)
 
@@ -404,31 +409,40 @@ def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool
     the restart it owes anyway. A cluster that was not running is never started (that would write to it): the bundle
     gets a trial start on a throwaway cluster instead (``probe_pg``). It starts: the bundle is kept. It does not: the
     previous bundle is put back. Returns ``(what happened, put back)``, ``("", True)`` when the new bundle was kept.
-    Never raises."""
+
+    Raises only what is not an ``Exception`` (a Ctrl-C during the start), after putting the previous bundle back. A
+    tree that cannot be put back stays marked unproven, and the next run settles it."""
     swap, state.pg_swap = state.pg_swap, None
     assert swap is not None
+    trial = not state.stopped_pg
     try:
-        if state.stopped_pg:
-            effects.start_pg()
-        else:
+        if trial:
             effects.probe_pg()
-    except Exception as exc:  # noqa: BLE001 - every failure to start is answered the same way
-        on = "on the new bundle" if state.stopped_pg else "on a trial cluster with the new bundle"
+        else:
+            effects.start_pg()
+    except BaseException as exc:  # noqa: BLE001 - every way of not starting is answered the same way
+        interrupted = not isinstance(exc, Exception)
+        on = "on a trial cluster with the new bundle" if trial else "on the new bundle"
         why = f"PostgreSQL did not start {on}: {str(exc).rstrip('. ')}."
-        _log.error("pg_bundle_new_server_did_not_start", error=str(exc), trial=not state.stopped_pg)
+        _log.error("pg_bundle_new_server_did_not_start", error=repr(exc), trial=trial, interrupted=interrupted)
         try:
-            if state.stopped_pg and effects.pg_running():  # a start that timed out can leave a server on the new tree
+            if not trial and effects.pg_running():  # a start that timed out can leave a server on the new tree
                 effects.stop_pg()
             swap.restore()
         except Exception as undo:  # noqa: BLE001 - reported to the operator, with both trees on disk
-            _log.error("pg_bundle_restore_failed", error=str(undo))
+            _log.error("pg_bundle_restore_failed", error=str(undo), interrupted=interrupted)
+            if interrupted:
+                raise exc from undo
             return (
                 f"{why} The previous bundle could not be put back ({str(undo).rstrip('. ')}); it is in "
-                "pg-bundle.replaced under the config directory.",
+                "pg-bundle.replaced under the config directory, and its archive is still in service/: stop the "
+                "stack (`nx daemon service stop --with-pg`), remove pg-bundle/ and run `nx init`.",
                 False,
             )
+        if interrupted:
+            raise
         return f"{why} The previous bundle and its recovery files were put back.", True
-    if state.stopped_pg:
+    if not trial:
         state.restarted.append("postgresql")
     swap.keep()
     return "", True
@@ -442,11 +456,12 @@ def _restart(effects: QuiesceOps, state: QuiesceState, *, service: bool = True) 
     a failure path after one that already happened does not start anything twice."""
     step = ""
     not_started, restored = "", True
+    trial = not state.stopped_pg
     if state.pg_swap is not None:
         not_started, restored = _settle_pg_swap(effects, state)
         if not restored:
             err = RestartAfterReplaceError(not_started)
-            err.bundle_not_started = not_started
+            err.bundle_not_started, err.trial = not_started, trial
             raise err
     try:
         if state.stopped_pg and "postgresql" not in state.restarted:
@@ -464,14 +479,14 @@ def _restart(effects: QuiesceOps, state: QuiesceState, *, service: bool = True) 
             + ("Run `nx backup`, then 'nx daemon service start'."  # the legacy-chash guard refused (exit 75)
                if getattr(exc, "exit_code", None) == 75 else "Run 'nx daemon service start'.")
         )
-        err.bundle_not_started = not_started
+        err.bundle_not_started, err.trial = not_started, trial
         # nexus-86aaz r2: the raiser decides (StorageServiceStartError.still_starting), never the
         # message text, so a unit that is crash-looping or reported an error stays a failure.
         err.slow_start = step == "the storage service" and bool(getattr(exc, "still_starting", False))
         raise err from exc
     if not_started:
         err = RestartAfterReplaceError(not_started)
-        err.bundle_not_started, err.recovered = not_started, True
+        err.bundle_not_started, err.recovered, err.trial = not_started, True, trial
         raise err
 
 

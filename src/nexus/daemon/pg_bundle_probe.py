@@ -8,28 +8,47 @@ directory instead, and the extensions the install uses are created there.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import secrets
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
+import structlog
+
 from nexus.db import pg_provision as pp
+
+_log = structlog.get_logger(__name__)
 
 #: ``vector`` must be in every bundle; the others are created when the bundle carries them.
 _EXTENSIONS = ("vector", "pg_background", "pg_trgm")
 
 
+@contextlib.contextmanager
+def _without_libpq_environment() -> Iterator[None]:
+    """Run with no ``PG*`` variable: a ``PGHOSTADDR`` or ``PGOPTIONS`` of the operator's would decide the trial's
+    outcome. The password the trial sets for itself is added to each client's own environment."""
+    held = {name: os.environ.pop(name) for name in [n for n in os.environ if n.startswith("PG")]}
+    try:
+        yield
+    finally:
+        os.environ.update(held)
+
+
 def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
     """``initdb``, start, ``CREATE EXTENSION``, stop, under *work_dir*. Raises when any step fails, with what the tool
-    said; either way the server it started is stopped and what it wrote is removed."""
-    root = Path(tempfile.mkdtemp(prefix="pg-probe-", dir=work_dir))
-    pgdata = root / "data"
+    said and the end of the trial server's log; either way the server it started is stopped and what it wrote is
+    removed."""
     user = pp.bootstrap_superuser()
     password = secrets.token_hex(24)
     share = bins.bin_dir.parent / "share"
+    root = Path(tempfile.mkdtemp(prefix="pg-probe-", dir=work_dir))
+    pgdata = root / "data"
     try:
-        with pp.superuser_auth(password):
+        with _without_libpq_environment(), pp.superuser_auth(password):
             pp._init_cluster(bins, pgdata, user, superuser_password=password)  # noqa: SLF001
             port = pp._find_free_port()  # noqa: SLF001
             pp._configure_cluster(pgdata, port)  # noqa: SLF001
@@ -42,12 +61,25 @@ def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
                     ):
                         pp._psql(bins, port, "postgres", user, f"CREATE EXTENSION {name}")  # noqa: SLF001
             finally:
-                pp._run(  # noqa: SLF001 - a server that never started makes this a no-op
-                    [str(bins.pg_ctl), "-D", str(pgdata), "-m", "immediate", "stop"], check=False, timeout=60,
-                )
-    except subprocess.CalledProcessError as exc:  # its own text is the argument list, not the reason
-        said = exc.stderr or exc.output or ""
-        said = said.decode("utf-8", "replace") if isinstance(said, bytes) else said
-        raise RuntimeError(f"{Path(exc.cmd[0]).stem} failed (exit {exc.returncode}): {said.strip()[-600:]}") from exc
+                _stop(bins, pgdata)
+    except Exception as exc:
+        said = str(exc)
+        if isinstance(exc, subprocess.CalledProcessError):  # its own text is the argument list, not the reason
+            out = exc.stderr or exc.output or ""
+            out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+            said = f"{Path(exc.cmd[0]).stem} failed (exit {exc.returncode}): {out.strip()[-600:]}"
+        log = pgdata / "pg.log"
+        if log.is_file():  # read now: it goes with the temporary directory
+            said = f"{said}\nThe trial server's log ends:\n{pp._log_tail(log, lines=15)}"  # noqa: SLF001
+        raise RuntimeError(said) from exc
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _stop(bins: pp.PgBinaries, pgdata: Path) -> None:
+    """Stop the trial server; one that never started makes this a no-op. A stop that fails or times out is logged, so
+    it does not replace what the trial found."""
+    try:
+        pp._run([str(bins.pg_ctl), "-D", str(pgdata), "-m", "immediate", "stop"], check=False, timeout=60)  # noqa: SLF001
+    except Exception as exc:  # noqa: BLE001 - the trial's own result stands
+        _log.warning("pg_bundle_probe_stop_failed", pgdata=str(pgdata), error=str(exc))

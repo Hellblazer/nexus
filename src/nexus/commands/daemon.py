@@ -1339,10 +1339,11 @@ def service_install_binary_cmd(
     # an engine already at this release, or a bundle already extracted from these
     # bytes, replaces nothing and stops nothing.
     shared = SharedQuiesce(config_dir)
+    notes: list[str] = []  # what the bundle swap says, filled when the stack has started again
     try:
         try:
             with shared:
-                _install_binary_steps(tag, config_dir, installed_by, want_pg_bundle, shared)
+                _install_binary_steps(tag, config_dir, installed_by, want_pg_bundle, shared, notes)
         except RestartAfterReplaceError as exc:
             # The files are in; what failed is starting the stack again. Slow is not
             # failed: a supervisor that is alive while the new engine migrates has not
@@ -1360,6 +1361,8 @@ def service_install_binary_cmd(
             )
             return
     finally:
+        for note in notes:
+            click.echo(f"Note: {note}.")
         # What the stop could not verify, whether the run ended well or not.
         if shared.state is not None:
             for warning in shared.state.warnings:
@@ -1386,6 +1389,7 @@ def _install_binary_steps(
     installed_by: str,
     want_pg_bundle: bool,
     shared: SharedQuiesce,
+    notes: list[str],
 ) -> None:
     """The body of ``install-binary`` that replaces files: engine, then bundle.
 
@@ -1448,7 +1452,7 @@ def _install_binary_steps(
         try:
             _pg_archive, _pg_prov, pg_bin = install_and_extract_pg_bundle(
                 tag, config_dir, installed_by=installed_by,
-                quiesce=shared.guard("pg_bundle"), on_installed=_echo_installed,
+                quiesce=shared.guard("pg_bundle"), on_installed=_echo_installed, notes=notes,
             )
         except BinaryVerificationError as exc:
             # The binary already installed and verified; only the PG bundle

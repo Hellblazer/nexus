@@ -52,6 +52,9 @@ BUNDLE_ENV = "NEXUS_PG_BUNDLE"
 #: Marker dropped at the extract root once a complete bundle is materialised, so a
 #: re-run is a cheap no-op rather than a re-extract.
 _EXTRACT_MARKER = ".nx_bundle_extracted"
+#: In a swapped-in tree until a server or a trial cluster has started on it (nexus-lyfv5). The extraction marker is
+#: there from the swap on (the start finds the binaries through it), so this file is what says "not proven yet".
+_UNPROVEN_FLAG = ".nx_bundle_unproven"
 
 #: Relocation provenance marker the build (``scripts/build_pg_bundle.sh``) places
 #: at ``bundle/.build_prefix``. Its presence proves the archive is a genuine
@@ -552,7 +555,8 @@ def extract_bundle(
     when nothing is swapped, and after a swap only when PostgreSQL has started on the new
     tree (nexus-lyfv5). Until then the displaced tree stays at ``<root>.replaced``, and a
     server that does not start gets it back
-    (:class:`~nexus.daemon.replace_quiesce.PgSwap`).
+    (:class:`~nexus.daemon.replace_quiesce.PgSwap`). A run that ended before that
+    (:func:`swap_is_unproven`) is proven now, by this call, not taken as in place.
 
     A complete prior extraction of THE SAME archive is a no-op — the existing
     tree is preserved, so a user-modified or already-provisioned bundle is never
@@ -602,6 +606,9 @@ def extract_bundle(
     if is_bundle_extracted(extract_root):
         recorded = marker.read_text(encoding="utf-8") if marker.is_file() else ""
         if recorded == identity:
+            if swap_is_unproven(extract_root):
+                settle_unproven_swap(extract_root, quiesce=quiesce, platform=platform, on_in_place=in_place)
+                return bin_dir
             _log.debug("pg_bundle_already_extracted", extract_root=str(extract_root))
             in_place()
             return bin_dir
@@ -650,8 +657,11 @@ def extract_bundle(
         # (written last, after the tree was proven), so the swap carries it and
         # a failure writing one can never leave a tree without it; the start
         # finds the binaries through the marker.
-        backup = extract_root.parent / (extract_root.name + ".replaced")
-        shutil.rmtree(backup, ignore_errors=True)
+        backup = _replaced_dir(extract_root)
+        # A tree nothing has proven is thrown away, not kept: the one it displaced is still the one to fall back on.
+        superseded = swap_is_unproven(extract_root) and backup.is_dir()
+        aside = _failed_dir(extract_root) if superseded else backup
+        shutil.rmtree(aside, ignore_errors=True)
         guard = quiesce if quiesce is not None else _bundle_quiesce(
             extract_root.parent, platform=platform,
         )
@@ -659,12 +669,15 @@ def extract_bundle(
         cluster = cluster_major(extract_root.parent) is not None
         try:
             with guard as state:
-                replace_with_retry(extract_root, backup, platform=platform)
+                (staging / _UNPROVEN_FLAG).write_text("", encoding="utf-8")  # travels with the rename
+                replace_with_retry(extract_root, aside, platform=platform)
                 try:
                     replace_with_retry(staging, extract_root, platform=platform)
                 except Exception:
-                    replace_with_retry(backup, extract_root, platform=platform)
+                    replace_with_retry(aside, extract_root, platform=platform)
                     raise
+                if superseded:
+                    shutil.rmtree(aside, ignore_errors=True)
                 _hand_over_swap(state if cluster else None, extract_root, backup, in_place, platform)
         except BaseException:
             # Refused before the swap, or failed in it with the old tree put
@@ -689,6 +702,39 @@ def extract_bundle(
     return bin_dir
 
 
+def _replaced_dir(extract_root: Path) -> Path:
+    return extract_root.parent / (extract_root.name + ".replaced")
+
+
+def _failed_dir(extract_root: Path) -> Path:
+    return extract_root.parent / (extract_root.name + ".failed")
+
+
+def swap_is_unproven(extract_root: Path) -> bool:
+    """True while the tree at *extract_root* was swapped in and nothing has started on it: the run ended between the
+    two, or the old tree could not be put back."""
+    return (extract_root / _UNPROVEN_FLAG).is_file()
+
+
+def settle_unproven_swap(
+    extract_root: Path,
+    *,
+    quiesce: AbstractContextManager[object] | None = None,
+    platform: str | None = None,
+    on_in_place: Callable[[], None] | None = None,
+) -> None:
+    """Stop the stack and give an unproven tree (:func:`swap_is_unproven`) the proof its swap owed it: it is kept when
+    PostgreSQL starts on it, and the displaced one is put back when it does not."""
+    guard = quiesce if quiesce is not None else _bundle_quiesce(extract_root.parent, platform=platform)
+    cluster = cluster_major(extract_root.parent) is not None
+    _log.info("pg_bundle_unproven_swap_settling", extract_root=str(extract_root))
+    with guard as state:
+        _hand_over_swap(
+            state if cluster else None, extract_root, _replaced_dir(extract_root),
+            on_in_place if on_in_place is not None else (lambda: None), platform,
+        )
+
+
 def _hand_over_swap(
     state: object, extract_root: Path, backup: Path, in_place: Callable[[], None], platform: str | None,
 ) -> None:
@@ -697,11 +743,17 @@ def _hand_over_swap(
     from nexus.daemon.replace_quiesce import PgSwap, QuiesceState  # noqa: PLC0415 - deferred: the daemon package imports this module
 
     def keep() -> None:
+        try:
+            (extract_root / _UNPROVEN_FLAG).unlink(missing_ok=True)
+        except OSError as exc:  # it stays unproven, and the next run proves it again
+            _log.warning("pg_bundle_unproven_flag_kept", extract_root=str(extract_root), error=str(exc))
         shutil.rmtree(backup, ignore_errors=True)
         in_place()
 
     def restore() -> None:
-        failed = extract_root.parent / (extract_root.name + ".failed")
+        if not backup.is_dir():  # before the tree in place is moved: with no previous one it is all there is
+            raise RuntimeError(f"there is no previous bundle at {backup}")
+        failed = _failed_dir(extract_root)
         shutil.rmtree(failed, ignore_errors=True)
         replace_with_retry(extract_root, failed, platform=platform)
         replace_with_retry(backup, extract_root, platform=platform)
