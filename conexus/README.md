@@ -335,7 +335,7 @@ uv starts; a warm hook returns when it is done and pays nothing for the larger l
 **Known blocking failure.** When uv can find no Python 3.12 or newer and cannot fetch one
 (offline, behind a proxy that blocks the download, air-gapped), `uv tool run` exits 2 with
 `No interpreter found`. Claude Code treats a hook's exit 2 as blocking on `PreToolUse`
-and `UserPromptSubmit`, so six of the twenty-two uv-launched entries (the
+and `UserPromptSubmit`, so six of the twenty-three uv-launched entries (the
 three `PreToolUse` guards, the `auto-approve` entry, the mailbox drain, the settings notice) refuse every Bash call, every
 edit and write, every conexus tool call and every prompt until Python exists; the `SessionStart` and `SessionEnd`
 entries only print the error. The entries are in exec form (`args` is set, so there is no shell), and an
