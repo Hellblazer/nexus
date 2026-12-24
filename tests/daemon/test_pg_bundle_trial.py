@@ -58,7 +58,7 @@ def test_a_stop_that_times_out_does_not_replace_a_passed_trial(tmp_path, work, m
 def test_a_failed_start_says_what_the_trial_servers_log_said(tmp_path, work, monkeypatch):
     def _refuses(pgdata):
         (pgdata / "pg.log").write_text("FATAL:  nx_the_reason\n", encoding="utf-8")
-        raise subprocess.CalledProcessError(1, ["pg_ctl", "start"], stderr=b"could not start server")
+        raise subprocess.CalledProcessError(1, ["pg_ctl"], stderr=b"could not start server")
 
     _faked(monkeypatch, start=_refuses)
 
