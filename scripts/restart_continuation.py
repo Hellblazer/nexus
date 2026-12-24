@@ -236,8 +236,8 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
     return (origin + f"Restart handoff for {S.label(s)} (coordinated restart; this session restarts with a fresh context "
             f"and is given the file you write). Write your continuation handoff now as the conexus continuation "
             f"command does (run `nx command-context continuation --target {path}` for the working state; do its "
-            f"session-retro audits), save it to {path}, and do not invoke the continuation skill's chat reply: every "
-            f"session is writing one at once. Keep the whole file under {S._cont().FULL_DOCUMENT_CHARS - 500} "
+            f"session-retro audits), save it to {path}, and do not invoke the conexus:continuation skill or command: "
+            f"it names another file, and every session is writing one at once. Keep the whole file under {S._cont().FULL_DOCUMENT_CHARS - 500} "
             f"characters, so the new session gets all of it without reading the file. The file starts with these four lines exactly:\n"
             + "\n".join(header) + "\n"
             f"then a `{S._cont().TITLE_PREFIX} <topic>` title, then these `## ` headings, each with something under it: "
@@ -334,8 +334,8 @@ def check_unavailable() -> str:
     hook = str(nx.with_name("nx-hook")) if nx.parent != Path(".") else "nx-hook"
     env = {k: v for k, v in os.environ.items() if k not in S._SESSION_ENV}
     try:  # an empty payload is not a `startup`: the verb, where it exists, reads and says nothing
-        r = S.subprocess.run([hook, "continuation-check"], input="{}", capture_output=True, text=True, timeout=60,
-                             env=env)
+        r = S.subprocess.run([hook, "continuation-check"], input="{}", capture_output=True, text=True, encoding="utf-8",
+                             timeout=60, env=env)
     except (OSError, S.subprocess.SubprocessError) as e:
         return f"{hook} could not be run ({type(e).__name__})"
     if r.returncode != 0 or "unknown verb" in r.stderr:
