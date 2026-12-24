@@ -630,6 +630,7 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
             + (f" ({', '.join(gone)})" if gone else "")
             + f", {report.running} running, {report.unknown} not judged, {report.other_host} on other hosts, "
               f"{report.skipped_own} own, {report.skipped_delegated} delegated"
+            + (f", {len(report.already_gone)} recorded gone before" if report.already_gone else "")
             + (f", {report.skipped_reserved} inside their 10-minute reservation (run it again after)"
                if report.skipped_reserved else "")
             + (f", {report.skipped_not_lapsed} not lapsed (a leased holder still renewing; run it again after its lease lapses)" if report.skipped_not_lapsed else "")]

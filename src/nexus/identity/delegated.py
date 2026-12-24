@@ -20,7 +20,7 @@ and hands their views back in ``SweepReport.delegated_views``); :func:`sweep_del
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -94,19 +94,35 @@ def check_dispatcher(holder: Mapping[str, Any], *, procs: Processes | Any, host:
 
 
 def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str, Any]], *, host: str,
-                    report: Any = None, identity_dir: Path | None = None, token: Any = None) -> list[str]:
+                    report: Any = None, identity_dir: Path | None = None, token: Any = None,
+                    deadline: float | None = None, clock: Callable[[], float] = time.monotonic) -> list[str]:
     """Report each delegated identity in *views* (live or lapsed bindings on *host*) whose dispatcher is gone to the
     ``gone`` route, with *token* (the calling session's live identity token) when a data credential sends one. Returns the
     ids the engine recorded. A 403 (a credential that may not report ``gone``, or no token) ends it
     quietly and, with a *report* (the main sweep's), marks it ``forbidden`` so the caller deletes no token file; a 409 (rebound, or recorded already) is skipped, as in the main sweep; a 409 ``self_target`` and any other failure of one row is
-    logged as a failed row and the rest are still checked."""
+    logged as a failed row and the rest are still checked.
+
+    As in the main sweep (nexus-fban1), a view the engine has already recorded gone is sent nothing, and no ``gone`` is
+    sent past *deadline* (on *clock*); with a *report* that stop sets ``budget_exhausted``."""
+    from nexus.identity.sweep import already_recorded_gone, budget_spent  # noqa: PLC0415 — sweep imports this module's peers; deferred as TMP_MAX_AGE_S is
+
     recorded: list[str] = []
     for view in views:
         holder = view.get("holder")
         if view.get("kind") != "delegated" or not isinstance(holder, Mapping):
             continue
+        if already_recorded_gone(view):
+            if report is not None:   # a report is any object with the main sweep's counters; these two are read with defaults
+                report.already_gone = [*getattr(report, "already_gone", []), view["id"]]
+            continue
         if check_dispatcher(holder, procs=procs, host=host, identity_dir=identity_dir, identity=str(view.get("id"))).state != GONE:
             continue
+        if budget_spent(deadline, clock):
+            if report is not None:
+                report.budget_exhausted = True
+            return recorded
+        if report is not None:
+            report.gone_calls = getattr(report, "gone_calls", 0) + 1
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:

@@ -27,9 +27,11 @@ from pathlib import Path
 # dispatches a SYNTHETIC verb written into tmp_path, which is not in this
 # package, so it was green throughout and structurally could not see it.
 #
-# Both deferrals are cheap where they land: all nine ``_logger()`` calls
-# below are in ``except`` blocks, and the ``nexus.session`` pair is used
-# only inside ``session_start``.
+# Both deferrals are cheap where they land: the ``_logger()`` calls below
+# are in ``except`` blocks, except ``session_start``'s started and finished
+# events (nexus-fban1), and ``session_start`` runs only in the session-start
+# verb, which configures structlog anyway; the ``nexus.session`` pair is
+# used only inside ``session_start``.
 
 
 def _logger():
@@ -363,19 +365,33 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # No machine-wide pointer is written (RDR-253 Phase 2 retired the
     # ``current_session`` file): a process finds its session in its env or
     # its own token file, which the binding below writes.
+    import time  # noqa: PLC0415 — stdlib, already loaded by the interpreter
+
+    began = time.monotonic()
     inherited = os.environ.get("NX_SESSION_ID", "").strip() or None
     from nexus.session import generate_session_id  # noqa: PLC0415 — deferred; see the comment at module scope
 
     session_id = inherited or claude_session_id or generate_session_id()
+    # nexus-fban1: a start Claude Code kills at its timeout leaves this line with no session_start_finished after it.
+    _logger().info("session_start_started", session_id=session_id, source=source)
+    stages: dict[str, int] = {}
+
+    def lap(name: str, since: float) -> float:
+        now = time.monotonic()
+        stages[name] = int((now - since) * 1000)
+        return now
 
     # RDR-253 Step 3: bind this session to its identity (the policy table) before the marker, which carries the result.
+    # The host sweep is deferred past the markers (nexus-fban1): they carry the bind's result, never the sweep's.
     identity = _bind_identity(session_id, source)
+    mark = lap("bind_ms", began)
 
     if source in _T1_HANDOFF_SOURCES and session_id and session_id != "unknown":
         _write_t1_handoff_markers(session_id, _identity_marker_fields(identity, source))
     if session_id and session_id != "unknown":
         # Every source, not just clear/resume: see the writer's docstring.
         _write_tuple_watch_session_marker(session_id)
+    mark = lap("markers_ms", mark)
     if _holds_its_identity(identity):
         # RDR-253 Step 6 (nexus-hczdo): close the work rows whose work ended without its end being written (an agent in
         # flight across a restart, a killed lab run). Detached; returns at once; logs a count of what it closed.
@@ -385,6 +401,10 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
             _spawn_work_reap(session_id)
         except Exception:  # noqa: BLE001 — session start must never break on a reap
             pass
+    # The host sweep the bind deferred (nexus-fban1): bounded by SWEEP_BUDGET_S, after every write that needs only the bind.
+    mark = lap("reap_ms", mark)
+    _finish_identity(identity)
+    mark = lap("sweep_ms", mark)
 
     # nexus-gff3g: do NOT claim "T1 scratch initialized" here. This hook only
     # records the session-id; T1 chroma is owned by the MCP server's FastMCP
@@ -400,6 +420,9 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # remaining piece of real I/O (network probe + cache write), computed
     # here rather than inside the pure render.
     text = render_session_start(session_id, mailbox_arm_text=_mailbox_arm_block(session_id, bound=_session_is_bound(identity)))
+    lap("render_ms", mark)
+    _logger().info("session_start_finished", session_id=session_id, source=source,
+                   elapsed_ms=int((time.monotonic() - began) * 1000), **stages)
     return f"{text}\n\n{identity.text()}" if identity is not None and identity.notices else text
 
 
@@ -422,10 +445,21 @@ def _bind_identity(session_id: str, source: str | None):
     try:
         from nexus.hooks.identity_bind import bind_at_session_start  # noqa: PLC0415 — deferred: a hook pays its import cost on every invocation
 
-        return bind_at_session_start(session_id, source)
+        return bind_at_session_start(session_id, source, defer_sweep=True)
     except Exception as exc:  # noqa: BLE001 — session start must never break on identity
         _logger().warning("identity_bind_unavailable", error=str(exc))
         return None
+
+
+def _finish_identity(identity) -> None:
+    """Run the host sweep :func:`_bind_identity` deferred past the marker writes (nexus-fban1). Never raises."""
+    finish = getattr(identity, "finish", None)
+    if not callable(finish):
+        return
+    try:
+        finish()
+    except Exception as exc:  # noqa: BLE001 — session start must never break on the sweep
+        _logger().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
 
 
 def _identity_marker_fields(identity, source: str | None) -> dict:

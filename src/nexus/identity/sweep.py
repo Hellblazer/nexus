@@ -12,11 +12,16 @@ counts it as skipped, never as an error.
 
 Local files the hook owns the cleanup of: the token files of processes the holder check finds gone, and the
 pending files whose process is not running or whose start time differs.
+
+The sweep's cost is bounded, however many bindings the host has piled up (nexus-fban1). A holder the engine has already
+recorded gone (its view carries ``gone_at``) is not reported again: the engine keeps listing it, and on 2026-12-24 the dev
+Mac's listing held 643 such rows among 945, each one a round trip on every start that held a live token. The ``gone`` calls
+a sweep does send stop at :data:`SWEEP_BUDGET_S`; the holders it did not reach wait for the next start.
 """
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,6 +40,21 @@ from nexus.identity.token_file import delete_token_file, parse_token_name, read_
 
 #: A temp file this old is a crashed writer's.
 TMP_MAX_AGE_S: float = 600.0
+
+#: The time one SessionStart sweep may spend sending ``gone`` verdicts (the main and the delegated sweep together), against
+#: the hook's 40 s timeout: about 30 verdicts at the cloud engine's measured 163 ms round trip (nexus-fban1).
+SWEEP_BUDGET_S: float = 5.0
+
+
+def already_recorded_gone(view: Mapping[str, Any]) -> bool:
+    """Whether the engine has already recorded this binding's holder gone: a ``gone_at`` on a binding that is not live.
+    A rebind makes the row live again under a new holder, so a live row is always judged."""
+    return bool(view.get("gone_at")) and view.get("state") != "live"
+
+
+def budget_spent(deadline: float | None, clock: Callable[[], float]) -> bool:
+    """Whether a sweep with *deadline* (on *clock*) has used its time; never with no deadline."""
+    return deadline is not None and clock() >= deadline
 
 _log = structlog.get_logger(__name__)
 
@@ -73,6 +93,12 @@ class SweepReport:
     unjudged_other_registry: int = 0
     #: identities whose ``gone`` the engine refused with an error other than 403/409; the sweep went on past each
     failed: list[str] = field(default_factory=list)
+    #: listed identities whose holder the engine had already recorded gone: no ``gone`` was sent for them
+    already_gone: list[str] = field(default_factory=list)
+    #: the ``gone`` requests this sweep sent (the main and the delegated sweep)
+    gone_calls: int = 0
+    #: the sweep stopped at its deadline with holders left to report
+    budget_exhausted: bool = False
     token_files_removed: list[str] = field(default_factory=list)
     tmp_files_removed: list[str] = field(default_factory=list)
     pending_files_removed: list[str] = field(default_factory=list)
@@ -99,7 +125,8 @@ def stop_reason(report: SweepReport) -> str:
 
 
 def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int, int | None] | None,
-               identity_dir: Path, token: Any = None) -> SweepReport:
+               identity_dir: Path, token: Any = None, deadline: float | None = None,
+               clock: Callable[[], float] = time.monotonic) -> SweepReport:
     """Report the gone holders on *host* to ``gone``. *own* is ``(pid, started_at)`` of the calling process, whose
     binding is skipped. The token file of every holder found gone is deleted too. A holder is judged only against the
     registry directory its own token file names (:func:`~nexus.identity.holder.check_holder`): one bound by a Claude
@@ -109,7 +136,12 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
     sweep quietly (``forbidden``), it is not an error, and a lapsed holder still inside its reservation is counted
     (``skipped_reserved``) and left for a later sweep. Any other refusal of one row is logged and counted
     (``failed``) and the sweep goes on: one failing row does not stop the rest (RDR-253 Test Plan). An engine that
-    cannot be reached at all still ends the sweep, by its own error."""
+    cannot be reached at all still ends the sweep, by its own error.
+
+    A binding the engine has already recorded gone (:func:`already_recorded_gone`) is counted in ``already_gone`` and
+    sent nothing; :func:`clean_local_files` removes its token file. With *deadline* (a :data:`SWEEP_BUDGET_S` budget on
+    *clock*) the sweep sends no ``gone`` past it and sets ``budget_exhausted``: the holders it did not reach are left for
+    the next start (nexus-fban1)."""
     report = SweepReport()
     views = bindings_here(client, host, identity_dir=identity_dir)
     report.listed = len(views)
@@ -128,6 +160,9 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
         if own is not None and holder.get("pid") == own[0] and holder.get("started_at") == own[1]:
             report.skipped_own += 1
             continue
+        if already_recorded_gone(view):
+            report.already_gone.append(view["id"])
+            continue
         report.checked += 1
         verdict = check_holder(holder, procs=procs, host=host, identity_dir=identity_dir)
         if verdict.state != GONE:
@@ -140,6 +175,10 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             else:
                 report.other_host += 1
             continue
+        if budget_spent(deadline, clock):
+            report.budget_exhausted = True
+            return report
+        report.gone_calls += 1
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
@@ -195,7 +234,7 @@ def clean_local_files(identity_dir: Path, procs: Processes | Any, *, host: str, 
         if check_holder(holder, procs=procs, host=host, identity_dir=identity_dir).state != GONE:
             continue
         still_listed = rep.holders.get(record.identity) == (pid, started_at)
-        if record.identity in rep.recorded_gone or not still_listed:
+        if record.identity in rep.recorded_gone or record.identity in rep.already_gone or not still_listed:
             delete_token_file(path)
             if path.name not in rep.token_files_removed:
                 rep.token_files_removed.append(path.name)
