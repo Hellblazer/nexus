@@ -208,6 +208,7 @@ Usage:
 """
 import argparse
 import ctypes
+import functools
 import glob
 import hashlib
 import json
@@ -1792,33 +1793,33 @@ def resume_draft_base(s: dict) -> str:
 PLAN_PATH = ""
 # The continuation half lives in restart_continuation.py, beside this script; these are its names here.
 _RC = _load_by_path("_nx_restart_continuation", Path(__file__).resolve().with_name("restart_continuation.py"))
-_RC.bind(globals())
-identity_lookup = _RC.identity_lookup
-identity_now = _RC.identity_now
-_viewed = _RC._viewed
-continuation_plan = _RC.continuation_plan
+_HOST = _RC.ScriptHost(globals())
+identity_lookup = functools.partial(_RC.identity_lookup, _HOST)
+identity_now = functools.partial(_RC.identity_now, _HOST)
+_viewed = functools.partial(_RC._viewed, _HOST)
+continuation_plan = functools.partial(_RC.continuation_plan, _HOST)
 continuation_owner = _RC.continuation_owner
-handoff_path = _RC.handoff_path
-record_in_plan = _RC.record_in_plan
-record_launch = _RC.record_launch
-record_successor = _RC.record_successor
-relaunch_hint = _RC.relaunch_hint
-tell_rejected = _RC.tell_rejected
-verified_tally = _RC.verified_tally
-identity_generation = _RC.identity_generation
-check_unavailable = _RC.check_unavailable
-finish_plan = _RC.finish_plan
-record_continuation = _RC.record_continuation
-arm_continuation = _RC.arm_continuation
-handoff_marker = _RC.handoff_marker
-handoff_prompt = _RC.handoff_prompt
+handoff_path = functools.partial(_RC.handoff_path, _HOST)
+record_in_plan = functools.partial(_RC.record_in_plan, _HOST)
+record_launch = functools.partial(_RC.record_launch, _HOST)
+record_successor = functools.partial(_RC.record_successor, _HOST)
+relaunch_hint = functools.partial(_RC.relaunch_hint, _HOST)
+tell_rejected = functools.partial(_RC.tell_rejected, _HOST)
+verified_tally = functools.partial(_RC.verified_tally, _HOST)
+identity_generation = functools.partial(_RC.identity_generation, _HOST)
+check_unavailable = functools.partial(_RC.check_unavailable, _HOST)
+finish_plan = functools.partial(_RC.finish_plan, _HOST)
+record_continuation = functools.partial(_RC.record_continuation, _HOST)
+arm_continuation = functools.partial(_RC.arm_continuation, _HOST)
+handoff_marker = functools.partial(_RC.handoff_marker, _HOST)
+handoff_prompt = functools.partial(_RC.handoff_prompt, _HOST)
 start_verdict = _RC.start_verdict
-verification = _RC.verification
-note_verification = _RC.note_verification
-_live_session_ids = _RC._live_session_ids
-revive_plan = _RC.revive_plan
-hold_for_reboot = _RC.hold_for_reboot
-_write_handoffs = _RC._write_handoffs
+verification = functools.partial(_RC.verification, _HOST)
+note_verification = functools.partial(_RC.note_verification, _HOST)
+_live_session_ids = functools.partial(_RC._live_session_ids, _HOST)
+revive_plan = functools.partial(_RC.revive_plan, _HOST)
+hold_for_reboot = functools.partial(_RC.hold_for_reboot, _HOST)
+_write_handoffs = functools.partial(_RC._write_handoffs, _HOST)
 
 
 def ask_line(s: dict, path: str) -> str:

@@ -9,8 +9,6 @@ resumed instead.
 from __future__ import annotations
 
 import argparse
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
@@ -25,66 +23,12 @@ import pytest
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 from tests._restart_identity import continuation_doc
+from tests._restart_continuation import (
+    _accepted, _entry, _from_plan, _from_plan_box, _launch_line_args, _log, _planned, _restart_env, _session,
+    _show_fails, crs, held,
+)
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
 RULE = "\x1b[38;5;245m" + "─" * 40
-
-
-def _load():
-    loader = importlib.machinery.SourceFileLoader("claude_restart_sessions_continuation", str(SCRIPT))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def held() -> dict:
-    """What `nx identity show --session` answers; a test changes it to change the session's identity."""
-    return {"id": "i7", "kind": "seat", "name": "wren", "generation": 3}
-
-
-@pytest.fixture
-def crs(monkeypatch, tmp_path, held):
-    module = _load()
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # transcripts
-    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setattr(module, "LOG", tmp_path / "restart.log")
-    monkeypatch.setattr(module, "PLAN_DIR", tmp_path / "plans")
-    monkeypatch.setattr(module, "SESSIONS", tmp_path / "sessions")
-    (tmp_path / "sessions").mkdir()
-    # Never this machine's managed settings, user settings or installed plugins.
-    monkeypatch.setattr(module, "MANAGED_SETTINGS", (tmp_path / "managed-settings.json",))
-    monkeypatch.setattr(module, "USER_SETTINGS", tmp_path / "user-settings.json")
-    monkeypatch.setattr(module, "INSTALLED", tmp_path / "installed_plugins.json")
-    monkeypatch.setattr(module, "_nx_identity", lambda *a, **_k: subprocess.CompletedProcess(
-        a, 0 if held else 1, json.dumps(held) if held else "", "" if held else "unknown_session"))
-    monkeypatch.setattr(module, "ensure_seat", lambda _s: "")
-    monkeypatch.setattr(module, "wake_resumed", lambda: None)
-    monkeypatch.setattr(module, "ASK_DIR", tmp_path)  # a typed ask writes its instructions here
-    monkeypatch.setattr(module, "typed_ask", lambda *_a: pytest.fail("the script typed an ask into a pane"))
-    return module
-
-
-def _log(tmp_path: Path) -> str:
-    path = tmp_path / "restart.log"
-    return path.read_text(encoding="utf-8") if path.exists() else ""
-
-
-def _session(tmp_path: Path, **extra) -> dict:
-    return {"sessionId": "old-sid", "name": "wren", "pid": 111, "pane": "%1", "cwd": str(tmp_path),
-            "argv": "claude -n wren", "tmux": "x:@1.%1", **extra}
-
-
-def _accepted(crs, s: dict) -> str:
-    """The session has written its handoff and the script has accepted it; returns its path."""
-    path = crs.handoff_path(s)
-    crs._cont().ensure_dir(Path(path).parent)
-    Path(path).write_text(continuation_doc(crs, s), encoding="utf-8")
-    s["continuation"]["sha256"] = crs._cont().file_sha256(path)
-    s["handoff_prompts"] = 1
-    return path
 
 
 # ── F2: a grey suggestion is not a draft ──────────────────────────────────────
@@ -180,12 +124,6 @@ def test_a_session_with_no_seat_is_handed_over_unverified(crs, tmp_path, held) -
     assert crs.arm_continuation(s, path, "/d.txt") == (f"cat {path} /d.txt", "")
     assert "no restart record (it holds no seat" in _log(tmp_path)
     assert not (tmp_path / "cfg" / "continuations" / "i7" / "expected.json").exists()
-
-
-def _show_fails(crs, monkeypatch) -> None:
-    monkeypatch.setattr(crs, "_nx_identity", lambda *a, **_k: subprocess.CompletedProcess(
-        a, 1, "", "Error: the engine is not answering (connection refused)"))
-    crs.VIEWS.clear()
 
 
 def _write_fails(crs, monkeypatch) -> None:
@@ -316,26 +254,6 @@ def test_a_handoff_counts_only_with_every_section(crs, monkeypatch, tmp_path, sk
 
 
 # ── the relaunch line and the count ───────────────────────────────────────────
-
-
-def _restart_env(crs, monkeypatch, tmp_path) -> list[str]:
-    """restart() with no tmux: returns the list the typed launch line lands in; the new session then registers."""
-    typed: list[str] = []
-    new = {"sessionId": "new-sid", "pid": 999, "kind": "interactive", "tmux": "x:@1.%1"}
-
-    def fake_tmux(*a) -> None:
-        if "-l" in a:
-            typed.append(a[-1])
-            (tmp_path / "sessions" / "new.json").write_text(json.dumps(new), encoding="utf-8")
-
-    monkeypatch.setattr(crs, "tmux", fake_tmux)
-    monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
-    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
-    monkeypatch.setattr(crs, "pane_state", lambda _p: None)
-    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
-    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "auto")
-    fake_clock(crs, monkeypatch)
-    return typed
 
 
 def test_the_relaunch_line_carries_the_seat_the_mode_and_the_nonce_prompt(crs, monkeypatch, tmp_path) -> None:
@@ -485,297 +403,6 @@ def test_the_done_line_counts_fresh_and_verified_and_names_who_was_resumed_inste
     done = [ln for ln in _log(tmp_path).splitlines() if "=== done" in ln][0]
     assert "3 of 3 restarted (2 fresh, 1 verified, 1 resumed)" in done
     assert "asked --fresh but resumed: gamma" in done and "fresh but not verified: beta" in done
-
-
-# ── a reboot: --handoffs-only, then --from-plan ───────────────────────────────
-
-
-def test_handoffs_only_records_for_a_day_and_restarts_nothing(crs, monkeypatch, tmp_path) -> None:
-    s = _session(tmp_path)
-    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
-    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
-    now = fake_clock(crs, monkeypatch)[0]
-
-    def handoffs(found, *_a, **_k) -> dict:
-        return {x["sessionId"]: _accepted(crs, x) for x in found}
-
-    monkeypatch.setattr(crs, "write_handoffs", handoffs)
-    monkeypatch.setattr(crs, "run_when_idle", lambda *_a, **_k: pytest.fail("restarted"))
-    a = argparse.Namespace(fresh=True, wait=1, handoff_timeout=1, nx=None, fallback_resume=False, handoffs_only=True,
-                           repo=str(tmp_path), endpoint="")
-    assert crs._roll(a, [s], [s], [], {"idle"}, None) == 0
-    record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
-    assert record["expires_at"] == pytest.approx(now + 24 * 3600)
-    assert f"claude-restart-sessions --from-plan {plan_file}" in _log(tmp_path)
-
-
-def _planned(crs, monkeypatch, tmp_path) -> tuple[dict, Path, str]:
-    s = _session(tmp_path)
-    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
-    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
-    path = _accepted(crs, s)
-    crs.arm_continuation(s, path, "")
-    monkeypatch.setattr(crs, "PLAN_PATH", "")
-    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
-    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "")
-    return s, plan_file, path
-
-
-def _from_plan(plan_file: Path, **extra) -> argparse.Namespace:
-    return argparse.Namespace(from_plan=str(plan_file), only=[], skip=[], dry_run=False, tmux_session="vibes",
-                              verify_timeout=5, **extra)
-
-
-@pytest.mark.parametrize(("meanwhile", "expect"), [
-    ("nothing", "fresh"), ("edited", "resume"), ("prompted", "resume"), ("read", "consumer"),
-])
-def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
-    crs, monkeypatch, tmp_path, meanwhile: str, expect: str,
-) -> None:
-    s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
-    monkeypatch.setattr(crs, "check_unavailable", lambda: "")
-    directory = tmp_path / "cfg" / "continuations" / "i7"
-    if meanwhile == "edited":
-        Path(path).write_text("changed", encoding="utf-8")
-    elif meanwhile == "prompted":
-        monkeypatch.setattr(crs, "prompt_count", lambda _sid: 2)
-    elif meanwhile == "read":
-        os.rename(directory / "expected.json", directory / "consumed-reader-sid.json")
-    else:
-        (directory / "expected.json").unlink()  # pruned or lost over the reboot: --from-plan writes it again
-    windows: list[str] = []
-    registered = {"sessionId": {"fresh": "new-sid", "resume": "old-sid", "consumer": "reader-sid"}[expect],
-                  "pid": 999, "kind": "interactive", "tmux": "vibes:@2.%9"}
-
-    def tmux_run(*a) -> subprocess.CompletedProcess:
-        if a[0] == "new-window":
-            windows.append(a[-1])
-            (tmp_path / "sessions" / "new.json").write_text(json.dumps(registered), encoding="utf-8")
-        return subprocess.CompletedProcess(a, 0, "%9\n", "")
-
-    monkeypatch.setattr(crs, "tmux_run", tmux_run)
-    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
-    monkeypatch.setattr(crs, "_resumed", lambda d, _p, pane: {**d, "pane": pane})
-    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
-    checked: list[str] = []
-    monkeypatch.setattr(crs, "note_verification", lambda _n, _s, sid: checked.append(sid))
-    fake_clock(crs, monkeypatch)
-
-    assert crs.revive_plan(_from_plan(plan_file)) == 0
-
-    assert len(windows) == 1
-    args = shlex.split(windows[0].split(" && ", 1)[1].rsplit(";", 1)[0])
-    if expect == "fresh":
-        assert args[:2] == ["NX_RESTART_CONTINUATION_CHECK=1", "NX_SEAT=wren"] and "--resume" not in args
-        assert args[-1] == crs._cont().first_prompt(s["continuation"]["nonce"])
-        assert checked == ["new-sid"]
-        assert (directory / "expected.json").exists()
-        assert "(1 fresh, 0 verified, 0 resumed)" in _log(tmp_path)
-    else:
-        assert args[args.index("--resume") + 1] == registered["sessionId"]
-        assert not any(x.startswith("NX_RESTART_CONTINUATION_CHECK") for x in args)
-        assert checked == [] and "(0 fresh, 0 verified, 1 resumed)" in _log(tmp_path)
-
-
-def _from_plan_box(crs, monkeypatch, tmp_path, sid: str = "new-sid", why: str = "") -> list[str]:
-    """revive_plan() with no tmux: returns the launch lines; each launch registers session *sid*, whose start check
-    said *why* it did not verify ("" for verified)."""
-    monkeypatch.setattr(crs, "check_unavailable", lambda: "")
-    windows: list[str] = []
-    registered = {"sessionId": sid, "pid": 999, "kind": "interactive", "tmux": "vibes:@2.%9"}
-
-    def tmux_run(*a) -> subprocess.CompletedProcess:
-        if a[0] == "new-window":
-            windows.append(a[-1])
-            (tmp_path / "sessions" / f"new{len(windows)}.json").write_text(json.dumps(registered), encoding="utf-8")
-        return subprocess.CompletedProcess(a, 0, "%9\n", "")
-
-    monkeypatch.setattr(crs, "tmux_run", tmux_run)
-    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
-    monkeypatch.setattr(crs, "_resumed", lambda d, _p, pane: {**d, "pane": pane})
-    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
-    monkeypatch.setattr(crs, "verification", lambda *_a, **_k: why)
-    fake_clock(crs, monkeypatch)
-    return windows
-
-
-def _launch_line_args(window: str) -> list[str]:
-    return shlex.split(window.split(" && ", 1)[1].rsplit(";", 1)[0])
-
-
-def _entry(plan_file: Path) -> dict:
-    return json.loads(plan_file.read_text())["sessions"][0]
-
-
-def _reboot_again(tmp_path: Path) -> None:
-    for f in (tmp_path / "sessions").glob("*.json"):
-        f.unlink()
-
-
-def test_a_second_run_from_a_plan_resumes_the_successor_and_never_replays_the_handoff(
-        crs, monkeypatch, tmp_path, held) -> None:
-    """The record is not renamed in this box (the check is stubbed), so it is the plan that says who took over."""
-    _s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
-    windows = _from_plan_box(crs, monkeypatch, tmp_path)
-    assert crs.revive_plan(_from_plan(plan_file)) == 0
-    assert json.loads(plan_file.read_text())["sessions"][0]["successor"] == {"sessionId": "new-sid", "generation": 4}
-
-    assert crs.revive_plan(_from_plan(plan_file)) == 0  # still live: nothing to do, and not a failure
-    assert len(windows) == 1 and "session new-sid is already live" in _log(tmp_path)
-
-    held["generation"] = 4
-    _reboot_again(tmp_path)
-    assert crs.revive_plan(_from_plan(plan_file)) == 0
-    args = shlex.split(windows[1].split(" && ", 1)[1].rsplit(";", 1)[0])
-    assert args[args.index("--resume") + 1] == "new-sid" and path not in windows[1]
-
-    held["generation"] = 5
-    _reboot_again(tmp_path)
-    assert crs.revive_plan(_from_plan(plan_file)) == 0, "a third reboot still knows the generation"
-    assert len(windows) == 3 and "--resume new-sid" in windows[2]
-
-
-@pytest.mark.parametrize(("spoil", "said"), [
-    ("held-again", "SKIP wren: i7 was held again since the plan was written: generation 5, the plan knows of 3"),
-    ("lookup-fails", "SKIP wren: could not check whether i7 was held again (nx identity show failed"),
-])
-def test_from_plan_leaves_a_seat_alone_that_it_cannot_say_is_still_the_planned_one(
-        crs, monkeypatch, tmp_path, held, spoil: str, said: str) -> None:
-    _s, plan_file, _path = _planned(crs, monkeypatch, tmp_path)
-    windows = _from_plan_box(crs, monkeypatch, tmp_path)
-    if spoil == "held-again":
-        held["generation"] = 5
-    else:
-        _show_fails(crs, monkeypatch)
-    assert crs.revive_plan(_from_plan(plan_file)) == 1
-    assert windows == [] and said in _log(tmp_path)
-
-
-def _rolled(crs, monkeypatch, tmp_path, *, why: str = "") -> tuple[dict, Path, str]:
-    """One fresh restart of wren in a run with a plan; the new session's start check said *why* ("" = verified)."""
-    _restart_env(crs, monkeypatch, tmp_path)
-    s = _session(tmp_path)
-    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
-    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
-    path = _accepted(crs, s)
-    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
-    monkeypatch.setattr(crs, "verification", lambda *_a, **_k: why)
-    assert crs.restart(s, path) is True
-    monkeypatch.setattr(crs, "PLAN_PATH", "")
-    return s, plan_file, path
-
-
-def test_a_roll_records_the_successor_in_its_plan_once_its_start_check_verified(crs, monkeypatch, tmp_path) -> None:
-    _s, plan_file, _path = _rolled(crs, monkeypatch, tmp_path)
-    assert _entry(plan_file)["successor"] == {"sessionId": "new-sid", "generation": 4}
-
-
-@pytest.mark.parametrize("why", [
-    "its start check refused it", "the start check never used its record (it is off, or did not run)",
-], ids=["refused", "never-ran"])
-def test_an_unverified_fresh_launch_is_started_fresh_again_from_the_plan_never_resumed(
-        crs, monkeypatch, tmp_path, held, why: str) -> None:
-    """The session that was launched took over nothing: resuming it would put an empty conversation on the seat and
-    leave the handoff unused."""
-    s, plan_file, _path = _rolled(crs, monkeypatch, tmp_path, why=why)
-    entry = _entry(plan_file)
-    assert "successor" not in entry and entry["launched"] == {"sessionId": "new-sid", "generation": 4}
-
-    held["generation"] = 4  # the launched process had bound the seat
-    _reboot_again(tmp_path)
-    windows = _from_plan_box(crs, monkeypatch, tmp_path, sid="third-sid")
-    assert crs.revive_plan(_from_plan(plan_file)) == 0
-
-    args = _launch_line_args(windows[0])
-    assert "--resume" not in args and args[-1] == crs._cont().first_prompt(s["continuation"]["nonce"])
-    record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
-    assert record["generation"] == 4, "the check wants the launch to hold the next generation after this one"
-    assert "session new-sid was launched from its handoff and not verified; starting fresh on it again" in _log(tmp_path)
-    assert _entry(plan_file)["successor"] == {"sessionId": "third-sid", "generation": 5}
-
-
-@pytest.mark.parametrize("seatless", [
-    {"kind": "ephemeral", "name": None}, {},
-], ids=["no-seat", "no-identity"])
-def test_a_cat_launch_is_resumed_from_the_plan_and_said_to_have_started_unverified(
-        crs, monkeypatch, tmp_path, held, seatless: dict) -> None:
-    """No start check runs for it, so it can never verify; it is still the session that did the work since the roll."""
-    held.update(seatless) if seatless else held.clear()
-    _s, plan_file, path = _rolled(crs, monkeypatch, tmp_path, why="never asked")
-    successor = _entry(plan_file)["successor"]
-    assert (successor["sessionId"], successor["unverified"]) == ("new-sid", True)
-
-    for reboot in (1, 2):  # the mark survives the resume that the first one records
-        _reboot_again(tmp_path)
-        windows = _from_plan_box(crs, monkeypatch, tmp_path)
-        assert crs.revive_plan(_from_plan(plan_file)) == 0, reboot
-        args = _launch_line_args(windows[0])
-        assert args[args.index("--resume") + 1] == "new-sid" and path not in windows[0]
-    said = _log(tmp_path)
-    assert said.count("wren: resuming new-sid (started unverified: no identity/seat)") == 2
-    assert said.count("(0 fresh, 0 verified, 1 resumed); started unverified: wren") == 2
-
-
-def test_an_unverified_launch_with_no_good_handoff_left_resumes_the_old_session_and_says_so(
-        crs, monkeypatch, tmp_path, held) -> None:
-    _s, plan_file, path = _rolled(crs, monkeypatch, tmp_path, why="its start check refused it")
-    Path(path).write_text("changed", encoding="utf-8")
-    held["generation"] = 4
-    _reboot_again(tmp_path)
-    windows = _from_plan_box(crs, monkeypatch, tmp_path, sid="old-sid")
-    assert crs.revive_plan(_from_plan(plan_file)) == 0
-    args = _launch_line_args(windows[0])
-    assert args[args.index("--resume") + 1] == "old-sid"
-    said = _log(tmp_path)
-    assert "resuming, not fresh: its continuation file changed" in said
-    assert "session new-sid was launched from its handoff and not verified" in said
-
-
-def test_an_unverified_launch_that_is_still_running_is_left_for_the_operator(crs, monkeypatch, tmp_path, held) -> None:
-    _s, plan_file, _path = _rolled(crs, monkeypatch, tmp_path, why="its start check refused it")
-    held["generation"] = 4
-    windows = _from_plan_box(crs, monkeypatch, tmp_path)
-    assert crs.revive_plan(_from_plan(plan_file)) == 1
-    assert windows == [] and "session new-sid, launched from its handoff and not verified, is still running" in _log(tmp_path)
-
-
-def test_a_launch_that_never_registers_is_still_counted_as_having_held_the_seat(
-        crs, monkeypatch, tmp_path, held) -> None:
-    _restart_env(crs, monkeypatch, tmp_path)
-    monkeypatch.setattr(crs, "tmux", lambda *_a: None)
-    s = _session(tmp_path)
-    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
-    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
-    with pytest.raises(crs.RelaunchStalled):
-        crs.restart(s, _accepted(crs, s))
-    assert _entry(plan_file)["launched"] == {"sessionId": "", "generation": 4}
-    said = _log(tmp_path)
-    assert f"claude-restart-sessions --from-plan {plan_file} --only wren" in said and "give it `cat" not in said
-
-
-def test_a_fresh_session_that_never_took_its_prompt_is_relaunched_through_the_check_not_by_hand(
-        crs, monkeypatch, tmp_path, held) -> None:
-    _restart_env(crs, monkeypatch, tmp_path)
-    s = _session(tmp_path)
-    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
-    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
-    monkeypatch.setattr(crs, "transcript_has", lambda *_a: False)
-    assert crs.restart(s, _accepted(crs, s)) is False
-    said = _log(tmp_path)
-    assert f"exit what runs in %1, then run: claude-restart-sessions --from-plan {plan_file} --only wren" in said
-    assert "give it `cat" not in said
-
-
-def test_an_unverified_launch_that_stalls_points_back_at_the_old_session(crs, monkeypatch, tmp_path, held) -> None:
-    """No identity or seat: there is no check to relaunch it through."""
-    held.clear()
-    _restart_env(crs, monkeypatch, tmp_path)
-    monkeypatch.setattr(crs, "tmux", lambda *_a: None)
-    s = _session(tmp_path)
-    with pytest.raises(crs.RelaunchStalled):
-        crs.restart(s, _accepted(crs, s))
-    said = _log(tmp_path)
-    assert "claude --resume old-sid" in said and "give it `cat" not in said and "--from-plan" not in said
 
 
 def _installation(crs, monkeypatch, tmp_path, *, plugin: str = "both", nx: str = "has-verb") -> None:
@@ -1017,6 +644,11 @@ def test_handoffs_only_updates_no_plugin(crs, monkeypatch, tmp_path, handoffs_on
     monkeypatch.setattr(sys, "argv", ["claude-restart-sessions", "--detached", "--plan", str(plan), "--fresh",
                                       "--force", *flags])
     assert crs.main() == 0 and len(ran) == updated
+
+
+def test_the_script_provides_every_member_the_continuation_half_declares(crs) -> None:
+    declared = crs._RC.Host.__annotations__
+    assert len(declared) > 40 and [m for m in declared if not hasattr(crs._HOST, m)] == []
 
 
 def test_no_tmux_call_from_a_restart_test_can_find_a_server_of_this_machine(crs) -> None:
