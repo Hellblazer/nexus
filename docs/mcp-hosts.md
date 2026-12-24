@@ -488,7 +488,10 @@ because Codex sends the thread id as `_meta.threadId` on every tool call and
 never in the server's environment (`CODEX_THREAD_ID` does not reach an MCP
 child). The server binds one identity per thread, so one server that several
 threads share keeps their identities apart, and the same thread gets the same
-identity and mailbox again after the app restarts. A call with no
+identity and mailbox again after the app restarts. A thread gets its identity
+on its first nexus tool call. The mail check the hook runs before each prompt
+does not create one, so a thread that has only taken prompts has no mailbox
+and cannot be mailed yet. A call with no
 `_meta.threadId` has no identity. A server for any other host label has one
 identity and scratch scope per process; use separate processes when
 conversations must be isolated.

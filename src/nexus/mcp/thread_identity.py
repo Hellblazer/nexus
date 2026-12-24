@@ -4,7 +4,9 @@
 Codex never hands its thread id to a stdio server: ``CODEX_THREAD_ID`` is a shell-tool variable and is not in the
 environment of an MCP child. What Codex does send is ``_meta.threadId`` (and ``_meta.sessionId``) on every ``tools/call``
 (``mcp_tool_call.rs`` at rust-v0.177.4). Under ``NX_MCP_HOST=codex`` this module reads it and binds a session identity
-from it, on the first call of each thread:
+from it, on the first nexus tool call of each thread. ``mailbox_peek``, which the prompt hook calls before every prompt,
+is a look and not such a call (nexus-fban1): it takes up the identity the thread already has, live, and creates none
+(:func:`identity_lease.resume_only`), so a thread that only takes prompts has no identity and no mailbox. The binding:
 
 * the session id is derived from the thread id (:func:`thread_session_id`), so the same thread has the same session id
   in every process that serves it;
@@ -152,6 +154,12 @@ def _call_lease() -> Any | None:
     thread_id, identities = _THREAD.get(), _IDENTITIES
     return (identity_lease.current() if _NO_THREAD_CALL.get()
             else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+
+
+def no_identity() -> bool:
+    """Whether the call's own thread has no identity to look at: its lease asked, found none to take up, and made none
+    because only a look had asked (:func:`identity_lease.resume_only`)."""
+    return bool(getattr(_call_lease(), "nothing_to_take_up", False))
 
 
 def suspect_current(held: str | None = None) -> None:
@@ -863,8 +871,6 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
             return CallToolResult(content=[error], is_error=True)
     thread_id = thread_of(ctx.params)
     if thread_id is None:
-        from nexus.mcp import identity_lease  # noqa: PLC0415
-
         launcher = identity_lease.current()
         if launcher is not None:
             await asyncio.to_thread(launcher.ensure_live)
@@ -874,10 +880,13 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         finally:
             _NO_THREAD_CALL.reset(flag)
     tree_id = tree_of(ctx.params) or thread_id
-    budget = mail_peek.read_budget() if ctx.params.get("name") == "mailbox_peek" else nullcontext()
+    look = ctx.params.get("name") == "mailbox_peek"
+    budget = mail_peek.read_budget() if look else nullcontext()
+    # The whole look, the bind and a rebind from the read included: none of it may create an identity (nexus-fban1).
+    asking = identity_lease.resume_only() if look else nullcontext()
     identities.pin(thread_id)  # before the lease is made: nothing can let the thread go between its bind and its call
     try:
-        with budget as deadline:
+        with asking, budget as deadline:
             skipping = deadline is not None and mail_peek.breaker_open()
             if skipping:
                 deadline = time.monotonic()  # the peek will not ask the engine: start or join the bind, do not wait on it

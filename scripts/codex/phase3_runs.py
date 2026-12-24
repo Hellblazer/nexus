@@ -15,9 +15,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, applied_policy, codex_identity, expect_delivery, fmt_s, mail_taken,
-                        new_thread, nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict,
-                        who_handled)
+from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, applied_policy, bind_thread, codex_identity, expect_delivery,
+                        fmt_s, mail_taken, new_thread, nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block,
+                        verdict, who_handled)
 from phase3_fixture import FixtureModel
 from phase3_engine import SilentListener, StubIdentityEngine
 from phase3_home import BuildSource, Sandbox, declared_hooks, skip_reason_for_hook
@@ -224,6 +224,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
         started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, \
                 ctx.turn_session("reload-turn", engine=engine, sandbox=ctx.sandbox_for(bead)) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -336,6 +337,7 @@ def check_resume(ctx: Ctx) -> None:
     def compaction() -> tuple[Status, str]:
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("compaction", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -401,6 +403,7 @@ def check_resume(ctx: Ctx) -> None:
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("resume", engine=engine) as s:
             first_app = s.app
             try:
+                bind_thread(ctx, s.app, s.thread)
                 s.prompt("warm: bind the thread")
                 original, who = s.app, codex_identity(engine)
                 with MailPeer(ctx, engine) as peer:
@@ -461,11 +464,13 @@ def check_resume(ctx: Ctx) -> None:
         their own identity, and a message sent to the first thread's identity never reaches them. The first thread keeps its mail."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("denial", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the first thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
                 second_thread, second_policy = ctx.thread(s.app, s.sb, READ_ONLY, "second-thread")
                 t2 = sibling(s, second_thread, "second-thread", second_policy)
+                bind_thread(ctx, s.app, second_thread)
                 since = ctx.clock()
                 t2.prompt("warm: the second thread binds its own identity")
                 second_ids = identities_since(engine, since)
@@ -488,6 +493,7 @@ def check_resume(ctx: Ctx) -> None:
                 ctx.policies.append({"thread": "fork", "requested_sandbox": READ_ONLY, "requested_approval": "never",
                                      "applied_sandbox": got["sandbox"], "applied_approval": got["approval"]})
                 f = sibling(s, forked["thread"]["id"], "fork", {"applied_sandbox": got["sandbox"], "applied_approval": got["approval"]})
+                bind_thread(ctx, s.app, forked["thread"]["id"])
                 window = ctx.clock()
                 after_fork = peer.send(who, "phase3 marker for the parent, sent after the fork point")
                 mark = len(engine.unrouted)
@@ -512,6 +518,7 @@ def check_resume(ctx: Ctx) -> None:
         ctx.turn_gate()
         want = "generation_superseded" if mode == "superseded" else "identity_not_held"
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session(f"stale-{mode}", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -566,6 +573,7 @@ def check_resume(ctx: Ctx) -> None:
         ctx.turn_gate()
         notes: list[str] = []
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("interrupt", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -692,10 +700,12 @@ def check_resume(ctx: Ctx) -> None:
         mail sent to that identity; the parent keeps its own."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("child-parent", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the read-only parent")
             parent_id = codex_identity(engine)
             child_thread, child_policy = ctx.thread(s.app, s.sb, READ_ONLY, "child")
             c = sibling(s, child_thread, "child", child_policy)
+            bind_thread(ctx, s.app, child_thread)
             since = ctx.clock()
             c.prompt("warm: the child binds its own identity")
             child_ids = identities_since(engine, since)
@@ -781,6 +791,7 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
         limit = ctx.read_deadline_s + READ_MARGIN_S
         started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("unavailable-turn", engine=engine) as s:
+            bind_thread(ctx, s.app, s.thread)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:

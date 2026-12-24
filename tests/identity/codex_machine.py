@@ -124,30 +124,42 @@ class Machine:
                                                  capability=lambda timeout: True, read=fail,
                                                  identity_of=lambda: (lambda session: "")))
 
+        def engine_read(payload, timeout):
+            import httpx  # noqa: PLC0415
+
+            record = token_header.current()
+            sent = record.token if record else None
+            self.read_tokens.append(sent)
+            if sent in self.refused_tokens:
+                request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
+                refusal = httpx.Response(401, json=ENGINE_401_BODY, request=request)
+                self.refusals.append(refusal.json())
+                raise httpx.HTTPStatusError("401", request=request, response=refusal)
+            since = (payload.get("since") or {}).get("id")
+            self.answered.set()
+            return {"messages": [m for m in self.mail if since is None or m["id"] > since]}
+
+        @server.tool()
+        def mailbox_peek() -> str:
+            """The product's own tool name, which the middleware tells apart from every other call (a look, not a call that
+            asks for an identity), with the product's wiring for the scope, the token, the holder and "no identity"; only the
+            engine side is ``machine``'s."""
+            from dataclasses import replace  # noqa: PLC0415
+
+            from nexus.mcp import mail_peek  # noqa: PLC0415
+
+            return mail_peek.peek(replace(mail_peek.default_deps(), capability=lambda timeout: True, read=engine_read,
+                                          identity_of=lambda: (lambda session: "")))
+
         @server.tool()
         def peek_engine() -> str:
             """The mailbox read against an engine that holds ``machine.mail`` and answers 401 to a token in
             ``machine.refused_tokens`` (what an engine-only token invalidation looks like to the read). The read sends the call's
-            own token, as the production request does."""
-            import httpx  # noqa: PLC0415
-
+            own token, as the production request does. Its name is not ``mailbox_peek``, so the call is an ordinary one."""
             from nexus.mcp import mail_peek  # noqa: PLC0415
 
-            def read(payload, timeout):
-                record = token_header.current()
-                sent = record.token if record else None
-                self.read_tokens.append(sent)
-                if sent in self.refused_tokens:
-                    request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
-                    refusal = httpx.Response(401, json=ENGINE_401_BODY, request=request)
-                    self.refusals.append(refusal.json())
-                    raise httpx.HTTPStatusError("401", request=request, response=refusal)
-                since = (payload.get("since") or {}).get("id")
-                self.answered.set()
-                return {"messages": [m for m in self.mail if since is None or m["id"] > since]}
-
             return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
-                                                 capability=lambda timeout: True, read=read,
+                                                 capability=lambda timeout: True, read=engine_read,
                                                  identity_of=lambda: (lambda session: ""),
                                                  **({"clock": self.peek_clock} if self.peek_clock else {})))
 

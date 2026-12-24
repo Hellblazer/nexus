@@ -32,10 +32,10 @@ class _Clock:
         return self.now
 
 
-def test_the_breaker_session_config_enables_only_the_hook_tool() -> None:
+def test_the_breaker_session_config_enables_only_the_hook_tool_and_the_read_that_binds() -> None:
     config = tomllib.loads(hook.breaker_server_config(["nx-mcp-codex"], {"NX_MCP_HOST": "127.0.0.1"}))
     server = config["mcp_servers"]["nexus"]
-    assert server["enabled_tools"] == ["mailbox_peek"] == list(hook.BREAKER_ENABLED_TOOLS)
+    assert server["enabled_tools"] == ["mailbox_peek", "tuple_rd"] == list(hook.BREAKER_ENABLED_TOOLS), "no tool that claims or sends"
     assert server["env"] == {"NX_MCP_HOST": "127.0.0.1"} and server["command"] == "nx-mcp-codex"
 
 

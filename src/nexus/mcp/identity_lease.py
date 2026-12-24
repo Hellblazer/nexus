@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import itertools
 import os
 import re
@@ -45,7 +46,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -194,6 +195,23 @@ _SCOPE_OWNERS: weakref.WeakValueDictionary[str, IdentityLease] = weakref.WeakVal
 _SCOPE_LOCK = threading.RLock()
 _LEASE_ORDER = itertools.count()
 
+#: True while the work is a look, not a call that asks for an identity (:func:`resume_only`).
+_RESUME_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("nx_identity_resume_only", default=False)
+
+
+@contextlib.contextmanager
+def resume_only() -> Iterator[None]:
+    """The work inside is a look (a Codex thread's prompt-time ``mailbox_peek``, RDR-268), not a call that asks for an
+    identity (nexus-fban1). A resumable lease built or made ready here takes up the identity its session already has, live,
+    and creates none: not a first one, and not a replacement for one that ended or was released, whether or not a call has
+    asked the lease before. A lease built here stays so, the heartbeat included, until :meth:`IdentityLease.ensure_live`
+    runs outside. A lease that is not resumable is unaffected."""
+    token = _RESUME_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _RESUME_ONLY.reset(token)
+
 
 class IdentityLease:
     """The owner is a standalone MCP session or the nearest Claude ancestor.
@@ -248,6 +266,9 @@ class IdentityLease:
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
+        # A thread's lease made by a look may only take an identity up, until a call asks for one (:func:`resume_only`).
+        self._may_create = not (process_session is not None and process_session.resumable and _RESUME_ONLY.get())
+        self._nothing_to_take_up = False          # the last bind without that permission found no identity to take up
         self._fork_warned: set[str] = set()
         self._started = clock()
         self._next_heartbeat = 0.0
@@ -273,6 +294,11 @@ class IdentityLease:
     def bound(self) -> bool:
         return self.identity is not None and not self.superseded and (
             self._process_session is None or not self._token_lapsed)
+
+    @property
+    def nothing_to_take_up(self) -> bool:
+        """The last attempt found no identity of this session to take up, and made none because only a look had asked."""
+        return self._nothing_to_take_up and not self.bound
 
     def process_record(self) -> TokenFile | None:
         """Snapshot the current in-memory lease for sends and fenced operations."""
@@ -328,7 +354,10 @@ class IdentityLease:
 
     def due(self) -> bool:
         """Whether a heartbeat is due now (every second inside the startup window while unbound, else every 60). One is also
-        due at once after the wall clock stepped backwards, which would otherwise stall the schedule by the step."""
+        due at once after the wall clock stepped backwards, which would otherwise stall the schedule by the step. None is due
+        while there is no identity to keep and none may be made (:func:`resume_only`): only a call asks again."""
+        if self._nothing_to_take_up and not self._may_create:
+            return False
         now = self._clock()
         return now >= self._next_heartbeat or (self._last_wall is not None and now < self._last_wall)
 
@@ -645,18 +674,28 @@ class IdentityLease:
 
     # ── unbound: the pending bind ───────────────────────────────────────────
 
+    def _creating(self) -> bool:
+        """Whether this attempt may make an identity: a call has asked this lease for one, and this work is not a look
+        (:func:`resume_only`), which creates none even for a lease a call has asked before."""
+        return self._may_create and not _RESUME_ONLY.get()
+
     def _bind_process(self) -> bool:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
         facts = self._process_session
         assert facts is not None
         was_held, self._held_by = self._held_by is not None, None   # only the last answer counts: an outage forgets the holder
-        view = self._resume_process(facts) if facts.resumable else None
+        may_create = self._creating()     # read once: a call that asks while this runs makes its own attempt after it
+        self._nothing_to_take_up = False
+        view = self._resume_process(facts, may_create=may_create) if facts.resumable else None
         if isinstance(view, Held):
             if not was_held:
                 _log.info("identity_held_elsewhere", holder=view.holder, consequence="no identity is bound until the holder is gone")
             self._held_by = view.holder
             return False
         if view is None:
+            if not may_create:
+                self._nothing_to_take_up = True
+                return False
             evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
                                      **self._process_evidence())
             client = self._engine()
@@ -685,10 +724,12 @@ class IdentityLease:
         verdict = check_holder(holder, procs=self._procs, host=facts.host, identity_dir=self._idir)
         return holder_process(holder) if verdict.state == GONE else None
 
-    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
+    def _resume_process(self, facts: ProcessSession, *, may_create: bool) -> dict[str, Any] | Held | None:
         """Resume the indexed ephemeral identity or the same thread's still-held seat. A session index is historical:
         it can outlive a release, a change of holder or a move to another session. Never follow a seat across those
-        changes. Keep a contested seat pending so a fresh bind cannot overwrite its index during a restart."""
+        changes. Keep a contested seat pending so a fresh bind cannot overwrite its index during a restart. None when
+        there is nothing to resume: no indexed session, or (without *may_create*) an indexed one that would take a
+        replacement."""
         client = self._engine()
         for attempt in (1, 2):
             try:
@@ -701,7 +742,9 @@ class IdentityLease:
             view = client.show(target)
             seat = view.get("kind") == "seat"
 
-            def replace_indexed() -> dict[str, Any]:
+            def replace_indexed() -> dict[str, Any] | None:
+                if not may_create:
+                    return None
                 return client.replace_thread(target, indexed["generation"], facts.name, evidence_body(
                     session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
 
@@ -769,7 +812,7 @@ class IdentityLease:
             # deliberately released seat. Apply the same session and holder checks as a process restart.
             client = self._engine()
             if facts.resumable and client.show(identity).get("kind") == "seat":
-                view = self._resume_process(facts)
+                view = self._resume_process(facts, may_create=self._creating())
             else:
                 evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
                                          **self._process_evidence())
@@ -827,7 +870,11 @@ class IdentityLease:
         """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
         The work of a heartbeat, done now so a call after a sleep does not wait for the next one. A call that finds the
         lease unready tries at most once per :data:`ENSURE_RETRY_S`, and calls that arrive together share one attempt,
-        so a run of calls against an engine that is down is not a run of connect attempts."""
+        so a run of calls against an engine that is down is not a run of connect attempts. A call outside
+        :func:`resume_only` asks for the identity: from then on the lease may make one. A look that found nothing to take
+        up sets no back-off, so the first call after it is not made to wait."""
+        if not _RESUME_ONLY.get():
+            self._may_create = True
         if self._process_session is None or self.superseded or self._closed or self._ready():
             return
         with self._ensure_lock:
@@ -837,7 +884,8 @@ class IdentityLease:
             self.tick()
             # a lease taken for a suspect waits out the window even when it recovers: an engine that keeps refusing a fresh
             # token must not be asked to start the identity again at every prompt
-            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not self._ready() else 0.0
+            settled = self._ready() or self.nothing_to_take_up
+            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not settled else 0.0
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""

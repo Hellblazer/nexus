@@ -92,8 +92,10 @@ class Server:
         finally:
             conn.close()
 
-    def bind(self, thread: str, timeout: float) -> tuple[str, str]:
-        """The identity and token of ``thread``: minted on its first call (a new one every time with ``STUB_REMINT``)."""
+    def bind(self, thread: str, timeout: float, *, look: bool = False) -> tuple[str, str] | None:
+        """The identity and token of ``thread``: minted on its first tool call (a new one every time with ``STUB_REMINT``). A
+        ``look`` (the prompt's mail check) takes up the identity on record and mints none, as the product does: None when there
+        is none. An engine that cannot say is an error, not None."""
         with self.lock:
             known = self.threads.get(thread)
         with self.state:
@@ -119,8 +121,11 @@ class Server:
                 with self.lock:
                     self.threads[thread] = bound
                 return bound
-            except RuntimeError:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
-                pass
+            except RuntimeError as exc:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
+                if look:
+                    if str(exc) == "HTTP 404":
+                        return None
+                    raise
         from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
         from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
 
@@ -146,7 +151,10 @@ class Server:
         if not thread:
             return response(NOTICE_UNCHECKED)
         try:
-            identity, token = self.bind(thread, self.deadline)
+            bound = self.bind(thread, self.deadline, look=True)
+            if bound is None:
+                return ""  # no identity, so no mailbox: nothing to say, and nothing for the breaker
+            identity, token = bound
             with self.state:
                 supported = self.capability
             if supported is None:

@@ -396,6 +396,20 @@ T1 session mint is authority-free (any holder of a data token can mint any
 session id), so isolation between trees is by convention, as it is between
 Claude sessions (JDR-001, amendment 2026-12-15, Authority bullet).
 
+The prompt's mail check never creates an identity (amended 2026-12-24,
+nexus-fban1). A thread gets its identity on its first nexus tool call. The hook
+calls `mailbox_peek` before every prompt, so binding on that call gave each
+one-shot `codex exec` run an identity that nothing used and nothing ended. A peek
+takes up the identity the engine already indexes for the thread's session, when
+it can be resumed, and reads its mail. It creates none, and that includes the
+replacement for an identity that ended or whose seat was released; the thread
+gets the replacement on its next other tool call. A thread that has only taken
+prompts therefore has no identity and cannot be mailed until its first nexus
+tool call: it has no mailbox address, and the peek adds nothing to its prompts.
+An engine that cannot be asked whether the thread has one gets the fixed
+could-not-check notice (`identity_lease.resume_only`;
+`tests/identity/test_codex_peek_no_mint.py`).
+
 Use a dedicated engine read for the prompt hook. Derive the mailbox and
 recipient from the authenticated identity. Check the token, live state
 and current binding generation before reading, including for identities
@@ -448,8 +462,9 @@ inferred, not run, when this was written: the likely path is a 401 on the read, 
 reaches the failed-read line below, and under `nx-mcp-codex` the next tool call recovers
 the lease. The Step 17 lapsed-lease run is recorded on nexus-c6t9v.3.10 (closed
 2026-12-18). When the tool finds no usable
-token it returns a fixed notice that mail could not be checked, without a network
-call. The same line covers a failed read, a read past the deadline and an open
+token it returns a fixed notice that mail could not be checked, without reading
+the mailbox. A thread with no identity is not that case: the tool adds nothing
+(nexus-fban1, above). The same line covers a failed read, a read past the deadline and an open
 breaker. A hook that is untrusted or edited, a server that never becomes ready and a
 hook that times out fail before the tool runs, so the tool has nothing to say for
 them; they are Codex-side and documented, with no tool notice (Open Question 9,
@@ -708,7 +723,8 @@ expiry as a sleep would, it presents no mail until the lapse is recovered
 (268-research-22). Under `nx-mcp-codex` the lease recovers at the next tool
 call (`IdentityLease.ensure_live`), one attempt per 5 seconds while the engine
 is down (`ENSURE_RETRY_S`). `mailbox_peek` is a tool call, so it recovers the
-lease (`identity_lease.py`). Investigate a
+lease of an identity that can be taken up again; it never replaces one that
+cannot (nexus-fban1; `identity_lease.py`). Investigate a
 documented host notification or a separate Nexus-owned Codex App Server client
 if idle delivery is needed. A client must prove it can target the intended
 thread and distinguish a notification from user input before it starts any
@@ -860,7 +876,9 @@ rebind fails under the managed data credential.
 ### Consequences
 
 - Mail is presented at the next user prompt while the identity is live. The
-  user does not have to ask Codex to check it (Gap 3; Idle delivery).
+  user does not have to ask Codex to check it (Gap 3; Idle delivery). A thread
+  has no identity, and so no address, until its first nexus tool call
+  (Session context and mail).
 - A thread that gets no user prompt does not receive mail. Idle wake and
   broader role coverage are separate decisions (Idle delivery; Step 18).
 - Nexus identity, mail and policy logic is shared across hosts, and each
@@ -1045,7 +1063,8 @@ dd31f48a18 (the tool) and 88524654ea (the declared timeout).
 When the tool finds no usable token, return the fixed notice that mail could
 not be checked, without a network call. Sam's ruling on Open Question 9 (2026-12-14,
 nexus-c6t9v.1.3) set the rule for the other paths: the same line covers a read that
-fails. The Technical Design applies it to a read past the deadline and an open breaker
+fails. A thread with no identity yet is not one of these: the tool adds nothing
+(nexus-fban1; Session context and mail). The Technical Design applies it to a read past the deadline and an open breaker
 as failed reads, and the paths that fail before the tool runs get no tool notice.
 Step 8 extends the line by one variant, chosen by the RDR-268 lead (nexus-c6t9v.2.16):
 a thread whose identity another live process holds shows the same opening with
@@ -1844,3 +1863,4 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-19 | Closed as Implemented, with named exceptions (see Close Record). The sentences that said the Step 17 lapsed-lease run, the Step 2 measurements and the cold start and guard runs were owed now cite the closed beads that record them (nexus-c6t9v.3.10, .1.6, .1.18, .3.11). The Codex Git guard (nexus-e7rm4) is the unmet part of Gap 2. |
 | 2026-12-20 | Amended after the close (status stays closed): the Codex Git guard is built and denies a delegated agent's destructive Git commands only (Sam, nexus-e7rm4), so Gap 2, Agents and enforcement, Consequences, Step 17 and the Close Record say so; the push-attribution question is decided (Sam, nexus-o5x5r), not built. |
 | 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |
+| 2026-12-24 | Amended after the close (status stays closed): the prompt's mail check never creates an identity (nexus-fban1). A thread gets one on its first nexus tool call, so a thread that has only taken prompts cannot be mailed (Session context and mail, Step 6, Idle delivery, Consequences). |

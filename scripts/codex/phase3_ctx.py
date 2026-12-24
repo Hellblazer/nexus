@@ -583,8 +583,19 @@ def only_identity(engine: StubIdentityEngine, who: str, since_s: float, what: st
     return len(reads)
 
 
+def bind_thread(ctx: Ctx, app: Any, thread: str) -> None:
+    """Make the thread's first nexus tool call, a read of a mailbox nobody sends to. A thread binds its identity on such a
+    call and never on the prompt hook's mail check (RDR-268), so a check that mails a thread binds it first. The pause keeps
+    this call's requests out of the next prompt's window."""
+    args = {"subspace": "mailbox/i999", "keys_pattern": {"to": "i999"}, "n": 1}
+    call = app.rpc("mcpServer/tool/call", {"threadId": thread, "server": "nexus", "tool": "tuple_rd", "arguments": args}, seconds=60)
+    if call.get("isError"):
+        raise AssertionError(f"the thread's first tool call failed, so it has no identity: {str(call)[:200]}")
+    ctx.sleep(0.1)
+
+
 def codex_identity(engine: StubIdentityEngine) -> str:
-    """The identity the Codex thread's server bound: the first the stand-in minted (the thread's prompt runs before the peer)."""
+    """The identity the Codex thread's server bound: the first the stand-in minted (the thread is bound before the peer is made)."""
     if not engine.issued:
         raise NotImplementedPart("the Codex thread's server never reached the stand-in engine, so there is no identity to mail")
     return engine.issued[0].identity
