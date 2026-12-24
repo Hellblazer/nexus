@@ -87,7 +87,7 @@ def _heartbeat(monkeypatch) -> None:
 
 
 class _WaitSeen:
-    """A lease's ``ensure_live`` lock that records that somebody had to wait for it."""
+    """One of a lease's locks, recording that somebody had to wait for it."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -100,6 +100,38 @@ class _WaitSeen:
 
     def __exit__(self, *exc: object) -> None:
         self._lock.release()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)   # the shutdown's bounded take of the tick lock
+
+    def release(self) -> None:
+        self._lock.release()
+
+
+def _born_of_a_look(machine: Machine) -> IdentityLease:
+    """The thread's lease as a look builds it, on its own: no registry and no heartbeat thread."""
+    with identity_lease.resume_only():
+        return IdentityLease(client_factory=lambda: machine.engine, config_dir=machine.tmp / "config", procs=machine.procs,
+                             clock=lambda: machine.now[0], client_version="1",
+                             process_session=ProcessSession(session_id=SID, name="codex-019e0000", host=HOST, pid=4001,
+                                                            started_at=4_001_000, proc_start=T0, resumable=True))
+
+
+def _look_at(lease: IdentityLease) -> None:
+    with identity_lease.resume_only():
+        lease.ensure_live()
+
+
+def _unreachable_index(machine: Machine, monkeypatch) -> list[str]:
+    """The session index cannot be reached; the list grows by one at each attempt."""
+    asked: list[str] = []
+
+    def unreachable(session_id: str):
+        asked.append(session_id)
+        raise IdentityUnavailableError("the engine cannot be reached")
+
+    monkeypatch.setattr(machine.engine, "session", unreachable)
+    return asked
 
 
 def _slow_index(machine: Machine, monkeypatch) -> tuple[threading.Event, threading.Event]:
@@ -282,23 +314,85 @@ def test_an_engine_that_cannot_be_asked_keeps_the_could_not_check_notice(machine
 def test_a_tool_call_that_arrives_while_a_looks_lookup_is_in_flight_still_creates_the_identity(machine: Machine, monkeypatch) -> None:
     """The look and the call share the thread's lease. The call asks for the identity while the look is still asking the index."""
     asking, answer = _slow_index(machine, monkeypatch)
-    with identity_lease.resume_only():
-        lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=machine.tmp / "config", procs=machine.procs,
-                              clock=lambda: machine.now[0], client_version="1",
-                              process_session=ProcessSession(session_id=SID, name="codex-019e0000", host=HOST, pid=4001,
-                                                             started_at=4_001_000, proc_start=T0, resumable=True))
-
-    def look() -> None:
-        with identity_lease.resume_only():
-            lease.ensure_live()
-
+    lease = _born_of_a_look(machine)
     queued = lease._ensure_lock = _WaitSeen()  # noqa: SLF001
-    looking = threading.Thread(target=look)
+    looking = threading.Thread(target=_look_at, args=(lease,))
     looking.start()
     assert asking.wait(5)
     calling = threading.Thread(target=lease.ensure_live)
     calling.start()
     assert queued.waiting.wait(5), "the call is queued behind the look before the look answers"
+    answer.set()
+    looking.join(5)
+    calling.join(5)
+    assert lease.bound and _creates(machine) == 1
+    lease.shutdown(wait_for_claude=False)
+
+
+@pytest.mark.parametrize("a_look_failed", [True, False], ids=["after-a-failed-look", "before-the-looks-first-tick"])
+def test_a_heartbeat_in_flight_does_not_take_back_what_a_tool_call_asked_for(machine: Machine, monkeypatch, a_look_failed: bool) -> None:
+    """The heartbeat of a lease born of a look ticks it while it still has nothing: after a look whose lookup failed, or before
+    the look's own first tick. A call that arrives while that tick is asking the index must still bind."""
+    lease = _born_of_a_look(machine)
+    if a_look_failed:
+        with monkeypatch.context() as patch:
+            _unreachable_index(machine, patch)
+            _look_at(lease)
+        assert not lease.bound
+        machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    asking, answer = _slow_index(machine, monkeypatch)
+    queued = lease._tick_lock = _WaitSeen()  # noqa: SLF001
+    beating = threading.Thread(target=lease.tick)
+    beating.start()
+    assert asking.wait(5)
+    calling = threading.Thread(target=lease.ensure_live)
+    calling.start()
+    assert queued.waiting.wait(5), "the call is waiting for the heartbeat's tick"
+    answer.set()
+    beating.join(5)
+    calling.join(5)
+    assert lease.bound and _creates(machine) == 1
+    lease.shutdown(wait_for_claude=False)
+
+
+def test_a_tool_call_does_not_wait_out_the_back_off_a_failed_look_set(machine: Machine, monkeypatch) -> None:
+    server = machine.process()
+    with monkeypatch.context() as patch:
+        asked = _unreachable_index(machine, patch)
+        assert [_look(server), _look(server)] == [mp.NOTICE_UNCHECKED] * 2
+        assert len(asked) == 1, "another prompt does wait it out"
+    assert _who(server)["identity"], "the tool call asks at once"
+    assert _creates(machine) == 1
+
+
+def test_a_tool_call_that_fails_after_a_failed_look_backs_off_the_next_one(machine: Machine, monkeypatch) -> None:
+    server = machine.process()
+    asked = _unreachable_index(machine, monkeypatch)
+    _look(server)
+    assert [_who(server)["identity"], _who(server)["identity"]] == [None, None]
+    assert len(asked) == 2, "one attempt for the prompt and one for the first call; the second call waits"
+
+
+def test_a_tool_call_queued_behind_a_look_that_fails_still_tries(machine: Machine, monkeypatch) -> None:
+    asking, answer = threading.Event(), threading.Event()
+    real = machine.engine.session
+
+    def fails_first(session_id: str):
+        if not asking.is_set():
+            asking.set()
+            assert answer.wait(10)
+            raise IdentityUnavailableError("the engine cannot be reached")
+        return real(session_id)
+
+    monkeypatch.setattr(machine.engine, "session", fails_first)
+    lease = _born_of_a_look(machine)
+    queued = lease._ensure_lock = _WaitSeen()  # noqa: SLF001
+    looking = threading.Thread(target=_look_at, args=(lease,))
+    looking.start()
+    assert asking.wait(5)
+    calling = threading.Thread(target=lease.ensure_live)
+    calling.start()
+    assert queued.waiting.wait(5)
     answer.set()
     looking.join(5)
     calling.join(5)

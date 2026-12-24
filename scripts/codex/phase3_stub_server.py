@@ -224,7 +224,9 @@ class Server:
         if not thread:
             return json.dumps({"error": "No active MCP session identity. Check tuple_subscriptions"}), True
         try:
-            identity, token = self.bind(thread, 10)
+            bound = self.bind(thread, 10)
+            assert bound is not None, "only a look is answered None"
+            identity, token = bound
             if name == "mailbox_send":
                 to = str(args["to"])
                 out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},

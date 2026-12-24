@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.1.9, nexus-c6t9v.2.11, nexus-c6t9v.2.12; scripts/build_codex_plugins.py, scripts/codex/hooks.json, codex/conexus/hooks/
+# guards: nexus-c6t9v.1.9, nexus-c6t9v.2.11, nexus-c6t9v.2.12; scripts/build_codex_plugins.py, scripts/codex/hooks.json, codex/conexus/hooks/, codex/*/skills/
 """The Codex package declares its hooks explicitly, and every declaration is one Codex 0.177.4 loads (RDR-268 Step 4, Step 7).
 
 An Agent Plugins package has no default ``hooks/hooks.json`` (H1): the hooks reach Codex only through
@@ -129,7 +129,7 @@ def rendered(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def differences(committed: Path, fresh: Path) -> list[str]:
-    """The files of the two ``hooks`` directories that are in one and not the other, or differ."""
+    """The files of the two directories that are in one and not the other, or differ."""
     have, want = _tree(committed), _tree(fresh)
     return sorted(k for k in have.keys() | want.keys() if have.get(k) != want.get(k))
 
@@ -138,6 +138,17 @@ def test_the_render_is_the_committed_tree(rendered: Path) -> None:
     for rel in ("conexus/plugin.json", "conexus/hooks/hooks.json", "conexus/hooks/guidance.md", "conexus/hooks/mail-wake.md"):
         assert (rendered / rel).read_bytes() == (CODEX / rel).read_bytes(), rel
     assert differences(CODEX / "conexus/hooks", rendered / "conexus/hooks") == [], "run scripts/build_codex_plugins.py and commit codex/"
+
+
+def test_the_committed_skill_files_are_what_the_build_renders(rendered: Path) -> None:
+    """Every plugin's skills and its ``skill-files.json``: an edit to a skill's source that was not rebuilt is reported."""
+    plugins = sorted(p.parent.name for p in rendered.glob("*/skills"))
+    assert plugins == sorted(p.parent.name for p in CODEX.glob("*/skills")) and "conexus" in plugins
+    assert sum(len(_tree(rendered / p / "skills")) for p in plugins) >= 100, "the render produced too few skill files"
+    stale = [f"{p}/skills/{name}" for p in plugins for name in differences(CODEX / p / "skills", rendered / p / "skills")]
+    stale += [f"{p}/skill-files.json" for p in plugins
+              if (CODEX / p / "skill-files.json").read_bytes() != (rendered / p / "skill-files.json").read_bytes()]
+    assert stale == [], "run scripts/build_codex_plugins.py and commit codex/"
 
 
 def test_the_check_that_the_package_matches_its_source_fails_on_an_edited_copy_a_missing_one_and_an_extra_one(rendered: Path, tmp_path: Path) -> None:

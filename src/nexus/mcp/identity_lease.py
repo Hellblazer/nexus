@@ -251,7 +251,8 @@ class IdentityLease:
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
         self._ensure_lock = threading.Lock()      # calls that find the lease unready queue here, so one of them tries
-        self._ensure_retry_at = 0.0               # no call tries again before this (the clock's time)
+        self._ensure_retry_at = 0.0               # no attempt again before this (the clock's time)
+        self._retry_set_by_look = False           # a look set that back-off: it holds other looks back, never a call
         self.identity: str | None = None
         self.generation: int | None = None
         self.token: str | None = None
@@ -277,7 +278,7 @@ class IdentityLease:
         self._may_create = not (process_session is not None and process_session.resumable and _RESUME_ONLY.get())
         # The last bind without that permission found no identity to take up. Written only by _bind_process, under the tick
         # lock; due() and the property read it with no lock. One bool: a stale read costs at most one heartbeat, which
-        # creates nothing because the look that found nothing also took _may_create back.
+        # creates an identity only if a call has asked for one.
         self._nothing_to_take_up = False
         self._fork_warned: set[str] = set()
         self._started = clock()
@@ -708,8 +709,10 @@ class IdentityLease:
             return False
         if view is None:
             if not may_create:
-                # no heartbeat may make one either, not even one already past due(): only the next call
-                self._may_create = False
+                # After a look, no heartbeat may make one either, not even one already past due(): only the next call. Only a
+                # look takes the permission back: a heartbeat that did would overwrite what a call asked for while it ran.
+                if _RESUME_ONLY.get():
+                    self._may_create = False
                 self._nothing_to_take_up = True
                 return False
             evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
@@ -888,7 +891,8 @@ class IdentityLease:
         lease unready tries at most once per :data:`ENSURE_RETRY_S`, and calls that arrive together share one attempt,
         so a run of calls against an engine that is down is not a run of connect attempts. A call outside
         :func:`resume_only` asks for the identity: from then on the lease may make one. A look that found nothing to take
-        up sets no back-off, so the first call after it is not made to wait."""
+        up sets no back-off, and one that failed sets a back-off for looks only (a look makes nothing, so its attempt does
+        not stand for a call's): the first call after either is not made to wait."""
         asking = not _RESUME_ONLY.get()
         if asking:
             self._may_create = True
@@ -897,7 +901,8 @@ class IdentityLease:
         with self._ensure_lock:
             if asking:
                 self._may_create = True   # again: a look that held the lock may have taken it back
-            if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
+            waiting = self._clock() < self._ensure_retry_at and not (asking and self._retry_set_by_look)
+            if self._closed or self._ready() or waiting:
                 return
             suspected = self._suspect
             report = self.tick()
@@ -905,6 +910,7 @@ class IdentityLease:
             # token must not be asked to start the identity again at every prompt
             settled = self._ready() or report.nothing_to_take_up
             self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not settled else 0.0
+            self._retry_set_by_look = not asking
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""

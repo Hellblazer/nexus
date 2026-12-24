@@ -499,7 +499,7 @@ conversations must be isolated.
 The server obtains an ephemeral identity from the engine, renews its lease
 and ends it at clean shutdown. A Codex thread resumes its identity after a restart; another host's reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
-expire during sleep, the next call starts the identity again. If the engine refuses, the next tool call binds a new one; the prompt's mail check never does. Check the address with `tuple_subscriptions` before sending.
+expire during sleep, the server starts the identity again, and a new one replaces it if the engine refuses. The prompt's mail check never creates an identity. Check the address with `tuple_subscriptions` before sending.
 While binding is pending or expired, `mailbox_send` returns an error.
 Use only the bound identity as a sender override for `mailbox_send`.
 A `tuple_ack` mailbox reply with no sender also requires a bound identity.

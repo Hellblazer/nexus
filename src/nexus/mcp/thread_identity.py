@@ -487,7 +487,8 @@ class ThreadIdentities:
         for thread_id in forgotten:
             del self._served[thread_id]
         holding = [t for t, lease in self._leases.items() if getattr(lease, "identity", None) is not None]
-        empty = [t for t in self._leases if t not in set(holding)]
+        held = set(holding)
+        empty = [t for t in self._leases if t not in held]
         keep = (serving, next(reversed(self._leases), None))
         victims = self._least_used(holding, keep) + self._least_used(empty, keep)
         dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in victims]
