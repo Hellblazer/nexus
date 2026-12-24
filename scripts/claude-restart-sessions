@@ -3487,7 +3487,7 @@ MODE_LINES = {"fresh": "fresh: each session writes a handoff, then starts fresh"
 
 
 def record_last_run(a: argparse.Namespace) -> None:
-    """Remember this run's mode and options, so a later bare run cannot silently flip the mode."""
+    """Remember this run's mode and options: a later bare run takes the same mode."""
     LAST_RUN.parent.mkdir(parents=True, exist_ok=True)
     tmp = LAST_RUN.with_suffix(".tmp")
     tmp.write_text(json.dumps({"mode": "fresh" if a.fresh else "resume", "nx": a.nx, "no_update": a.no_update,
@@ -3680,10 +3680,10 @@ def main() -> int:
                 return EXIT_REFUSED
             skipped_n = before - len(found)
         last = read(LAST_RUN)
-        if not (a.fresh or a.resume) and isinstance(last, dict) and last.get("mode") == "fresh":
-            print("the last restart was --fresh; pass --fresh or --resume")
-            if not a.dry_run:
-                return 4
+        followed = not (a.fresh or a.resume) and isinstance(last, dict) and last.get("mode") == "fresh"
+        if followed:  # a bare run keeps the last run's mode: it never flips it without being told
+            a.fresh = True
+            print("the last restart was --fresh, so this one is too; pass --resume to resume instead")
         print(MODE_LINES["fresh" if a.fresh else "resume"])
         if a.fresh and not a.nx and (why := check_unavailable()):  # with --nx it is looked for after the install
             log(f"ABORT: cannot start fresh: {why}; nothing asked, nothing restarted")
@@ -3730,7 +3730,7 @@ def main() -> int:
         except OSError as e:
             log(f"ABORT: cannot write the plan the background run restarts from ({e})")
             return EXIT_REFUSED
-        rest = sys.argv[1:]
+        rest = sys.argv[1:] + (["--fresh"] if followed else [])
         if a.nx and a.fresh:  # gated above; the child installs after the handoffs
             rest = [x for x in rest if x != "--skip-engine-gate"] + ["--skip-engine-gate", "--no-update"]
         elif a.nx:  # converged above; the detached child only restarts

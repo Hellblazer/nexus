@@ -1788,29 +1788,33 @@ def test_each_run_records_its_mode_and_options(crs, rd, monkeypatch) -> None:
     assert (last["mode"], last["no_update"]) == ("resume", False)
 
 
-def test_a_bare_run_after_a_fresh_one_is_refused_until_the_mode_is_named(crs, rd, monkeypatch, capsys) -> None:
+def test_a_bare_run_takes_the_last_runs_mode_and_passes_it_to_the_background_run(crs, rd, monkeypatch, capsys) -> None:
     _good_round(crs, rd)
     assert _run_main(crs, monkeypatch, ["--fresh", "--no-update"])[0] == 0
     capsys.readouterr()
     code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update"])
-    assert code == 4 and tmux_calls == []
-    assert capsys.readouterr().out.splitlines() == ["the last restart was --fresh; pass --fresh or --resume"]
-    assert _run_main(crs, monkeypatch, ["--no-update", "--resume"])[0] == 0
-    assert _run_main(crs, monkeypatch, ["--no-update", "--fresh"])[0] == 0
-    # a bare run after a resume run is fine, and with no last run at all
-    assert _run_main(crs, monkeypatch, ["--no-update", "--resume"])[0] == 0
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
-    (rd / "restart-last.json").unlink()
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
-    (rd / "restart-last.json").write_text("garbage", encoding="utf-8")
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
+    assert code == 0 and "--fresh" in shlex.split(tmux_calls[-1][-1])
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "the last restart was --fresh, so this one is too; pass --resume to resume instead",
+        "fresh: each session writes a handoff, then starts fresh"]
+    code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update", "--resume"])
+    assert code == 0 and "--fresh" not in shlex.split(tmux_calls[-1][-1])
+    # a bare run after a resume run is a resume, and so is one with no last run or an unreadable one
+    for remembered in (None, "gone", "garbage"):
+        if remembered == "gone":
+            (rd / "restart-last.json").unlink()
+        elif remembered:
+            (rd / "restart-last.json").write_text(remembered, encoding="utf-8")
+        code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update"])
+        assert code == 0 and "--fresh" not in shlex.split(tmux_calls[-1][-1])
 
 
-def test_a_dry_run_after_a_fresh_one_prints_the_refusal_and_keeps_its_exit_code(crs, rd, monkeypatch, capsys) -> None:
+def test_a_bare_dry_run_after_a_fresh_one_shows_the_fresh_run(crs, rd, monkeypatch, capsys) -> None:
     _good_round(crs, rd)
     (rd / "restart-last.json").write_text(json.dumps({"mode": "fresh"}), encoding="utf-8")
     assert _run_main(crs, monkeypatch, ["--dry-run"])[0] == 0
-    assert "the last restart was --fresh; pass --fresh or --resume" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "so this one is too" in out and "handoff -> " in out
 
 
 @pytest.mark.parametrize(("argv", "line"), [
