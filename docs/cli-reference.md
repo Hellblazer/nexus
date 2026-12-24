@@ -6507,7 +6507,7 @@ nx identity show --all
 
 Show an identity: its alias, kind, state, liveness, current generation, holder (pid and host), the holder's client version and the five most recent binding rows. `SEAT` is a seat name or an id (`i7`); with neither argument it is the identity of the Claude session the command runs under.
 
-`--all` lists every binding held on this host, each with its client version, and then the live Claude processes here that have no binding (read from the registry files and checked against the process table; a `claude -p` child, entrypoint `sdk-cli`, is left out because its binding is its dispatcher's, and so is a registry file whose pid now belongs to another process). RDR-253's Phase 2 gate reads this list. The engine has no route that lists unheld seats, so an identity with no holder on this host does not appear. A lapsed holder already recorded gone is not listed either; `nx identity show SEAT` still shows it, and `nx identity alive PID` still finds it by its pid.
+`--all` lists every binding held on this host, each with its client version, and then the live Claude processes here that have no binding (read from the registry files and checked against the process table; a `claude -p` child, entrypoint `sdk-cli`, is left out because its binding is its dispatcher's, and so is a registry file whose pid now belongs to another process). RDR-253's Phase 2 gate reads this list. The engine has no route that lists unheld seats, so an identity with no holder on this host does not appear. A lapsed holder already recorded gone is listed too, marked "recorded gone".
 
 | Flag | Description |
 |------|-------------|

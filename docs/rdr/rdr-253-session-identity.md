@@ -1461,7 +1461,8 @@ weeks and no live session was a pre-Phase-1 client: every live Claude process on
 the laptop (registry files) had a binding whose `client_version` was the Step 5
 release or later (the MCP server reports its own version on every renewal, so a
 stale server under a newer plugin is seen), checked by `nx
-identity show --all`, which lists the bindings held on this host and the live
+identity show --all`, which lists the bindings held on this host, the lapsed
+ones recorded gone among them and marked so, and the live
 processes without one (not `claude -p` children, whose binding is their
 dispatcher's). The engine has no route that lists every identity, so an identity
 that no process on this host holds does not appear. The gate was coded as
@@ -1617,8 +1618,9 @@ None.
   no seat has the name, and a name that already is a seat gets no second one; a
   derived name makes none and is not passed back as `-n`; a session holding a seat
   under another display name keeps it through `NX_SEAT`.
-- `nx identity show --all` lists a live process with no binding and leaves out a
-  `claude -p` child and a process whose pid was reused.
+- `nx identity show --all` lists a live process with no binding, and a lapsed
+  holder recorded gone marked so, and leaves out a `claude -p` child and a
+  process whose pid was reused.
 - A delegated child writes its own records, reads its parent's and is refused on
   them; its token file is gone and an `end` row present after every way its
   dispatch ends, a cancellation while its identity is being created included.
@@ -1788,4 +1790,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-20: wording matched to the reviewed engine mail-target check (grant 3; bead nexus-7zu1h): `out` (plain and `mode=replace`) and an `ack` reply to `mailbox/i<digits>` are 404 `unknown_identity` when the tenant has no record of the identity, judged by absence only, never by state, so an ended or unbound identity still accepts mail; a refused reply is judged before the ack and leaves the claim ackable; the mailbox row of the fence table says so. No design change.
 - 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): it works only with a live identity token for that seat, from the session holding it or `--token-file`; the same fence as promote (token names the seat at its current generation, seat held; no token 403 `identity_token_required`, another identity's 403 `not_owner`, a delegated identity's own token 409 `not_a_seat`); renaming any other or an unheld seat still needs the tenant credential; the fence guards against a confused session, not a hostile data-credential holder, and adds no power that holder lacks; a rename cannot be undone (the retired name is never reissued) and has no per-seat cap; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.
 - 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the SessionStart sweep runs in a detached child (`nexus.hooks.identity_sweep_child`), not in the hook; it has a 120 s verdict budget, a random starting row, no request for a row already recorded gone or still reserved, a stop at the first unanswered `gone`, and one child at a time (`sweep.lock`); a compaction start uses the session's own token file and a data credential without one starts none; `NX_IDENTITY_SWEEP_DISABLED=1` turns it off; SessionStart also deletes T1 handoff markers older than 24 h whose MCP server has exited.
-- 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, and a lookup by `pid` is unchanged, so a sweep no longer reads holders already reported. Status stays closed. No verdict, retention or fencing rule changes.
+- 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, and a lookup by `pid` is unchanged, so a sweep no longer reads holders already reported; `nx identity show --all` and the Phase 2 gate ask with `include_gone=1` and mark those rows "recorded gone". Status stays closed. No verdict, retention or fencing rule changes.
