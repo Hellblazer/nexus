@@ -24,15 +24,15 @@ NONCE = "0123456789abcdef0123456789abcdef"
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _armed(root: Path) -> Path:
-    """A continuation for identity i5 at generation 3, and its pending record."""
-    path = c.continuation_path(root, "i5", NONCE)
+def _armed(root: Path, identity: str = "i5") -> Path:
+    """A continuation for *identity* at generation 3, and its pending record."""
+    path = c.continuation_path(root, identity, NONCE)
     c.ensure_dir(path.parent)
-    body = c.header_lines("i5", 3, NONCE, time.time() + 60) + ["# Continuation: t"]
+    body = c.header_lines(identity, 3, NONCE, time.time() + 60) + ["# Continuation: t"]
     for heading in c.HEADINGS:
         body += [f"## {heading}", "something"]
-    path.write_text("\n".join([*body, c.completion_line("i5", NONCE)]) + "\n", encoding="utf-8")
-    c.write_record(root, c.new_record(identity="i5", generation=3, nonce=NONCE, path=path,
+    path.write_text("\n".join([*body, c.completion_line(identity, NONCE)]) + "\n", encoding="utf-8")
+    c.write_record(root, c.new_record(identity=identity, generation=3, nonce=NONCE, path=path,
                                       expires_at=time.time() + 600, written_at=time.time(), old_session_id="old"))
     return path
 
@@ -170,3 +170,42 @@ def test_the_real_hook_entry_point_end_to_end(tmp_path, bound_after: float) -> N
         done.stdout, done.stderr)
     assert done.stdout.rstrip().endswith(c.completion_line("i5", NONCE))
     assert (cfg / "continuations" / "i5" / "consumed-new-sid.json").exists()
+
+
+#: The bind as SessionStart runs it, against a stand-in engine holding the seat "wren" (identity i1) at generation 3.
+_BIND = """
+import os, sys
+from pathlib import Path
+from nexus.hooks.identity_bind import bind_at_session_start
+from tests.identity.fake_engine import FakeEngine
+engine = FakeEngine()
+assert engine.stage(kind="seat", name="wren", state="unheld", generation=3) == "i1"
+said = bind_at_session_start("new-sid", "startup", env={"NX_SEAT": "wren"}, claude_pid=int(sys.argv[1]),
+                             client=engine, config_dir=Path(os.environ["NEXUS_CONFIG_DIR"]))
+print(said.notices, file=sys.stderr)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
+def test_the_check_finds_the_identity_the_bind_beside_it_wrote_under_the_registry_named_token_file(tmp_path) -> None:
+    """No NX_IDENTITY_TOKEN: the bind names the token file from the Claude process's registry entry, and the check has
+    to arrive at the same name by walking to that process itself."""
+    cfg, home = tmp_path / "cfg", tmp_path / "home"
+    (home / ".claude" / "sessions").mkdir(parents=True)
+    path = _armed(c.continuations_root(cfg), "i1")
+    driver = tmp_path / "bind.py"
+    driver.write_text(_BIND, encoding="utf-8")
+    claude = tmp_path / "claude"
+    claude.symlink_to("/bin/bash")
+    script = (f'printf \'{{"pid": %s, "startedAt": 123000, "sessionId": "new-sid"}}\' $$ > "{home}/.claude/sessions/$$.json"\n'
+              f'(sleep 1; "{sys.executable}" "{driver}" $$) &\n'
+              f'"{sys.executable}" -m nexus._hook_runtime.entry continuation-check\n'
+              f'rc=$?; wait; exit $rc')
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "NEXUS_CONFIG_DIR": str(cfg), c.CHECK_ENV: "1",
+           "PYTHONPATH": str(REPO)}
+    done = subprocess.run([str(claude), "-c", script, "claude", "-n", "wren", "--", c.first_prompt(NONCE)],
+                          input=json.dumps(_payload()), env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(f"continuation verified: {path} nonce {NONCE} identity i1 generation 3 -> 4"), (
+        done.stdout, done.stderr)
+    assert [p.name.split(".", 1)[1] for p in (cfg / "identity").glob("*.token")] == ["123000.token"]
