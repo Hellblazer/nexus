@@ -2071,9 +2071,11 @@ public final class NexusService {
             // also idempotent and cumulative, so the cut-short tenant's own backlog
             // still shrinks run over run even while unstamped, and completes within a
             // bounded number of runs.
-            if (complete) {
-                TupleSweepTenants.stampSwept(dataSource, tenant, now, statementTimeout);
-            } else if (!oldestRemainingSet) {
+            if (complete && !TupleSweepTenants.tryStampSwept(dataSource, tenant, now, statementTimeout)) {
+                complete = false;
+                tenantCause = worseTupleSweepCause(tenantCause, TupleSweepIncompleteCause.TENANT_ERROR);
+            }
+            if (!complete && !oldestRemainingSet) {
                 // Cut short (cap or error): its pre-run stamp is still accurate and, by
                 // visitation order (least-recently-swept first), is the oldest remaining
                 // stamp after the run — the FIRST such tenant encountered, so a later

@@ -142,7 +142,7 @@ class LostConnectionHttpTest {
         assertThat(response.statusCode()).isEqualTo(503);
     }
 
-    /** The outcome is unknown, so the answer is a 500: the client's gateway ladder replays a 503, not a 500. */
+    /** Whether the mint was applied is unknown, and a 500 reports an unknown outcome. */
     @Test
     void aSessionMintThatLosesItsConnectionMidWriteAnswers500AndRunsOnce() throws Exception {
         // the caller's token lookup, then the mint: its probe answers and its insert loses the connection

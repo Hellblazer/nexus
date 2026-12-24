@@ -5,6 +5,8 @@ package dev.nexus.service.db;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.sql.DataSource;
 import java.time.Duration;
@@ -17,8 +19,9 @@ import static dev.nexus.service.jooq.nexus.Tables.TUPLE_TENANTS;
  * The tuple sweep's view of {@code nexus.tuple_tenants} (RDR-205 Phase 1 Step 5, bead nexus-em75s.5): which
  * tenants to visit, in what order, and when each was last swept clean.
  *
- * <p>Both operations borrow their own connection and are safe to run again, so a lost connection is retried
- * (nexus-lyfv5): one reads, the other sets a timestamp to the value it was given. Neither goes through
+ * <p>Both operations borrow their own connection and are run again after a lost one (nexus-lyfv5). The list is
+ * a read. The stamp may be run again because it is an UPDATE, which cannot recreate a row,
+ * {@code last_swept_at} only orders the sweep, and one thread per engine writes it. Neither goes through
  * {@link TenantScope}: {@code tuple_tenants} carries no RLS (it names tenants but holds no tenant-owned data),
  * and the list is read before any tenant is chosen.
  */
@@ -28,7 +31,24 @@ public final class TupleSweepTenants {
     public record Cursor(String tenantId, OffsetDateTime lastSweptAt) {
     }
 
+    private static final Logger log = LoggerFactory.getLogger(TupleSweepTenants.class);
+
     private TupleSweepTenants() {
+    }
+
+    /**
+     * {@link #stampSwept} for the sweep's loop: a failure is logged and answered {@code false}, so one tenant's
+     * stamp cannot end the run for the tenants after it (nexus-lyfv5).
+     */
+    public static boolean tryStampSwept(DataSource dataSource, String tenant, OffsetDateTime now,
+                                        Duration statementTimeout) {
+        try {
+            stampSwept(dataSource, tenant, now, statementTimeout);
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("event=tuple_sweep_stamp_failed tenant={} error={}", tenant, e.getMessage(), e);
+            return false;
+        }
     }
 
     /**

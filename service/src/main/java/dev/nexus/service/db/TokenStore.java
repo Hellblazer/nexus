@@ -853,8 +853,10 @@ public final class TokenStore {
      * token per logical session (Decision 2).
      *
      * <p>The upsert runs once ({@link LostConnectionRetry#writeOnce}). If the connection is lost while it runs,
-     * this throws and whether the server applied it is unknown: either nothing changed, or the row now holds a
-     * hash whose raw token nobody has, which the next mint replaces and the expiry sweep otherwise deletes.
+     * this throws and whether the server applied it is unknown. A re-mint that was applied but not acknowledged
+     * has already replaced the previous token, which is dead: the client's next T1 401 recovers by minting again
+     * (its {@code _recover_t1_session}). The row then holds a hash whose raw token nobody has until that mint
+     * replaces it or the expiry sweep deletes it.
      *
      * @param tenant     the session's tenant (not {@code '*'})
      * @param sessionId  the logical session id
