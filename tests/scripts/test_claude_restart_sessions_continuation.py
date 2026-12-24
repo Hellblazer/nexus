@@ -240,6 +240,22 @@ def test_a_refused_continuation_is_resumed_under_fallback_resume(crs, monkeypatc
     assert "REFUSED: it holds i8 now, not i7; falling back to --resume" in _log(tmp_path)
 
 
+def test_an_in_place_restart_records_the_takeover_in_the_plan_like_any_resume(crs, monkeypatch, tmp_path, held) -> None:
+    """A refused handoff falls back to resume, and /restart is the resume taken first: without the entry the plan
+    says nothing of who works on."""
+    _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "FALLBACK_RESUME", True)
+    monkeypatch.setattr(crs, "slash_restart", lambda _s: (True, ""))
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    held.update({"id": "i8"})  # refused: the identity is not the one asked
+
+    assert crs.restart(s, path) is True
+    assert _entry(plan_file)["successor"] == {"sessionId": "old-sid", "generation": 4}
+
+
 def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_path) -> None:
     s = _session(tmp_path)
     plain, kept = crs.write_plan([dict(s)], ("/sock", 1)), crs.write_plan([dict(s)], ("/sock", 1))

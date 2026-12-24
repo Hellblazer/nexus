@@ -1453,6 +1453,7 @@ def restart(s: dict, handoff: str = "") -> bool:
     if not handoff:
         done, why = slash_restart(s)
         if done:
+            record_successor(s, s["sessionId"])  # the same session, resumed: it works on from here
             return True
         if why == SLASH_PENDING:
             log(f"SKIP {name}: {why}; left running, not restarted")
