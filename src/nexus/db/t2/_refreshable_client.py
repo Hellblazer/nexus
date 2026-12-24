@@ -37,7 +37,7 @@ Design shape:
   signature — see :func:`_is_retryable_endpoint_error`), invalidate and
   re-resolve the endpoint, then retry EXACTLY ONCE. A second failure
   propagates normally — no retry loops. A write is retried only when the
-  server never ran it (:mod:`nexus.db.resend_rules`, nexus-lyfv5).
+  server never ran it (:mod:`nexus.db.engine_errors.resend_rules`, nexus-lyfv5).
 - When ``base_url`` is supplied explicitly but ``_token`` is not, only the
   token half is resolved (see :func:`_resolve_token_only`) — resolving the
   full endpoint in that case would wrongly require host/port to ALSO be
@@ -81,8 +81,8 @@ from nexus.db.t2._remint_outcome import after_failed_retry, note_refusal_survive
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
 from nexus.db.request_gate import before_request
-from nexus.db.resend_rules import is_retryable_endpoint_error as _is_retryable_endpoint_error
-from nexus.db.resend_rules import request_never_ran
+from nexus.db.engine_errors.resend_rules import is_retryable_endpoint_error as _is_retryable_endpoint_error
+from nexus.db.engine_errors.resend_rules import request_never_ran
 from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
@@ -1041,7 +1041,7 @@ class RefreshableHttpStoreMixin:
 
         A write (non-``GET`` with ``mutates=True``) whose failure does not
         show the engine never ran it is NOT sent again (nexus-lyfv5,
-        :mod:`nexus.db.resend_rules`): the original error is raised. A read is.
+        :mod:`nexus.db.engine_errors.resend_rules`): the original error is raised. A read is.
 
         ``idempotent=False`` (nexus-tjvgf): the request is issued EXACTLY
         ONCE per credential — no gateway 502/503/504 backoff loop, no

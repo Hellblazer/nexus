@@ -130,7 +130,7 @@ _RECOVERY_FUTILE_WINDOW_S: float = 60.0
 # nexus-bgh2j: construction-time resolution gets the SAME evidence-gated
 # bounded wait as the nine mixin adopters (call sites unchanged — only
 # the alias target moved to the gated resolver).
-from nexus.db.resend_rules import request_never_ran
+from nexus.db.engine_errors.resend_rules import request_never_ran
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.t2.bearer_transport import bearer_httpx_kwargs
 from nexus.identity.token_header import identity_headers, retry_headers_after_401, superseded_from_response

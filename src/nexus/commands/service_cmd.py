@@ -16,7 +16,7 @@ import click
 import httpx
 import structlog
 
-from nexus.db.resend_rules import request_never_ran
+from nexus.db.engine_errors.resend_rules import request_never_ran
 from nexus.db.t2.http_token_store import HttpTokenStore
 
 _log = structlog.get_logger(__name__)

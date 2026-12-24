@@ -67,11 +67,11 @@ from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
 from nexus.db.engine_errors.vector_errors import SearchFanoutExhausted, SearchStatementTimeout, VectorServiceError, search_fanout_exhausted_from_body, search_statement_timeout_from_body  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
-from nexus.db.resend_rules import T3_WRITE_PATH_PATTERNS as _T3_WRITE_PATH_PATTERNS  # noqa: F401 — read by tests
-from nexus.db.resend_rules import T3_WRITE_PATH_SUFFIXES as _T3_WRITE_PATH_SUFFIXES  # noqa: F401 — read by tests
-from nexus.db.resend_rules import is_non_replayable_path as _is_non_replayable_path
-from nexus.db.resend_rules import is_t3_write_path as _is_t3_write_path
-from nexus.db.resend_rules import proves_request_not_executed as _proves_request_not_executed
+from nexus.db.engine_errors.resend_rules import T3_WRITE_PATH_PATTERNS as _T3_WRITE_PATH_PATTERNS  # noqa: F401 — read by tests
+from nexus.db.engine_errors.resend_rules import T3_WRITE_PATH_SUFFIXES as _T3_WRITE_PATH_SUFFIXES  # noqa: F401 — read by tests
+from nexus.db.engine_errors.resend_rules import is_non_replayable_path as _is_non_replayable_path
+from nexus.db.engine_errors.resend_rules import is_t3_write_path as _is_t3_write_path
+from nexus.db.engine_errors.resend_rules import proves_request_not_executed as _proves_request_not_executed
 from nexus.db.rows.registry_rows import by_label, is_tombstone, label_rows_map, row_key
 from nexus.db.engine_reasons import (
     BOOT_FLOOR_REASON,
@@ -408,7 +408,7 @@ def _is_retryable_endpoint_error(exc: Exception) -> bool:
       supervisor SIGTERMs the JVM process group on restart, so a request
       IN FLIGHT at restart time gets a TCP RST, not a refusal. A read
       and upsert-chunks are sent again after it; no other write is
-      (:func:`~nexus.db.resend_rules.is_non_replayable_path`).
+      (:func:`~nexus.db.engine_errors.resend_rules.is_non_replayable_path`).
     """
     import urllib.error  # noqa: PLC0415 — deferred import — branch-local, avoids module-load cost
 
