@@ -440,7 +440,7 @@ def prune(root: Path, *, now: float) -> list[Path]:
     Regular files only: a symlink is neither followed nor removed. A missing directory is nothing to do."""
     removed: list[Path] = []
     for path in Path(root).glob("*/*"):
-        if not _PRUNABLE.fullmatch(path.name):
+        if not _PRUNABLE.fullmatch(path.name) or path.parent.is_symlink():
             continue
         try:
             st = path.lstat()

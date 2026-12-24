@@ -53,6 +53,10 @@ def crs(monkeypatch, tmp_path, held):
     monkeypatch.setattr(module, "PLAN_DIR", tmp_path / "plans")
     monkeypatch.setattr(module, "SESSIONS", tmp_path / "sessions")
     (tmp_path / "sessions").mkdir()
+    # Never this machine's managed settings, user settings or installed plugins.
+    monkeypatch.setattr(module, "MANAGED_SETTINGS", (tmp_path / "managed-settings.json",))
+    monkeypatch.setattr(module, "USER_SETTINGS", tmp_path / "user-settings.json")
+    monkeypatch.setattr(module, "INSTALLED", tmp_path / "installed_plugins.json")
     monkeypatch.setattr(module, "_nx_identity", lambda *a, **_k: subprocess.CompletedProcess(
         a, 0 if held else 1, json.dumps(held) if held else "", "" if held else "unknown_session"))
     monkeypatch.setattr(module, "ensure_seat", lambda _s: "")
@@ -699,3 +703,16 @@ def test_from_plan_refuses_a_plan_over_a_day_old(crs, monkeypatch, tmp_path) -> 
     plan_file.write_text(json.dumps(body))
     setattr_in(monkeypatch, crs, "subprocess.run", lambda *a, **_k: pytest.fail(f"ran {a}"))
     assert crs.revive_plan(_from_plan(plan_file)) == crs.EXIT_REFUSED
+
+
+def test_an_edit_made_after_the_handoff_was_accepted_gets_no_reboot_record(crs, monkeypatch, tmp_path) -> None:
+    """--handoffs-only hashes the file again when it writes the record: what was accepted is what is verified."""
+    s, path, got = _accepting(crs, monkeypatch, tmp_path)
+    assert got == {"old-sid": path}
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("one more line\n")
+    setattr_in(monkeypatch, crs, "time.time", time.time)
+    monkeypatch.setattr(crs, "PLAN_PATH", str(crs.write_plan([dict(s)], ("/sock", 1))))
+    assert crs.hold_for_reboot([s], got) == 1
+    assert not (tmp_path / "cfg" / "continuations" / "i7" / "expected.json").exists()
+    assert "REFUSED: no restart record (the file changed after it was accepted)" in _log(tmp_path)

@@ -198,6 +198,8 @@ def record_continuation(s: dict, handoff: str, ttl: float, draft: str = "") -> t
         record = S._cont().new_record(identity=plan["identity"], generation=held["generation"], nonce=plan["nonce"],
                                       path=Path(handoff), expires_at=now + ttl, written_at=now,
                                       old_session_id=s["sessionId"], seat=s["nx_seat"], draft=plan.get("draft"))
+        if plan.get("sha256") and record["sha256"] != plan["sha256"]:
+            return "the file changed after it was accepted", True
         S._cont().write_record(S.continuations(), record)
     except (OSError, ValueError) as e:
         return f"the record could not be written ({type(e).__name__}: {e})", True

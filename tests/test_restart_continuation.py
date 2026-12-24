@@ -405,3 +405,14 @@ def test_prune_removes_only_old_continuation_files(root: Path) -> None:
     assert sorted(removed) == sorted(old)
     assert all(p.exists() for p in kept)
     assert c.prune(root / "absent", now=NOW) == []
+
+
+def test_prune_does_not_follow_a_symlinked_identity_directory(root: Path, tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / f"{NONCE}.md"
+    victim.write_text("not ours", encoding="utf-8")
+    os.utime(victim, (NOW - 40 * 86400, NOW - 40 * 86400))
+    c.ensure_dir(root)
+    (root / "i9").symlink_to(elsewhere, target_is_directory=True)
+    assert c.prune(root, now=NOW) == [] and victim.exists()

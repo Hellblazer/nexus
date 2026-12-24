@@ -23,7 +23,7 @@ Any tripped threshold files a bead for its cause (`bd create`), never just a han
 
 ### Step 1: write the full handoff to `<Target file>`
 
-Compose a 9-section handoff document. Each section is load-bearing for a cold pickup; skipping one loses information the next session needs. The file opens with the four header lines of the `### Continuation file` block above, then the title, then sections 2 to 9 as `## ` headings named exactly as below, each with something under it (write "none" where there is nothing), and ends with that block's last line. Then run its `chmod 600`. A restart script counts a handoff only when all of that is there.
+Compose a 9-section handoff document. Each section is load-bearing for a cold pickup; skipping one loses information the next session needs. The file opens with the four header lines of the `### Continuation file` block above, then the title, then sections 2 to 9 as `## ` headings named exactly as below, each with something under it (write "none" where there is nothing), and ends with that block's last line. Then run its `chmod 600`. A restart that hands this file to a fresh session accepts it only when all of that is there. Keep the file under 8,500 characters: a fresh session's startup check can put 9,000 of it into its context, and it has to read any rest from the file.
 
 1. **Title** (`# Continuation: <topic> (YYYY-MM-DD)`) matching the working-state topic line.
 
