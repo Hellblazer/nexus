@@ -278,6 +278,15 @@ class HttpTokenStore:
         transport), so it calls
         :func:`~nexus.db.service_endpoint.guard_production_write` directly
         rather than inheriting the mixin's wiring.
+
+        A lost reply does not say whether the engine applied the request
+        (nexus-lyfv5), so after ``ReadError`` or ``RemoteProtocolError`` only a
+        read is sent again. A resent write could delete a session token minted
+        in between, bring a closed session back, answer ``revoked: false`` for
+        a revoke that happened, or leave a second live token. ``ConnectError``
+        means no connection was made, so every call is sent again after it.
+        Each session-mint caller handles a raised mint itself (the MCP server
+        defers it, the handoff and the refresh loop back off, a 401 recovers).
         """
         if mutates:
             from nexus.db.service_endpoint import guard_production_write  # noqa: PLC0415 — deferred: only on the mutates=True branch, no circular import (service_endpoint imports no nexus.* modules)
@@ -285,14 +294,13 @@ class HttpTokenStore:
             guard_production_write(self._base_url)
         try:
             resp = self._client.post(path, json=body)
-        except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
+        except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError) as exc:
             # nexus-om64x: stale endpoint (supervisor restarted on a new port; our
             # env port is dead). ConnectError = connect-refused (store reconnects
-            # post-restart); RemoteProtocolError/ReadError = TCP RST on a pooled
-            # keep-alive connection that was in flight when the JVM was SIGTERM'd
-            # (mirrors http_vector_client's reset handling). Re-resolve from the
-            # lease and retry ONCE.
-            if not self._rebind_from_lease():
+            # post-restart); RemoteProtocolError/ReadError = TCP RST on a connection
+            # that was in flight when the JVM was SIGTERM'd. Re-resolve from the
+            # lease and retry ONCE, a write only when it never left (see above).
+            if (mutates and not isinstance(exc, httpx.ConnectError)) or not self._rebind_from_lease():
                 raise
             resp = self._client.post(path, json=body)
         if (

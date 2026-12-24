@@ -14,6 +14,7 @@ import pytest
 
 from nexus.db.t2 import http_token_store
 from nexus.mcp import core
+from tests._module_seam import setattr_in
 
 
 def _sleeps(
@@ -44,7 +45,7 @@ def _sleeps(
             raise asyncio.CancelledError
 
     monkeypatch.setattr(http_token_store, "HttpTokenStore", _Store)
-    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    setattr_in(monkeypatch, "nexus.mcp.t1_refresh", "asyncio.sleep", _sleep)
     monkeypatch.setenv("NX_T1_SESSION", "the-first-token")
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(core._t1_session_refresh_loop("refresh-backoff", interval))  # noqa: SLF001
