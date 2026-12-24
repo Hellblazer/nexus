@@ -157,13 +157,86 @@ class TestReleaseThread:
         assert _outcome(self._release(engine, view["id"], {"session_id": proc["session_id"]})) == (400, "missing_evidence")
         assert engine._holders[view["id"]]["state"] == "live"
 
-    def test_a_token_naming_another_identity_is_403_and_an_expired_one_401(self) -> None:
+    def test_an_expired_token_is_401_and_the_tenant_credential_does_not_check_whose_token_it_is(self) -> None:
+        """``releaser`` is null for the tenant credential (``IdentityHandler``): a live token of another identity passes."""
         engine, clock, view, proc = _thread()
         other = engine.handle("POST", "/v1/identity", None, _process())[1]
-        assert _outcome(self._release(engine, view["id"], proc, token=other["identity_token"])) == (403, "not_owner")
+        assert self._release(engine, view["id"], proc, token=other["identity_token"])[0] == 200
         clock.now = LIFE
         assert self._release(engine, view["id"], proc, token=view["identity_token"]) == (401, {"error": "unauthorized"})
 
+    def test_a_release_answers_no_token_and_issues_none(self) -> None:
+        """``TOKEN_EVENTS`` has no ``release``: the answer carries no ``identity_token`` and the stand-in records no issue."""
+        engine, _, view, proc = _thread()
+        issued = len(engine.issued)
+        code, out = self._release(engine, view["id"], proc)
+        assert code == 200 and "identity_token" not in out and (out["event"], out["noop"]) == ("release", False)
+        assert len(engine.issued) == issued
+        again = self._release(engine, view["id"], proc)
+        assert again[0] == 200 and again[1]["noop"] is True and "identity_token" not in again[1]
+
+    def test_the_same_process_is_host_pid_and_started_at_without_proc_start(self) -> None:
+        """``releaseEphemeral`` and ``acquire`` compare with ``sameProcess``, which has no proc_start."""
+        engine, _, view, proc = _thread()
+        restamped = {**proc, "proc_start": "2026-12-24T11:11:11Z"}
+        code, resumed = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                      {"event": "resume", "expected_generation": 1, **restamped})
+        assert code == 200 and resumed["generation"] == 1
+        code, out = self._release(engine, view["id"], {**restamped, "proc_start": "2026-12-24T12:12:12Z"})
+        assert code == 200 and out["state"] == "unheld"
+
+
+class TestDataCredentialRelease:
+    """``IdentityFence.requireCaller`` before the bind, for a data credential's ``release`` on either route."""
+
+    def _data_thread(self) -> tuple[engine_mod.StubIdentityEngine, dict[str, Any], dict[str, Any]]:
+        engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock(), data_credential=True)
+        proc = _process()
+        view = engine.handle("POST", "/v1/identity", None, {"kind": "thread_initial", "bind": proc})[1]
+        return engine, view, proc
+
+    @pytest.mark.parametrize("route", ["release-thread", "bind"])
+    def test_the_holders_own_token_releases_it(self, route: str) -> None:
+        engine, view, proc = self._data_thread()
+        code, out = _thread_bind(engine, view["id"], {"event": "release", "expected_generation": 1, **proc},
+                                 token=view["identity_token"], route=route)
+        assert code == 200 and out["state"] == "unheld"
+
+    def test_no_token_is_403_identity_token_required(self) -> None:
+        engine, view, proc = self._data_thread()
+        assert _outcome(_thread_bind(engine, view["id"], {"event": "release", "expected_generation": 1, **proc},
+                                     route="release-thread")) == (403, "identity_token_required")
+
+    def test_a_superseded_token_is_409_generation_superseded(self) -> None:
+        engine, view, proc = self._data_thread()
+        engine.supersede(view["id"])
+        assert _outcome(_thread_bind(engine, view["id"], {"event": "release", "expected_generation": 2, **proc},
+                                     token=view["identity_token"], route="release-thread")) == (409, "generation_superseded")
+
+    def test_a_token_whose_identity_is_not_held_is_409_identity_not_held(self) -> None:
+        engine, view, proc = self._data_thread()
+        engine.release_identity(view["id"])
+        assert _outcome(_thread_bind(engine, view["id"], {"event": "release", "expected_generation": 1, **proc},
+                                     token=view["identity_token"], route="release-thread")) == (409, "identity_not_held")
+
+    def test_a_token_naming_another_identity_is_403_not_owner(self) -> None:
+        engine, view, proc = self._data_thread()
+        other = engine.handle("POST", "/v1/identity", None, _process())[1]
+        assert _outcome(_thread_bind(engine, view["id"], {"event": "release", "expected_generation": 1, **proc},
+                                     token=other["identity_token"], route="release-thread")) == (403, "not_owner")
+
+
+class TestEnd:
+    def test_an_end_answers_no_token_and_an_end_of_an_ended_identity_is_a_no_op(self) -> None:
+        """``end`` returns early on an ended identity (noop) and, like ``release``, is not in ``TOKEN_EVENTS``."""
+        engine, _, view, proc = _thread()
+        issued = len(engine.issued)
+        body = {"event": "end", "expected_generation": 1, **proc}
+        code, out = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, body)
+        assert code == 200 and out["state"] == "ended" and out["noop"] is False and "identity_token" not in out
+        code, again = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, body)
+        assert code == 200 and again["state"] == "ended" and again["noop"] is True
+        assert len(engine.issued) == issued
 
 def test_the_hook_route_classifier_counts_a_thread_bind_as_a_bind() -> None:
     assert reqs.hook_route("/v1/identity/i101/bind-ephemeral-thread") == "bind"
