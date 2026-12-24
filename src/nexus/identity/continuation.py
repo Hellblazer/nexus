@@ -295,10 +295,14 @@ def reboot_action(entry: Mapping[str, Any], root: Path, *, now: float, plan_crea
                   prompts_now: int) -> tuple[str, str]:
     """What a relaunch from a plan does for one planned session *entry* (after a reboot, ``--from-plan``).
 
+    ``("successor", sid)``: the plan records that session *sid* took over, so it is resumed and the old handoff
+    is never started again, whether or not a start check used the record.
     ``("consumed", sid)``: the continuation was already read by session *sid*, which is resumed.
     ``("fresh", "")``: the file is unchanged and the old session took no prompt since, so it starts fresh on it.
     ``("resume", why)``: the old session is resumed.
     """
+    if successor := str((entry.get("successor") or {}).get("sessionId") or ""):
+        return "successor", successor
     plan = entry.get("continuation") or {}
     nonce = plan.get("nonce")
     if not nonce or not plan.get("sha256"):
@@ -318,6 +322,23 @@ def reboot_action(entry: Mapping[str, Any], root: Path, *, now: float, plan_crea
     if "handoff_prompts" not in entry or prompts_now > entry["handoff_prompts"]:
         return "resume", "it took a prompt after writing its continuation, or the plan cannot say"
     return "fresh", ""
+
+
+def seat_moved(entry: Mapping[str, Any], action: str, current: int) -> str:
+    """Why the identity of a planned session is past what its plan knows of, or "" when it is not. *action* is
+    :func:`reboot_action`'s; *current* the generation the identity is at now. A later one means someone restarted or
+    resumed it since, and relaunching from the plan would put an old conversation back on it."""
+    successor = (entry.get("successor") or {}).get("generation")
+    planned = (entry.get("continuation") or {}).get("generation")
+    if isinstance(successor, int):
+        expected = successor
+    elif isinstance(planned, int):
+        expected = planned + 1 if action in ("consumed", "successor") else planned
+    else:
+        return ""
+    if current <= expected:
+        return ""
+    return f"was held again since the plan was written: generation {current}, the plan knows of {expected}"
 
 
 def prune(root: Path, *, now: float) -> list[Path]:

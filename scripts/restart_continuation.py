@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# ruff: noqa: T201 -- part of a CLI script: print() is its output
 """The continuation half of ``claude-restart-sessions`` (nexus-7t5q1): the handoff a fresh session starts on, the
 record its start check reads, the verdict, and the relaunch from a plan after a reboot.
 
@@ -38,7 +39,7 @@ def bind(names: dict) -> None:
 
 
 #: The keys of a session entry a reboot needs to relaunch it on its continuation.
-_PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat")
+_PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat", "successor")
 #: How long a fresh session gets to make its first tool call before the restart stops waiting to see it.
 VERIFY_WAIT = 120
 
@@ -120,6 +121,33 @@ def record_in_plan(s: dict) -> None:
         os.replace(tmp, S.PLAN_PATH)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         S.log(f"WARN {S.label(s)}: could not record its continuation in the plan {S.PLAN_PATH} ({e})")
+
+
+def record_successor(s: dict, session_id: str, generation: int | None = None) -> None:
+    """Note in this run's plan that *session_id* took over from *s*, so --from-plan resumes that one and never starts
+    the old handoff again. *generation* is what its identity is at; by default one past the recorded one."""
+    plan = s.get("continuation")
+    if not plan:
+        return
+    if generation is None and type(plan.get("generation")) is int:
+        generation = plan["generation"] + 1
+    s["successor"] = {"sessionId": session_id, "generation": generation}
+    S.record_in_plan(s)
+
+
+def identity_generation(identity: str) -> tuple[int | None, str]:
+    """(generation, "") that *identity* is at now, or (None, why) when nx could not say."""
+    try:
+        r = S._nx_identity("show", identity, "--json")
+    except (OSError, S.subprocess.SubprocessError) as e:
+        return None, f"nx identity show failed ({type(e).__name__})"
+    if r.returncode != 0:
+        return None, f"nx identity show failed: {S._identity_error(r)}"
+    try:
+        generation = json.loads(r.stdout)["generation"]
+    except (ValueError, KeyError, TypeError):
+        return None, "nx identity show named no generation"
+    return (generation, "") if type(generation) is int else (None, "nx identity show named no generation")
 
 
 def finish_plan(path: str) -> None:
@@ -288,17 +316,30 @@ def revive_plan(a: argparse.Namespace) -> int:
         if S.tmux_run("has-session", "-t", a.tmux_session).returncode != 0:
             S.tmux("new-session", "-d", "-s", a.tmux_session)
     before = {p.name for p in S.SESSIONS.glob("*.json")}
+    running = 0  # sessions of the plan that are already live: a rerun has nothing to do for them
+    generations: dict[str, int] = {}  # old session id -> the generation its identity was at before the launch
     launched: list[tuple[dict, str, str, str]] = []  # (planned entry, "fresh"|"resume", session id to resume, pane)
     for s in found:
         action, value = S._cont().reboot_action(s, S.continuations(), now=S.time.time(), plan_created=created,
                                               prompts_now=S.prompt_count(s["sessionId"]))
-        target = value if action == "consumed" else s["sessionId"]
+        target = value if action in ("consumed", "successor") else s["sessionId"]
         if target in live or s["sessionId"] in live:
             S.log(f"SKIP {S.label(s)}: session {target[:8]} is already live")
+            running += 1
             continue
         if not Path(s.get("cwd") or "/nonexistent").is_dir():
             S.log(f"SKIP {S.label(s)}: cwd {s.get('cwd')} no longer exists")
             continue
+        if identity := str((s.get("continuation") or {}).get("identity") or ""):
+            current, why = S.identity_generation(identity)
+            if current is None:
+                S.log(f"SKIP {S.label(s)}: could not check whether {identity} was held again ({why}); run "
+                      f"--from-plan again")
+                continue
+            if moved := S._cont().seat_moved(s, action, current):
+                S.log(f"SKIP {S.label(s)}: {identity} {moved}; not relaunched")
+                continue
+            generations[s["sessionId"]] = current
         first = ""
         if action == "fresh":
             plan = s["continuation"]
@@ -312,6 +353,8 @@ def revive_plan(a: argparse.Namespace) -> int:
                 S._cont().write_record(S.continuations(), record)
         elif action == "resume":
             S.log(f"{S.label(s)}: resuming, not fresh: {value}")
+        elif action == "successor":
+            S.log(f"{S.label(s)}: session {value[:8]} took over from it; resuming that one")
         else:
             S.log(f"{S.label(s)}: its continuation was already read by session {value[:8]}; resuming that one")
         cmd = S.relaunch_command({**s, "sessionId": target}, fresh=action == "fresh", first_prompt=first)
@@ -347,6 +390,8 @@ def revive_plan(a: argparse.Namespace) -> int:
                 pending.remove(entry)
                 back.append((s, kind, d))
                 S.log(f"OK {S.label(s)}: back as pid {d.get('pid')} ({str(d.get('sessionId'))[:8]})")
+                now_at = generations.get(s["sessionId"])
+                S.record_successor(s, str(d.get("sessionId")), None if now_at is None else now_at + 1)
         if pending:
             S.time.sleep(1)
     S.TO_WAKE.extend(woken)
@@ -367,8 +412,8 @@ def revive_plan(a: argparse.Namespace) -> int:
         S.log(f"FAIL {S.label(s)}: no live session after {a.verify_timeout}s; check its {a.tmux_session} window")
     resumed = sum(1 for _s, kind, _d in back if kind == "resume")
     S.log(f"=== relaunch from plan done: {len(back)} of {len(found)} back ({fresh} fresh, {len(S.VERIFIED)} verified, "
-        f"{resumed} resumed)")
-    return 0 if len(back) == len(found) else 1
+        f"{resumed} resumed)" + (f"; {running} already live" if running else ""))
+    return 0 if len(back) + running == len(found) else 1
 
 
 def hold_for_reboot(found: list[dict], handoffs: dict[str, str]) -> int:

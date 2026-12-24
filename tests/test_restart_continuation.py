@@ -88,6 +88,27 @@ def test_after_a_verified_start_a_relaunch_from_the_plan_resumes_the_reader_ever
     assert ask() == ask() == ("consumed", "reader-sid")
 
 
+def test_a_plan_that_names_a_successor_resumes_it_whatever_the_record_says(root: Path) -> None:
+    path = armed(root)  # not consumed: the start check never ran
+    entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
+             "successor": {"sessionId": "next-sid", "generation": 4},
+             "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
+                              "sha256": c.file_sha256(path)}}
+    assert c.reboot_action(entry, root, now=NOW + 120, plan_created=NOW, prompts_now=1) == ("successor", "next-sid")
+
+
+@pytest.mark.parametrize(("action", "successor", "current", "moved"), [
+    ("fresh", None, 3, False), ("fresh", None, 4, True), ("resume", None, 3, False), ("consumed", None, 4, False),
+    ("consumed", None, 5, True), ("successor", 4, 4, False), ("successor", 6, 6, False), ("successor", 4, 5, True),
+], ids=["untouched", "restarted-since", "plain-resume", "read-once", "read-then-restarted", "successor",
+        "successor-resumed-twice", "successor-restarted"])
+def test_an_identity_held_again_since_the_plan_is_left_alone(action, successor, current, moved) -> None:
+    entry = {"continuation": {"identity": "i5", "generation": 3}}
+    if successor is not None:
+        entry["successor"] = {"sessionId": "next-sid", "generation": successor}
+    assert bool(c.seat_moved(entry, action, current)) is moved
+
+
 def test_a_second_start_with_the_same_nonce_is_refused_as_used(root: Path) -> None:
     path = armed(root)
     assert start(root, path, sid="first").startswith("continuation verified")

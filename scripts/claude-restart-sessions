@@ -1536,6 +1536,7 @@ def restart(s: dict, handoff: str = "") -> bool:
                 match = bool(d and d.get("sessionId") == s["sessionId"])
             if (match and int(d.get("pid", 0)) != s["pid"]
                     and str(d.get("tmux", "")).rsplit(".", 1)[-1] == pane and alive(int(d["pid"]))):
+                record_successor(s, str(d.get("sessionId")))  # --from-plan resumes this one from here on
                 if not handoff:
                     log(f"OK {name}: resumed {'late ' if late else ''}as pid {d['pid']}")
                     RESULTS[s["sessionId"]] = "resumed"
@@ -1783,6 +1784,8 @@ continuation_plan = _RC.continuation_plan
 continuation_owner = _RC.continuation_owner
 handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
+record_successor = _RC.record_successor
+identity_generation = _RC.identity_generation
 finish_plan = _RC.finish_plan
 record_continuation = _RC.record_continuation
 arm_continuation = _RC.arm_continuation

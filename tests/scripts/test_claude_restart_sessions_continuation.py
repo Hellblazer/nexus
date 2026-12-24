@@ -475,6 +475,81 @@ def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
         assert checked == [] and "(0 fresh, 0 verified, 1 resumed)" in _log(tmp_path)
 
 
+def _from_plan_box(crs, monkeypatch, tmp_path, sid: str = "new-sid") -> list[str]:
+    """revive_plan() with no tmux: returns the launch lines; each launch registers session *sid*."""
+    windows: list[str] = []
+    registered = {"sessionId": sid, "pid": 999, "kind": "interactive", "tmux": "vibes:@2.%9"}
+
+    def tmux_run(*a) -> subprocess.CompletedProcess:
+        if a[0] == "new-window":
+            windows.append(a[-1])
+            (tmp_path / "sessions" / f"new{len(windows)}.json").write_text(json.dumps(registered), encoding="utf-8")
+        return subprocess.CompletedProcess(a, 0, "%9\n", "")
+
+    monkeypatch.setattr(crs, "tmux_run", tmux_run)
+    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
+    monkeypatch.setattr(crs, "_resumed", lambda d, _p, pane: {**d, "pane": pane})
+    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
+    monkeypatch.setattr(crs, "note_verification", lambda *_a: None)
+    fake_clock(crs, monkeypatch)
+    return windows
+
+
+def _reboot_again(tmp_path: Path) -> None:
+    for f in (tmp_path / "sessions").glob("*.json"):
+        f.unlink()
+
+
+def test_a_second_run_from_a_plan_resumes_the_successor_and_never_replays_the_handoff(
+        crs, monkeypatch, tmp_path, held) -> None:
+    """With the start check off nothing consumes the record: the plan itself must say who took over."""
+    _s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
+    windows = _from_plan_box(crs, monkeypatch, tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    assert json.loads(plan_file.read_text())["sessions"][0]["successor"] == {"sessionId": "new-sid", "generation": 4}
+
+    assert crs.revive_plan(_from_plan(plan_file)) == 0  # still live: nothing to do, and not a failure
+    assert len(windows) == 1 and "session new-sid is already live" in _log(tmp_path)
+
+    held["generation"] = 4
+    _reboot_again(tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    args = shlex.split(windows[1].split(" && ", 1)[1].rsplit(";", 1)[0])
+    assert args[args.index("--resume") + 1] == "new-sid" and path not in windows[1]
+
+    held["generation"] = 5
+    _reboot_again(tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0, "a third reboot still knows the generation"
+    assert len(windows) == 3 and "--resume new-sid" in windows[2]
+
+
+@pytest.mark.parametrize(("spoil", "said"), [
+    ("held-again", "SKIP wren: i7 was held again since the plan was written: generation 5, the plan knows of 3"),
+    ("lookup-fails", "SKIP wren: could not check whether i7 was held again (nx identity show failed"),
+])
+def test_from_plan_leaves_a_seat_alone_that_it_cannot_say_is_still_the_planned_one(
+        crs, monkeypatch, tmp_path, held, spoil: str, said: str) -> None:
+    _s, plan_file, _path = _planned(crs, monkeypatch, tmp_path)
+    windows = _from_plan_box(crs, monkeypatch, tmp_path)
+    if spoil == "held-again":
+        held["generation"] = 5
+    else:
+        _show_fails(crs, monkeypatch)
+    assert crs.revive_plan(_from_plan(plan_file)) == 1
+    assert windows == [] and said in _log(tmp_path)
+
+
+def test_a_roll_records_the_successor_in_its_plan(crs, monkeypatch, tmp_path) -> None:
+    _restart_env(crs, monkeypatch, tmp_path)
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    monkeypatch.setattr(crs, "started_on", lambda *_a, **_k: True)
+    assert crs.restart(s, path) is True
+    assert json.loads(plan_file.read_text())["sessions"][0]["successor"] == {"sessionId": "new-sid", "generation": 4}
+
+
 def test_from_plan_refuses_a_plan_over_a_day_old(crs, monkeypatch, tmp_path) -> None:
     _s, plan_file, _path = _planned(crs, monkeypatch, tmp_path)
     body = json.loads(plan_file.read_text())
