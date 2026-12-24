@@ -70,6 +70,24 @@ def test_the_right_session_is_told_verified_and_the_record_is_used(root: Path) -
     assert c.verified(root, "i5", "new-sid", NONCE) and not c.verified(root, "i5", "new-sid", OTHER)
 
 
+def test_the_first_prompt_allows_the_file_only_on_a_verified_verdict(root: Path) -> None:
+    """A check that never ran, was off or broke prints nothing: the prompt must not let that through."""
+    prompt = c.first_prompt(NONCE, armed(root))
+    assert "only if the session-start check printed continuation verified" in prompt
+    assert c.launch_nonce(f"claude -- {prompt}") == NONCE and c.launch_nonce("claude -n x") is None
+
+
+def test_after_a_verified_start_a_relaunch_from_the_plan_resumes_the_reader_every_time(root: Path) -> None:
+    path = armed(root)
+    entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
+             "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
+                              "sha256": c.file_sha256(path)}}
+    ask = lambda: c.reboot_action(entry, root, now=NOW + 120, plan_created=NOW, prompts_now=1)  # noqa: E731
+    assert ask() == ("fresh", "")
+    assert start(root, path, sid="reader-sid").startswith("continuation verified")
+    assert ask() == ask() == ("consumed", "reader-sid")
+
+
 def test_a_second_start_with_the_same_nonce_is_refused_as_used(root: Path) -> None:
     path = armed(root)
     assert start(root, path, sid="first").startswith("continuation verified")

@@ -750,7 +750,9 @@ def relaunch_command(s: dict, fresh: bool = False, first_prompt: str = "") -> st
     # A session that holds a seat under another display name relaunches onto the SAME seat: Step 3's hook binds a
     # seat named by NX_SEAT (ensure_seat records it), where the `-n` display name would give it an ephemeral identity.
     seat = f"NX_SEAT={shlex.quote(s['nx_seat'])} " if s.get("nx_seat") else ""
-    return f"cd {shlex.quote(s['cwd'])} && {seat}{shlex.quote(CLAUDE)} " + " ".join(shlex.quote(a) for a in out)
+    # A launch onto a continuation turns the start check on for that process: the plugin's default is off.
+    check = f"{_cont().CHECK_ENV}=1 " if _cont().launch_nonce(first_prompt) else ""
+    return f"cd {shlex.quote(s['cwd'])} && {check}{seat}{shlex.quote(CLAUDE)} " + " ".join(shlex.quote(a) for a in out)
 
 
 def _vt(v: str) -> tuple[int, ...]:

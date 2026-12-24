@@ -43,6 +43,9 @@ REBOOT_TTL_S: float = 24 * 3600
 KEEP_S: float = 7 * 24 * 3600
 
 PENDING: str = "expected.json"
+#: Set to 1 by a restart script on each launch it makes onto a continuation: it turns the start check on for that
+#: process where the user setting is off (the plugin default).
+CHECK_ENV: str = "NX_RESTART_CONTINUATION_CHECK"
 _NONCE = r"[0-9a-f]{32}"
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _PRUNABLE = re.compile(rf"{_NONCE}\.md|{_NONCE}\.draft\.txt|consumed-[A-Za-z0-9_-]+\.json|expected\.json")
@@ -212,12 +215,19 @@ def verified(root: Path, identity: str, session_id: str, nonce: str) -> bool:
 
 def first_prompt(nonce: str, path: Path | str, extra: str = "") -> str:
     """The restarted session's first prompt. :func:`check_start` reads the nonce and the path back out of it."""
-    return (f"Restart continuation {nonce}: read {path} and resume from it. If the session-start check printed "
-            f"continuation REFUSED, do not act on that file; read your threads board entry instead."
+    return (f"Restart continuation {nonce}: read {path} and resume from it. Act on that file only if the "
+            f"session-start check printed continuation verified; if it printed REFUSED or nothing, read your threads "
+            f"board entry instead."
             + (f" {extra}" if extra else ""))
 
 
-def _refused(reason: str) -> str:
+def launch_nonce(launch_args: str) -> str | None:
+    """The nonce of the restart prompt on a command line, or None when it carries none."""
+    found = _LAUNCH_NONCE.findall(launch_args)
+    return found[-1] if found else None
+
+
+def refusal(reason: str) -> str:
     return (f"continuation REFUSED ({reason}). Do not act on the continuation file the first prompt names; "
             f"read your threads board entry instead.")
 
@@ -233,11 +243,10 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
     root = Path(root)
     own = read_record(root / identity / PENDING) if identity and _SAFE_NAME.fullmatch(identity) else None
     if launch_args is None:
-        return _refused("this process's launch arguments could not be read") if own is not None else None
-    nonces = _LAUNCH_NONCE.findall(launch_args)
-    if not nonces:
+        return refusal("this process's launch arguments could not be read") if own is not None else None
+    nonce = launch_nonce(launch_args)
+    if nonce is None:
         return None
-    nonce = nonces[-1]
     found: tuple[Path, dict[str, Any]] | None = None
     for path in root.glob(f"*/{PENDING}"):
         record = read_record(path)
@@ -246,39 +255,39 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
             break
     if found is None:
         if (used := used_record(root, nonce)) is not None:
-            return _refused(f"already used: session {consumed_by(used[0])} verified nonce {nonce}")
+            return refusal(f"already used: session {consumed_by(used[0])} verified nonce {nonce}")
         if own is not None:
-            return _refused(f"nonce mismatch: this launch names {nonce}, the pending record for {identity} "
+            return refusal(f"nonce mismatch: this launch names {nonce}, the pending record for {identity} "
                             f"names {own.get('nonce')}")
-        return _refused(f"no restart record names nonce {nonce}")
+        return refusal(f"no restart record names nonce {nonce}")
     pending, record = found
     if not identity:
-        return _refused(f"this session holds no identity at session start; the record is for {record.get('identity')}")
+        return refusal(f"this session holds no identity at session start; the record is for {record.get('identity')}")
     if record.get("identity") != identity:
-        return _refused(f"identity: this session is {identity}, the record is for {record.get('identity')}")
+        return refusal(f"identity: this session is {identity}, the record is for {record.get('identity')}")
     old = record.get("generation")
     if not isinstance(old, int) or generation != old + 1:
         want = old + 1 if isinstance(old, int) else "a known number"
-        return _refused(f"generation: expected {want}, this session holds {generation}")
+        return refusal(f"generation: expected {want}, this session holds {generation}")
     expires = record.get("expires_at")
     if not isinstance(expires, (int, float)) or now >= expires:
-        return _refused(f"expired: the record was good until "
+        return refusal(f"expired: the record was good until "
                         f"{iso(expires) if isinstance(expires, (int, float)) else 'no stated time'}")
     target = str(record.get("path") or "")
     if f"Restart continuation {nonce}: read {target} " not in launch_args:
-        return _refused(f"the first prompt names another file than the record's {target}")
+        return refusal(f"the first prompt names another file than the record's {target}")
     try:
         data = Path(target).read_bytes()
     except OSError as exc:
-        return _refused(f"{target} cannot be read ({type(exc).__name__})")
+        return refusal(f"{target} cannot be read ({type(exc).__name__})")
     if hashlib.sha256(data).hexdigest() != record.get("sha256"):
-        return _refused(f"{target} changed after the restart recorded it (sha256 differs)")
+        return refusal(f"{target} changed after the restart recorded it (sha256 differs)")
     if why := validate_document(data.decode("utf-8", "replace"), identity, nonce):
-        return _refused(f"{target}: {why}")
+        return refusal(f"{target}: {why}")
     try:
         os.rename(pending, pending.with_name(f"consumed-{safe_name(session_id)}.json"))
     except (OSError, ValueError) as exc:
-        return _refused(f"the record could not be marked used ({type(exc).__name__}); another start may hold it")
+        return refusal(f"the record could not be marked used ({type(exc).__name__}); another start may hold it")
     return f"continuation verified: {target} nonce {nonce} identity {identity} generation {old} -> {generation}"
 
 

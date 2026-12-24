@@ -218,7 +218,7 @@ def test_the_relaunch_line_carries_the_seat_the_mode_and_the_nonce_prompt(crs, m
 
     assert len(typed) == 1
     args = shlex.split(typed[0].split(" && ", 1)[1])
-    assert args[0] == "NX_SEAT=wren"
+    assert args[:2] == ["NX_RESTART_CONTINUATION_CHECK=1", "NX_SEAT=wren"]
     assert args[args.index("--permission-mode") + 1] == "auto" and "--resume" not in args
     assert args[-2] == "--"
     assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
@@ -370,13 +370,14 @@ def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
     assert len(windows) == 1
     args = shlex.split(windows[0].split(" && ", 1)[1].rsplit(";", 1)[0])
     if expect == "fresh":
-        assert args[0] == "NX_SEAT=wren" and "--resume" not in args
+        assert args[:2] == ["NX_RESTART_CONTINUATION_CHECK=1", "NX_SEAT=wren"] and "--resume" not in args
         assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
         assert checked == ["new-sid"]
         assert (directory / "expected.json").exists()
         assert "(1 fresh, 0 verified, 0 resumed)" in _log(tmp_path)
     else:
         assert args[args.index("--resume") + 1] == registered["sessionId"]
+        assert not any(x.startswith("NX_RESTART_CONTINUATION_CHECK") for x in args)
         assert checked == [] and "(0 fresh, 0 verified, 1 resumed)" in _log(tmp_path)
 
 

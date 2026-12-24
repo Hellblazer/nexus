@@ -73,14 +73,34 @@ def test_a_session_launched_on_no_continuation_is_told_nothing(pending, src_user
     assert leg.with_continuation_check("guidance", _payload()) == "guidance"
 
 
+def test_a_launch_by_the_restart_script_is_checked_with_the_setting_off(pending, monkeypatch) -> None:
+    """The plugin default stays off; the script turns the check on for the sessions it launches."""
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    assert leg.with_continuation_check("guidance", _payload()).startswith("guidance\n\ncontinuation verified: ")
+    assert not (pending / "i5" / c.PENDING).exists()
+
+
+def test_a_check_that_raises_on_a_continuation_launch_says_refused(pending, monkeypatch) -> None:
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+
+    def broken(_sid: str) -> str:
+        raise PermissionError("token file")
+
+    monkeypatch.setattr(leg, "continuation_line", broken)
+    line = leg.with_continuation_check("guidance", _payload())
+    assert line.startswith("guidance\n\ncontinuation REFUSED (the check itself failed: PermissionError)")
+    monkeypatch.setattr(leg, "_launch_args", lambda: "claude -n wren")
+    assert leg.with_continuation_check("guidance", _payload()) == "guidance"
+
+
 def test_the_session_start_verb_carries_the_line_and_survives_a_broken_check(pending, src_user_settings, monkeypatch) -> None:
     src_user_settings(restart_continuation_check=True)
     monkeypatch.setattr(hooks, "session_start", lambda **_kw: "guidance")
     monkeypatch.setattr(session_start_verb, "with_curation", lambda out, _p: out)
     assert "continuation verified: " in session_start_verb.run(_payload()).stdout
 
-    def broken(_sid: str) -> str:
-        raise RuntimeError("no token file")
+    def broken(_output, _payload) -> str:
+        raise RuntimeError("the leg itself")
 
-    monkeypatch.setattr(leg, "continuation_line", broken)
+    monkeypatch.setattr(leg, "with_continuation_check", broken)
     assert session_start_verb.run(_payload()).stdout == "guidance"
