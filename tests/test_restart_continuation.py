@@ -203,6 +203,25 @@ def test_a_refusal_carries_none_of_the_file(root: Path) -> None:
     assert "about Where state lives" not in said and "report this and stop" in said.lower()
 
 
+@pytest.mark.parametrize(("change", "age", "why"), [
+    ({}, c.REBOOT_TTL_S, "over a day old"),
+    ({"nx_seat": ""}, 120.0, "cannot be verified"),
+    ({"continuation": {"identity": "", "generation": 3}}, 120.0, "cannot be verified"),
+    ({"continuation": {"identity": "i5", "generation": None}}, 120.0, "cannot be verified"),
+], ids=["day-limit", "no-seat", "no-identity", "no-generation"])
+def test_a_planned_session_that_cannot_start_fresh_is_resumed_with_the_reason(
+        root: Path, change: dict, age: float, why: str) -> None:
+    path = armed(root)
+    entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
+             "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
+                              "sha256": c.file_sha256(path)}}
+    assert c.reboot_action(entry, root, now=NOW + 120, plan_created=NOW, prompts_now=1) == ("fresh", "")
+    for key, value in change.items():
+        entry[key] = {**entry[key], **value} if isinstance(value, dict) else value
+    action, said = c.reboot_action(entry, root, now=NOW + age, plan_created=NOW, prompts_now=1)
+    assert action == "resume" and why in said
+
+
 def test_a_plan_that_names_a_successor_resumes_it_whatever_the_record_says(root: Path) -> None:
     path = armed(root)  # not consumed: the start check never ran
     entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
@@ -240,7 +259,8 @@ def test_a_nonce_with_no_record_anywhere_is_refused(root: Path) -> None:
     assert_refused(start(root, root / "i5" / "x.md"), "no restart record", NONCE)
 
 
-@pytest.mark.parametrize(("identity", "needle"), [("i9", "i9"), (None, "no identity")], ids=["another", "unbound"])
+@pytest.mark.parametrize(("identity", "needle"), [("i9", "identity: this session is i9, the record is for i5"), (None, "no identity")],
+                         ids=["another", "unbound"])
 def test_another_identity_is_refused(root: Path, identity: str | None, needle: str) -> None:
     path = armed(root)
     assert_refused(start(root, path, identity=identity), needle)

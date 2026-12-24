@@ -716,3 +716,43 @@ def test_an_edit_made_after_the_handoff_was_accepted_gets_no_reboot_record(crs, 
     assert crs.hold_for_reboot([s], got) == 1
     assert not (tmp_path / "cfg" / "continuations" / "i7" / "expected.json").exists()
     assert "REFUSED: no restart record (the file changed after it was accepted)" in _log(tmp_path)
+
+
+def test_a_file_still_being_written_is_not_accepted(crs, monkeypatch, tmp_path) -> None:
+    """Whole, but changed in the last 10 seconds: the session may not have finished with it."""
+    s = _session(tmp_path, pid=os.getpid(), pane="%9", file=tmp_path / "s.json")
+    path = Path(crs.handoff_path(s))
+
+    def write() -> bool:
+        path.write_text(continuation_doc(crs, s), encoding="utf-8")
+        os.utime(path, (4e9, 4e9))  # its last change is never 10 seconds past
+        return True
+
+    _s, _path, got = _accepting(crs, monkeypatch, tmp_path, writes=write)
+    assert got == {} and "no handoff at" in _log(tmp_path)
+
+
+def test_the_plan_holds_the_accepted_hash_before_anything_is_restarted(crs, monkeypatch, tmp_path) -> None:
+    plan_file = crs.write_plan([_session(tmp_path, pid=os.getpid(), pane="%9", file=tmp_path / "s.json")], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    _s, path, got = _accepting(crs, monkeypatch, tmp_path)
+    assert got == {"old-sid": path}
+    planned = json.loads(Path(plan_file).read_text(encoding="utf-8"))["sessions"][0]["continuation"]
+    assert (planned["path"], planned["sha256"], planned["identity"]) == (path, crs._cont().file_sha256(path), "i7")
+
+
+@pytest.mark.parametrize(("handoffs_only", "updated"), [(False, 1), (True, 0)], ids=["a-roll", "handoffs-only"])
+def test_handoffs_only_updates_no_plugin(crs, monkeypatch, tmp_path, handoffs_only: bool, updated: int) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(crs, "update_plugins", lambda: ran.append("update"))
+    monkeypatch.setattr(crs, "_roll", lambda *_a, **_k: 0)
+    monkeypatch.setattr(crs, "footprint_report", lambda *_a, **_k: [])
+    monkeypatch.setattr(crs, "withdraw_ready_asks", lambda *_a, **_k: 0)
+    monkeypatch.setattr(crs, "check_server", lambda found: (("/sock", 1), list(found), ""))
+    monkeypatch.setattr(crs, "exit_on_stop_signals", lambda: None)
+    monkeypatch.setattr(crs, "LAST_RUN", tmp_path / "last.json")
+    plan = crs.write_plan([_session(tmp_path, pid=os.getpid(), pane="%9", file=str(tmp_path / "s.json"))], ("/sock", 1))
+    flags = ["--handoffs-only"] if handoffs_only else []
+    monkeypatch.setattr(sys, "argv", ["claude-restart-sessions", "--detached", "--plan", str(plan), "--fresh",
+                                      "--force", *flags])
+    assert crs.main() == 0 and len(ran) == updated
