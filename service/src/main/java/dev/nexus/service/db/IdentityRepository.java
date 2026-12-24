@@ -3,6 +3,7 @@
 package dev.nexus.service.db;
 
 import dev.nexus.service.jooq.nexus.tables.records.IdentityRecordsRecord;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -1120,24 +1121,46 @@ public final class IdentityRepository {
         return out;
     }
 
-    /** The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. */
-    public List<Map<String, Object>> bindingsByHost(String tenant, String host, Integer pid) {
+    /**
+     * The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. A lapsed holder
+     * recorded gone ({@code gone_at} set) is listed only with {@code includeGone} (nexus-fban1): its row stays until
+     * retention removes it, so a listing that carried it grows with every process that ever died on the host.
+     *
+     * <p>One select reads the records with their live aliases. Only a row whose lapse is due takes further
+     * statements: it is read again under its row lock, lapsed, and judged again as it then stands.
+     */
+    public List<Map<String, Object>> bindingsByHost(String tenant, String host, Integer pid, boolean includeGone) {
         if (host == null || host.isBlank()) {
             throw new IdentityException(400, "missing_host", "host is required");
         }
         return scope.withTenant(tenant, ctx -> {
             OffsetDateTime now = now();
-            var q = ctx.select(IDENTITY_RECORDS.ID).from(IDENTITY_RECORDS)
-                .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.HOLDER_HOST.eq(host))
+            Condition listed = IDENTITY_RECORDS.TENANT_ID.eq(tenant).and(IDENTITY_RECORDS.HOLDER_HOST.eq(host))
                 .and(IDENTITY_RECORDS.STATE.in("live", "lapsed"));
-            List<String> ids = (pid == null ? q : q.and(IDENTITY_RECORDS.HOLDER_PID.eq(pid)))
-                .orderBy(IDENTITY_RECORDS.ID).fetch(IDENTITY_RECORDS.ID);
-            List<Map<String, Object>> out = new ArrayList<>();
-            for (String id : ids) {
-                IdentityRecordsRecord rec = refreshed(ctx, tenant, id, now);
-                if (rec != null && isHeld(rec)) {
-                    out.add(IdentityRows.view(rec, IdentityRows.liveAlias(ctx, tenant, id)));
+            if (pid != null) {
+                listed = listed.and(IDENTITY_RECORDS.HOLDER_PID.eq(pid));
+            }
+            if (!includeGone) {
+                listed = listed.and(IDENTITY_RECORDS.STATE.ne("lapsed").or(IDENTITY_RECORDS.GONE_AT.isNull()));
+            }
+            var rows = ctx.select(IDENTITY_RECORDS.fields()).select(IDENTITY_ALIASES.NAME)
+                .from(IDENTITY_RECORDS)
+                .leftJoin(IDENTITY_ALIASES).on(IDENTITY_ALIASES.TENANT_ID.eq(IDENTITY_RECORDS.TENANT_ID)
+                    .and(IDENTITY_ALIASES.IDENTITY_ID.eq(IDENTITY_RECORDS.ID))
+                    .and(IDENTITY_ALIASES.STATE.eq("live")))
+                .where(listed).orderBy(IDENTITY_RECORDS.ID).fetch();
+            List<Map<String, Object>> out = new ArrayList<>(rows.size());
+            for (var row : rows) {
+                IdentityRecordsRecord rec = row.into(IDENTITY_RECORDS);
+                if (IdentityRows.lapseDue(rec, now)) {
+                    rec = IdentityRows.lock(ctx, tenant, rec.getId());
+                    IdentityRows.lapseIfDue(ctx, rec, now);
+                    // The locked row may have moved since the select: let go, or recorded gone.
+                    if (!isHeld(rec) || (!includeGone && "lapsed".equals(rec.getState()) && rec.getGoneAt() != null)) {
+                        continue;
+                    }
                 }
+                out.add(IdentityRows.view(rec, row.get(IDENTITY_ALIASES.NAME)));
             }
             return out;
         });

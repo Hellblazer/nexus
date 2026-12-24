@@ -53,7 +53,8 @@ import java.util.Set;
  *   GET  /v1/identity/groups/&lt;group&gt;        the roster of a group, in join order
  *   GET  /v1/identity/alias/&lt;name&gt;         resolve a name; a retired one for 7 days with a notice, then 410
  *   GET  /v1/identity/sessions/&lt;session id&gt; the session index
- *   GET  /v1/identity/bindings?host=&amp;pid=    the live and lapsed holders on a host
+ *   GET  /v1/identity/bindings?host=&amp;pid=&amp;include_gone=  the live and lapsed holders on a host; a lapsed one recorded
+ *                                          gone only with include_gone=1
  *   GET  /v1/identity/bindings?host=&amp;pid=&amp;proc_start=&amp;history=1  (all three required) the newest binding row of every identity that ever
  *                                          held that process, ended or released ones included (the in-place /restart rebind)
  * </pre>
@@ -252,10 +253,9 @@ public final class IdentityHandler implements HttpHandler {
                 if (!"GET".equals(method)) throw methodNotAllowed();
                 require(Route.BY_HOST, scope);
                 Map<String, String> q = query(ex);
-                boolean history = "1".equals(q.get("history")) || "true".equals(q.get("history"));
-                List<Map<String, Object>> rows = history
+                List<Map<String, Object>> rows = flag(q, "history")
                     ? repo.bindingHistoryByProcess(tenant, q.get("host"), intParam(q.get("pid")), q.get("proc_start"))
-                    : repo.bindingsByHost(tenant, q.get("host"), intParam(q.get("pid")));
+                    : repo.bindingsByHost(tenant, q.get("host"), intParam(q.get("pid")), flag(q, "include_gone"));
                 return Map.of("bindings", rows);
             }
             case "sessions" -> {
@@ -280,6 +280,11 @@ public final class IdentityHandler implements HttpHandler {
                 return byId(ex, tenant, method, scope, seg);
             }
         }
+    }
+
+    /** Whether the query turns {@code name} on: {@code 1} or {@code true}. */
+    private static boolean flag(Map<String, String> query, String name) {
+        return "1".equals(query.get(name)) || "true".equals(query.get(name));
     }
 
     private static void require(Route route, String scope) {

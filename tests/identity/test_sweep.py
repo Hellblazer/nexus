@@ -2,7 +2,7 @@
 """The SessionStart sweep (RDR-253 "Binding"): the hook reports gone holders on its host to ``gone``, skipping its own
 process and every delegated identity, and leaving alone a binding rebound since it read the list. Real engine.
 
-The two rows run on scoped worlds inside the ONE tenant of tests/identity/test_identity_engine_journeys.py
+The rows run on scoped worlds inside the ONE tenant of tests/identity/test_identity_engine_journeys.py
 (tests/identity/conftest.py): the sweep reads a whole host's bindings, and each row has its own host. This module holds
 no test and mints no tenant."""
 from __future__ import annotations
@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from nexus.identity.bind_client import IdentityApiError, IdentityClient, evidence_body
-from nexus.identity.sweep import sweep_host
+from nexus.identity.holder import holder_process
+from nexus.identity.sweep import clean_local_files, sweep_host
 from nexus.identity.token_file import TokenFile, token_path, write_token_file
 from tests.identity.conftest import T0, World
 
@@ -76,6 +77,29 @@ def row_the_sweep_marks_a_crashed_holder_gone_and_leaves_its_own_process_delegat
     assert world.events(crashed).count("gone") == 1
 
 
+def row_a_holder_recorded_gone_leaves_the_host_listing_and_is_still_its_own_process_identity(world: World) -> None:
+    """nexus-fban1: the host-wide listing leaves out a holder recorded gone, and the token file of such a holder is still
+    cleaned. A lookup by pid returns it, so a running process wrongly recorded gone keeps its identity on ``/clear``."""
+    dead = world.seat("dead")
+    world.process(120, name="dead")
+    world.hook(120, "startup", "sid-120")
+    world.process(121)
+    wronged = world.hook(121, "startup", "sid-121").identity
+    _token(world, 120, 120_000, dead)
+    world.procs.stop(120, keep_registry=True)
+    for identity in (dead, wronged):  # another sweeper's verdicts, the second one wrong: 121 runs
+        assert world.client.gone(identity, 1, holder_process(world.identity(identity)["holder"]))["recorded"]
+
+    report = sweep_host(world.client, world.procs, host=world.host, own=None, identity_dir=world.identity_dir)
+    assert report.listed == 0
+    clean_local_files(world.identity_dir, world.procs, host=world.host, report=report)
+    assert "120.120000.token" in report.token_files_removed and not token_path(world.identity_dir, 120, 120_000).exists()
+
+    kept = world.hook(121, "clear", "sid-121b")
+    assert (kept.identity, kept.generation) == (wronged, 1)
+    assert world.identity(wronged)["state"] == "live" and world.identity(wronged)["gone_at"] is None
+
+
 def row_a_data_credential_cannot_report_gone_so_the_sweep_belongs_to_the_hook(world: World) -> None:
     """The MCP server's credential reaches ``gone`` only with a live identity token (RDR-253 amendment, Sam 2026-12-08,
     ask i256-gone-scope option 1; the success path, which needs a lapsed holder past its 10-minute reservation, is the
@@ -96,4 +120,5 @@ def row_a_data_credential_cannot_report_gone_so_the_sweep_belongs_to_the_hook(wo
 ROWS = (
     row_the_sweep_marks_a_crashed_holder_gone_and_leaves_its_own_process_delegated_identities_and_a_rebound_binding_alone,
     row_a_data_credential_cannot_report_gone_so_the_sweep_belongs_to_the_hook,
+    row_a_holder_recorded_gone_leaves_the_host_listing_and_is_still_its_own_process_identity,
 )

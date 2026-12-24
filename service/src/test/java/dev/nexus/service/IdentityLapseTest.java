@@ -2,8 +2,11 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import dev.nexus.service.db.ExecuteListenerSeam;
 import dev.nexus.service.http.IdentityTestEnv;
 import dev.nexus.service.http.IdentityTestEnv.Resp;
+import org.jooq.ExecuteContext;
+import org.jooq.impl.DefaultExecuteListener;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -11,10 +14,13 @@ import org.junit.jupiter.api.TestInstance;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.nexus.service.http.IdentityTestEnv.ev;
 import static dev.nexus.service.http.IdentityTestEnv.evOn;
+import static dev.nexus.service.http.IdentityTestEnv.verdictOf;
 import static dev.nexus.service.http.IdentityTestEnv.with;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -189,6 +195,74 @@ class IdentityLapseTest {
         assertThat(env.get(t, "/bindings").status()).isEqualTo(400);
         assertThat(env.get(t, "/bindings?host=hostB").list("bindings")).extracting(m -> m.get("id"))
             .containsExactly(elsewhere);
+    }
+
+    @Test
+    void theListingLeavesOutAHolderRecordedGoneUnlessAskedForIt() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String lapsed = env.createSeat(t, "lapsednoverdict");
+        String gone = env.createSeat(t, "goneseat");
+        var dead = evOn("hostG", "g1", 52, 520);
+        env.bind(t, lapsed, "start", 0, evOn("hostG", "n1", 51, 510));
+        env.bind(t, gone, "start", 0, dead);
+        String ephemeral = env.post(t, "", Map.of("kind", "ephemeral", "created_by", "session",
+            "bind", evOn("hostG", "p1", 54, 540))).str("id");
+        assertThat(env.post(t, "/" + gone + "/gone", Map.of("expected_generation", 1, "holder_gone", verdictOf(dead)))
+            .status()).isEqualTo(200);
+        env.clock.set(T0.plusSeconds(400));
+
+        assertThat(env.get(t, "/bindings?host=hostG").list("bindings")).extracting(m -> m.get("id"))
+            .as("a lapsed holder with no verdict stays listed, one recorded gone does not")
+            .containsExactlyInAnyOrder(lapsed, ephemeral);
+        assertThat(env.events(t, lapsed)).as("the listing itself applies a due lapse").containsExactly("start", "lapse");
+        for (String flag : List.of("include_gone=1", "include_gone=true")) {
+            var all = env.get(t, "/bindings?host=hostG&" + flag).list("bindings");
+            assertThat(all).extracting(m -> m.get("id")).containsExactlyInAnyOrder(lapsed, gone, ephemeral);
+            assertThat(all).as("each row is the identity as the single read renders it, alias or none")
+                .allSatisfy(m -> assertThat(m).isEqualTo(env.show(t, (String) m.get("id"))));
+        }
+        assertThat(env.get(t, "/bindings?host=hostG&include_gone=0").list("bindings")).hasSize(2);
+        assertThat(env.get(t, "/bindings?host=hostG&pid=52").list("bindings")).isEmpty();
+        assertThat(env.get(t, "/bindings?host=hostG&pid=52&include_gone=1").list("bindings"))
+            .extracting(m -> m.get("id")).containsExactly(gone);
+        // A rebind clears the verdict and the holder is listed again.
+        assertThat(env.bind(t, gone, "start", 1, evOn("hostG", "g2", 53, 530)).status()).isEqualTo(200);
+        assertThat(env.get(t, "/bindings?host=hostG").list("bindings")).extracting(m -> m.get("id"))
+            .containsExactlyInAnyOrder(lapsed, gone, ephemeral);
+    }
+
+    @Test
+    void aListingWithNoLapseDueIsOneStatementHoweverManyHoldersItReturns() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        for (int i = 0; i < 2; i++) {
+            env.bind(t, env.createSeat(t, "few" + i), "start", 0, evOn("hostS", "f" + i, 60 + i, 600 + i));
+        }
+        assertThat(identityStatementsOfListing(t, 2)).isEqualTo(1);
+        for (int i = 2; i < 12; i++) {
+            env.bind(t, env.createSeat(t, "few" + i), "start", 0, evOn("hostS", "f" + i, 60 + i, 600 + i));
+        }
+        assertThat(identityStatementsOfListing(t, 12)).isEqualTo(1);
+    }
+
+    /** The statements on the identity tables that one listing of hostS runs, which must return {@code rows} rows. */
+    private int identityStatementsOfListing(String tenant, int rows) {
+        AtomicInteger statements = new AtomicInteger();
+        ExecuteListenerSeam.set(() -> new DefaultExecuteListener() {
+            @Override
+            public void executeStart(ExecuteContext ctx) {
+                if (String.valueOf(ctx.sql()).contains("identity_")) {
+                    statements.incrementAndGet();
+                }
+            }
+        });
+        try {
+            assertThat(env.get(tenant, "/bindings?host=hostS").list("bindings")).hasSize(rows);
+        } finally {
+            ExecuteListenerSeam.set(null);
+        }
+        return statements.get();
     }
 
     @Test
