@@ -24,7 +24,7 @@ import nexus.bounded_subprocess as bs
 from nexus.daemon import binary_install as b
 from nexus.daemon import replace_quiesce as rq
 from nexus.daemon import pg_bundle_refresh
-from nexus.db import pg_bundle
+from nexus.db import pg_bundle, pg_provision
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
 from nexus.upgrade_finish import PoisonProbe, converge_engine
 from nexus.upgrade_ladder.preconditions import PreconditionReport
@@ -89,6 +89,7 @@ def _pg_ctl_runs_its_script(monkeypatch):
         return real(argv, **kw)
 
     monkeypatch.setattr(bs, "run_bounded", _run)
+    monkeypatch.setattr(pg_provision, "run_bounded", _run)  # bound at import; pg-upgrade asks through it
 
 
 class _Stack:
