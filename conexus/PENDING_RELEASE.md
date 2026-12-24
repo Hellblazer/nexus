@@ -59,6 +59,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_session_facts.py` — nexus-lyfv5, the board fact check reads an engine version of any major and "engine tag vX.Y.Z" as the engine's tag, and calls a wait on one possibly over only when its GitHub release is out.
 - `conexus/hooks/scripts/compact_checkpoint.py` — nexus-lyfv5, the checkpoint looks up that release with `gh`; nexus-7t5q1, it leaves the continuation command's new file-format block out.
 - `conexus/launch/nx_setup.py` — nexus-lyfv5, on Linux the plugin's setup script counts a run or build that has exited but was never collected (a zombie) as gone, so `status` reads it as interrupted and the lock is reclaimed.
+- `conexus/hooks/hooks.json` — nexus-7t5q1, a startup hook of its own, `continuation-check`, that puts a verified restart continuation into the new session's context.
 - `conexus/README.md` — nexus-7t5q1, where continuations are written and the new user-only setting.
 - `conexus/commands/continuation.md` — nexus-7t5q1, the handoff goes to `<nexus config>/continuations/<identity>/<nonce>.md` with its header and completion lines.
 - `conexus/registry.yaml` — nexus-7t5q1, the continuation command's description names the new directory.
