@@ -156,6 +156,19 @@ class TestCheckpointShowsEachSlip:
         assert ("may be over" in section) is (out is True)
         assert world["tag_lookups"] == [["engine-service-v1.0.1"]] and world["release_lookups"] == ["engine-service-v1.0.1"]
 
+    @pytest.mark.parametrize("field", [
+        "waiting_on: engine-service-v1.0.1, engine-service-v1.0.2",
+        "waiting_on: engine-service-v1.0.1 and nexus-ct74m",
+        "ref: engine-service-v1.0.1",
+    ], ids=["two-tags", "tag-and-bead", "ref-line"])
+    def test_only_a_line_that_is_one_engine_wait_asks_gh_for_a_release(self, world, field) -> None:
+        world["board"] = f"## Release\n{field}\n"
+        world["tags"] = {"engine-service-v1.0.1", "engine-service-v1.0.2"}
+        world["releases"] = {"engine-service-v1.0.1": True, "engine-service-v1.0.2": True}
+        world["write"]()
+        assert "engine-service-v1.0.1" in world["tag_lookups"][0], "the tag must have been read off the line"
+        assert world["release_lookups"] == []
+
     def test_a_client_wait_needs_no_release_lookup(self, world) -> None:
         world["board"] = "## Release\nwaiting_on: conexus 8.2.2\n"
         world["tags"] = {"v8.2.2"}
