@@ -251,18 +251,23 @@ def _first_published(tags: list, root: pathlib.Path) -> tuple[object, str]:
 
     ``((version, tag), "")``; ``(None, "")`` when none of them is published;
     ``(_TAGS_UNAVAILABLE, reason)`` when ``gh`` cannot answer, or says no to too many in a row.
+    Each tag passed over is named on stderr, so a green check over a newer tag says it saw it.
     """
-    reason = ""
+    drafts = 0
     for examined, (version, tag) in enumerate(tags):
         if examined == _PUBLICATION_WALK_LIMIT:
             return _TAGS_UNAVAILABLE, (
-                f"none of the {examined} tags from {tags[0][1]} down is published ({reason or 'all drafts'})"
+                f"none of the {examined} tags from {tags[0][1]} down is published: "
+                f"{drafts} draft{'' if drafts == 1 else 's'}, {examined - drafts} with no release"
             )
         payload, reason = _release_view(tag, "isDraft", root)
         if payload is _TAGS_UNAVAILABLE:
             return _TAGS_UNAVAILABLE, reason
         if payload is not _ABSENT and not payload["isDraft"]:
             return (version, tag), ""
+        drafts += payload is not _ABSENT
+        why = "no release" if payload is _ABSENT else "draft"
+        print(f"ENGINE PUBLICATION: passed over {tag} ({why})", file=sys.stderr)
     return None, ""
 
 
@@ -350,7 +355,7 @@ def check_pin_currency(newest: object) -> int:
 def _tag_exists_in_git(tag: str, repo_root: pathlib.Path | None = None) -> object:
     """``True``/``False``, or :data:`_TAGS_UNAVAILABLE` if git could not answer.
 
-    Same exact-match idiom as :func:`newest_published_engine` (``git tag -l``),
+    Same exact-match idiom as :func:`_engine_tags` (``git tag -l``),
     but for a single named tag rather than the whole ``engine-service-v*``
     namespace -- paired mode needs to know THIS tag exists, not just the
     newest one.
@@ -1100,7 +1105,7 @@ def _run_paired_precondition_battery(
     newest: object,
     paired_tag_max_age_hours: float,
 ) -> int:
-    """The local, no-network battery an ARMED pairing must clear -- shared by
+    """The battery an ARMED pairing must clear (git, ``gh`` and local files; no cloud probe) -- shared by
     BOTH explicit ``--paired-deploy`` and auto-derived ``--paired-deploy-auto``
     (nexus-gc9ir): one function, two call sites, so a change to the battery
     cannot land in only one mode by accident.
@@ -1312,8 +1317,8 @@ def check_floor(
 
     if paired_deploy is not None:
         # _run_paired_precondition_battery: ledger (nexus-1vogq) FIRST -- local,
-        # no network, same "cheap local check before anything else" ordering as
-        # pin-currency below -- THEN check_paired_preconditions (nexus-k1c08).
+        # no network, the cheapest check before anything else -- THEN
+        # check_paired_preconditions (nexus-k1c08).
         # Shared with auto mode's tail (nexus-gc9ir) so the two entry points
         # can never drift on what "armed" means.
         paired_rc = _run_paired_precondition_battery(
@@ -1322,8 +1327,8 @@ def check_floor(
         if paired_rc != 0:
             return paired_rc
     else:
-        # Pin-currency FIRST: local, no network, and a failure here is
-        # actionable without contacting anything. The cloud probe follows.
+        # Pin-currency FIRST: git and `gh` only, and a failure here is
+        # actionable without contacting the cloud. The cloud probe follows.
         pin_rc = check_pin_currency(resolved_newest)
         if pin_rc != 0:
             return pin_rc

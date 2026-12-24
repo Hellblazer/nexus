@@ -9,13 +9,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+import engine_qualification as qualification
 import rehearse_held_pg as rehearsal
 from tests.scripts.test_pg_candidate_manifest import ARCH, SHA, build
 from tests.test_windows_release_legs_workflow import _eval_if
 
 from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
 
-TAG = "engine-service-v1.0.1"
+#: The highest-versioned registered hold, so registering a successor needs no edit here.
+TAG = max(qualification.held_tags(), key=lambda tag: tuple(int(n) for n in tag.rsplit("-v", 1)[1].split(".")))
 WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
 
 
@@ -119,7 +121,7 @@ def test_ephemeral_signing(tmp_path, pair):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     side.write_text(f"{digest}  {archive.name}", encoding="ascii")
     rehearsal.stage(tmp_path, ARCH, pair, SHA)
-    # The rehearsal names the newest registered hold, the next tag that can be cut.
+    # The rehearsal names the highest-versioned registered hold.
     assert json.loads(Path(str(archive) + ".manifest.json").read_bytes())["tag"] == TAG
     assert len(list(tmp_path.iterdir())) == (8 if pair.startswith("19.") else 5)
     assert not list(tmp_path.glob("*.key"))

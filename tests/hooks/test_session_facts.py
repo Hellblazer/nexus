@@ -83,7 +83,7 @@ def world(mod, env, monkeypatch):  # noqa: F811 -- pytest fixtures
     """A board this test sets, and resolvers that answer from dicts this test fills."""
     sf = mod._session_facts
     state: dict = {"board": "", "beads": {}, "tags": {}, "runs": {}, "prs": {}, "table": [], "cwds": {}, "seen": [],
-                   "release_tag_check": True, "tag_lookups": []}
+                   "release_tag_check": True, "tag_lookups": [], "releases": {}, "release_lookups": []}
     real_reader = mod._release_tag_check
     # ``release_tag_check`` None means the REAL reader runs, against whatever ``.nexus/project.json`` the payload's cwd has.
     monkeypatch.setattr(mod, "_release_tag_check",
@@ -96,6 +96,12 @@ def world(mod, env, monkeypatch):  # noqa: F811 -- pytest fixtures
         return {t: t in state["tags"] for t in wanted}, ""
 
     monkeypatch.setattr(sf, "resolve_tags", tags)
+
+    def release(tag, *_a):
+        state["release_lookups"].append(tag)
+        return state["releases"].get(tag)  # absent: gh could not say
+
+    monkeypatch.setattr(sf, "resolve_release", release)
     monkeypatch.setattr(sf, "resolve_run", lambda repo, r, *_a: state["runs"].get(r))
 
     def pr(repo, number, *_a):
@@ -121,6 +127,7 @@ class TestCheckpointShowsEachSlip:
     def test_a_wait_on_a_tag_that_exists(self, world) -> None:
         world["board"] = "## Engine cut\nref: nexus-ct74m\nwaiting_on: engine-service-v0.1.190\n"
         world["tags"] = {"engine-service-v0.1.190"}
+        world["releases"] = {"engine-service-v0.1.190": True}
         text = world["write"]()
         assert "waiting_on engine-service-v0.1.190: the tag exists on origin, so this wait may be over" in text
 
@@ -132,14 +139,28 @@ class TestCheckpointShowsEachSlip:
         assert "waiting_on engine-service-v0.1.190: the tag exists on origin\n" in text
         assert "waiting_on v8.2.2: the tag exists on origin\n" in text
 
-    @pytest.mark.parametrize("line", ["1.0.1", "the engine tag v1.0.1"])
-    def test_a_wait_on_an_engine_version_past_0_1_reads_the_engine_tag(self, world, line) -> None:
-        """nexus-lyfv5: "1.0.1" was not read at all, and "tag v1.0.1" was looked up as the client's tag."""
+    @pytest.mark.parametrize("line", ["1.0.1", "the engine tag v1.0.1", "engine release 1.0.1", "engine-service-v1.0.1"])
+    @pytest.mark.parametrize(("out", "says"), [
+        (True, "the tag exists on origin, so this wait may be over"),
+        (False, "the tag exists on origin; its release is still a draft"),
+        (None, "the tag exists on origin; its release may still be a draft"),
+    ], ids=["published", "draft", "gh-could-not-say"])
+    def test_an_engine_wait_is_over_only_when_the_release_is_out(self, world, line, out, says) -> None:
+        """nexus-lyfv5: a held tag exists for weeks before its release does. "1.0.1" was not read at all, and
+        "tag v1.0.1" was looked up as the client's tag."""
         world["board"] = f"## Release\nwaiting_on: {line}\n"
         world["tags"] = {"engine-service-v1.0.1", "v1.0.1"}
+        world["releases"] = {} if out is None else {"engine-service-v1.0.1": out}
         section = _section(world["write"](), "Board checked against the facts")
-        assert "waiting_on engine-service-v1.0.1: the tag exists on origin, so this wait may be over" in section
-        assert world["tag_lookups"] == [["engine-service-v1.0.1"]]
+        assert f"waiting_on engine-service-v1.0.1: {says}\n" in section + "\n"
+        assert ("may be over" in section) is (out is True)
+        assert world["tag_lookups"] == [["engine-service-v1.0.1"]] and world["release_lookups"] == ["engine-service-v1.0.1"]
+
+    def test_a_client_wait_needs_no_release_lookup(self, world) -> None:
+        world["board"] = "## Release\nwaiting_on: conexus 8.2.2\n"
+        world["tags"] = {"v8.2.2"}
+        assert "waiting_on v8.2.2: the tag exists on origin, so this wait may be over" in world["write"]()
+        assert world["release_lookups"] == []
 
     def test_release_tags_are_not_recognised_or_looked_up_unless_the_project_asks(self, world) -> None:
         """nexus-sby49: the engine and client tag recognisers are one project's release vocabulary; off by default."""
@@ -426,7 +447,15 @@ class TestParsing:
         ("conexus 8.2.2, tag v8.3.0; a bare v2.8.0 is anyone's", set(), set(), {"v8.2.2", "v8.3.0"}, set(), set()),
         ("host 10.0.1.9", set(), set(), set(), set(), set()),
         # nexus-lyfv5: the engine series left 0.1.x, so a bare version of any major is the engine's
-        ("the 1.0.1 build, then conexus 8.2.2", set(), {"engine-service-v1.0.1"}, {"v8.2.2"}, set(), set()),
+        ("1.0.1 build, then conexus 8.2.2", set(), {"engine-service-v1.0.1"}, {"v8.2.2"}, set(), set()),
+        # a version that follows another word is that word's, unless the word is the engine's own
+        ("pgvector 1.0.0, Python 3.13.5, postgres 17.6.0, PostgreSQL 19.0.0", set(), set(), set(), set(), set()),
+        ("bd 1.0.4; node 22.1.0; uv 0.9.7; `pgvector` 0.8.7; the 1.0.0 release", set(), set(), set(), set(), set()),
+        ("engine 1.0.1, engine-service 1.0.2, nexus-service 1.0.3", set(),
+         {"engine-service-v1.0.1", "engine-service-v1.0.2", "engine-service-v1.0.3"}, set(), set(), set()),
+        ("1.0.1, (1.0.2) and engine: 1.0.3", set(),
+         {"engine-service-v1.0.1", "engine-service-v1.0.2", "engine-service-v1.0.3"}, set(), set(), set()),
+        ("waiting on 0.1.190", set(), {"engine-service-v0.1.190"}, set(), set(), set()),  # the 0.1 series: read anywhere
         ("2.3.4 and release 8.3.0; v1.0.1 alone is anyone's", set(), {"engine-service-v2.3.4"}, {"v8.3.0"}, set(), set()),
         ("engine tag v1.0.0, engine release 1.0.1", set(), {"engine-service-v1.0.0", "engine-service-v1.0.1"}, set(), set(), set()),
         ("run 43278647831, https://github.com/o/r/actions/runs/43266578276", set(), set(), set(),
@@ -445,6 +474,17 @@ class TestParsing:
         w = sf.facts_named(text)
         assert not w.engine_tags and not w.client_tags
         assert not sf.board_wants(f"## T\nwaiting_on: {text}\n").engine_tags
+
+    @pytest.mark.parametrize(("code", "out", "expected"), [
+        (0, '{"isDraft": false}', True), (0, '{"isDraft": true}', False), (0, "{}", None), (0, "no", None),
+        (1, "", None), (-1, "", None),
+    ], ids=["published", "draft", "no-isdraft", "not-json", "no-release-or-auth", "timeout"])
+    def test_resolve_release(self, sf, monkeypatch, code, out, expected) -> None:
+        asked: list[list[str]] = []
+        monkeypatch.setattr(sf, "run", lambda argv, *_a: (asked.append(argv), (code, out))[1])
+        assert sf.resolve_release("engine-service-v1.0.1", "gh", None, 1.0) is expected
+        assert asked == [["gh", "release", "view", "engine-service-v1.0.1", "--json", "isDraft"]]
+        assert sf.resolve_release("engine-service-v1.0.1", None, None, 1.0) is None
 
     def test_a_due_date_is_due_from_local_midnight(self, sf) -> None:
         assert sf.parse_date("2026-11-20") == datetime(2026, 11, 20).astimezone()

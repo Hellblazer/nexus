@@ -1055,12 +1055,15 @@ def _board_facts(board: str, cwd: str | None, deadline: float, payload: object =
     if len(runs) > _MAX_REMOTE_LOOKUPS or len(prs) > _MAX_REMOTE_LOOKUPS:
         unchecked.append(f"only the first {_MAX_REMOTE_LOOKUPS} CI runs and PRs were looked up")
     runs, prs = runs[:_MAX_REMOTE_LOOKUPS], prs[:_MAX_REMOTE_LOOKUPS]
-    pool = _pool(2 + len(runs) + len(prs))
+    # A release not looked up reads as "may still be a draft", so this cap needs no line of its own.
+    releases = sorted(sf.release_wants(board, release_tags))[:_MAX_REMOTE_LOOKUPS]
+    pool = _pool(2 + len(runs) + len(prs) + len(releases))
     try:
         jobs = {"beads": pool.submit(sf.resolve_beads, wanted.beads, bd, cwd, _FACT_TIMEOUT_S),
                 "tags": pool.submit(sf.resolve_tags, wanted.engine_tags | wanted.client_tags, git, cwd, _FACT_TIMEOUT_S)}
         jobs.update({("run", r): pool.submit(sf.resolve_run, repo, r, gh, cwd, _FACT_TIMEOUT_S) for repo, r in runs})
         jobs.update({("pr", pr): pool.submit(sf.resolve_pr, *pr, gh, cwd, _FACT_TIMEOUT_S) for pr in prs})
+        jobs.update({("release", t): pool.submit(sf.resolve_release, t, gh, cwd, _FACT_TIMEOUT_S) for t in releases})
         got, cut = _gather(jobs, deadline)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -1075,6 +1078,7 @@ def _board_facts(board: str, cwd: str | None, deadline: float, payload: object =
             unchecked.append(f"{why_key} not checked: the lookup failed or ran out of time")
     facts.runs = {k[1]: v for k, v in got.items() if isinstance(k, tuple) and k[0] == "run" and v is not None}
     facts.prs = {k[1]: v for k, v in got.items() if isinstance(k, tuple) and k[0] == "pr" and v is not None}
+    facts.releases = {k[1]: v for k, v in got.items() if isinstance(k, tuple) and k[0] == "release" and v is not None}
     if len(facts.runs) < len(runs) or len(facts.prs) < len(prs):
         unchecked.append("some CI runs or PRs not checked: gh missing, failed, timed out or the repository is not ours")
     verdict = sf.verify(board, facts, _now())

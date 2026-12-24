@@ -19,7 +19,7 @@ import check_engine_release_floor as gate
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
 from tests._module_seam import setattr_in
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the gh stub is a POSIX shell script")
+needs_sh = pytest.mark.skipif(sys.platform == "win32", reason="the gh stub is a POSIX shell script")
 
 
 def _tag(version: tuple[int, ...]) -> str:
@@ -84,6 +84,7 @@ def _repo(tmp_path: Path, *tags: str) -> Path:
     return repo
 
 
+@needs_sh
 def test_a_draft_newer_than_the_pin_is_not_published(tmp_path: Path, gh_stub: GhStub) -> None:
     gh_stub.publish(PINNED)
     gh_stub.draft(NEWER)
@@ -93,18 +94,21 @@ def test_a_draft_newer_than_the_pin_is_not_published(tmp_path: Path, gh_stub: Gh
     assert gh_stub.asked() == [NEWER, PINNED]  # newest first, and it stops at the first published one
 
 
+@needs_sh
 def test_a_published_unpinned_tag_still_blocks(tmp_path: Path, gh_stub: GhStub) -> None:
     gh_stub.publish(PINNED, NEWER)
     gh_stub.draft(NEWEST)
     assert gate.check_pin_currency(gate.newest_published_engine(_repo(tmp_path, PINNED, NEWER, NEWEST))) == 1
 
 
+@needs_sh
 def test_a_tag_with_no_release_is_not_published(tmp_path: Path, gh_stub: GhStub) -> None:
     """A tag burned before its release was created has nothing to publish. gh says "release not found"."""
     gh_stub.publish(PINNED)
     assert gate.newest_published_engine(_repo(tmp_path, PINNED, NEWER)) == REQUIRED_ENGINE_VERSION
 
 
+@needs_sh
 @pytest.mark.parametrize(
     ("break_gh", "needle"),
     [
@@ -125,7 +129,7 @@ def test_a_gh_failure_keeps_the_gate_red(tmp_path: Path, gh_stub: GhStub, capsys
     assert needle in err and NEWER in err and "failed gate" in err
 
 
-def test_a_missing_gh_keeps_the_gate_red(tmp_path: Path, gh_stub: GhStub, monkeypatch, capsys) -> None:
+def test_a_missing_gh_keeps_the_gate_red(tmp_path: Path, monkeypatch, capsys) -> None:
     repo = _repo(tmp_path, PINNED)
     real_run = subprocess.run
 
@@ -139,16 +143,33 @@ def test_a_missing_gh_keeps_the_gate_red(tmp_path: Path, gh_stub: GhStub, monkey
     assert "could not invoke" in capsys.readouterr().err
 
 
+@needs_sh
 def test_a_run_of_unpublished_tags_is_unverifiable(tmp_path: Path, gh_stub: GhStub, capsys) -> None:
     """A wrong repository answers "release not found" for every tag; the walk must not reach an old one."""
     tags = [f"engine-service-v0.2.{n}" for n in range(gate._PUBLICATION_WALK_LIMIT + 1)]
     gh_stub.publish(tags[0])
+    gh_stub.draft(tags[-1])
     newest = gate.newest_published_engine(_repo(tmp_path, *tags))
     assert newest is gate._TAGS_UNAVAILABLE
     assert len(gh_stub.asked()) == gate._PUBLICATION_WALK_LIMIT
-    assert "release not found" in capsys.readouterr().err
+    limit = gate._PUBLICATION_WALK_LIMIT
+    assert f"none of the {limit} tags from {tags[-1]} down is published: 1 draft, {limit - 1} with no release" in (
+        capsys.readouterr().err
+    )
 
 
+@needs_sh
+def test_the_walk_names_each_newer_tag_it_passed_over(tmp_path: Path, gh_stub: GhStub, capsys) -> None:
+    """A green pin check over a newer tag says so: the operator may expect that tag to be out."""
+    gh_stub.publish(PINNED)
+    gh_stub.draft(NEWER)
+    assert gate.newest_published_engine(_repo(tmp_path, PINNED, NEWER, NEWEST)) == REQUIRED_ENGINE_VERSION
+    err = capsys.readouterr().err
+    assert f"passed over {NEWEST} (no release)" in err and f"passed over {NEWER} (draft)" in err
+    assert f"passed over {PINNED}" not in err
+
+
+@needs_sh
 def test_no_published_tag_at_all_fails_closed(tmp_path: Path, gh_stub: GhStub, capsys) -> None:
     gh_stub.draft(PINNED)
     newest = gate.newest_published_engine(_repo(tmp_path, PINNED))
@@ -157,6 +178,7 @@ def test_no_published_tag_at_all_fails_closed(tmp_path: Path, gh_stub: GhStub, c
     assert "published" in capsys.readouterr().err
 
 
+@needs_sh
 def test_newest_published_engine_parses_the_tag_namespace(tmp_path: Path, gh_stub: GhStub) -> None:
     """Hermetic: the parser takes "0.1.56", not "engine-service-v0.1.56"; a shallow
     CI clone has no tags, so this builds its own repo (nexus-dhs30)."""
@@ -167,6 +189,7 @@ def test_newest_published_engine_parses_the_tag_namespace(tmp_path: Path, gh_stu
     assert gate.newest_engine_tag(repo_root=repo) == (0, 1, 56)
 
 
+@needs_sh
 def test_newest_engine_tag_reads_git_only(tmp_path: Path, gh_stub: GhStub) -> None:
     """Existence, not publication: a draft's tag counts and gh is never asked."""
     gh_stub.draft(NEWER)
@@ -175,20 +198,17 @@ def test_newest_engine_tag_reads_git_only(tmp_path: Path, gh_stub: GhStub) -> No
 
 
 def test_newest_engine_tag_reads_real_tags() -> None:
-    """Reads THIS repo's tags, and tolerates a checkout that has none (nexus-dhs30)."""
+    """Reads THIS repo's tags. A shallow CI clone has none, and must then answer ``None``, not a version."""
+    listed = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[2]), "tag", "-l", "engine-service-v*"],
+                            check=True, capture_output=True, text=True, timeout=30).stdout.split()
     newest = gate.newest_engine_tag()
-    if newest is gate._TAGS_UNAVAILABLE or newest is None:
-        pytest.skip(
-            "checkout has no engine-service-v* tags (shallow CI clone). The parse "
-            "path is covered hermetically above; release.yml uses fetch-depth: 0."
-        )
-    assert isinstance(newest, tuple) and len(newest) == 3
-    assert newest >= (0, 1, 52)
+    assert newest >= (0, 1, 52) if listed else newest is None
 
 
 # ── The previous published engine: the DATA EFFECT range (nexus-iu43o) ──────
 
 
+@needs_sh
 def test_the_previous_engine_is_the_previous_published_one(tmp_path: Path, gh_stub: GhStub) -> None:
     """The cloud runs a published engine, so a successor of a failed candidate ranges from the last published tag."""
     gh_stub.publish("engine-service-v0.1.218")
@@ -197,6 +217,18 @@ def test_the_previous_engine_is_the_previous_published_one(tmp_path: Path, gh_st
     assert gate._previous_engine_tag("engine-service-v1.0.1", repo) == "engine-service-v0.1.218"
 
 
+def test_git_unable_to_list_the_tags_is_cannot_verify(tmp_path: Path, monkeypatch, capsys) -> None:
+    """No repository, so ``git tag -l`` fails. NOT-APPLICABLE here would be a pass."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    bare = tmp_path / "not-a-checkout"
+    bare.mkdir()
+    assert gate.check_data_effect_relay(NEWER, bare) == 2
+    captured = capsys.readouterr()
+    assert "CANNOT VERIFY: git could not list the engine tags" in captured.err
+    assert "NOT-APPLICABLE" not in captured.out
+
+
+@needs_sh
 def test_an_unreadable_previous_engine_is_cannot_verify(tmp_path: Path, gh_stub: GhStub, capsys) -> None:
     """Never NOT-APPLICABLE: that is a pass."""
     gh_stub.fail("engine-service-v0.1.1", "HTTP 502: Bad Gateway")
@@ -213,8 +245,9 @@ class TestCheckDataEffectRelay:
     the same fixture shape list_data_effects' own tests use."""
 
     @pytest.fixture(autouse=True)
-    def _every_tag_is_published(self, gh_stub):
-        gh_stub.publish("engine-service-v0.1.1", "engine-service-v0.1.2")
+    def _every_tag_is_published(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The relay cases are about the range: answer at the publication seam, so they need no shell."""
+        monkeypatch.setattr(gate, "_release_view", lambda tag, fields, root: ({"isDraft": False}, ""))
 
     @staticmethod
     def _git(repo, *args: str) -> None:

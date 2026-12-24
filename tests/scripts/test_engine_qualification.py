@@ -29,7 +29,7 @@ WORKFLOW = SCRIPT.parents[1] / ".github/workflows/engine-service-release.yml"
     *(f"divergent_default_{arch}" for arch in pg.SUFFIX),
     *(f"omit_{key}" for key in ("database", "modules", "recovery", "service", "search", "indexes")),
 ]), *((SUCCESSOR, failure) for failure in [
-    "ok", "predecessor_evidence", *(f"divergent_default_{arch}" for arch in pg.SUFFIX),
+    "ok", "predecessor_evidence", "predecessor_approval", *(f"divergent_default_{arch}" for arch in pg.SUFFIX),
 ])])
 def test_held_draft(tmp_path: Path, tag: str, failure: str) -> None:
     """Runs against the repository's own policy file, so a tag that is not registered publishes and fails here."""
@@ -144,6 +144,8 @@ case "$1 $2" in"""))
         approval["record"] = "  "
     if failure == "stale_decision":
         approval["manifest_sha256"] = "e" * 64
+    if failure == "predecessor_approval":
+        approval["tag"] = TAG
     if failure != "no_decision":
         (tmp_path / "approval.json").write_text(json.dumps(approval))
     if failure == "replaced":
@@ -169,6 +171,8 @@ case "$1 $2" in"""))
         assert "draft bytes changed" in result.stderr
     if failure == "predecessor_evidence":
         assert "different tag, commit or draft" in result.stderr
+    if failure == "predecessor_approval":
+        assert "missing or mismatched release decision" in result.stderr
     if failure == "wrong_archive":
         assert "does not match signed inventory" in result.stderr
     if failure.startswith("divergent_default_"):
@@ -188,7 +192,7 @@ case "$1 $2" in"""))
 
 
 @pytest.mark.parametrize(("tag", "mode"), [
-    (TAG, "held"), (SUCCESSOR, "held"), ("engine-service-v0.1.218", "ordinary"), ("engine-service-v1.0.2", "ordinary"),
+    (TAG, "held"), (SUCCESSOR, "held"), ("engine-service-v0.1.218", "ordinary"), ("engine-service-v9.9.9", "ordinary"),
 ])
 def test_release_policy_from_checkout(tmp_path: Path, tag: str, mode: str) -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]

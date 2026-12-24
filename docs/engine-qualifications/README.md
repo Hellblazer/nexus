@@ -92,17 +92,22 @@ start, and each tag's run has its own 30 days.
 
 | Tag | State |
 |---|---|
-| `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
+| `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670; negative manifest 64696). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
 | `engine-service-v1.0.1` | Registered. Not tagged. |
+
+When the successor changes, also move `PG17_SOURCE_TAG` in
+`src/nexus/daemon/pg_bundle_source.py` and the test that pins its signing
+identity to that tag. Both arrive with the PostgreSQL 17 install and refresh
+change, which has not merged yet.
 
 `check_engine_release_floor.py` counts an engine tag as published only when
 its GitHub release exists and is not a draft, so its pin check passes over an
-unpublished tag and the DATA EFFECT range for v1.0.1 starts at v0.1.218.
-The pairing check (`check_engine_release_pairing.py`) and the skills'
-`git tag -l` commands read git tags, so for v1.0.1 they start at
-`engine-service-v1.0.0`. The range they leave out, v0.1.218 to v1.0.0, has no
-change under `service/src/main` and, by the pairing check, no commit that
-changes both halves of the wire contract.
+unpublished tag. The previous engine tag for v1.0.1's DATA EFFECT attestation
+is `engine-service-v0.1.218`, and the release skills' range commands start
+there too. The pairing check (`check_engine_release_pairing.py`) reads git
+tags, so for v1.0.1 it starts at `engine-service-v1.0.0`. The range it leaves
+out, v0.1.218 to v1.0.0, has no change under `service/src/main` and, by the
+pairing check, no commit that changes both halves of the wire contract.
 
 ## Candidate archives and runtime evidence (RDR-272)
 
@@ -158,8 +163,14 @@ Local fixture signatures cannot qualify a release.
 ## Pre-tag checks for a held candidate
 
 These apply to engine-service-v1.0.1. The PostgreSQL 19 default is on
-develop, so any tag cut from develop carries it. Run the hold and wire checks
-again at the freeze SHA. A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
+develop (18bc9af71b), so any tag cut from develop carries it.
+
+Until a held tag is published, cut no ordinary engine tag from develop: any
+develop tag builds PG 19 as the default without qualification. A 0.1.x hotfix
+is cut from a commit before 18bc9af71b. RDR-272 line 37: a new install can use
+19 once its platform qualifies.
+
+Run the hold and wire checks again at the freeze SHA. A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
 
 - Provision a new configuration and verify PG 19.0, vector 1.0.0 and the
   pg_background worker. Test relocation and physical GIN integrity.
