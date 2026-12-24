@@ -16,6 +16,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -245,7 +246,7 @@ def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_pa
 def _accepting(crs, monkeypatch, tmp_path, *, body=None, writes=None) -> tuple[dict, str, dict]:
     """Run the script's handoff wait for one session whose ask writes *body* (default: a whole continuation);
     *writes* replaces what each write does. Returns (session, handoff path, what was accepted)."""
-    s = {"sessionId": "old-sid", "name": "wren", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
+    s = _session(tmp_path, pid=os.getpid(), pane="%9", file=tmp_path / "s.json")
     path = crs.handoff_path(s)
     crs._cont().ensure_dir(Path(path).parent)
     text = continuation_doc(crs, s) if body is None else body(s)
@@ -390,6 +391,27 @@ def test_the_fresh_start_is_recognised_by_its_nonce_or_by_the_file_it_was_told_t
     monkeypatch.setattr(crs, "note_verification", lambda *_a: None)
     assert crs.restart(s, path) is True
     assert looked == [s["continuation"]["nonce"] if seated else path]
+
+
+def test_an_oversized_handoff_is_accepted_and_its_launch_says_to_read_the_rest(crs, monkeypatch, tmp_path) -> None:
+    def long(s: dict) -> str:
+        return continuation_doc(crs, s).replace("something", "something\n" + "y" * 12_000, 1)
+
+    s, path, got = _accepting(crs, monkeypatch, tmp_path, body=long)
+    assert got == {"old-sid": path}, "size is never a reason to refuse"
+    setattr_in(monkeypatch, crs, "time.time", time.time)  # the accepting run counted from a fake epoch
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    s["handoff_prompts"] = 1
+    prompt, refused = crs.arm_continuation(s, path, "")
+    assert refused == "" and f"read the remaining sections from {path}" in prompt
+    assert s["continuation"]["partial"] is True
+
+    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
+    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "")
+    windows = _from_plan_box(crs, monkeypatch, tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    assert f"read the remaining sections from {path}" in windows[0]
 
 
 def test_the_record_names_the_saved_draft_and_a_relaunch_from_the_plan_keeps_it(crs, monkeypatch, tmp_path) -> None:

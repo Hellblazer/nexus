@@ -202,6 +202,8 @@ def record_continuation(s: dict, handoff: str, ttl: float, draft: str = "") -> t
     except (OSError, ValueError) as e:
         return f"the record could not be written ({type(e).__name__}: {e})", True
     plan.update(generation=record["generation"], sha256=record["sha256"], expires_at=record["expires_at"], armed=True)
+    if S._cont().prompt_rest(handoff):
+        plan["partial"] = True  # too long to be shown whole: the fresh session is told to read the rest
     S.record_in_plan(s)
     return "", False
 
@@ -215,7 +217,8 @@ def arm_continuation(s: dict, handoff: str, draft: str) -> tuple[str, str]:
     if why:
         S.log(f"{S.label(s)}: no restart record ({why}); the fresh session reads its handoff unverified")
         return f"cat {handoff}" + (f" {draft}" if draft else ""), ""
-    return S._cont().first_prompt(s["continuation"]["nonce"]), ""
+    rest = S._cont().prompt_rest(handoff)
+    return S._cont().first_prompt(s["continuation"]["nonce"], rest), ""
 
 
 def handoff_marker(s: dict) -> str:
@@ -232,8 +235,8 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
             f"and is given the file you write). Write your continuation handoff now as the conexus continuation "
             f"command does (run `nx command-context continuation --target {path}` for the working state; do its "
             f"session-retro audits), save it to {path}, and do not invoke the continuation skill's chat reply: every "
-            f"session is writing one at once. Keep the whole file under {S._cont().MAX_DOCUMENT_CHARS - 500} "
-            f"characters, or it is not accepted. The file starts with these four lines exactly:\n"
+            f"session is writing one at once. Keep the whole file under {S._cont().FULL_DOCUMENT_CHARS - 500} "
+            f"characters, so the new session gets all of it without reading the file. The file starts with these four lines exactly:\n"
             + "\n".join(header) + "\n"
             f"then a `{S._cont().TITLE_PREFIX} <topic>` title, then these `## ` headings, each with something under it: "
             + "; ".join(S._cont().HEADINGS) + ". "
@@ -298,7 +301,8 @@ def note_verification(name: str, s: dict, session_id: str) -> None:
         S.log(f"WARN {name}: continuation NOT verified: {why}")
     else:
         S.VERIFIED.add(s["sessionId"])
-        S.log(f"OK {name}: continuation verified; the text of {plan['path']} is in its context")
+        what = "the first part" if plan.get("partial") else "the text"
+        S.log(f"OK {name}: continuation verified; {what} of {plan['path']} is in its context")
 
 
 def check_unavailable() -> str:
@@ -391,7 +395,7 @@ def revive_plan(a: argparse.Namespace) -> int:
         first = ""
         if action == "fresh":
             plan = s["continuation"]
-            first = S._cont().first_prompt(plan["nonce"])
+            first = S._cont().first_prompt(plan["nonce"], plan["path"] if plan.get("partial") else "")
             if not a.dry_run:
                 now = S.time.time()
                 record = S._cont().new_record(

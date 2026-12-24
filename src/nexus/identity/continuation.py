@@ -46,8 +46,9 @@ KEEP_S: float = 7 * 24 * 3600
 #: Claude Code puts at most this many characters of a hook's output into context; more is saved to a file and only
 #: previewed, which the session would then have to read.
 CONTEXT_CAP: int = 10_000
-#: The largest continuation accepted: the cap less the verdict line, the introduction and the draft note.
-MAX_DOCUMENT_CHARS: int = 9_000
+#: The largest continuation shown whole: the cap less the verdict line, the introduction and the draft note. A longer one
+#: is never refused: what fits is shown, up to a section boundary, and the session reads the rest from the file.
+FULL_DOCUMENT_CHARS: int = 9_000
 
 PENDING: str = "expected.json"
 #: Set to 1 by a restart script on each launch it makes onto a continuation: it turns the start check on for that
@@ -118,6 +119,30 @@ def context_chars(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+def shown_whole(document: str) -> bool:
+    """Whether a start check puts all of *document* into context."""
+    return context_chars(document) <= FULL_DOCUMENT_CHARS
+
+
+def prompt_rest(path: Path | str) -> str:
+    """*path* when the file there is too long to be shown whole, else "": what :func:`first_prompt` is given."""
+    return "" if shown_whole(Path(path).read_text(encoding="utf-8", errors="replace")) else str(path)
+
+
+def _section_starts(document: str) -> list[tuple[int, str]]:
+    """(offset, title) of every ``## `` line outside a fenced code block: the places a document may be cut."""
+    starts: list[tuple[int, str]] = []
+    offset, fenced = 0, False
+    for raw in document.splitlines(keepends=True):
+        line = raw.strip()
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            starts.append((offset, line[3:].strip()))
+        offset += len(raw)
+    return starts
+
+
 def validate_document(text: str, identity: str, nonce: str) -> str:
     """"" when *text* is a whole continuation for *identity* and *nonce*, else why it is not.
 
@@ -164,9 +189,6 @@ def validate_document(text: str, identity: str, nonce: str) -> str:
     for heading in HEADINGS:
         if not sections.get(heading):
             return f"its section '## {heading}' is missing or empty"
-    if (size := context_chars(text)) > MAX_DOCUMENT_CHARS:
-        return (f"it is {size} characters and the start check can put {MAX_DOCUMENT_CHARS} into a session's "
-                f"context; cut it down")
     return ""
 
 
@@ -236,12 +258,14 @@ def verified(root: Path, identity: str, session_id: str, nonce: str) -> bool:
     return record is not None and record.get("nonce") == nonce
 
 
-def first_prompt(nonce: str) -> str:
-    """The restarted session's first prompt. :func:`check_start` reads the nonce back out of it. It names no file:
-    the start check puts the verified text into context, so nothing has to be read."""
-    return (f"Restart continuation {nonce}: your verified continuation is in your context above; carry on from it. "
-            f"If the session-start check printed continuation REFUSED, or no verified continuation is above, report "
-            f"that and stop.")
+def first_prompt(nonce: str, rest: str = "") -> str:
+    """The restarted session's first prompt. :func:`check_start` reads the nonce back out of it. It names a file only
+    when *rest* (:func:`prompt_rest`) says the start check cannot show the whole of it."""
+    what = (f"the first part of your verified continuation is in your context above; read the remaining sections from "
+            f"{rest}, then carry on from it" if rest else
+            "your verified continuation is in your context above; carry on from it")
+    return (f"Restart continuation {nonce}: {what}. If the session-start check printed continuation REFUSED, or no "
+            f"verified continuation is above, report that and stop.")
 
 
 def launch_nonce(launch_args: str) -> str | None:
@@ -272,16 +296,30 @@ def _draft_note(record: Mapping[str, Any]) -> tuple[str, str]:
             f"{head} is not included: it is too long to include here. It is in {path}.")
 
 
-def _verified_context(verdict: str, document: str, record: Mapping[str, Any]) -> str | None:
-    """What a verified start adds to the session's context, or None when the file itself does not fit."""
-    body = (f"{verdict}\n\nYour verified continuation follows, in full. It is already in your context: do not read "
-            f"the file again.\n\n{document}")
-    if context_chars(body) > CONTEXT_CAP:
-        return None
-    for note in _draft_note(record):
-        if note and context_chars(with_note := f"{body}\n{note}") <= CONTEXT_CAP:
-            return with_note
-    return body
+def _verified_context(verdict: str, path: str, document: str, record: Mapping[str, Any]) -> str | None:
+    """What a verified start adds to the session's context: the whole file when it fits, else as much of it as fits,
+    cut at a section boundary, and where to read the rest. None only when not even its head fits."""
+    with_text, named = _draft_note(record)
+
+    def fits(said: str) -> bool:
+        return context_chars(said) <= CONTEXT_CAP
+
+    if shown_whole(document):
+        body = (f"{verdict}\n\nYour verified continuation follows, in full. It is already in your context: do not "
+                f"read the file again.\n\n{document}")
+        if fits(body):
+            return next((said for note in (with_text, named) if note and fits(said := f"{body}\n{note}")), body)
+    sections = _section_starts(document)
+    for index in range(len(sections) - 1, -1, -1):
+        shown = document[:sections[index][0]]
+        left = "; ".join(title for _offset, title in sections[index:])
+        said = (f"{verdict}\n\nverified, {context_chars(shown)} of {context_chars(document)} characters shown. Read "
+                f"the rest from {path} before you carry on. Not shown: {left}.\n\n{shown}")
+        if named:
+            said = f"{said}\n{named}"
+        if fits(said):
+            return said
+    return None
 
 
 def check_start(root: Path, *, identity: str | None, generation: int | None, session_id: str,
@@ -337,7 +375,7 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
     if why := validate_document(document, identity, nonce):
         return refusal(f"{target}: {why}")
     verdict = f"continuation verified: {target} nonce {nonce} identity {identity} generation {old} -> {generation}"
-    said = _verified_context(verdict, document, record)
+    said = _verified_context(verdict, target, document, record)
     if said is None:
         return refusal(f"{target} does not fit in the {CONTEXT_CAP} characters a start check may add")
     try:

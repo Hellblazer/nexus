@@ -108,27 +108,93 @@ def test_a_draft_that_cannot_be_included_is_named_and_the_continuation_still_com
     assert f"{draft}" in said and why in said and "x" * 100 not in said and "something else" not in said
 
 
-def padded(chars: int) -> str:
-    """A whole continuation of exactly *chars* characters."""
+def padded(chars: int, section: str = "Where state lives") -> str:
+    """A whole continuation of exactly *chars* characters, the filler under *section*."""
     base = document()
     filler = "y" * (chars - len(base) - 1)
-    return base.replace("- about Where state lives", "- about Where state lives\n" + filler)
+    return base.replace(f"- about {section}", f"- about {section}\n{filler}")
 
 
-def test_the_largest_accepted_continuation_fits_in_what_a_hook_may_add(root: Path) -> None:
-    text = padded(c.MAX_DOCUMENT_CHARS)
-    assert len(text) == c.MAX_DOCUMENT_CHARS and c.validate_document(text, "i5", NONCE) == ""
+#: A real 12.6k handoff (2026-12-22), every letter and digit of its body blanked out; the section headings are kept.
+_REAL_BODY = Path(__file__).parent / "fixtures" / "continuation_oversize_body.md"
+
+
+def real_oversize() -> str:
+    body = _REAL_BODY.read_text(encoding="utf-8").rstrip("\n")
+    return "\n".join([*c.header_lines("i5", 3, NONCE, NOW + 1800), "", body, "", c.completion_line("i5", NONCE)]) + "\n"
+
+
+def shown_part(said: str) -> str:
+    """The part of the document a partial injection carries: after the verdict line and the "shown" line."""
+    return said.split("\n\n", 2)[2]
+
+
+def test_the_largest_continuation_shown_whole_fits_in_what_a_hook_may_add(root: Path) -> None:
+    text = padded(c.FULL_DOCUMENT_CHARS)
+    assert len(text) == c.FULL_DOCUMENT_CHARS and c.shown_whole(text)
+    said = start(root, armed(root, text=text))
+    assert said.endswith(text) and c.context_chars(said) <= c.CONTEXT_CAP
+
+
+@pytest.mark.parametrize("text", [real_oversize(), padded(c.FULL_DOCUMENT_CHARS + 1),
+                                  padded(14_000, "Active blockers"),
+                                  padded(9_200).replace("y" * 600, "\U0001F600" * 600, 1)],
+                         ids=["real-12.6k-handoff", "one-over", "one-huge-section", "astral-characters-count-twice"])
+def test_a_continuation_over_the_limit_is_verified_and_shown_up_to_a_section_boundary(root: Path, text: str) -> None:
+    """Never refused for its size: what fits is shown, and the rest is read from the file."""
+    assert c.validate_document(text, "i5", NONCE) == "" and not c.shown_whole(text)
     path = armed(root, text=text)
     said = start(root, path)
-    assert said.startswith("continuation verified: ") and c.context_chars(said) <= c.CONTEXT_CAP
+    assert said.splitlines()[0] == verdict(path=path), "the line the restart script counts is unchanged"
+    assert c.context_chars(said) <= c.CONTEXT_CAP
+    shown = shown_part(said)
+    note = said.split("\n\n", 2)[1]
+    assert note.startswith(f"verified, {c.context_chars(shown)} of {c.context_chars(text)} characters shown.")
+    assert str(path) in note
+    assert text.startswith(shown) and text[len(shown):].startswith("## "), "cut exactly at a section boundary"
+    assert shown.startswith("Continuation-Identity: i5\n"), "the header comes first"
+    left_out = [ln[3:] for ln in text[len(shown):].splitlines() if ln.startswith("## ")]
+    assert left_out and all(name in note for name in left_out), "every section not shown is named"
+    if (next_end := text.find("\n## ", len(shown) + 1)) >= 0:  # another cut was there to take: it did not fit
+        grown = c.context_chars(said) - c.context_chars(shown) + c.context_chars(text[:next_end + 1])
+        assert grown > c.CONTEXT_CAP - 200, "as much as fits: the next section would not"
+    assert not (root / "i5" / c.PENDING).exists()
 
 
-@pytest.mark.parametrize("text", [padded(c.MAX_DOCUMENT_CHARS + 1),
-                                  padded(c.MAX_DOCUMENT_CHARS - 100).replace("y" * 200, "\U0001F600" * 200, 1)],
-                         ids=["one-over", "astral-characters-count-twice"])
-def test_a_continuation_too_long_for_the_context_is_rejected(text: str) -> None:
-    why = c.validate_document(text, "i5", NONCE)
-    assert f"the start check can put {c.MAX_DOCUMENT_CHARS} into a session's context" in why
+def test_a_first_section_bigger_than_the_cap_leaves_the_header_and_names_every_section(root: Path) -> None:
+    path = armed(root, text=padded(20_000, c.HEADINGS[0]))
+    said = start(root, path)
+    assert shown_part(said).rstrip().endswith("# Continuation: the work (2026-12-24)")
+    assert all(h in said.split("\n\n", 2)[1] for h in c.HEADINGS)
+
+
+def test_a_heading_quoted_in_a_code_block_is_not_a_place_to_cut(root: Path) -> None:
+    quoted = "```\n## not a section\n" + "z" * 4_000 + "\n```"
+    text = padded(7_000).replace("- about Active blockers", quoted)
+    said = start(root, armed(root, text=text))
+    shown = shown_part(said)
+    assert "## not a section" not in said.split("\n\n", 2)[1]
+    assert shown.count("```") % 2 == 0, shown[-200:]
+
+
+def test_an_oversized_continuations_draft_is_named_not_shown(root: Path) -> None:
+    path, draft = with_draft(root, "half a thought")
+    path.write_text(padded(12_000), encoding="utf-8")
+    c.write_record(root, c.new_record(identity="i5", generation=3, nonce=NONCE, path=path, expires_at=NOW + 1800,
+                                      written_at=NOW, old_session_id="old-sid", seat="tamsin", draft=draft))
+    said = start(root, path)
+    assert str(draft) in said and "half a thought" not in said and c.context_chars(said) <= c.CONTEXT_CAP
+
+
+def test_the_first_prompt_of_an_oversized_continuation_says_to_read_the_rest(root: Path) -> None:
+    path = armed(root, text=padded(12_000))
+    rest = c.prompt_rest(path)
+    prompt = c.first_prompt(NONCE, rest)
+    assert rest == str(path) and f"read the remaining sections from {path}" in prompt
+    assert "report that and stop" in prompt and c.launch_nonce(f"claude -- {prompt}") == NONCE
+    assert start(root, path, args=f"claude -- {prompt}").startswith("continuation verified: ")
+    path.write_text(document(), encoding="utf-8")
+    assert c.prompt_rest(path) == ""
 
 
 def test_a_refusal_carries_none_of_the_file(root: Path) -> None:
