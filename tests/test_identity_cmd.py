@@ -10,11 +10,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from click.testing import CliRunner, Result
 
 from nexus.commands.identity_cmd import identity_group
-from nexus.identity.bind_client import IdentityApiError
+from nexus.identity.bind_client import IdentityApiError, IdentityClient
 from nexus.identity.ops import CallerFacts, IdentityEnv
 from nexus.identity.token_file import read_token_file, token_path
 from tests.identity.fake_engine import FakeEngine
@@ -562,3 +563,60 @@ def test_the_wording_the_restart_script_reads(box: Box) -> None:
     assert "unknown_name" in box.run("show", "nosuch").output
     assert "unknown_session" in box.run("show", "--session", "sid-none", "--json").output
     assert box.run("show", "nosuch").exit_code != 0
+
+
+# ── holders already recorded gone (nexus-fban1) ─────────────────────────────
+
+
+class _ListingEngine(FakeEngine):
+    """The host-wide listing as a newer engine answers it (holders recorded gone left out unless asked for), or as an
+    older one does (*filters* False: the parameter is ignored and every row comes back)."""
+
+    def __init__(self, filters: bool) -> None:
+        super().__init__()
+        self.filters = filters
+
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
+        rows = super().bindings_by_host(host, pid)
+        if self.filters and pid is None and not include_gone:
+            rows = [r for r in rows if not (r.get("gone_at") and r.get("state") != "live")]
+        return rows
+
+
+@pytest.mark.parametrize("filters", [True, False], ids=["engine leaves them out", "engine ignores the parameter"])
+def test_show_all_and_the_gate_show_the_holders_recorded_gone(box: Box, filters: bool) -> None:
+    from nexus.identity.ops import phase2_gate
+
+    box.engine = _ListingEngine(filters)
+    box.engine.stage(kind="seat", name="crashed", state="lapsed", generation=1, holder=box.holder(200),
+                     gone_at="2026-12-23T09:08:22Z")
+    box.procs.start(101, T0, session_id="sid-101", name="alive")          # running, and wrongly recorded gone
+    wrong = box.engine.stage(kind="ephemeral", state="lapsed", generation=1, client_version="8.5.5",
+                             holder=box.holder(101, session_id="sid-101"), gone_at="2026-12-23T09:08:22Z")
+    box.running_seat("alpha", 100, client_version="8.5.5")
+
+    out = box.run("show", "--all").output
+    ok, lines = phase2_gate(box.env(), floor="8.5.0", now=_AFTER_GATE)
+
+    shown = {line.split()[0]: line for line in out.splitlines() if line.startswith("  i")}
+    assert any("crashed" in line and "lapsed, recorded gone" in line for line in shown.values()), out
+    assert "lapsed, recorded gone" in shown[wrong] and "live Claude processes with no binding" not in out, out
+    assert "recorded gone" not in next(line for line in shown.values() if "alpha" in line), out
+    gate = "\n".join(lines)
+    assert ok, gate
+    assert "crashed" in gate and "recorded gone" in gate and "no binding" not in gate, gate
+
+
+def test_the_client_asks_for_the_holders_recorded_gone_only_when_told_to() -> None:
+    seen: list[dict[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"bindings": []})
+
+    client = IdentityClient("http://engine", "bearer", http=httpx.Client(transport=httpx.MockTransport(answer)))
+
+    client.bindings_by_host("h1")
+    client.bindings_by_host("h1", include_gone=True)
+
+    assert seen == [{"host": "h1"}, {"host": "h1", "include_gone": "1"}]

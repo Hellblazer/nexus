@@ -128,6 +128,9 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
                 report.skipped_reserved += 1
             owed(view["id"])
             continue
+        if getattr(report, "unreachable", None) is not None:   # the main sweep's verdict got no answer
+            owed(view["id"])
+            continue
         if budget is not None and budget.spent():
             if report is not None:
                 report.budget_exhausted = True

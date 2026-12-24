@@ -403,10 +403,11 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
             pass
     mark = lap("reap_ms", mark)
     # nexus-fban1: the host sweep runs detached, after every write that needs only the bind; the hook never waits for it.
+    sweep_spawned = False
     if (request := getattr(identity, "sweep_request", None)) is not None:
         from nexus.hooks.identity_sweep_child import spawn as _spawn_sweep  # noqa: PLC0415 — stdlib-only, deferred
 
-        _spawn_sweep(request)
+        sweep_spawned = _spawn_sweep(request)
     mark = lap("sweep_spawn_ms", mark)
 
     # nexus-gff3g: do NOT claim "T1 scratch initialized" here. This hook only
@@ -424,7 +425,7 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # here rather than inside the pure render.
     text = render_session_start(session_id, mailbox_arm_text=_mailbox_arm_block(session_id, bound=_session_is_bound(identity)))
     lap("render_ms", mark)
-    _logger().info("session_start_finished", session_id=session_id, source=source,
+    _logger().info("session_start_finished", session_id=session_id, source=source, sweep_spawned=sweep_spawned,
                    elapsed_ms=int((time.monotonic() - began) * 1000), **stages)
     return f"{text}\n\n{identity.text()}" if identity is not None and identity.notices else text
 

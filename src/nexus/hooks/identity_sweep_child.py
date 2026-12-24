@@ -8,12 +8,16 @@ once. The child reads the token file the bind wrote (a data credential records `
 verdicts under :data:`~nexus.identity.sweep.SWEEP_BUDGET_S`, cleans the local token and pending files, and logs
 ``identity_sweep_done`` with its counts.
 
+One sweep runs at a time on a machine's identity directory: a child that finds another one's lock (:data:`LOCK_NAME`)
+logs ``identity_sweep_skipped`` and exits.
+
 Stdlib only at module scope: SessionStart imports this module on every start.
 """
 from __future__ import annotations
 
 import os
 import random
+import signal
 import sys
 import time
 from collections.abc import Callable
@@ -31,6 +35,10 @@ REQUEST_TIMEOUT_S: float = 30.0
 #: POSIX: the child ends itself after this many seconds past its sweep budget, whatever it is blocked on. Windows relies on
 #: the request timeouts.
 ALARM_MARGIN_S: int = 90
+
+#: The single-flight lock in the identity directory: it holds the sweeping child's pid. It counts while that process runs
+#: and the file is no older than a child can live (the budget plus :data:`ALARM_MARGIN_S`).
+LOCK_NAME = "sweep.lock"
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,7 @@ def run_sweep(engine: Any, procs: Any, request: SweepRequest, *, now: Callable[[
     )
 
     started = time.monotonic()
+    log = _bound_log(request)
     budget = budget if budget is not None else Budget(SWEEP_BUDGET_S)
     directory = request.identity_dir
     report = None
@@ -93,43 +102,102 @@ def run_sweep(engine: Any, procs: Any, request: SweepRequest, *, now: Callable[[
         # Step 4 (nexus-hczdo.1.5): a delegated identity's holder is its dispatcher process; a dead one is recorded
         # gone here, and the token files it left in identity/delegated/ are removed.
         # A sweep that ended on a 403 (a credential that may not report gone) deletes no token file (RDR "Retention").
-        if not report.forbidden:
+        if not report.forbidden:   # an unreachable engine is sent nothing here either: every id is then owed
             sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
                             token=token, budget=budget, now=now)
         if report.forbidden:
             # The sweep ended before it finished and cleaned nothing: say why, so it does not end silently.
-            _log().info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
+            log.info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
                         code=report.stop_code, reason=stop_reason(report))
         else:
             clean_delegated_files(directory, procs, host=host, keep=frozenset(report.unrecorded))
             clean_delegated_tmp(directory)
     except Exception as exc:  # noqa: BLE001 — the sweep is housekeeping; the bind already stands
-        _log().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
+        log.warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
     if report is not None:
         # One line per sweep, so a slow one is a count in hook.log, not a guess.
-        _log().info("identity_sweep_done", listed=report.listed, checked=report.checked,
+        log.info("identity_sweep_done", listed=report.listed, checked=report.checked,
                     already_gone=len(report.already_gone), gone_calls=report.gone_calls,
                     recorded_gone=len(report.recorded_gone), skipped_rebound=report.skipped_rebound,
                     skipped_reserved=report.skipped_reserved, skipped_not_lapsed=report.skipped_not_lapsed,
                     failed=len(report.failed), budget_exhausted=report.budget_exhausted, forbidden=report.forbidden,
+                    unreachable=report.unreachable is not None,
                     elapsed_ms=int((time.monotonic() - started) * 1000))
     return report
 
 
+def _bound_log(request: SweepRequest) -> Any:
+    """The logger of one sweep: every line names the Claude process that asked for it and the process that ran it."""
+    return _log().bind(claude_pid=request.claude_pid, pid=os.getpid())
+
+
+def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
+    """Take the single-flight lock. ``(True, None)`` when this process holds it, or when no lock can be written at all
+    (a sweep run twice costs only repeat verdicts the engine ignores; none at all would leave the bindings);
+    ``(False, pid)`` when a sweep holds it, the pid None while its holder has not written it yet. A lock whose process is
+    gone, or older than any sweep can live (the pid was given to another process), is replaced."""
+    from nexus._winsec import make_user_dir, open_private  # noqa: PLC0415 — child process only
+    from nexus.daemon.service_registry import pid_alive  # noqa: PLC0415 — child process only
+    from nexus.identity.sweep import SWEEP_BUDGET_S  # noqa: PLC0415 — child process only
+
+    path = identity_dir / LOCK_NAME
+    for _ in range(2):
+        try:
+            make_user_dir(identity_dir)
+            fd = open_private(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                young = time.time() - path.stat().st_mtime <= SWEEP_BUDGET_S + ALARM_MARGIN_S
+                text = path.read_text().strip()
+                holder = int(text) if text.isdecimal() else None
+                if young and (holder is None or pid_alive(holder)):
+                    return False, holder
+                path.unlink()
+            except OSError:
+                pass   # released, or replaced, between the two reads: try once more
+            continue
+        except OSError as exc:
+            _log().warning("identity_sweep_lock_unavailable", error=f"{type(exc).__name__}: {exc}")
+            return True, None
+        with os.fdopen(fd, "w") as handle:
+            handle.write(str(os.getpid()))
+        return True, None
+    return False, None
+
+
+def _release_lock(identity_dir: Path) -> None:
+    """Remove the lock this process holds; another holder's is left."""
+    path = identity_dir / LOCK_NAME
+    try:
+        if path.read_text().strip() == str(os.getpid()):
+            path.unlink()
+    except OSError:
+        pass
+
+
 def sweep_once(request: SweepRequest) -> int:
-    """Open an engine client, sweep, close it. 0 when the sweep ran, 1 when there is no engine to talk to."""
+    """Take the lock, open an engine client, sweep, close it. 0 when the sweep ran or another one is running, 1 when
+    there is no engine to talk to."""
     from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415 — child process only
     from nexus.identity.holder import Processes  # noqa: PLC0415 — child process only
 
+    log = _bound_log(request)
+    taken, holder = _take_lock(request.identity_dir)
+    if not taken:
+        log.info("identity_sweep_skipped", holder_pid=holder)
+        return 0
     try:
-        engine = IdentityClient.from_config(timeout=REQUEST_TIMEOUT_S)
-    except Exception as exc:  # noqa: BLE001 — no engine: the bindings wait for the next start
-        _log().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
-        return 1
-    try:
-        run_sweep(engine, Processes(), request)
+        try:
+            engine = IdentityClient.from_config(timeout=REQUEST_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 — no engine: the bindings wait for the next start
+            log.warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
+            return 1
+        try:
+            run_sweep(engine, Processes(), request)
+        finally:
+            engine.close()
     finally:
-        engine.close()
+        _release_lock(request.identity_dir)
     return 0
 
 
@@ -146,13 +214,11 @@ def main(argv: list[str]) -> int:
         configure_hook_logging()
     except Exception:  # noqa: BLE001 — no log file, still sweep
         pass
-    import signal  # noqa: PLC0415 — child process only
-
     from nexus.identity.sweep import SWEEP_BUDGET_S  # noqa: PLC0415 — child process only
 
     if hasattr(signal, "alarm"):
         signal.alarm(int(SWEEP_BUDGET_S) + ALARM_MARGIN_S)
-    _log().info("identity_sweep_started", claude_pid=request.claude_pid)
+    _bound_log(request).info("identity_sweep_started")
     return sweep_once(request)
 
 

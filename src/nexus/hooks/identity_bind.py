@@ -161,8 +161,10 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
 def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
           procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
           session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
+    from nexus.identity.bind_client import SCOPE_DATA  # noqa: PLC0415
     from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
     from nexus.identity.sweep import clean_local_files  # noqa: PLC0415
+    from nexus.identity.token_file import token_path  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
@@ -190,8 +192,15 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     if outcome.action in ("unbound",):
         return
 
+    token_file = outcome.token_file
+    if token_file is None and facts.started_at is not None:   # a compaction binds nothing; the session's file is still there
+        own = token_path(directory, claude_pid, facts.started_at)
+        token_file = own if own.exists() else None
+    if token_file is None and getattr(engine, "scope", None) == SCOPE_DATA:
+        _log().info("identity_sweep_not_requested", reason="no token file for a data credential", claude_pid=claude_pid)
+        return
     result.sweep_request = SweepRequest(identity_dir=directory, claude_pid=claude_pid, started_at=facts.started_at,
-                                        token_file=outcome.token_file)
+                                        token_file=token_file)
 
 
 def handoff_fields(result: IdentityResult, source: str | None) -> dict[str, Any]:

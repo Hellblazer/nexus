@@ -331,11 +331,15 @@ class IdentityClient:
         """The session index: ``identity``, ``generation``, ``current_generation``, ``state``; 404 when unindexed."""
         return self._request("GET", f"/sessions/{session_id}")
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
-        """The live and lapsed holders on *host* (optionally one pid), each the identity view with its ``holder``."""
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
+        """The live and lapsed holders on *host* (optionally one pid), each the identity view with its ``holder``. A newer
+        engine leaves a holder already recorded gone out of the host-wide answer unless *include_gone* asks for it (a pid
+        lookup returns it either way); an older one always lists it and ignores the parameter (nexus-fban1)."""
         params: dict[str, Any] = {"host": host}
         if pid is not None:
             params["pid"] = pid
+        if include_gone:
+            params["include_gone"] = 1
         return list(self._request("GET", "/bindings", params=params).get("bindings") or [])
 
     def history(self, host: str, pid: int, proc_start: str) -> list[dict[str, Any]]:

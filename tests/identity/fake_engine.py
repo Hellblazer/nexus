@@ -140,7 +140,7 @@ class FakeEngine:
         return {"session_id": session_id, "identity": identity, "generation": generation,
                 "current_generation": rec["generation"], "kind": rec["kind"], "state": rec["state"]}
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
         return [self._view(r) for r in self.records.values()
                 if r["state"] in ("live", "lapsed") and r["holder"] and r["holder"].get("host") == host

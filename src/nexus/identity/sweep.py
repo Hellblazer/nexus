@@ -36,6 +36,7 @@ from nexus.identity import token_contract
 from nexus.identity.bind_client import (
     GONE_NOT_LAPSED, GONE_ROW, GONE_STALE, GONE_STOP, GONE_WAIT, SCOPE_DATA, IdentityApiError, gone_kwargs, gone_refusal,
     gone_token_sent,
+    IdentityUnavailableError,
 )
 from nexus.identity.hostname import bindings_here
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process
@@ -131,8 +132,10 @@ class SweepReport:
     #: the sweep's budget ran out with holders left to report
     budget_exhausted: bool = False
     #: listed identities whose holder the sweep found gone and whose verdict is still owed: not sent (the budget, the
-    #: reservation) or refused for now. Their token files are kept
+    #: reservation, an engine that stopped answering) or refused for now. Their token files are kept
     unrecorded: list[str] = field(default_factory=list)
+    #: the error of the ``gone`` call that got no answer; nothing is sent after it
+    unreachable: str | None = None
     token_files_removed: list[str] = field(default_factory=list)
     tmp_files_removed: list[str] = field(default_factory=list)
     pending_files_removed: list[str] = field(default_factory=list)
@@ -169,8 +172,9 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
     1; ignored for a tenant credential): a 403 (no token, or an engine that does not admit the data credential) ends the
     sweep quietly (``forbidden``), it is not an error, and a lapsed holder still inside its reservation is counted
     (``skipped_reserved``) and left for a later sweep. Any other refusal of one row is logged and counted
-    (``failed``) and the sweep goes on: one failing row does not stop the rest (RDR-253 Test Plan). An engine that
-    cannot be reached at all still ends the sweep, by its own error.
+    (``failed``) and the sweep goes on: one failing row does not stop the rest (RDR-253 Test Plan). A ``gone`` that gets
+    no answer ends the sending: the row is ``failed``, ``unreachable`` holds the error, the rows after are judged and owed,
+    and the report comes back. A listing that cannot be read raises.
 
     A binding the engine has already recorded gone (:func:`already_recorded_gone`) is counted in ``already_gone`` and
     sent nothing; :func:`clean_local_files`, which every caller runs after the sweep, removes its token file. One still
@@ -218,6 +222,9 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             report.skipped_reserved += 1
             report.unrecorded.append(view["id"])
             continue
+        if report.unreachable is not None:   # each further call would wait out its own timeout
+            report.unrecorded.append(view["id"])
+            continue
         if budget is not None and budget.spent():
             report.budget_exhausted = True
             report.unrecorded.append(view["id"])
@@ -247,6 +254,12 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             report.unrecorded.append(view["id"])
             _log.warning("identity_sweep_gone_failed", identity=view["id"], status=exc.status, code=exc.code)
             continue
+        except IdentityUnavailableError as exc:
+            report.unreachable = str(exc)
+            report.failed.append(view["id"])
+            report.unrecorded.append(view["id"])
+            _log.warning("identity_sweep_gone_unanswered", identity=view["id"], error=str(exc))
+            continue
         if answer.get("recorded"):
             report.recorded_gone.append(view["id"])
         if isinstance(holder.get("pid"), int) and isinstance(holder.get("started_at"), int):
@@ -261,8 +274,9 @@ def clean_local_files(identity_dir: Path, procs: Processes | Any, *, host: str, 
                       report: SweepReport | None = None) -> SweepReport:
     """Delete token files of gone processes and pending files that are stale. A token file the hook just wrote
     (*own_token*) is never touched. A token file is deleted only after this run's sweep (*report*, from
-    :func:`sweep_host`) has dealt with its holder: the engine recorded the gone, or no longer lists the file's process as
-    the holder of the file's identity (it ended, was released or was taken over). A run with no sweep, or a sweep the
+    :func:`sweep_host`) has dealt with its holder: the engine recorded the gone (now or before), or its listing does not
+    name the file's process as the holder of the file's identity (it ended, was released or was taken over, or a newer
+    engine leaves out a holder it already recorded gone). A run with no sweep, or a sweep the
     credential could not complete, deletes no token file: the file may be the only thing that names a live
     binding's registry directory."""
     rep = report if report is not None else SweepReport()

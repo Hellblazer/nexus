@@ -11,23 +11,30 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
+import os
 import random
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import structlog
+from structlog.testing import capture_logs
 
 from nexus.hooks import identity_sweep_child as child
+from nexus.hooks import work_reap_child
 from nexus.identity import sweep as sweep_module
 from nexus.identity.bind_client import IdentityClient, IdentityUnavailableError
 from nexus.identity.delegated import delegated_token_path
 from nexus.identity.holder import this_host
-from nexus.identity.ops import CallerFacts, IdentityEnv, alive_lines
+from nexus.identity.ops import CallerFacts, IdentityCommandError, IdentityEnv, alive_lines
 from nexus.identity.sweep import SWEEP_BUDGET_S, Budget
 from nexus.identity.token_file import TokenFile, token_path, write_token_file
+from tests._llm_fake_server import wait_until
 from tests._module_seam import setattr_in
 from tests.identity.fake_engine import FakeEngine, _refuse
 from tests.identity.fakes import HOST, FakeProcesses
@@ -88,6 +95,17 @@ class Box:
 @pytest.fixture
 def box(tmp_path: Path) -> Box:
     return Box(tmp_path)
+
+
+@pytest.fixture
+def info_logs():
+    """The sweep's trace is info lines; the suite's structlog wrapper drops info by default."""
+    old = structlog.get_config()["wrapper_class"]
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
+    try:
+        yield
+    finally:
+        structlog.configure(wrapper_class=old)
 
 
 # ── the budget ──────────────────────────────────────────────────────────────
@@ -280,6 +298,252 @@ def test_the_child_with_no_engine_to_resolve_ends_quietly(box: Box, monkeypatch:
     assert child.sweep_once(box.request()) == 1
 
 
+# ── a verdict that is refused or unanswered ─────────────────────────────────
+
+
+@pytest.mark.parametrize("refusal", [
+    _refuse(409, "still_reserved", "reserved"),
+    _refuse(409, "not_lapsed", "leased"),
+    _refuse(500, "internal", "boom"),
+    IdentityUnavailableError("timed out"),
+], ids=["still_reserved", "not_lapsed", "failed", "unavailable"])
+def test_a_delegated_row_whose_verdict_is_refused_keeps_its_token_file(box: Box, refusal: Exception) -> None:
+    parent = box.engine.stage(kind="seat", name="alpha", state="unheld")
+    held = box.dead(10_000, kind="delegated", parent=parent)
+    path = box.token_file(10_000, held, delegated_token_path(box.identity_dir, held))
+
+    def gone(identity: str, *a: Any, **k: Any) -> Any:
+        box.engine.calls.append(("gone", (identity,)))
+        raise refusal
+
+    box.engine.gone = gone  # type: ignore[method-assign]
+
+    report = box.sweep()
+
+    assert box.gone_ids() == [held] and report.unrecorded == [held]
+    assert path.exists(), "the verdict is still owed, and the file is the proof for it"
+
+
+def _three_and_a_delegated_one_with_the_second_unanswered(box: Box) -> tuple[list[str], dict[str, Path]]:
+    ids = [box.dead(pid) for pid in (10_000, 10_001, 10_002)]
+    parent = box.engine.stage(kind="seat", name="alpha", state="unheld")
+    ids.append(box.dead(10_003, kind="delegated", parent=parent))
+    files = {i: box.token_file(pid, i) for i, pid in zip(ids[:3], (10_000, 10_001, 10_002))}
+    files[ids[3]] = box.token_file(10_003, ids[3], delegated_token_path(box.identity_dir, ids[3]))
+    real = box.engine.gone
+
+    def gone(identity: str, *a: Any, **k: Any) -> Any:
+        if identity == ids[1]:
+            box.engine.calls.append(("gone", (identity,)))
+            raise IdentityUnavailableError("timed out")
+        return real(identity, *a, **k)
+
+    box.engine.gone = gone  # type: ignore[method-assign]
+    return ids, files
+
+
+def test_a_verdict_the_engine_never_answers_ends_the_sending_and_keeps_the_report(box: Box, info_logs: None) -> None:
+    ids, files = _three_and_a_delegated_one_with_the_second_unanswered(box)
+
+    with capture_logs() as logs:
+        report = box.sweep()
+
+    assert report is not None and report.recorded_gone == ids[:1] and report.unreachable
+    assert box.gone_ids() == ids[:2], "nothing is sent to an engine that stopped answering"
+    assert report.failed == [ids[1]] and report.unrecorded == ids[1:]
+    assert not files[ids[0]].exists(), "what was sent is cleaned up"
+    assert all(files[i].exists() for i in ids[1:]), "what was not is kept"
+    done = next(e for e in logs if e["event"] == "identity_sweep_done")
+    assert done["unreachable"] is True and done["recorded_gone"] == 1
+
+
+def test_nx_identity_sweep_still_fails_when_a_verdict_goes_unanswered(box: Box) -> None:
+    ids, files = _three_and_a_delegated_one_with_the_second_unanswered(box)
+
+    with pytest.raises(IdentityCommandError, match="the engine is not answering"):
+        alive_lines(_cli_env(box), None)
+
+    assert box.gone_ids() == ids[:2] and not files[ids[0]].exists() and files[ids[2]].exists()
+
+
+# ── what the hook hands the child, and the child's own bounds ───────────────
+
+
+def _quiet_main(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Make :func:`child.main` safe to run in the test process; returns the alarms it set."""
+    alarms: list[int] = []
+    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
+    setattr_in(monkeypatch, child, "signal.alarm", alarms.append, raising=False)   # Windows has no alarm
+    return alarms
+
+
+@pytest.mark.parametrize("started_at,with_token", [(OWN_PID * 1000, True), (None, False)])
+def test_the_child_receives_the_request_the_hook_spawned_it_with(
+        box: Box, monkeypatch: pytest.MonkeyPatch, info_logs: None, started_at: int | None, with_token: bool) -> None:
+    monkeypatch.delenv(child.DISABLE_ENV, raising=False)
+    spawned: list[tuple[str, tuple[str, ...]]] = []
+    monkeypatch.setattr(work_reap_child, "spawn_detached", lambda module, *args: spawned.append((module, args)) or True)
+    token = token_path(box.identity_dir, OWN_PID, OWN_PID * 1000) if with_token else None
+    request = child.SweepRequest(identity_dir=box.identity_dir, claude_pid=OWN_PID, started_at=started_at, token_file=token)
+
+    assert child.spawn(request) is True
+
+    (module, args), = spawned
+    received: list[child.SweepRequest] = []
+    monkeypatch.setattr(child, "sweep_once", lambda r: received.append(r) or 0)
+    _quiet_main(monkeypatch)
+    with capture_logs() as logs:
+        assert child.main(list(args)) == 0
+    assert module == child.__name__ and received == [request]
+    started = next(e for e in logs if e["event"] == "identity_sweep_started")
+    assert (started["claude_pid"], started["pid"]) == (OWN_PID, os.getpid())
+
+
+def test_the_disable_switch_starts_no_child(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(child.DISABLE_ENV, "1")
+    spawned: list[str] = []
+    monkeypatch.setattr(work_reap_child, "spawn_detached", lambda module, *args: spawned.append(module) or True)
+
+    assert child.spawn(box.request()) is False and spawned == []
+
+
+def test_the_child_sets_an_alarm_past_its_budget_and_gives_its_requests_their_own_timeout(
+        box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[dict[str, Any]] = []
+    _child_world(box, monkeypatch)
+    monkeypatch.setattr(IdentityClient, "from_config", classmethod(lambda cls, **kw: built.append(kw) or box.engine))
+    alarms = _quiet_main(monkeypatch)
+
+    assert child.main([str(box.identity_dir), str(OWN_PID), "", ""]) == 0
+
+    assert alarms == [int(SWEEP_BUDGET_S) + child.ALARM_MARGIN_S]
+    assert built == [{"timeout": child.REQUEST_TIMEOUT_S}] and child.REQUEST_TIMEOUT_S > 5.0
+
+
+# ── the child is never silent ───────────────────────────────────────────────
+
+
+def test_a_detached_child_writes_its_stderr_to_its_crash_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    log = tmp_path / "logs" / "no_such.crash.log"
+
+    assert work_reap_child.spawn_detached("nexus.hooks.no_such_child") is True
+
+    assert wait_until(lambda: log.exists() and "No module named" in log.read_text(errors="replace"), timeout=60)
+
+
+def test_a_child_that_cannot_be_started_is_logged(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(child.DISABLE_ENV, raising=False)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(box.identity_dir.parent))
+
+    def refuse(*a: Any, **k: Any) -> Any:
+        raise OSError("no more processes")
+
+    setattr_in(monkeypatch, work_reap_child, "subprocess.Popen", refuse)
+
+    with capture_logs() as logs:
+        assert child.spawn(box.request()) is False
+
+    failed = next(e for e in logs if e["event"] == "detached_child_spawn_failed")
+    assert failed["module"] == child.__name__ and "no more processes" in failed["error"]
+
+
+@pytest.mark.parametrize("how,event", [("ok", "identity_sweep_done"), ("listing", "identity_sweep_failed"),
+                                       ("forbidden", "identity_sweep_stopped")])
+def test_every_sweep_line_names_the_caller_and_its_own_process(box: Box, info_logs: None, how: str, event: str) -> None:
+    box.dead(10_000)
+
+    def raising(exc: Exception) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            raise exc
+        return call
+
+    if how == "listing":
+        box.engine.bindings_by_host = raising(IdentityUnavailableError("down"))  # type: ignore[method-assign]
+    if how == "forbidden":
+        box.engine.gone = raising(_refuse(403, "forbidden", "no"))  # type: ignore[method-assign]
+
+    with capture_logs() as logs:
+        box.sweep()
+
+    line = next(e for e in logs if e["event"] == event)
+    assert (line["claude_pid"], line["pid"]) == (OWN_PID, os.getpid())
+
+
+# ── one sweep at a time ─────────────────────────────────────────────────────
+
+
+def test_a_second_child_exits_at_once_while_the_first_one_sweeps(
+        box: Box, monkeypatch: pytest.MonkeyPatch, info_logs: None) -> None:
+    box.dead(10_000)
+    _child_world(box, monkeypatch)
+    built: list[int] = []
+    monkeypatch.setattr(IdentityClient, "from_config", classmethod(lambda cls, **kw: built.append(1) or box.engine))
+    inside, release = threading.Event(), threading.Event()
+    real = box.engine.gone
+
+    def gone(*a: Any, **k: Any) -> Any:
+        inside.set()
+        release.wait(30)
+        return real(*a, **k)
+
+    box.engine.gone = gone  # type: ignore[method-assign]
+    first = threading.Thread(target=child.sweep_once, args=(box.request(),))
+    first.start()
+    try:
+        assert inside.wait(30)
+        with capture_logs() as logs:
+            assert child.sweep_once(box.request()) == 0
+    finally:
+        release.set()
+        first.join(30)
+
+    skipped = next(e for e in logs if e["event"] == "identity_sweep_skipped")
+    assert (skipped["holder_pid"], skipped["claude_pid"], skipped["pid"]) == (os.getpid(), OWN_PID, os.getpid())
+    assert len(built) == 1 and len(box.gone_ids()) == 1
+    assert not (box.identity_dir / child.LOCK_NAME).exists(), "the first one released its lock"
+
+
+#: past every platform's maximum pid: no such process
+_NO_PID = 90_000_001
+
+
+@pytest.mark.parametrize("holder,age_s,runs", [
+    (os.getpid(), 0, False),        # a sweep that is running
+    (os.getpid(), 150, False),      # still inside the alarm horizon (210 s)
+    (os.getpid(), 300, True),       # older than any sweep can live: the pid was given to another process
+    (_NO_PID, 0, True),             # a sweep that was killed
+    (None, 0, False),               # created, its pid not written yet
+])
+def test_a_lock_holds_only_while_its_sweep_can_still_be_running(
+        box: Box, monkeypatch: pytest.MonkeyPatch, holder: int | None, age_s: int, runs: bool) -> None:
+    box.dead(10_000)
+    _child_world(box, monkeypatch)
+    lock = box.identity_dir / child.LOCK_NAME
+    lock.parent.mkdir(parents=True)
+    lock.write_text("" if holder is None else str(holder))
+    then = time.time() - age_s
+    os.utime(lock, (then, then))
+
+    assert child.sweep_once(box.request()) == 0
+
+    assert bool(box.gone_ids()) is runs and lock.exists() is (not runs)
+
+
+def test_a_sweep_that_fails_releases_its_lock(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    _child_world(box, monkeypatch)
+
+    def broken(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(child, "run_sweep", broken)
+
+    with pytest.raises(KeyboardInterrupt):
+        child.sweep_once(box.request())
+
+    assert not (box.identity_dir / child.LOCK_NAME).exists()
+
+
 # ── nx identity sweep ───────────────────────────────────────────────────────
 
 
@@ -289,13 +553,15 @@ def test_nx_identity_sweep_deletes_the_token_files_of_holders_already_recorded_g
     path = box.token_file(10_000, recorded)
     if not listed:
         box.engine.bindings_by_host = lambda *a, **k: []  # type: ignore[method-assign]
-    env = IdentityEnv(client=box.engine, procs=box.procs, identity_dir=box.identity_dir, environ={},
-                      caller=lambda: CallerFacts(claude_pid=0, ancestors=()), clock=lambda: 1_000.0,
-                      client_version="9.9.9-test", command_name=lambda pid: "claude")
-
-    alive_lines(env, None)
+    alive_lines(_cli_env(box), None)
 
     assert not path.exists() and box.gone_ids() == []
+
+
+def _cli_env(box: Box) -> IdentityEnv:
+    return IdentityEnv(client=box.engine, procs=box.procs, identity_dir=box.identity_dir, environ={},
+                       caller=lambda: CallerFacts(claude_pid=0, ancestors=()), clock=lambda: 1_000.0,
+                       client_version="9.9.9-test", command_name=lambda pid: "claude")
 
 
 # ── the hook does not wait ──────────────────────────────────────────────────
@@ -382,6 +648,9 @@ def test_session_start_returns_without_waiting_and_the_detached_child_records_th
         server.release.set()
         assert server.all_recorded.wait(60), f"the detached child recorded only {server.recorded}"
         assert sorted(server.recorded) == ["i90000001", "i90000002", "i90000003"]
+        assert (config / "logs" / "identity_sweep.crash.log").exists(), "the child's streams have a file"
+        log = config / "logs" / "hook.log"
+        assert wait_until(lambda: log.exists() and "identity_sweep_done" in log.read_text(errors="replace"), timeout=60)
     finally:
         server.release.set()
         server.shutdown()

@@ -103,10 +103,10 @@ _KWARGS_READ: dict[str, str] = {
         "``stable_cwd.detached_spawn_kwargs()`` and ``env`` (the environment built by ``telemetry_child_env``); ``extra`` is the session or "
         "creation flags; nothing reads the detached recorder child as text (nexus-mtheb.4)"
     ),
-    "src/nexus/hooks/work_reap_child.py:57": (
-        "the same shape as agent_dispatch_record.py:127: ``common`` is the null device for all three streams, "
-        "``close_fds`` and ``stable_cwd.detached_spawn_kwargs()``; ``extra`` is the session or creation flags; "
-        "nothing reads the detached reap or sweep child as text (nexus-hczdo, nexus-fban1)"
+    "src/nexus/hooks/work_reap_child.py:65": (
+        "``common`` is a null stdin, the child's crash log (opened in binary) for stdout and stderr, ``close_fds`` and "
+        "``stable_cwd.detached_spawn_kwargs()``; ``extra`` is the session or creation flags; nothing reads the detached "
+        "reap or sweep child as text (nexus-hczdo, nexus-fban1)"
     ),
     "src/nexus/_session_end_launcher.py:294": (
         "``stable`` is ``stable_cwd.detached_spawn_kwargs(project_root=...)``: ``cwd`` and "

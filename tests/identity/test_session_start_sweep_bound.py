@@ -144,6 +144,32 @@ def test_the_sweep_stops_at_its_budget_however_many_holders_wait_for_a_verdict(b
     assert len(again) > len(sent) and len(set(again)) == len(again), "no holder is reported twice"
 
 
+# ── a compaction start ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("scope,has_file,requested", [
+    ("data", True, True),        # the session's own token file is still there: the sweep records through it
+    ("data", False, False),      # no token: every verdict would be a 403
+    ("tenant", False, True),     # the tenant credential needs no token
+])
+def test_a_compaction_start_sweeps_with_the_sessions_own_token_file(
+        box: Box, scope: str, has_file: bool, requested: bool) -> None:
+    box.engine.scope = scope  # type: ignore[attr-defined]
+    own = token_path(box.identity_dir, OWN_PID, 500_000)
+    if has_file:
+        write_token_file(own, TokenFile(identity="i1", generation=1, token="t", expires_at=None, session_id="sid-500",
+                                        pid=OWN_PID, started_at=500_000, proc_start=T1, host=HOST,
+                                        registry_dir=str(box.procs.sessions_dir)))
+
+    result = box.bind("compact")
+
+    assert result.outcome is not None and result.outcome.action == "skipped" and result.outcome.token_file is None
+    if requested:
+        assert result.sweep_request is not None and result.sweep_request.token_file == (own if has_file else None)
+    else:
+        assert result.sweep_request is None
+
+
 # ── the hook: order and trace ───────────────────────────────────────────────
 
 
@@ -164,7 +190,7 @@ def hook(box: Box, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(hooks, "_write_tuple_watch_session_marker", lambda sid: order.append("watch_marker"))
     monkeypatch.setattr(hooks, "_stale_mcp_host_warning", lambda: "")
     monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, bound=True: "")
-    monkeypatch.setattr(identity_sweep_child, "spawn", lambda request: order.append("sweep_spawn"))
+    monkeypatch.setattr(identity_sweep_child, "spawn", lambda request: order.append("sweep_spawn") or True)
     box.dead_holders(3, recorded_gone=False)
     return order
 
@@ -177,6 +203,19 @@ def test_both_markers_are_written_before_the_sweep_is_started_and_the_hook_sends
 
     assert hook == ["t1_marker", "watch_marker", "sweep_spawn"]
     assert box.engine.ids_called("gone") == []
+
+
+@pytest.mark.parametrize("started_a_child", [True, False])
+def test_a_session_start_says_whether_it_started_the_sweep(
+        hook: list[str], info_logs: None, monkeypatch: pytest.MonkeyPatch, started_a_child: bool) -> None:
+    from nexus import hooks  # noqa: PLC0415
+
+    monkeypatch.setattr(identity_sweep_child, "spawn", lambda request: started_a_child)
+
+    with capture_logs() as logs:
+        hooks.session_start(claude_session_id="sid-500", source="clear")
+
+    assert next(e for e in logs if e["event"] == "session_start_finished")["sweep_spawned"] is started_a_child
 
 
 def test_a_session_start_logs_its_start_and_its_finish_with_the_time_each_stage_took(hook: list[str], info_logs: None) -> None:

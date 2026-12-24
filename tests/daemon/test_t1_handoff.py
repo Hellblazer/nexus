@@ -12,6 +12,8 @@ import os
 import sys
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 import structlog.testing
 
@@ -654,8 +656,24 @@ def test_pruning_asks_the_shared_pid_probe_by_default(tmp_path: Path) -> None:
     assert mine.exists() and not gone.exists()
 
 
-def test_pruning_a_config_directory_that_does_not_exist_does_nothing(tmp_path: Path) -> None:
-    assert t1_handoff.prune_dead_handoff_markers(tmp_path / "absent") == []
+def test_pruning_goes_on_past_a_marker_that_cannot_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A marker held open on Windows: the rest still go, and SessionStart sees no error."""
+    import time
+
+    now = time.time()
+    stuck = _aged_marker(tmp_path, "t1_handoff.90000001", age_s=2 * _DAY, now=now)
+    other = _aged_marker(tmp_path, "t1_handoff.90000002", age_s=2 * _DAY, now=now)
+    real = Path.unlink
+
+    def unlink(self: Path, *a: Any, **k: Any) -> None:
+        if self.name == stuck.name:
+            raise PermissionError("held open")
+        real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    assert t1_handoff.prune_dead_handoff_markers(tmp_path, now=now, alive=lambda pid: False) == [other.name]
+    assert stuck.exists() and not other.exists()
 
 
 def test_the_session_start_handoff_write_prunes_the_dead_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
