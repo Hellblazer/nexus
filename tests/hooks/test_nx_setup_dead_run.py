@@ -21,7 +21,9 @@ import pytest
 
 from tests.hooks.test_nx_setup import _load_module, _make_stale_lock
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the product tells a zombie from /proc, which is Linux's")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" or sys.platform != "linux", reason="the product tells a zombie from /proc, which is Linux's"
+)
 
 
 @pytest.fixture

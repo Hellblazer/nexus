@@ -3,11 +3,11 @@
 
 The name is the second field of ``stat``, raw bytes the process chose, and the kernel cuts it at 15 bytes, which can
 cut a multibyte character in half. Both readers decoded the whole file as UTF-8: ``process_state`` raised
-``UnicodeDecodeError`` out of ``pid_running``, and the ``/proc`` enumeration left the process out of its listing.
+``UnicodeDecodeError`` out of ``pid_running``, and the ``/proc`` enumeration left the process out of its listing. The enumeration case is POSIX-only and lives in
+``test_proc_enumeration_non_utf8_posix.py``, which the Windows test set leaves out.
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,8 +33,3 @@ def test_the_state_of_a_process_with_a_name_that_is_not_utf8(tmp_path: Path, sta
     with patch("nexus.daemon.service_registry.PROCFS_ROOT", _proc_root(tmp_path, state.encode())):
         assert service_registry.process_state(1234, platform="linux") == state
 
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the /proc enumeration reads os.sysconf, which Windows lacks")
-def test_the_enumeration_lists_a_process_with_a_name_that_is_not_utf8(tmp_path: Path) -> None:
-    with patch("nexus.daemon.service_registry.PROCFS_ROOT", _proc_root(tmp_path, b"S")):
-        assert [(pid, command) for pid, _age, command in service_registry._procfs_enumerate()] == [(1234, "nx daemon")]
