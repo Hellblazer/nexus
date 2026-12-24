@@ -81,6 +81,11 @@ class FakeEngine:
     def bound(self, identity: str) -> dict[str, Any]:
         return self.records[identity]
 
+    def remove(self, identity: str) -> None:
+        """Retention tombstones *identity*: its record, its log and its session-index rows are gone."""
+        del self.records[identity], self.logs[identity]
+        self.sessions = {sid: row for sid, row in self.sessions.items() if row[0] != identity}
+
     def ids_called(self, route: str) -> list[tuple[Any, ...]]:
         return [args for name, args in self.calls if name == route]
 

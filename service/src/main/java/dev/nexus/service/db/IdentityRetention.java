@@ -30,8 +30,10 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  * tombstoned 30 days after it ended, or 30 days after the engine recorded its holder gone while it was lapsed
  * (an {@code unleased} ephemeral never lapses: its holder is recorded gone by a {@code gone} verdict, from the tenant
  * credential or from a session on the holder's host that found the process absent, Sam 2026-12-08, ask
- * unleased-dead-gone option 1); a delegated one has no registry file for a holder check to find,
- * so for it 30 days lapsed is enough. A tombstone deletes the identity row, which cascades to its binding and
+ * unleased-dead-gone option 1). A leased ephemeral that lapsed with no verdict is tombstoned 30 days after its
+ * {@code lapsed_at} (Sam 2026-12-24, nexus-fban1): a holder that slept longer finds no identity and binds a new one.
+ * A delegated one has no registry file for a holder check to find, so for it 30 days lapsed is enough, verdict or
+ * not. A tombstone deletes the identity row, which cascades to its binding and
  * session-index rows, deletes its board entry, its memberships, its work rows and its mailbox, and writes one
  * {@code gc_audit} row. The counter keeps the numbers: an id is never issued twice. Binding rows older than 180
  * days go, never an identity's newest, and session-index rows whose binding rows went go with them.
@@ -312,8 +314,8 @@ final class IdentityRetention {
 
     /**
      * Lapse is written lazily, when the engine reads a binding, so an identity that died and was never read has no
-     * {@code lapsed} state for the 30-day rule to see. A delegated identity whose dispatcher died is exactly that
-     * (nothing reads it again), so the pass applies the lapses that are due on non-seat identities first.
+     * {@code lapsed} state for the 30-day rule to see. A delegated identity whose dispatcher died, or an ephemeral on a
+     * host nothing lists, is exactly that, so the pass applies the lapses that are due on non-seat identities first.
      */
     private void applyDueLapses(String tenant, OffsetDateTime now, java.time.Duration statementTimeout) {
         List<String> ids = scope.withTenant(tenant, ctx -> {
@@ -333,12 +335,18 @@ final class IdentityRetention {
         }
     }
 
-    /** Ephemeral or delegated, and ended, or lapsed with its holder gone, 30 days ago or more. */
+    /**
+     * Ephemeral or delegated, and, 30 days ago or more: ended; or lapsed and recorded gone; or lapsed, for a delegated
+     * identity or one with no {@code gone} verdict at all. A verdict recorded after the lapse restarts an ephemeral's
+     * window at the verdict. Only a {@code leased} binding lapses without a verdict ({@link IdentityRows#lapseIfDue}),
+     * so a live or unleased holder is never eligible.
+     */
     private static org.jooq.Condition eligible(OffsetDateTime cutoff) {
         return IDENTITY_RECORDS.KIND.ne("seat").and(
             IDENTITY_RECORDS.STATE.eq("ended").and(IDENTITY_RECORDS.ENDED_AT.le(cutoff))
                 .or(IDENTITY_RECORDS.STATE.eq("lapsed").and(
                     IDENTITY_RECORDS.GONE_AT.le(cutoff)
-                        .or(IDENTITY_RECORDS.KIND.eq("delegated").and(IDENTITY_RECORDS.LAPSED_AT.le(cutoff))))));
+                        .or(IDENTITY_RECORDS.LAPSED_AT.le(cutoff)
+                            .and(IDENTITY_RECORDS.KIND.eq("delegated").or(IDENTITY_RECORDS.GONE_AT.isNull()))))));
     }
 }

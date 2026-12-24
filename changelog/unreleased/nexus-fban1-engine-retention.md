@@ -1,0 +1,3 @@
+### Changed
+
+- **The engine removes a leased ephemeral identity 30 days after it lapsed, whether or not anyone recorded its holder gone.** Before, such a row stayed for good in case a sleeping host woke. Its mailbox, board entry, memberships and work rows go with it, as for any tombstone, and up to 200 identities a tenant go per six-hour pass. A host asleep longer than 30 days binds a new identity: a standalone or Codex MCP server on its first heartbeat after waking, a Claude session at its next `/clear`, `/resume` or restart. Seats, live and `unleased` identities, and rows recorded gone or ended are unchanged (nexus-fban1).

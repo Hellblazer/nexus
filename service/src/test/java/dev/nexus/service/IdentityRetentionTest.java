@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * RDR-253 Step 1 (nexus-hczdo.1.1): retention, on a clock the test sets. Ephemeral and delegated identities are
- * tombstoned 30 days after they end, or after 30 days lapsed with the engine holding a {@code gone} verdict;
+ * tombstoned 30 days after they end, or after 30 days lapsed (from the {@code gone} verdict when there is one);
  * seats are never tombstoned; a seat's binding rows go after 180 days but never its newest; the counter keeps its
  * numbers. The board entries and tuples are fixtures: no client writes the identity line until RDR-253 Step 5.
  */
@@ -106,14 +106,12 @@ class IdentityRetentionTest {
     }
 
     @Test
-    void anIdentityLapsedWithItsHolderGoneIsTombstonedThirtyDaysAfterTheGoneRowAndOneWithoutIsKept() {
+    void anIdentityLapsedWithItsHolderGoneIsTombstonedThirtyDaysAfterTheGoneRow() {
         String t = IdentityTestEnv.freshTenant();
         env.clock.set(T0);
         String gone = ephemeral(t, "g1", 3, Map.of());
-        String silent = ephemeral(t, "g2", 4, Map.of());
         String unleased = ephemeral(t, "g3", 5, Map.of("lease", "unleased"));
         env.clock.set(T0.plusSeconds(1000));
-        // g1 and g3 are reported gone at T0+1000s; g2 simply stopped renewing.
         assertThat(env.post(t, "/" + gone + "/gone", Map.of("expected_generation", 1,
             "holder_gone", verdictOf(ev("g1", 3, 10_003L)))).status()).isEqualTo(200);
         assertThat(env.post(t, "/" + unleased + "/gone", Map.of("expected_generation", 1,
@@ -125,10 +123,84 @@ class IdentityRetentionTest {
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 2);
         assertThat(env.get(t, "/" + gone).status()).isEqualTo(404);
         assertThat(env.get(t, "/" + unleased).status()).isEqualTo(404);
-        env.clock.set(T0.plus(Duration.ofDays(400)));
-        assertThat(env.get(t, "/" + silent).str("state")).as("lapsed, never reported gone").isEqualTo("lapsed");
+    }
+
+    /** Sam, 2026-12-24 (nexus-fban1): no verdict is needed, the lapse starts the same 30-day window a gone row has. */
+    @Test
+    void aLeasedEphemeralLapsedWithNoGoneVerdictIsTombstonedThirtyDaysAfterItLapsed() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String id = ephemeral(t, "s1", 4, Map.of());
+        env.putTuple(t, "mailbox/" + id);
+        Instant lapsed = T0.plusSeconds(300);
+        // Nothing reads it, so the pass applies the lapse itself, dated when it was due and not when it ran.
+        env.clock.set(lapsed.plus(Duration.ofDays(29)));
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
-        assertThat(env.get(t, "/" + silent).status()).isEqualTo(200);
+        assertThat(env.get(t, "/" + id).str("state")).isEqualTo("lapsed");
+        env.clock.set(lapsed.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        assertThat(env.get(t, "/" + id).status()).isEqualTo(200);
+
+        env.clock.set(lapsed.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+        assertThat(env.get(t, "/" + id).status()).isEqualTo(404);
+        assertThat(env.get(t, "/sessions/s1").status()).as("its session index row").isEqualTo(404);
+        assertThat(env.tupleCount(t, "mailbox/" + id)).as("mailbox").isZero();
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
+        // A holder that wakes now finds no identity: its renewal and its start are refused, so it binds a new one.
+        assertThat(env.post(t, "/" + id + "/renew", Map.of("generation", 1)).status()).isEqualTo(404);
+        assertThat(env.post(t, "/" + id + "/bind", Map.of("event", "start", "expected_generation", 1,
+            "evidence", ev("s1", 4, 10_004L))).status()).isEqualTo(404);
+    }
+
+    @Test
+    void aGoneVerdictRecordedAfterTheLapseStartsTheThirtyDaysAtTheVerdict() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String id = ephemeral(t, "v1", 6, Map.of());
+        Instant lapsed = T0.plusSeconds(300);
+        Instant verdict = lapsed.plus(Duration.ofDays(20));
+        env.clock.set(verdict);
+        assertThat(env.post(t, "/" + id + "/gone", Map.of("expected_generation", 1,
+            "holder_gone", verdictOf(ev("v1", 6, 10_006L)))).status()).isEqualTo(200);
+        env.clock.set(lapsed.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).as("a gone row is timed from its verdict").containsEntry("tombstoned", 0);
+        env.clock.set(verdict.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        env.clock.set(verdict.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+    }
+
+    @Test
+    void aRenewingEphemeralAndAnUnleasedOneThatNeverRenewsAreNeverTombstoned() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String unleased = ephemeral(t, "u1", 7, Map.of("lease", "unleased"));
+        String running = ephemeral(t, "r1", 8, Map.of());
+        for (int days = 25; days <= 400; days += 25) {
+            // It lapses between these renewals and each one revives it, so no lapse is ever 30 days old.
+            env.clock.set(T0.plus(Duration.ofDays(days)));
+            assertThat(env.post(t, "/" + running + "/renew", Map.of("generation", 1)).status()).isEqualTo(200);
+            assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        }
+        assertThat(env.get(t, "/" + running).str("state")).isEqualTo("live");
+        assertThat(env.get(t, "/" + unleased).str("state")).isEqualTo("live");
+    }
+
+    @Test
+    void anEphemeralThatWakesAndRenewsStartsItsThirtyDaysAgain() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String id = ephemeral(t, "w1", 9, Map.of());
+        Instant renewed = T0.plus(Duration.ofDays(29));
+        env.clock.set(renewed);
+        assertThat(env.post(t, "/" + id + "/renew", Map.of("generation", 1)).status()).isEqualTo(200);
+        Instant lapsedAgain = renewed.plusSeconds(300);
+        env.clock.set(lapsedAgain.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        env.clock.set(lapsedAgain.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+        assertThat(env.get(t, "/" + id).status()).isEqualTo(404);
     }
 
     @Test
