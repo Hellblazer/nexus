@@ -87,6 +87,7 @@ def test_a_plain_repo_on_a_plain_account_reads_every_default(home, tmp_path):
     assert _audience.project_settings(_p(repo)) == {}
     assert _audience.user_settings() == {
         "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
+        "restart_continuation_check": False,
         "advice_block": [], "brief_questions": [],
     }
     assert _audience.telemetry_enabled() is False
@@ -151,6 +152,7 @@ def test_a_value_of_the_wrong_type_is_ignored_not_trusted(home, tmp_path):
     write_user_settings(home, subagent_git="loose", telemetry="yes", t1_nudge=0, advice_block="all")
     assert _audience.user_settings() == {
         "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
+        "restart_continuation_check": False,
         "advice_block": [], "brief_questions": [],
     }
 
@@ -177,6 +179,7 @@ def test_a_user_file_that_cannot_be_read_is_a_problem_and_the_defaults_decide(ho
     (home / ".config" / "nexus" / "conexus.json").write_text(body)
     assert _audience.user_settings() == {
         "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "board_reminder": True,
+        "restart_continuation_check": False,
         "advice_block": [], "brief_questions": [],
     }
     assert _audience.read_settings(_p(plain_repo(tmp_path / "r"))).problems

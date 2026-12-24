@@ -9,7 +9,8 @@
    "telemetry": false,
    "session_state_post": false,
    "t1_nudge": true,
-   "board_reminder": true
+   "board_reminder": true,
+   "restart_continuation_check": false
   },
   "telemetry": false,
   "t1_nudge": true,
@@ -69,7 +70,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -158,7 +160,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -317,7 +320,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -422,7 +426,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -668,7 +673,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -1940,7 +1946,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -2081,7 +2088,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     }
    },
    "prev_release": false
@@ -2147,7 +2155,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     }
    },
    "prev_release": false
@@ -2284,7 +2293,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "brief_questions": [
      "U1?"
@@ -2571,7 +2581,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     }
    },
    "prev_release": false
@@ -2638,7 +2649,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "problems": [
      [
@@ -2679,7 +2691,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "problems": [
      [
@@ -2717,7 +2730,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "problems": [
      [
@@ -2763,7 +2777,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "brief_questions": [
      "U1?",
@@ -2821,7 +2836,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "brief_questions": [
      "Q1?",
@@ -2866,7 +2882,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "brief_questions": [
      "P1?",
@@ -2902,7 +2919,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "brief_questions": [
      "U2?"
@@ -2954,7 +2972,8 @@
      "telemetry": true,
      "session_state_post": false,
      "t1_nudge": false,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     }
    },
    "prev_release": false
@@ -2995,7 +3014,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill",
@@ -3660,7 +3680,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "hook_verb_by_hand",
@@ -4271,7 +4292,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -4404,7 +4426,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
@@ -4557,7 +4580,8 @@
      "telemetry": false,
      "session_state_post": false,
      "t1_nudge": true,
-     "board_reminder": true
+     "board_reminder": true,
+     "restart_continuation_check": false
     },
     "advice_blocked": [
      "pattern_kill"
