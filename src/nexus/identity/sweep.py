@@ -163,7 +163,8 @@ def stop_reason(report: SweepReport) -> str:
 
 def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int, int | None] | None,
                identity_dir: Path, token: Any = None, budget: Budget | None = None,
-               start_at: Callable[[int], int] | None = None, now: Callable[[], float] = time.time) -> SweepReport:
+               start_at: Callable[[int], int] | None = None, now: Callable[[], float] = time.time,
+               log: Any = None) -> SweepReport:
     """Report the gone holders on *host* to ``gone``. *own* is ``(pid, started_at)`` of the calling process, whose
     binding is skipped. The token file of every holder whose verdict the engine answered is deleted too. A holder is judged only against the
     registry directory its own token file names (:func:`~nexus.identity.holder.check_holder`): one bound by a Claude
@@ -181,7 +182,9 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
     inside its reservation (:func:`still_reserved`, on the wall clock *now*) is counted in ``skipped_reserved`` without a
     call. With a *budget*, started when the listing has returned, no ``gone`` is sent once it is spent and
     ``budget_exhausted`` is set; the rows after are still judged. *start_at* (given the number of rows) picks the row the
-    sweep starts at, so that rows the engine keeps refusing do not come first on every run (nexus-fban1)."""
+    sweep starts at, so that rows the engine keeps refusing do not come first on every run (nexus-fban1). *log* is the
+    caller's bound logger for the failed rows; by default the module's."""
+    log = log if log is not None else _log
     report = SweepReport()
     views = bindings_here(client, host, identity_dir=identity_dir)
     if budget is not None:
@@ -252,13 +255,13 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
                 continue
             report.failed.append(view["id"])
             report.unrecorded.append(view["id"])
-            _log.warning("identity_sweep_gone_failed", identity=view["id"], status=exc.status, code=exc.code)
+            log.warning("identity_sweep_gone_failed", identity=view["id"], status=exc.status, code=exc.code)
             continue
         except IdentityUnavailableError as exc:
             report.unreachable = str(exc)
             report.failed.append(view["id"])
             report.unrecorded.append(view["id"])
-            _log.warning("identity_sweep_gone_unanswered", identity=view["id"], error=str(exc))
+            log.warning("identity_sweep_gone_unanswered", identity=view["id"], error=str(exc))
             continue
         if answer.get("recorded"):
             report.recorded_gone.append(view["id"])

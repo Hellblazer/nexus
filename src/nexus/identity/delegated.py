@@ -95,7 +95,7 @@ def check_dispatcher(holder: Mapping[str, Any], *, procs: Processes | Any, host:
 
 def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str, Any]], *, host: str,
                     report: Any = None, identity_dir: Path | None = None, token: Any = None,
-                    budget: Any = None, now: Callable[[], float] = time.time) -> list[str]:
+                    budget: Any = None, now: Callable[[], float] = time.time, log: Any = None) -> list[str]:
     """Report each delegated identity in *views* (live or lapsed bindings on *host*) whose dispatcher is gone to the
     ``gone`` route, with *token* (the calling session's live identity token) when a data credential sends one. Returns the
     ids the engine recorded. A 403 (a credential that may not report ``gone``, or no token) ends it
@@ -105,13 +105,16 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
     As in the main sweep (nexus-fban1), a view the engine has already recorded gone is sent nothing, neither is one still
     inside a reservation that binds the credential (on the wall clock *now*), and no ``gone`` is sent once *budget*
     (:class:`~nexus.identity.sweep.Budget`, the main sweep's) is spent; with a *report* that stop sets
-    ``budget_exhausted``, and every id whose verdict is still owed is added to its ``unrecorded``."""
+    ``budget_exhausted``, and every id whose verdict is still owed is added to its ``unrecorded``. A ``gone`` that gets no
+    answer, here or in the main sweep, ends the sending: the *report*'s ``unreachable`` holds the error. *log* is the
+    caller's bound logger for the failed rows; by default the module's."""
     from nexus.identity.sweep import already_recorded_gone, still_reserved  # noqa: PLC0415 — sweep imports this module's peers; deferred as TMP_MAX_AGE_S is
 
     def owed(identity: str) -> None:
         if report is not None:   # as for ``already_gone``: a report is any object with the main sweep's counters
             report.unrecorded = [*getattr(report, "unrecorded", []), identity]
 
+    log = log if log is not None else _log
     recorded: list[str] = []
     for view in views:
         holder = view.get("holder")
@@ -128,7 +131,7 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
                 report.skipped_reserved += 1
             owed(view["id"])
             continue
-        if getattr(report, "unreachable", None) is not None:   # the main sweep's verdict got no answer
+        if getattr(report, "unreachable", None) is not None:   # a verdict got no answer: each further one would time out
             owed(view["id"])
             continue
         if budget is not None and budget.spent():
@@ -158,11 +161,13 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
                 continue
             if refusal is not None:  # rebound, recorded, another host's, or counted by no report
                 continue
-            _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
+            log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
             owed(view["id"])
             continue
         except IdentityUnavailableError as exc:
-            _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
+            if report is not None:
+                report.unreachable = str(exc)
+            log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
             owed(view["id"])
             continue
         if answer.get("recorded"):

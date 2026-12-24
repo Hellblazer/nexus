@@ -465,7 +465,8 @@ handoff markers it starts a detached child
 (`nexus.hooks.identity_sweep_child`) and returns. Wherever this document says
 the hook lists, checks, reports or deletes for the sweep, the child does it, with
 the token file the bind wrote; on a compaction start that is the session's own
-file, and a data credential with no token file starts no child. The child sends
+file, and a data credential with no token file starts no child, so that start
+also skips the cleanup of local token, pending and temp files. The child sends
 no `gone` for a row already recorded gone, or, under a data credential, for a
 leased row still inside its reservation. It sends verdicts for at most 120 s,
 counted from when the listing returns, starts at a random row so that rows the

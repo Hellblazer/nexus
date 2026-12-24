@@ -357,13 +357,64 @@ def test_a_verdict_the_engine_never_answers_ends_the_sending_and_keeps_the_repor
     assert done["unreachable"] is True and done["recorded_gone"] == 1
 
 
+def _only_clean_local_files_removes(box: Box) -> list[Path]:
+    """A stale temp file, and the token file of a holder recorded gone before: no verdict is sent for either."""
+    recorded = box.dead(20_000, gone_at="2026-12-23T09:08:22Z")
+    tmp = box.identity_dir / "crashed-writer.tmp"
+    path = box.token_file(20_000, recorded)
+    tmp.write_text("half")
+    then = time.time() - 2 * sweep_module.TMP_MAX_AGE_S
+    os.utime(tmp, (then, then))
+    return [tmp, path]
+
+
 def test_nx_identity_sweep_still_fails_when_a_verdict_goes_unanswered(box: Box) -> None:
     ids, files = _three_and_a_delegated_one_with_the_second_unanswered(box)
+    leftovers = _only_clean_local_files_removes(box)
 
     with pytest.raises(IdentityCommandError, match="the engine is not answering"):
         alive_lines(_cli_env(box), None)
 
     assert box.gone_ids() == ids[:2] and not files[ids[0]].exists() and files[ids[2]].exists()
+    assert not any(p.exists() for p in leftovers), "what needs no engine is cleaned before the command fails"
+
+
+def _delegated_rows_that_are_never_answered(box: Box) -> tuple[list[str], list[Path]]:
+    parent = box.engine.stage(kind="seat", name="alpha", state="unheld")
+    ids = [box.dead(pid, kind="delegated", parent=parent) for pid in (10_001, 10_002)]
+    files = [box.token_file(pid, i, delegated_token_path(box.identity_dir, i)) for i, pid in zip(ids, (10_001, 10_002))]
+    real = box.engine.gone
+
+    def gone(identity: str, *a: Any, **k: Any) -> Any:
+        if identity in ids:
+            box.engine.calls.append(("gone", (identity,)))
+            raise IdentityUnavailableError("timed out")
+        return real(identity, *a, **k)
+
+    box.engine.gone = gone  # type: ignore[method-assign]
+    return ids, files
+
+
+def test_a_delegated_verdict_the_engine_never_answers_ends_the_delegated_sending(box: Box) -> None:
+    ids, files = _delegated_rows_that_are_never_answered(box)
+
+    report = box.sweep()
+
+    assert box.gone_ids() == ids[:1], "the second one would wait out its own timeout"
+    assert report.unreachable == "timed out" and report.unrecorded == ids
+    assert all(f.exists() for f in files)
+
+
+def test_nx_identity_sweep_fails_when_a_delegated_verdict_goes_unanswered(box: Box) -> None:
+    main = box.dead(10_000)
+    ids, files = _delegated_rows_that_are_never_answered(box)
+    leftovers = _only_clean_local_files_removes(box)
+
+    with pytest.raises(IdentityCommandError, match="the engine is not answering .*1 recorded gone before it stopped"):
+        alive_lines(_cli_env(box), None)
+
+    assert box.gone_ids() == [main, ids[0]] and all(f.exists() for f in files)
+    assert not any(p.exists() for p in leftovers)
 
 
 # ── what the hook hands the child, and the child's own bounds ───────────────
@@ -432,6 +483,27 @@ def test_a_detached_child_writes_its_stderr_to_its_crash_log(tmp_path: Path, mon
     assert wait_until(lambda: log.exists() and "No module named" in log.read_text(errors="replace"), timeout=60)
 
 
+@pytest.mark.parametrize("starts", [True, False], ids=["started", "refused"])
+def test_the_parent_closes_its_handle_on_the_childs_crash_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, starts: bool) -> None:
+    handle = (tmp_path / "child.crash.log").open("ab")
+    monkeypatch.setattr("nexus.logging_setup.open_child_log_or_devnull", lambda *a, **k: handle)
+    given: list[Any] = []
+
+    def popen(argv: Any, **k: Any) -> Any:
+        given.append((k["stdout"], k["stderr"], handle.closed))
+        if not starts:
+            raise OSError("no more processes")
+        return object()
+
+    setattr_in(monkeypatch, work_reap_child, "subprocess.Popen", popen)
+
+    assert work_reap_child.spawn_detached("nexus.hooks.identity_sweep_child") is starts
+
+    assert given and all(g == (handle, handle, False) for g in given), "the child is given the open file"
+    assert handle.closed, "a hook that leaves it open leaks a descriptor"
+
+
 def test_a_child_that_cannot_be_started_is_logged(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(child.DISABLE_ENV, raising=False)
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(box.identity_dir.parent))
@@ -448,26 +520,57 @@ def test_a_child_that_cannot_be_started_is_logged(box: Box, monkeypatch: pytest.
     assert failed["module"] == child.__name__ and "no more processes" in failed["error"]
 
 
-@pytest.mark.parametrize("how,event", [("ok", "identity_sweep_done"), ("listing", "identity_sweep_failed"),
-                                       ("forbidden", "identity_sweep_stopped")])
-def test_every_sweep_line_names_the_caller_and_its_own_process(box: Box, info_logs: None, how: str, event: str) -> None:
+def _raising(exc: Exception) -> Any:
+    def call(*a: Any, **k: Any) -> Any:
+        raise exc
+    return call
+
+
+def _lock_cannot_be_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nexus._winsec.open_private", _raising(PermissionError("read-only")))
+
+
+@pytest.mark.parametrize("how,event", [
+    ("ok", "identity_sweep_done"),
+    ("listing", "identity_sweep_failed"),
+    ("forbidden", "identity_sweep_stopped"),
+    ("gone failed", "identity_sweep_gone_failed"),
+    ("gone unanswered", "identity_sweep_gone_unanswered"),
+    ("delegated failed", "delegated_sweep_row_failed"),
+    ("delegated unanswered", "delegated_sweep_row_failed"),
+    ("no engine", "identity_sweep_failed"),
+    ("held", "identity_sweep_skipped"),
+    ("no lock", "identity_sweep_lock_unavailable"),
+])
+def test_every_sweep_line_names_the_caller_and_its_own_process(
+        box: Box, monkeypatch: pytest.MonkeyPatch, info_logs: None, how: str, event: str) -> None:
     box.dead(10_000)
-
-    def raising(exc: Exception) -> Any:
-        def call(*a: Any, **k: Any) -> Any:
-            raise exc
-        return call
-
+    _child_world(box, monkeypatch)
+    failure = IdentityUnavailableError("down") if how.endswith("unanswered") else _refuse(500, "internal", "boom")
+    if how.startswith("delegated"):
+        box.engine.records.clear()
+        parent = box.engine.stage(kind="seat", name="alpha", state="unheld")
+        box.dead(10_001, kind="delegated", parent=parent)
     if how == "listing":
-        box.engine.bindings_by_host = raising(IdentityUnavailableError("down"))  # type: ignore[method-assign]
+        box.engine.bindings_by_host = _raising(IdentityUnavailableError("down"))  # type: ignore[method-assign]
     if how == "forbidden":
-        box.engine.gone = raising(_refuse(403, "forbidden", "no"))  # type: ignore[method-assign]
+        box.engine.gone = _raising(_refuse(403, "forbidden", "no"))  # type: ignore[method-assign]
+    if how.startswith(("gone", "delegated")):
+        box.engine.gone = _raising(failure)  # type: ignore[method-assign]
+    if how == "no engine":
+        monkeypatch.setattr(IdentityClient, "from_config", classmethod(_raising(IdentityUnavailableError("none"))))
+    if how == "held":
+        box.identity_dir.mkdir(parents=True)
+        (box.identity_dir / child.LOCK_NAME).write_text(str(os.getpid()), encoding="utf-8")
+    if how == "no lock":
+        _lock_cannot_be_written(monkeypatch)
 
     with capture_logs() as logs:
-        box.sweep()
+        child.sweep_once(box.request())
 
-    line = next(e for e in logs if e["event"] == event)
-    assert (line["claude_pid"], line["pid"]) == (OWN_PID, os.getpid())
+    assert event in [e["event"] for e in logs], logs
+    unnamed = [e["event"] for e in logs if (e.get("claude_pid"), e.get("pid")) != (OWN_PID, os.getpid())]
+    assert unnamed == [], logs
 
 
 # ── one sweep at a time ─────────────────────────────────────────────────────
@@ -516,6 +619,7 @@ _ALIVE = "this process"
     (_ALIVE, 300, True),            # older than any sweep can live: the pid was given to another process
     (_NO_PID, 0, True),             # a sweep that was killed
     (None, 0, False),               # created, its pid not written yet
+    (None, 300, True),              # killed before it wrote one: an empty file does not hold for ever
 ])
 def test_a_lock_holds_only_while_its_sweep_can_still_be_running(
         box: Box, monkeypatch: pytest.MonkeyPatch, holder: int | str | None, age_s: int, runs: bool) -> None:
@@ -525,6 +629,45 @@ def test_a_lock_holds_only_while_its_sweep_can_still_be_running(
     lock = box.identity_dir / child.LOCK_NAME
     lock.parent.mkdir(parents=True)
     lock.write_text("" if holder is None else str(holder))
+    then = time.time() - age_s
+    os.utime(lock, (then, then))
+
+    assert child.sweep_once(box.request()) == 0
+
+    assert bool(box.gone_ids()) is runs and lock.exists() is (not runs)
+
+
+@pytest.mark.parametrize("replacement", [b"12345", b"\xff\xfe"], ids=["another pid", "not text"])
+def test_releasing_leaves_a_lock_another_sweep_holds(
+        box: Box, monkeypatch: pytest.MonkeyPatch, replacement: bytes) -> None:
+    """A sweep that outlived the horizon had its lock replaced: it must not remove the replacement."""
+    _child_world(box, monkeypatch)
+    lock = box.identity_dir / child.LOCK_NAME
+    monkeypatch.setattr(child, "run_sweep", lambda *a, **k: lock.write_bytes(replacement))
+
+    assert child.sweep_once(box.request()) == 0
+
+    assert lock.read_bytes() == replacement
+
+
+def test_a_lock_that_cannot_be_written_still_sweeps(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    box.dead(10_000)
+    _child_world(box, monkeypatch)
+    _lock_cannot_be_written(monkeypatch)
+
+    assert child.sweep_once(box.request()) == 0
+
+    assert len(box.gone_ids()) == 1
+
+
+@pytest.mark.parametrize("age_s,runs", [(0, False), (300, True)], ids=["young", "old"])
+def test_a_lock_that_is_not_text_is_judged_by_its_age(
+        box: Box, monkeypatch: pytest.MonkeyPatch, age_s: int, runs: bool) -> None:
+    box.dead(10_000)
+    _child_world(box, monkeypatch)
+    lock = box.identity_dir / child.LOCK_NAME
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"\xff\xfe\x00 not a pid")
     then = time.time() - age_s
     os.utime(lock, (then, then))
 

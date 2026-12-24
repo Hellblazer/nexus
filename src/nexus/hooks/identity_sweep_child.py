@@ -97,14 +97,14 @@ def run_sweep(engine: Any, procs: Any, request: SweepRequest, *, now: Callable[[
         token = live_token(request.token_file, now=now())
         report = sweep_host(engine, procs, host=host, own=(request.claude_pid, request.started_at),
                             identity_dir=directory, token=token, budget=budget, now=now,
-                            start_at=start_at if start_at is not None else random.randrange)
+                            start_at=start_at if start_at is not None else random.randrange, log=log)
         clean_local_files(directory, procs, host=host, own_token=request.token_file, report=report)
         # Step 4 (nexus-hczdo.1.5): a delegated identity's holder is its dispatcher process; a dead one is recorded
         # gone here, and the token files it left in identity/delegated/ are removed.
         # A sweep that ended on a 403 (a credential that may not report gone) deletes no token file (RDR "Retention").
         if not report.forbidden:   # an unreachable engine is sent nothing here either: every id is then owed
             sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
-                            token=token, budget=budget, now=now)
+                            token=token, budget=budget, now=now, log=log)
         if report.forbidden:
             # The sweep ended before it finished and cleaned nothing: say why, so it does not end silently.
             log.info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
@@ -131,7 +131,7 @@ def _bound_log(request: SweepRequest) -> Any:
     return _log().bind(claude_pid=request.claude_pid, pid=os.getpid())
 
 
-def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
+def _take_lock(identity_dir: Path, log: Any) -> tuple[bool, int | None]:
     """Take the single-flight lock. ``(True, None)`` when this process holds it, or when no lock can be written at all
     (a sweep run twice costs only repeat verdicts the engine ignores; none at all would leave the bindings);
     ``(False, pid)`` when a sweep holds it, the pid None while its holder has not written it yet. A lock whose process is
@@ -148,7 +148,7 @@ def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
         except FileExistsError:
             try:
                 young = time.time() - path.stat().st_mtime <= SWEEP_BUDGET_S + ALARM_MARGIN_S
-                text = path.read_text(encoding="utf-8").strip()
+                text = path.read_text(encoding="utf-8", errors="replace").strip()   # a corrupt lock ages out too
                 holder = int(text) if text.isdecimal() else None
                 if young and (holder is None or pid_alive(holder)):
                     return False, holder
@@ -157,7 +157,7 @@ def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
                 pass   # released, or replaced, between the two reads: try once more
             continue
         except OSError as exc:
-            _log().warning("identity_sweep_lock_unavailable", error=f"{type(exc).__name__}: {exc}")
+            log.warning("identity_sweep_lock_unavailable", error=f"{type(exc).__name__}: {exc}")
             return True, None
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
@@ -169,7 +169,7 @@ def _release_lock(identity_dir: Path) -> None:
     """Remove the lock this process holds; another holder's is left."""
     path = identity_dir / LOCK_NAME
     try:
-        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+        if path.read_text(encoding="utf-8", errors="replace").strip() == str(os.getpid()):
             path.unlink()
     except OSError:
         pass
@@ -182,7 +182,7 @@ def sweep_once(request: SweepRequest) -> int:
     from nexus.identity.holder import Processes  # noqa: PLC0415 — child process only
 
     log = _bound_log(request)
-    taken, holder = _take_lock(request.identity_dir)
+    taken, holder = _take_lock(request.identity_dir, log)
     if not taken:
         log.info("identity_sweep_skipped", holder_pid=holder)
         return 0

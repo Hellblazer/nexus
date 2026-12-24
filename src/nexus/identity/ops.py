@@ -628,10 +628,6 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
                    token=token)
     if report.forbidden:
         return [_stopped_line(report)]
-    if report.unreachable is not None:   # clean up what was recorded, then fail as a sweep with no engine always has
-        clean_local_files(env.identity_dir, env.procs, host=env.host, report=report)
-        raise IdentityCommandError(f"the engine is not answering ({report.unreachable}); "
-                                   f"{len(report.recorded_gone)} recorded gone before it stopped")
     delegated_gone = _call(sweep_delegated, env.client, env.procs, report.delegated_views, host=env.host, report=report,
                            identity_dir=env.identity_dir, token=token)
     if report.forbidden:
@@ -639,6 +635,9 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
     # The token files of holders the engine had already recorded gone, listed or not: the sweep sends nothing for them.
     clean_local_files(env.identity_dir, env.procs, host=env.host, report=report)
     gone = [*report.recorded_gone, *delegated_gone]
+    if report.unreachable is not None:   # cleaned up first; then fail, as a sweep with no engine always has
+        raise IdentityCommandError(f"the engine is not answering ({report.unreachable}); "
+                                   f"{len(gone)} recorded gone before it stopped")
     return [f"{report.listed} bindings on {describe_host(env.host)}: {len(gone)} recorded gone"
             + (f" ({', '.join(gone)})" if gone else "")
             + f", {report.running} running, {report.unknown} not judged, {report.other_host} on other hosts, "
