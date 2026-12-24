@@ -236,7 +236,7 @@ def test_a_planned_session_that_cannot_start_fresh_is_resumed_with_the_reason(
 
 
 def test_a_plan_that_names_a_successor_resumes_it_whatever_the_record_says(root: Path) -> None:
-    path = armed(root)  # not consumed: the start check never ran
+    path = armed(root)  # not consumed: it is the plan that says who took over
     entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
              "successor": {"sessionId": "next-sid", "generation": 4},
              "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
@@ -254,6 +254,12 @@ def test_an_identity_held_again_since_the_plan_is_left_alone(action, successor, 
     if successor is not None:
         entry["successor"] = {"sessionId": "next-sid", "generation": successor}
     assert bool(c.seat_moved(entry, action, current)) is moved
+
+
+def test_a_launch_that_was_not_verified_is_not_read_as_someone_else_holding_the_seat() -> None:
+    entry = {"continuation": {"identity": "i5", "generation": 3}, "launched": {"sessionId": "x", "generation": 4}}
+    assert c.seat_moved(entry, "fresh", 4) == "" and c.seat_moved(entry, "resume", 4) == ""
+    assert "generation 5, the plan knows of 4" in c.seat_moved(entry, "fresh", 5)
 
 
 def test_a_second_start_with_the_same_nonce_is_refused_as_used(root: Path) -> None:

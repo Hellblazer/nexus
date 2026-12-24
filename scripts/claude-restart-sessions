@@ -67,7 +67,8 @@ NEXUS_CONFIG_DIR or ~/.config/nexus), all sessions at once; then each is exited 
 (no --resume, same name, flags, pane and cwd, and NX_SEAT for a session that holds a seat) on the prompt `Restart
 continuation <nonce>: your verified continuation is in your context above; ...`. A handoff counts when it has the
 header naming identity, generation, nonce and expiry, every section of the continuation command with something
-under it, `HANDOFF-COMPLETE <identity> <nonce>` last, and at most 9000 characters. Before each exit the script
+under it, and `HANDOFF-COMPLETE <identity> <nonce>` last; one over 9000 characters is shown to the new session up
+to a section boundary and the session reads the rest from the file. Before each exit the script
 writes expected.json beside it (identity, generation, sha256, nonce, expiry 30 minutes) and the same into the plan;
 the new session's SessionStart check (setting restart_continuation_check, off by default) compares them with what
 started and puts "continuation verified" and the file's text into its context, or "continuation REFUSED (<reason>)"
@@ -89,9 +90,11 @@ by typing instead, and skipped if the prompt holds a draft (nexus-cmqe8). A sess
 given, in which case it is restarted with --resume (2026-10-31, for 7.91.0).
 
 For a reboot: --fresh --handoffs-only writes the handoffs and records good for 24 h and restarts nothing; after
-the reboot, --from-plan <plan> relaunches that plan's sessions, each fresh on its continuation when the file is
-unchanged and the old session took no prompt since, else resumed (the session that already read it, or the old
-one). A run that wrote continuations keeps its plan for this.
+the reboot, --from-plan <plan> relaunches that plan's sessions. A session whose fresh start verified its
+continuation is resumed, as is one the plan resumed. Every other one starts fresh on its continuation when the file
+is unchanged and the old session took no prompt since, and else resumes the old session; a fresh start that did not
+verify is never resumed, and the log says which of the two was done. A run that wrote continuations keeps its plan
+for this.
 
 A pane whose process is claude itself (no shell under it, as a `tmux new-window 'claude ...'` leaves it)
 would close with the exit and take the relaunch line with it (nexus-8rh0u: six windows in the 7.96.0
@@ -1520,6 +1523,8 @@ def restart(s: dict, handoff: str = "") -> bool:
     finally:
         if kept:
             release_pane(s["pane"], *kept)
+    if handoff:
+        record_launch(s, "")  # it may bind the seat without ever registering a session file
     tmux("send-keys", "-t", pane, "-l", cmd)
     tmux("send-keys", "-t", pane, "Enter")
     # A fresh start registers slower than a resume (a new transcript, hooks, MCP servers);
@@ -1537,7 +1542,8 @@ def restart(s: dict, handoff: str = "") -> bool:
                 match = bool(d and d.get("sessionId") == s["sessionId"])
             if (match and int(d.get("pid", 0)) != s["pid"]
                     and str(d.get("tmux", "")).rsplit(".", 1)[-1] == pane and alive(int(d["pid"]))):
-                record_successor(s, str(d.get("sessionId")))  # --from-plan resumes this one from here on
+                # A resume is its own successor; a fresh start is one only once its start check verifies it.
+                (record_launch if handoff else record_successor)(s, str(d.get("sessionId")))
                 if not handoff:
                     log(f"OK {name}: resumed {'late ' if late else ''}as pid {d['pid']}")
                     RESULTS[s["sessionId"]] = "resumed"
@@ -1785,6 +1791,7 @@ continuation_plan = _RC.continuation_plan
 continuation_owner = _RC.continuation_owner
 handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
+record_launch = _RC.record_launch
 record_successor = _RC.record_successor
 identity_generation = _RC.identity_generation
 check_unavailable = _RC.check_unavailable
@@ -2208,7 +2215,8 @@ def wake_text() -> str:
     except Exception:  # noqa: BLE001 - a version that cannot be read must not cost the wake
         version = "?"
     return (f"You were restarted onto conexus {version} at {time.strftime('%Y-%m-%d %H:%M %Z')} by "
-            "claude-restart-sessions. Re-read your board entry and resume your open threads. No reply is needed.")
+            "claude-restart-sessions, which resumed this conversation. Re-read your board entry and resume your open "
+            "threads. If this conversation holds none of that work, report that and stop; otherwise no reply is needed.")
 
 
 def _status_after(sess_file: Path, want: str, seconds: int) -> str:

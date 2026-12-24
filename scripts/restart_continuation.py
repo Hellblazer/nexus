@@ -39,7 +39,7 @@ def bind(names: dict) -> None:
 
 
 #: The keys of a session entry a reboot needs to relaunch it on its continuation.
-_PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat", "successor")
+_PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat", "launched", "successor")
 #: How long a fresh session gets to make its first tool call before the restart stops waiting to see it.
 VERIFY_WAIT = 120
 
@@ -123,16 +123,28 @@ def record_in_plan(s: dict) -> None:
         S.log(f"WARN {S.label(s)}: could not record its continuation in the plan {S.PLAN_PATH} ({e})")
 
 
-def record_successor(s: dict, session_id: str, generation: int | None = None) -> None:
-    """Note in this run's plan that *session_id* took over from *s*, so --from-plan resumes that one and never starts
-    the old handoff again. *generation* is what its identity is at; by default one past the recorded one."""
+def _note_in_plan(s: dict, key: str, session_id: str, generation: int | None) -> None:
     plan = s.get("continuation")
     if not plan:
         return
     if generation is None and type(plan.get("generation")) is int:
         generation = plan["generation"] + 1
-    s["successor"] = {"sessionId": session_id, "generation": generation}
+    s[key] = {"sessionId": session_id, "generation": generation}
     S.record_in_plan(s)
+
+
+def record_launch(s: dict, session_id: str, generation: int | None = None) -> None:
+    """Note that a launch onto *s*'s handoff was made ("" for one that has not registered), and the generation its
+    identity is at with it: by default one past the recorded one. It is not a takeover (:func:`record_successor`), so
+    --from-plan never resumes it; it only keeps that launch from reading as someone else having held the seat."""
+    _note_in_plan(s, "launched", session_id, generation)
+
+
+def record_successor(s: dict, session_id: str, generation: int | None = None) -> None:
+    """Note in this run's plan that *session_id* took over from *s*, so --from-plan resumes that one and never starts
+    the old handoff again. Called for a plain resume, and for a fresh start only once its start check verified the
+    handoff and used the record. *generation* is what its identity is at; by default one past the recorded one."""
+    _note_in_plan(s, "successor", session_id, generation)
 
 
 def identity_generation(identity: str) -> tuple[int | None, str]:
@@ -303,6 +315,7 @@ def note_verification(name: str, s: dict, session_id: str) -> None:
         S.log(f"WARN {name}: continuation NOT verified: {why}")
     else:
         S.VERIFIED.add(s["sessionId"])
+        S.record_successor(s, session_id, (s.get("launched") or {}).get("generation"))
         what = "the first part" if plan.get("partial") else "the text"
         S.log(f"OK {name}: continuation verified; {what} of {plan['path']} is in its context")
 
@@ -377,6 +390,11 @@ def revive_plan(a: argparse.Namespace) -> int:
         if action == "fresh" and (why := S.check_unavailable()):
             action, value = "resume", why
         target = value if action in ("consumed", "successor") else s["sessionId"]
+        unverified = "" if action in ("consumed", "successor") else str((s.get("launched") or {}).get("sessionId") or "")
+        if unverified and unverified in live:
+            S.log(f"SKIP {S.label(s)}: session {unverified[:8]}, launched from its handoff and not verified, is still "
+                  f"running; check its window")
+            continue
         if target in live or s["sessionId"] in live:
             S.log(f"SKIP {S.label(s)}: session {target[:8]} is already live")
             running += 1
@@ -394,14 +412,18 @@ def revive_plan(a: argparse.Namespace) -> int:
                 S.log(f"SKIP {S.label(s)}: {identity} {moved}; not relaunched")
                 continue
             generations[s["sessionId"]] = current
+        if unverified:
+            instead = "starting fresh on it again" if action == "fresh" else "resuming the old session instead"
+            S.log(f"{S.label(s)}: session {unverified[:8]} was launched from its handoff and not verified; {instead}")
         first = ""
         if action == "fresh":
             plan = s["continuation"]
             first = S._cont().first_prompt(plan["nonce"], plan["path"] if plan.get("partial") else "")
             if not a.dry_run:
                 now = S.time.time()
+                held = generations[s["sessionId"]]  # a launch that was not verified has moved it past the plan's
                 record = S._cont().new_record(
-                    identity=plan["identity"], generation=plan["generation"], nonce=plan["nonce"],
+                    identity=plan["identity"], generation=held, nonce=plan["nonce"],
                     path=Path(plan["path"]), expires_at=min(now + S._cont().TTL_S, created + S._cont().REBOOT_TTL_S),
                     written_at=now, old_session_id=s["sessionId"], seat=s["nx_seat"], draft=plan.get("draft"))
                 S._cont().write_record(S.continuations(), record)
@@ -415,6 +437,8 @@ def revive_plan(a: argparse.Namespace) -> int:
         if a.dry_run:
             print(f"{S.label(s)}  {'fresh' if action == 'fresh' else 'resume'}\n    {cmd}")
             continue
+        if action == "fresh":
+            S.record_launch(s, "", generations[s["sessionId"]] + 1)
         out = S.tmux_run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", a.tmux_session, "-n", S.label(s),
                        "-c", s["cwd"], f"{cmd}; exec $SHELL -l")
         pane = out.stdout.strip()
@@ -445,7 +469,8 @@ def revive_plan(a: argparse.Namespace) -> int:
                 back.append((s, kind, d))
                 S.log(f"OK {S.label(s)}: back as pid {d.get('pid')} ({str(d.get('sessionId'))[:8]})")
                 now_at = generations.get(s["sessionId"])
-                S.record_successor(s, str(d.get("sessionId")), None if now_at is None else now_at + 1)
+                note = S.record_launch if kind == "fresh" else S.record_successor
+                note(s, str(d.get("sessionId")), None if now_at is None else now_at + 1)
         if pending:
             S.time.sleep(1)
     S.TO_WAKE.extend(woken)
