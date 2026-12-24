@@ -72,8 +72,12 @@ develop SHA and checks the live tag, draft ID and complete asset set
 immediately before publication. Leave the draft alone during that step.
 GitHub does not give this script a transactional compare-and-publish.
 The existing canary follows successful publication. A changed artifact
-invalidates the evidence. For a partial upload, expired rerun window or
-a rebuild, obtain approval for a fresh tag and repeat qualification.
+invalidates the evidence. For a partial upload or a rebuild after
+qualification evidence exists, or an expired rerun window, obtain approval
+for a fresh tag and repeat qualification. Before qualification starts, a
+build job that failed before uploading anything may be rerun with
+`gh run rerun --failed`, provided that no asset is replaced and every asset
+is verified before any test.
 
 ## A candidate that fails qualification
 
@@ -93,21 +97,22 @@ start, and each tag's run has its own 30 days.
 | Tag | State |
 |---|---|
 | `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670; negative manifest 64696). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
-| `engine-service-v1.0.1` | Registered. Not tagged. |
+| `engine-service-v1.0.1` | Failed qualification: the session-token mint replayed an upsert after a lost commit acknowledgement (nexus-lyfv5). Draft 495715358 stays unpublished. Superseded by `engine-service-v1.0.2`. |
+| `engine-service-v1.0.2` | Held, in qualification. Draft 496200722. |
 
 When the successor changes, also move `PG17_SOURCE_TAG` in
 `src/nexus/daemon/pg_bundle_source.py` and the test that pins its signing
-identity to that tag. Both arrive with the PostgreSQL 17 install and refresh
-change, which has not merged yet.
+identity to that tag (`tests/daemon/test_pg_bundle_source.py`).
 
 `check_engine_release_floor.py` counts an engine tag as published only when
 its GitHub release exists and is not a draft, so its pin check passes over an
-unpublished tag. The previous engine tag for v1.0.1's DATA EFFECT attestation
+unpublished tag. The previous engine tag for v1.0.2's DATA EFFECT attestation
 is `engine-service-v0.1.218`, and the release skills' range commands start
 there too. The pairing check (`check_engine_release_pairing.py`) reads git
-tags, so for v1.0.1 it starts at `engine-service-v1.0.0`. The range it leaves
-out, v0.1.218 to v1.0.0, has no change under `service/src/main` and, by the
-pairing check, no commit that changes both halves of the wire contract.
+tags, so for v1.0.2 it starts at `engine-service-v1.0.1`. The ranges it leaves
+out, v0.1.218 to v1.0.0 and v1.0.0 to v1.0.1, were each checked clean by the
+pairing check when those tags were cut: no commit changes both halves of the
+wire contract.
 
 ## Candidate archives and runtime evidence (RDR-272)
 
@@ -162,7 +167,7 @@ Local fixture signatures cannot qualify a release.
 
 ## Pre-tag checks for a held candidate
 
-These apply to engine-service-v1.0.1. The PostgreSQL 19 default is on
+These apply to engine-service-v1.0.2. The PostgreSQL 19 default is on
 develop (18bc9af71b), so any tag cut from develop carries it.
 
 Until a held tag is published, cut no ordinary engine tag from develop: any

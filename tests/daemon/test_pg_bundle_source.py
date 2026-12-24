@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which bundle a PostgreSQL 17 install takes once the pin reaches 1.0.0 or later (nexus-lyfv5).
 
-The held tag intended to publish, engine-service-v1.0.1, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags publish only the
+The held tag intended to publish, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags publish only the
 default. A bundle swap never changes the major, so a PostgreSQL 17 install must take the variant of that one release.
 Every PostgreSQL 17 install moves to it, the ones that already have pg_background included (T2 ``nexus``
 ``sam-ruling-pg17-latest-bundle-2026-12-23``)."""
@@ -26,11 +26,11 @@ from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
     _converge, _nx_upgrade, _pg_ctl_runs_its_script, _service_starts, _txz, world,
 )
 
-_SOURCE = "engine-service-v1.0.1"
+_SOURCE = "engine-service-v1.0.2"
 _ARCH = pg_bundle.current_platform_tag()
 _DEFAULT = f"nexus-pg-{_ARCH}.txz"
 _VARIANT = f"nexus-pg-{_ARCH}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
-_HELD = (1, 0, 1)  # the pin of the held tag intended to publish
+_HELD = (1, 0, 2)  # the pin of the held tag intended to publish
 _real_busy = pg_bundle_refresh.engine_busy_reason  # the world fixture stubs the module attribute; this is the real one
 
 
@@ -81,7 +81,7 @@ def test_a_pg17_install_pinned_to_the_held_tag_ends_with_pg_background_on_17(wor
     elif route == "converged":
         _leg(tag, world)
     elif route == "install-binary":
-        engine = {"asset": "engine", "version": "1.0.1", "sha256": "a" * 64, "source_url": "u"}
+        engine = {"asset": "engine", "version": "1.0.2", "sha256": "a" * 64, "source_url": "u"}
         with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
             result = CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
         assert result.exit_code == 0, result.output
@@ -93,7 +93,7 @@ def test_a_pg17_install_pinned_to_the_held_tag_ends_with_pg_background_on_17(wor
     _assert_on_17_with_pg_background(world)
 
 
-@pytest.mark.parametrize("version", [(1, 0, 2), (1, 2, 0), (2, 0, 0)])
+@pytest.mark.parametrize("version", [(1, 0, 3), (1, 2, 0), (2, 0, 0)])
 def test_the_pg17_source_stays_at_the_held_tag_when_the_pin_moves_past_it(world, monkeypatch, version):
     tag = _pin(monkeypatch, version)
     _old_pg17(world)
@@ -145,7 +145,7 @@ def test_a_refused_pg19_download_of_the_same_tag_is_not_reused(world, monkeypatc
 
 
 def test_a_placed_variant_is_used_again_without_a_download(world, monkeypatch):
-    tag = _pin(monkeypatch, (1, 0, 1))
+    tag = _pin(monkeypatch, _HELD)
     _old_pg17(world)
     _release(world)
 
@@ -157,7 +157,7 @@ def test_a_placed_variant_is_used_again_without_a_download(world, monkeypatch):
 
 
 def test_a_variant_without_pg_background_is_named_and_not_downloaded_again(world, monkeypatch):
-    tag = _pin(monkeypatch, (1, 0, 1))
+    tag = _pin(monkeypatch, _HELD)
     _old_pg17(world)
     _release(world, variant_has_background=False)
     pg_bundle_refresh.install_and_extract_pg_bundle(tag, world.cfg, installed_by="test", quiesce=None)
@@ -240,7 +240,7 @@ def _installed_pair(world, *, vector: str = "0.8.2") -> None:
 
 
 def _install_binary(world, tag: str):
-    engine = {"asset": "engine", "version": "1.0.1", "sha256": "a" * 64, "source_url": "u"}
+    engine = {"asset": "engine", "version": "1.0.2", "sha256": "a" * 64, "source_url": "u"}
     with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
         return CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
 
@@ -309,7 +309,7 @@ def test_an_install_on_the_latest_17_bundle_is_left_alone(world, monkeypatch, ro
     before = world.marker(), _pair(world)
     world.fetched.clear()
     world.events.clear()
-    tag = _pin(monkeypatch, (1, 0, 2))  # a later release has no newer PostgreSQL 17 bundle
+    tag = _pin(monkeypatch, (1, 0, 3))  # a later release has no newer PostgreSQL 17 bundle
 
     said = _run(route, world, monkeypatch, tag)
 
@@ -757,7 +757,7 @@ def test_only_the_pg17_variant_is_verified_against_its_own_release_identity(worl
         return f"https://github.com/Hellblazer/nexus/.github/workflows/engine-service-release.yml@refs/tags/{ref}"
 
     assert binary_install.identity_matches(signed_by(_SOURCE), pattern=variant)
-    for other in ("engine-service-v1.0.0", "engine-service-v1.0.2", "engine-service-v1.0.10", "engine-service-v0.1.217"):
+    for other in ("engine-service-v1.0.0", "engine-service-v1.0.1", "engine-service-v1.0.20", "engine-service-v0.1.217"):
         assert not binary_install.identity_matches(signed_by(other), pattern=variant), other
 
     world.identities.clear()

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which PostgreSQL bundle asset an install takes from a release, and its download (nexus-lyfv5).
 
-The held tag intended to publish, engine-service-v1.0.1, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant,
-and later ordinary tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 failed qualification and is never
-published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
+The held tag intended to publish, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant,
+and later ordinary tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 and v1.0.1 failed qualification and are
+never published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
 or later, an install whose data directory is PostgreSQL 17 takes that one release's variant, whatever the pin has moved
 to. Every other install takes the asked tag's default.
 
@@ -27,7 +27,7 @@ _log = structlog.get_logger(__name__)
 
 #: The held tag intended to publish: the one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Fixed,
 #: never derived from the pin: ordinary tags after it build only the default.
-PG17_SOURCE_TAG: str = "engine-service-v1.0.1"
+PG17_SOURCE_TAG: str = "engine-service-v1.0.2"
 
 #: The pgvector of that release's PostgreSQL 17 variant (``scripts/pg_candidate_manifest.py`` names the assets).
 PG17_VARIANT_VECTOR: str = "0.8.7"
