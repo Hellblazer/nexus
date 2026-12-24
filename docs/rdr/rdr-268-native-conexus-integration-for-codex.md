@@ -403,7 +403,9 @@ one-shot `codex exec` run an identity that nothing used and nothing ended. A pee
 takes up the identity the engine already indexes for the thread's session, when
 it can be resumed, and reads its mail. It creates none, and that includes the
 replacement for an identity that ended or whose seat was released; the thread
-gets the replacement on its next other tool call. A thread that has only taken
+gets the replacement on its next other tool call, and the background heartbeat
+creates nothing in between. A thread that holds no identity takes none of the
+16 slots that identities are cached in. A thread that has only taken
 prompts therefore has no identity and cannot be mailed until its first nexus
 tool call: it has no mailbox address, and the peek adds nothing to its prompts.
 An engine that cannot be asked whether the thread has one gets the fixed
@@ -1003,10 +1005,11 @@ rebind fails under the managed data credential.
 ### Minimum Viable Validation
 
 Phase 1 is the Minimum Viable Validation (MVV). It is done when a fresh thread
-in the normal Codex desktop entry point, with the trusted native
-`UserPromptSubmit` hook and the production owner-only read, shows a Claude
-peer's message on the next prompt with no manual inbox poll, and the thread
-replies through its own mailbox. Reviewers (Step 13), guards (Steps 12 and 17)
+that has made one nexus tool call (its identity and mailbox begin there,
+amended 2026-12-24, nexus-fban1), in the normal Codex desktop entry point, with
+the trusted native `UserPromptSubmit` hook and the production owner-only read,
+shows a Claude peer's message on the next prompt with no manual inbox poll, and
+the thread replies through its own mailbox. Reviewers (Step 13), guards (Steps 12 and 17)
 and restart continuity (Steps 8 and 15) are outside it. Steps 3 and 5 depend
 on Open Questions 4 and 8, both decided.
 
@@ -1596,8 +1599,9 @@ wrong-target check, and it is advisory, not enforced.
 - **Scenario**: Cold start of `nx-mcp-codex`.
   **Verify**: First-prompt latency is recorded on a loaded machine and against a
   remote engine (Step 2).
-- **Scenario**: New thread in the desktop entry point, with a Claude peer
-  sending a message, and no manual poll. **Verify**: The thread loads guidance and
+- **Scenario**: New thread in the desktop entry point that has made one nexus
+  tool call (which gives it its identity, nexus-fban1), with a Claude peer
+  sending it a message, and no manual poll. **Verify**: The thread loads guidance and
   Codex's own `AGENTS.md`, receives the message on the next prompt, and replies through its own
   mailbox. This is the MVV (Steps 3, 4 and 13).
 - **Scenario**: Session and continuation hooks. **Verify**: The context loads on
@@ -1863,4 +1867,4 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-19 | Closed as Implemented, with named exceptions (see Close Record). The sentences that said the Step 17 lapsed-lease run, the Step 2 measurements and the cold start and guard runs were owed now cite the closed beads that record them (nexus-c6t9v.3.10, .1.6, .1.18, .3.11). The Codex Git guard (nexus-e7rm4) is the unmet part of Gap 2. |
 | 2026-12-20 | Amended after the close (status stays closed): the Codex Git guard is built and denies a delegated agent's destructive Git commands only (Sam, nexus-e7rm4), so Gap 2, Agents and enforcement, Consequences, Step 17 and the Close Record say so; the push-attribution question is decided (Sam, nexus-o5x5r), not built. |
 | 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |
-| 2026-12-24 | Amended after the close (status stays closed): the prompt's mail check never creates an identity (nexus-fban1). A thread gets one on its first nexus tool call, so a thread that has only taken prompts cannot be mailed (Session context and mail, Step 6, Idle delivery, Consequences). |
+| 2026-12-24 | Amended after the close (status stays closed): the prompt's mail check never creates an identity (nexus-fban1). A thread gets one on its first nexus tool call, so a thread that has only taken prompts cannot be mailed (Session context and mail, Step 6, Idle delivery, Consequences). The review round added: the heartbeat creates nothing after a peek finds nothing, and threads with no identity take no cache slot (Session context and mail); the Minimum Viable Validation and its Test Plan scenario start from a thread that has made one nexus tool call. `docs/mcp-hosts.md` (the `mailbox_peek` contract), `docs/codex.md` (Identity and mail) and the Codex skill guidance say the same. |

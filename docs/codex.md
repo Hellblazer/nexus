@@ -276,9 +276,13 @@ it stops and says why.
 
 ## Identity and mail
 
-Each Codex thread has its own Nexus identity and its own mailbox. Codex sends
-the thread's id with every tool call, and the server binds the identity from
-it. The same thread gets the same identity and mailbox back after Codex
+Each Codex thread has its own Nexus identity and its own mailbox, from its
+first Nexus tool call. Codex sends the thread's id with every tool call, and
+the server binds the identity from it. The mail check that runs before each
+prompt creates neither, so a thread that has only taken prompts cannot be
+mailed yet. To give a thread its identity, ask Codex to call
+`tuple_subscriptions`; the `mailbox/i…` entry it returns is the thread's
+address. The same thread gets the same identity and mailbox back after Codex
 restarts. Threads that share one server process keep their identities apart.
 Address mail to a thread's identity (`i` and digits), as for a Claude session.
 The mailbox skill describes how.
@@ -290,10 +294,11 @@ sender label and never shows a message body. When mail waits, the model sees one
 notice naming each sender and message reference. When none waits, the prompt
 goes through with nothing added. A message you have been told about is not
 listed again until the server restarts. The exact text and the failure cases are
-in the [`mailbox_peek` contract](mcp-hosts.md#mailbox_peek-contract). If the
-check cannot run (no usable identity, a slow or failing engine), the notice says
-that mail could not be checked, and your prompt is not held up for more than the
-hook's 3 second timeout.
+in the [`mailbox_peek` contract](mcp-hosts.md#mailbox_peek-contract). A thread
+with no identity has no mail, and its prompt goes through with nothing added. If
+the check cannot run (an identity that cannot be used, a slow or failing
+engine), the notice says that mail could not be checked, and your prompt is not
+held up for more than the hook's 3 second timeout.
 
 To read a message, claim it with `tuple_in`, then finish with `tuple_ack`;
 reading it there is what takes it off the list. To look at your mailbox

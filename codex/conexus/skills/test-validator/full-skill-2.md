@@ -1,6 +1,13 @@
 Part 2 of 2 of test-validator
 This part ends with the line `End of skill test-validator`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+### Failure Pattern Recognition
+1. **Single Test Failure**: Likely a specific bug
+2. **Related Test Failures**: Common root cause
+3. **Random Failures Across Suite**: Possible race condition or resource leak
+4. **All Tests in Module Fail**: Configuration or setup issue
+5. **New Tests Failing Old Code**: Test design issue
+
 ### Investigation Approach
 1. Read failure messages carefully
 2. Identify patterns across failures

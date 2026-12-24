@@ -56,10 +56,10 @@ This package registers no hook at the start of a dispatched agent (whether the t
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
-its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+its. It has its own identity and mailbox from its first Nexus tool call. Scratch is for the session. Persist anything you need after it ends with
 `scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
-A scratch session ID alone cannot receive mail. Check for a bound identity
-with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+A scratch session ID alone cannot receive mail, and a thread has no mailbox before its first Nexus tool call. Call
+`mcp__nexus__tuple_subscriptions` to get your identity and address before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
@@ -255,13 +255,6 @@ actually examined. A gate that scanned nothing passes silently. If the count
 can be zero in normal operation, that is a finding, not a footnote.
 
 ## Test Failure Analysis
-
-### Failure Pattern Recognition
-1. **Single Test Failure**: Likely a specific bug
-2. **Related Test Failures**: Common root cause
-3. **Random Failures Across Suite**: Possible race condition or resource leak
-4. **All Tests in Module Fail**: Configuration or setup issue
-5. **New Tests Failing Old Code**: Test design issue
 
 
 
