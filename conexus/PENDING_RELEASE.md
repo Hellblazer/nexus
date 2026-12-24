@@ -69,7 +69,78 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/registry.yaml` — nexus-7t5q1, the generated Codex mirror of the registry.
 - `codex/conexus/skill-files.json` — nexus-7t5q1, skill hashes for the continuation skill.
 - `codex/conexus/skills/continuation/SKILL.md` — nexus-7t5q1, the generated Codex mirror of the continuation command.
-- `codex/conexus/skills/continuation/full-skill-1.md` — nexus-7t5q1, the generated Codex mirror of the continuation command.
+- `codex/conexus/skills/continuation/full-skill-1.md` — nexus-7t5q1, the generated Codex mirror of the continuation command; nexus-fban1, regenerated Codex text.
+- `codex/conexus-prose-edit/skill-files.json` — nexus-fban1, regenerated Codex text.
+- `codex/conexus-prose-edit/skills/line-editor/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus-prose-edit/skills/prose-cut/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus-prose-edit/skills/prose-edit/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/hooks/guidance.md` — nexus-fban1, a thread has no mailbox before its first Nexus tool call (every Codex skill repeats this guidance).
+- `codex/conexus/skills/analyze-code/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/analyze/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/architect-planner/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/architecture/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/asks/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/brainstorming-gate/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/catalog/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/cli-controller/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/codebase-analysis/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/codebase-deep-analyzer/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/composition-probe/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/create-plan/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/debug/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/debugger/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/decision-drift-review/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/deep-analysis/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/deep-analyst/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/deep-research-synthesizer/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/design-to-code-trace/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/developer/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/devonthink-index/full-skill-1.md` — nexus-fban1, the skill is now long enough to be split, with this part.
+- `codex/conexus/skills/document/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/enrich-plan/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/finishing-branch/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/git-worktrees/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/implement/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/knowledge-tidying/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/nexus/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/nx-preflight/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/orchestration/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/pdf-process/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/phase-review-gate/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/plan-audit/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/plan-first/full-skill-1.md` — nexus-fban1, the skill is now long enough to be split, with this part.
+- `codex/conexus/skills/plan-first/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/plan-validation/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-accept-checklist/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-accept/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-audit-checklist/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-audit/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-close/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-create/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-fix-checklist/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-fix/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-gate-checklist/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-gate/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-list/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-research/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/rdr-show/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/receiving-review/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/research-synthesis/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/research/SKILL.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/review-code/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/serena-code-nav/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/setup/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/strategic-planner/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/strategic-planning/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/substantive-critique/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/test-validate/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/test-validator/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/test-validator/full-skill-2.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/tumbler-footnotes/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/tutorial/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/upgrade/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/why-was-this-written/full-skill-1.md` — nexus-fban1, regenerated Codex text.
+- `codex/conexus/skills/writing-nx-skills/full-skill-1.md` — nexus-fban1, regenerated Codex text.
 
 
 ## Deferred to the next client release
