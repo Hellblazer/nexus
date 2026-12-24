@@ -243,6 +243,10 @@ def _claude_pid(env: Mapping[str, str]) -> int:
     return find_immediate_claude_pid()
 
 
+def _warn(event: str, exc: BaseException) -> None:
+    _emit("warning", event, error=f"{type(exc).__name__}: {str(exc)[:160]}")
+
+
 class StartWatch:
     """One run of the verb: the kills it found when it began, and its own marker. No method raises."""
 
@@ -273,10 +277,14 @@ class StartWatch:
             config_dir = nexus_config_dir()
             if env.get("CLAUDE_CODE_SESSION_ATTENDED") != "0":
                 found = killed_runs(config_dir, now=clock(), prune=True)
-            marker = write_marker(config_dir, session_id=session_id or "", source=source or "",
-                                  claude_pid=_claude_pid(env), timeout_s=timeout_s, now=clock())
         except Exception as exc:  # noqa: BLE001 -- the detector never costs the session start anything
-            _emit("warning", "session_start_marker_failed", error=f"{type(exc).__name__}: {str(exc)[:160]}")
+            _warn("session_start_kill_scan_failed", exc)
+        if config_dir is not None:
+            try:
+                marker = write_marker(config_dir, session_id=session_id or "", source=source or "",
+                                      claude_pid=_claude_pid(env), timeout_s=timeout_s, now=clock())
+            except Exception as exc:  # noqa: BLE001 -- as above
+                _warn("session_start_marker_failed", exc)
         return cls(config_dir, found, marker, timeout_s, began, mono)
 
     def _late(self) -> bool:
@@ -287,13 +295,14 @@ class StartWatch:
         if self._config_dir is None or not self._found or self._late():
             return output
         try:
-            line = report_line(claim(self._config_dir, self._found))
+            claimed = claim(self._config_dir, self._found)
+            line = report_line(claimed)
         except Exception as exc:  # noqa: BLE001 -- as above
-            _emit("warning", "session_start_kill_report_failed", error=f"{type(exc).__name__}: {str(exc)[:160]}")
+            _warn("session_start_kill_report_failed", exc)
             return output
         if line is None:
             return output
-        _emit("warning", "session_start_killed_reported", count=len(self._found))
+        _emit("warning", "session_start_killed_reported", count=len(claimed))
         return f"{output}\n\n{line}" if output else line
 
     def finish(self) -> None:
@@ -306,4 +315,4 @@ class StartWatch:
         try:
             _remove(self._marker)
         except OSError as exc:
-            _emit("warning", "session_start_marker_left", error=f"{type(exc).__name__}: {str(exc)[:160]}")
+            _warn("session_start_marker_left", exc)
