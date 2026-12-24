@@ -76,7 +76,7 @@ def continuation_path(root: Path, identity: str, nonce: str) -> Path:
 def ensure_dir(directory: Path) -> Path:
     """Create *directory* and the ``continuations`` directory above it, both readable by this user only."""
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.mkdir(parents=True, exist_ok=True)
     for d in (directory.parent, directory):
         try:
             os.chmod(d, 0o700)
