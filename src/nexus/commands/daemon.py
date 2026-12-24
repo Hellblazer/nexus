@@ -1401,7 +1401,7 @@ def _install_binary_steps(
         install_binary,
     )
     from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
-    from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle, kept_pg17  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle, kept_pg17, kept_text  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     from nexus.db.pg_bundle import PgBundleSwapRefused  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     from nexus.daemon.replace_guard import ReplaceBlockedError  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import lzma  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
@@ -1431,10 +1431,10 @@ def _install_binary_steps(
     click.echo(f"  signature: verified (keyless Sigstore, {prov['source_url']})")
 
     if want_pg_bundle and retained:
-        click.echo(f"Keeping PostgreSQL 17 at {retained} and its recovery files.")
+        click.echo(kept_text(config_dir, retained))
         return
     if want_pg_bundle:
-        source = bundle_source(config_dir, tag)  # a PostgreSQL 17 install takes another asset from 1.0.0 (nexus-lyfv5)
+        source = bundle_source(config_dir, tag)  # from 1.0.0 a cluster of 17 or older takes another asset (nexus-lyfv5)
         click.echo(f"\nResolving {source.asset} from release {source.tag}…")
 
         downloaded: list[Path] = []  # the download stage's OSError is not an extraction failure

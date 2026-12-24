@@ -323,14 +323,32 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
         new_bins = discover_pg_binaries(config_dir)  # the bundle beside the cluster, not the process's default dir
         if not new_bins.bin_dir.is_absolute():  # review r2: a relative NEXUS_PG_BIN would break once cwd moves
             new_bins = type(new_bins).from_dir(_absolute(new_bins.bin_dir))
-    except PgBinaryNotFoundError as exc:
+    except PgBinaryNotFoundError:
         from nexus.daemon.binary_install import resolve_service_tag  # noqa: PLC0415 — deferred, heavy; this refusal only
 
+        # Not the discovery's own text: it offers `nx init`, which downloads nothing over a data directory.
+        override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        why = (
+            f"NEXUS_PG_BIN is set to {override}, which does not hold the required binaries. Unset NEXUS_PG_BIN."
+            if override else f"none is extracted under {config_dir}."
+        )
+        get = "If no bundle is extracted yet, download" if override else "Download"
         raise PgUpgradeRefused(
-            f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {exc}\n"
-            "`nx init` downloads nothing over an existing data directory. Download and extract the bundle with "
-            f"`nx daemon service install-binary {resolve_service_tag()} --config-dir {config_dir}`, then run this again."
+            f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {why}\n"
+            f"`nx init` downloads nothing over an existing data directory. {get} and extract the bundle with "
+            f"`nx daemon service install-binary {resolve_service_tag()} --config-dir {shlex.quote(str(config_dir))}`, "
+            "then run this again."
         ) from None
+    new_major = _tool_major(new_bins.pg_ctl)
+    if new_major != PG_VERSION_FLOOR:
+        found = "reports no PostgreSQL version" if new_major is None else f"is PostgreSQL {new_major}"
+        override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        raise PgUpgradeRefused(
+            f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
+            f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
+            if override else
+            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}"
+        )
     for name in ("pg_upgrade", "vacuumdb"):
         if not (new_bins.bin_dir / name).is_file():
             raise PgUpgradeRefused(f"the bundle at {new_bins.bin_dir} has no {name}")

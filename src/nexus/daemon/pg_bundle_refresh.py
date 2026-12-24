@@ -19,11 +19,12 @@ Two things live here:
   reported, never raised.
 
 Which release asset is taken is :func:`nexus.daemon.pg_bundle_source.bundle_source`'s answer, not always the asked
-tag's default: for a tag of 1.0.0 or later a PostgreSQL 17 install takes the PostgreSQL 17 variant of
-``PG17_SOURCE_TAG``, with or
-without pg_background, unless :func:`kept_pg17` keeps it (an override holds it, or its pgvector is on a newer line than
-the variant's). Below 1.0.0 a PostgreSQL 17 tree with pg_background is kept. On PostgreSQL 17 the swap keeps pgvector
-on its installed release line (the same major.minor, no older patch).
+tag's default: for a tag of 1.0.0 or later a data directory of PostgreSQL 17 or older takes the PostgreSQL 17 variant
+of ``PG17_SOURCE_TAG``. A PostgreSQL 17 install takes it with or without pg_background, unless :func:`kept_pg17` keeps
+its tree (an override holds it, or its pgvector is on a newer line than the variant's). Below 1.0.0 a PostgreSQL 17 tree
+with pg_background is kept. An older data directory takes the variant only while nothing is extracted: a 17 tree beside
+it is kept for ``nx daemon service pg-upgrade``. On PostgreSQL 17 the swap keeps pgvector on its installed release line
+(the same major.minor, no older patch).
 
 The recovery pair (the archive and its sidecar under ``<config>/service/``) changes only once the tree on disk is the
 new archive: until then the download waits in ``service/pg-pending/``, so a refresh that fails or is never applied
@@ -45,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from nexus.daemon.pg_bundle_source import bundle_source, replacement_outlook, sidecar_is_from
+from nexus.daemon.pg_bundle_source import bundle_source, pg_upgrade_text, replacement_outlook, sidecar_is_from
 
 if TYPE_CHECKING:
     from nexus.daemon.replace_quiesce import RestartAfterReplaceError
@@ -364,12 +365,13 @@ def kept_pg17(config_dir: Path, tag: str) -> Path | None:
     """The PostgreSQL 17 binaries a refresh for *tag* leaves as they are; ``None`` when it may replace the tree.
     Raises ``PgBundleSwapRefused`` on a conflicting override.
 
-    An override holds its package. A complete PostgreSQL 17 tree with pg_background is kept, unless *tag* gives it the
-    PostgreSQL 17 variant (1.0.0 and later), it was not made from that variant, and the variant's pgvector is on its
-    release line: then it moves to the variant. A newer pgvector (RDR-272's 1.0.0 on 17) stays."""
+    An override holds its package. A complete PostgreSQL 17 tree beside an older data directory is kept for pg-upgrade
+    (``pg_bundle.upgrade_source_pg17``). On PostgreSQL 17 a complete tree with pg_background is kept, unless *tag* gives
+    it the PostgreSQL 17 variant (1.0.0 and later), it was not made from that variant, and the variant's pgvector is on
+    its release line: then it moves to the variant. A newer pgvector (RDR-272's 1.0.0 on 17) stays."""
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
-    if held := pg_bundle.override_held_pg17(config_dir):
+    if held := pg_bundle.override_held_pg17(config_dir) or pg_bundle.upgrade_source_pg17(config_dir):
         return held
     bins = pg_bundle.retained_pg17(config_dir)
     if bins is None:
@@ -386,6 +388,31 @@ def kept_pg17(config_dir: Path, tag: str) -> Path | None:
     return None if pg_bundle._keeps_vector_line(installed, source.vector) else bins  # noqa: SLF001 - the guard's own rule
 
 
+def kept_text(config_dir: Path, bins: Path) -> str:
+    """What ``install-binary`` says about the tree :func:`kept_pg17` kept at *bins*."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    kept = f"Keeping PostgreSQL 17 at {bins} and its recovery files."
+    major = pg_bundle.cluster_major(config_dir)
+    return f"{kept}\nNOTE: {pg_upgrade_text(major)}." if major is not None and major < 17 else kept
+
+
+def _awaits_pg_upgrade(config_dir: Path) -> BundleRefresh | None:
+    """The result for a 17 tree kept beside an older data directory, else ``None``: nothing a later run does by itself
+    moves that data, and the engine does not run on it. An unreadable data directory is ``None`` too:
+    :func:`prepare_refresh` reports it, and the engine change goes on."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    try:
+        if not refresh_applicable(config_dir) or pg_bundle.upgrade_source_pg17(config_dir) is None:
+            return None
+        major = pg_bundle.cluster_major(config_dir)
+    except pg_bundle.PgBundleSwapRefused:
+        return None
+    assert major is not None  # upgrade_source_pg17 answers for a data directory only
+    return BundleRefresh(needs_human=f"{pg_upgrade_text(major)}. The PostgreSQL bundle was left as it is for that.")
+
+
 def bundle_outdated(config_dir: Path, tag: str) -> bool:
     """A local install's extracted bundle is behind what *tag* gives it: it lacks pg_background, or it is a
     PostgreSQL 17 install that moves to the PostgreSQL 17 variant (:func:`kept_pg17`), or its last swap was never
@@ -397,8 +424,9 @@ def bundle_outdated(config_dir: Path, tag: str) -> bool:
     if swap_unproven(config_dir) or bundle_lacks_pg_background(config_dir):
         return True
     try:
-        # An older data directory takes the variant too, but its tree is left alone: pg-upgrade runs it as it is.
-        if pg_bundle.cluster_major(config_dir) != 17 or bundle_source(config_dir, tag).vector is None:
+        # The source first: below 1.0.0 it does not read the data directory, so an unreadable one is not behind. An
+        # older data directory takes the variant too, but its tree is left alone: pg-upgrade runs it as it is.
+        if bundle_source(config_dir, tag).vector is None or pg_bundle.cluster_major(config_dir) != 17:
             return False
         if _pinned_bundle_in_place(config_dir, tag):
             return False  # cheap, and first: kept_pg17 runs pg_ctl
@@ -537,6 +565,9 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         if swap_unproven(config_dir):
             prep.unproven = True
             return prep
+        if waiting := _awaits_pg_upgrade(config_dir):
+            prep.done = waiting
+            return prep
         if kept_pg17(config_dir, tag) is not None:
             # An install held without pg_background is told why; any other kept install is as it should be.
             lacks = bundle_lacks_pg_background(config_dir)
@@ -645,7 +676,7 @@ def refresh_bundle_alongside_engine(
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     pg_bundle.check_pg17_override(config_dir)
-    hold = _hold_reason(config_dir, unattended)
+    hold = None if _awaits_pg_upgrade(config_dir) else _hold_reason(config_dir, unattended)  # nothing to hold back
     if hold is not None:
         prep = PreparedBundle(tag=tag, done=_pending(config_dir, tag, hold))
     else:

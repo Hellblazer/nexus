@@ -305,6 +305,19 @@ def retained_pg17(config_dir: Path) -> Path | None:
     return bins
 
 
+def upgrade_source_pg17(config_dir: Path) -> Path | None:
+    """The binaries of a complete PostgreSQL 17 tree extracted beside an older data directory, else ``None``.
+
+    ``nx daemon service pg-upgrade`` moves the data directory with them, and no swap may replace the tree (a swap moves
+    no data), so nothing is downloaded for it, with or without pg_background."""
+    major = cluster_major(config_dir)
+    root = bundle_extract_root(config_dir)
+    if major is None or major >= 17 or not is_bundle_extracted(root):
+        return None
+    bins = bundle_bin_dir(root)
+    return bins if bundle_major(bins) == 17 else None
+
+
 def override_held_pg17(config_dir: Path) -> Path | None:
     """The PostgreSQL 17 binaries an operator's override holds, which a refresh leaves alone; ``None`` when the refresh
     may replace the managed tree (nexus-lyfv5). Raises ``PgBundleSwapRefused`` on a conflicting override.

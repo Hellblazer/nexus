@@ -80,6 +80,15 @@ def _release_identity(tag: str) -> str:
     return workflow + re.escape(tag)
 
 
+def pg_upgrade_text(major: int) -> str:
+    """What moves a data directory of PostgreSQL *major*, below 17, off it."""
+    return (
+        f"the data directory is PostgreSQL {major}, which the engine does not run on: "
+        f"`nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}>` (a dry run; --apply upgrades) "
+        "moves it to PostgreSQL 17"
+    )
+
+
 def replacement_outlook(config_dir: Path, tag: str) -> tuple[bool, str]:
     """Whether replacing the extracted bundle from *tag* can work, read before any download, so no text promises a
     swap that will not happen. ``(True, words)``: *words* names the PostgreSQL 17 variant when it is the route.
@@ -95,6 +104,8 @@ def replacement_outlook(config_dir: Path, tag: str) -> tuple[bool, str]:
         return False, str(exc)
     if held is not None:
         return False, f"NEXUS_PG_BIN or NEXUS_PG_BUNDLE holds the PostgreSQL 17 package at {held}; unset it first"
+    if major is not None and major < 17:
+        return False, f"{pg_upgrade_text(major)}, and a bundle swap moves no data"
     if major is not None and major != source.pg_major:
         return False, (
             f"the data directory is PostgreSQL {major} and the bundle of {source.tag} is PostgreSQL "

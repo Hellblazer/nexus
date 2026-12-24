@@ -544,8 +544,8 @@ def test_apply_success_runs_in_the_runbooks_order(rig: Rig) -> None:
     assert kinds == ["pg_ctl:status", "initdb", "pg_upgrade --check", "pg_upgrade", "psql", "vacuumdb"], kinds
     assert "Upgraded" in result.output and f"rm -rf {rig.pgdata_old}" in result.output
     assert "nx doctor" in result.output and "scram-sha-256" in result.output
-    # Every pg_ctl call is the OLD pg_ctl: the fake logs which bin dir it ran from.
-    pg_ctl_lines = rig.calls("pg_ctl")
+    # Every pg_ctl command is the OLD pg_ctl (the fake logs which bin dir it ran from); the new one is only asked its version.
+    pg_ctl_lines = [ln for ln in rig.calls("pg_ctl") if "--version" not in ln]
     assert pg_ctl_lines and all(ln.endswith("bin=old-bin") for ln in pg_ctl_lines), pg_ctl_lines
 
 
