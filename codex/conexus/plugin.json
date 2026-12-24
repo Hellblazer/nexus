@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "conexus",
-  "version": "8.10.11",
+  "version": "8.11.0",
   "description": "Search Nexus, use session and project memory, and run research, planning and review workflows.",
   "author": {
     "name": "Hal Hildebrand",

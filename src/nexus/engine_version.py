@@ -797,7 +797,10 @@ from __future__ import annotations
 #: data credential (nexus-gs54o), refused mail to unknown identities (nexus-7zu1h), Codex push claims
 #: (nexus-o5x5r), owner-ack episodes (nexus-gpuil), lexical sizing (nexus-beikx) and the per-collection
 #: HNSW build shape (nexus-w47y6.1). Its bundle canary measured 3174 on both bundles.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 217)
+#: 1.0.2 (conexus 8.11.0, paired cut with engine-service-v1.0.2, the qualified PostgreSQL 17 and 19 bundles):
+#: the verified-continuation restarts (nexus-7t5q1) ship in this client with this engine identity. The engine
+#: known findings for this release are listed in the 8.11.0 CHANGELOG section.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (1, 0, 2)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed
