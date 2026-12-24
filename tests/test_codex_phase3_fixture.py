@@ -736,7 +736,7 @@ class TestStubServerState:
 # -- real Codex against the fixture server ------------------------------------------------------------------------------
 
 
-TURN_PARTS = ("mcp-reload:turn", "resume-compact-fork:compaction", "cold-start:turn", "never-ready:turn", "modified-hook:turn",
+TURN_PARTS = ("mcp-reload:turn", "resume-compact-fork:compaction", "cold-start:turn", "cold-start:unbound", "never-ready:turn", "modified-hook:turn",
               "hooks-disabled:turn", "nexus-unavailable:turn", "hook-timeout:breaker")
 CHECKS = (runs.check_mcp_reload, runs.check_resume, runs.check_nexus_unavailable, runs.check_cold_start, runs.check_never_ready,
           runs.check_modified_hook, hook_runs.check_hook_timeout, write_runs.check_hooks_disabled)

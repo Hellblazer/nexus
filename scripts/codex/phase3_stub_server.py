@@ -109,18 +109,24 @@ class Server:
             sid = thread_session.thread_session_id(thread)
             try:
                 found = self.call("GET", f"/v1/identity/sessions/{sid}", None, None, timeout)
-                # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names it
-                # gone. The generation the bind expects is the identity's current one, which the session lookup reports as well.
-                prior = found.get("holder")
-                gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
-                body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
-                        **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
-                                        proc_start=PROC_START, holder_gone=gone)}
-                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
-                bound = (str(resumed["id"]), str(resumed["identity_token"]))
-                with self.lock:
-                    self.threads[thread] = bound
-                return bound
+                if found.get("state") == "ended":
+                    # As the product: an ended identity is not resumed. A look has nothing to take up; a tool call mints below.
+                    # (A released one is unheld and ephemeral, which the product resumes; the stand-in has no seats.)
+                    if look:
+                        return None
+                else:
+                    # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names
+                    # it gone. The generation the bind expects is the identity's current one, which the lookup reports too.
+                    prior = found.get("holder")
+                    gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
+                    body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
+                            **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
+                                            proc_start=PROC_START, holder_gone=gone)}
+                    resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
+                    bound = (str(resumed["id"]), str(resumed["identity_token"]))
+                    with self.lock:
+                        self.threads[thread] = bound
+                    return bound
             except RuntimeError as exc:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
                 if look:
                     if str(exc) == "HTTP 404":
@@ -152,8 +158,10 @@ class Server:
             return response(NOTICE_UNCHECKED)
         try:
             bound = self.bind(thread, self.deadline, look=True)
-            if bound is None:
-                return ""  # no identity, so no mailbox: nothing to say, and nothing for the breaker
+            if bound is None:  # no identity, so no mailbox: nothing to say, and the engine answered, so no run of failures
+                with self.state:
+                    self.failures, self.open_until = 0, 0.0
+                return ""
             identity, token = bound
             with self.state:
                 supported = self.capability

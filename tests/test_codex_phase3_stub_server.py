@@ -70,6 +70,28 @@ class TestFixtureServer:
             msg = _send(engine, _mint(engine), engine.issued[0].identity, "x")
             assert msg in _context(_peek(server))
 
+    def test_a_look_after_a_restart_takes_up_nothing_from_an_ended_identity(self, tmp_path: Path) -> None:
+        with _engine_socket() as engine:
+            with _server(engine, tmp_path) as server:
+                _bind(server)
+            old = engine.issued[0].identity
+            engine.end_identity(old)
+            with _server(engine, tmp_path) as server:
+                assert _peek(server) == ""
+                assert len(engine.issued) == 1, "no resume of the ended identity and no new one"
+                _bind(server)
+                assert engine.issued[-1].identity != old
+
+    def test_a_look_after_a_restart_takes_a_released_identity_up(self, tmp_path: Path) -> None:
+        with _engine_socket() as engine:
+            with _server(engine, tmp_path) as server:
+                _bind(server)
+            old = engine.issued[0].identity
+            engine.release_identity(old)
+            with _server(engine, tmp_path) as server:
+                msg = _send(engine, _mint(engine), old, "x")
+                assert msg in _context(_peek(server))
+
     def test_a_bound_thread_is_shown_a_reference_once(self, tmp_path: Path) -> None:
         with _engine_socket() as engine, _server(engine, tmp_path) as server:
             _bind(server)

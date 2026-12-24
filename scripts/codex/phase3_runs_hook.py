@@ -112,7 +112,7 @@ def check_hook_timeout(ctx: Ctx) -> None:
         with StubIdentityEngine(life_s=3600, clock=ctx.clock, hold_s=ctx.read_deadline_s * 40) as engine, \
                 ctx.turn_session("breaker", engine=engine,
                                  server_config=breaker_server_config(ctx.server_command(), ctx.engine_server_env(engine))) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             origin = ctx.clock()
             trace: list[PromptObservation] = []
             ends: list[float] = []  # when each prompt's hook ended, on the run's clock

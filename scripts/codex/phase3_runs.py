@@ -224,7 +224,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
         started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, \
                 ctx.turn_session("reload-turn", engine=engine, sandbox=ctx.sandbox_for(bead)) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -337,7 +337,7 @@ def check_resume(ctx: Ctx) -> None:
     def compaction() -> tuple[Status, str]:
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("compaction", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -403,7 +403,7 @@ def check_resume(ctx: Ctx) -> None:
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("resume", engine=engine) as s:
             first_app = s.app
             try:
-                bind_thread(ctx, s.app, s.thread)
+                bind_thread(ctx, s.app, s.thread, engine)
                 s.prompt("warm: bind the thread")
                 original, who = s.app, codex_identity(engine)
                 with MailPeer(ctx, engine) as peer:
@@ -464,13 +464,13 @@ def check_resume(ctx: Ctx) -> None:
         their own identity, and a message sent to the first thread's identity never reaches them. The first thread keeps its mail."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("denial", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the first thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
                 second_thread, second_policy = ctx.thread(s.app, s.sb, READ_ONLY, "second-thread")
                 t2 = sibling(s, second_thread, "second-thread", second_policy)
-                bind_thread(ctx, s.app, second_thread)
+                bind_thread(ctx, s.app, second_thread, engine)
                 since = ctx.clock()
                 t2.prompt("warm: the second thread binds its own identity")
                 second_ids = identities_since(engine, since)
@@ -493,7 +493,7 @@ def check_resume(ctx: Ctx) -> None:
                 ctx.policies.append({"thread": "fork", "requested_sandbox": READ_ONLY, "requested_approval": "never",
                                      "applied_sandbox": got["sandbox"], "applied_approval": got["approval"]})
                 f = sibling(s, forked["thread"]["id"], "fork", {"applied_sandbox": got["sandbox"], "applied_approval": got["approval"]})
-                bind_thread(ctx, s.app, forked["thread"]["id"])
+                bind_thread(ctx, s.app, forked["thread"]["id"], engine)
                 window = ctx.clock()
                 after_fork = peer.send(who, "phase3 marker for the parent, sent after the fork point")
                 mark = len(engine.unrouted)
@@ -518,7 +518,7 @@ def check_resume(ctx: Ctx) -> None:
         ctx.turn_gate()
         want = "generation_superseded" if mode == "superseded" else "identity_not_held"
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session(f"stale-{mode}", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -573,7 +573,7 @@ def check_resume(ctx: Ctx) -> None:
         ctx.turn_gate()
         notes: list[str] = []
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("interrupt", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -700,12 +700,12 @@ def check_resume(ctx: Ctx) -> None:
         mail sent to that identity; the parent keeps its own."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("child-parent", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the read-only parent")
             parent_id = codex_identity(engine)
             child_thread, child_policy = ctx.thread(s.app, s.sb, READ_ONLY, "child")
             c = sibling(s, child_thread, "child", child_policy)
-            bind_thread(ctx, s.app, child_thread)
+            bind_thread(ctx, s.app, child_thread, engine)
             since = ctx.clock()
             c.prompt("warm: the child binds its own identity")
             child_ids = identities_since(engine, since)
@@ -791,7 +791,7 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
         limit = ctx.read_deadline_s + READ_MARGIN_S
         started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("unavailable-turn", engine=engine) as s:
-            bind_thread(ctx, s.app, s.thread)
+            bind_thread(ctx, s.app, s.thread, engine)
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -855,9 +855,11 @@ def check_cold_start(ctx: Ctx) -> None:
 
     def turn() -> tuple[Status, str]:
         """No Step 2 figures exist yet (nexus-c6t9v.1.6 and .1.18), so this part measures the first prompt's hook latency in a
-        fresh home itself. It is NOT a cold start of the server: Codex starts MCP servers when the thread starts, so on the
-        fixture the server is already warm when the first hook runs (the hook reads about 0 s). The cold figure is the
-        ``cold-start`` part's initialize time and Codex's reported ready time."""
+        fresh home itself. The thread has made no tool call, so what is timed is the mail check of a thread with no identity
+        (RDR-268): one lookup in the engine's session index that finds nothing, with no bind and no mailbox read. It is NOT a
+        cold start of the server: Codex starts MCP servers when the thread starts, so on the fixture the server is already warm
+        when the first hook runs (the hook reads about 0 s). The cold figure is the ``cold-start`` part's initialize time and
+        Codex's reported ready time."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("cold-turn", engine=engine) as s:
             p = s.prompt("first prompt of a fresh thread")
@@ -866,8 +868,33 @@ def check_cold_start(ctx: Ctx) -> None:
                        "server was already started with the thread, so this is the first-prompt latency, not a cold start (see cold-start)",
                        f"first-prompt hook {p.hook_status}, duration {fmt_s(p.latency_s)}: it did not complete inside {ctx.hook_timeout_s} s")
 
+    def unbound() -> tuple[Status, str]:
+        """A thread that has only taken prompts has no identity (RDR-268, nexus-fban1): two prompts of a fresh thread ask the
+        engine's session index and get nothing issued. Its first nexus tool call binds it, and the next prompt shows the mail a
+        peer then sends it."""
+        ctx.turn_gate()
+        with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("unbound-turn", engine=engine) as s:
+            ran = [s.prompt(f"prompt {n} of a thread that has made no tool call").hook_ran for n in (1, 2)]
+            asked = sum(r.method == "GET" and r.path.startswith("/v1/identity/sessions/") for r in engine.requests)
+            if not all(ran) or not asked:
+                return Status.FAIL, (f"the prompt hook did not reach the engine (ran {ran}, {asked} session lookup(s)), so "
+                                     "whether a prompt creates an identity was not examined")
+            if engine.issued:
+                return Status.FAIL, (f"two prompts of a thread that made no tool call were issued {len(engine.issued)} identity "
+                                     f"token(s): {sorted({i.identity for i in engine.issued})}")
+            bind_thread(ctx, s.app, s.thread, engine)
+            who = codex_identity(engine)
+            with MailPeer(ctx, engine) as peer:
+                mail = peer.send(who, "phase3 marker for a thread just bound")
+                mark = len(engine.unrouted)
+                expect_delivery(engine, s.prompt("check mail after the first tool call"), mail, "after the first tool call",
+                                unrouted_before=mark)
+        return verdict(True, f"two prompts asked the session index {asked} time(s) and were issued no identity token; after the "
+                       f"thread's first tool call it was {who}, and the next prompt showed a peer's message ({mail[:12]})", "")
+
     ctx.part("cold-start", bead, Tier.PARTIAL, cold)
     ctx.part("cold-start:turn", bead, Tier.BEAD, turn)
+    ctx.part("cold-start:unbound", bead, Tier.BEAD, unbound)
 
 
 NEVER_READY = ('\n[mcp_servers.nexus]\ncommand = {py}\nargs = ["-c", "import sys; sys.stdin.read()"]\nstartup_timeout_sec = {t}\n')
