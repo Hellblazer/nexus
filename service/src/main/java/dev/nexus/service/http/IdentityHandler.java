@@ -53,8 +53,8 @@ import java.util.Set;
  *   GET  /v1/identity/groups/&lt;group&gt;        the roster of a group, in join order
  *   GET  /v1/identity/alias/&lt;name&gt;         resolve a name; a retired one for 7 days with a notice, then 410
  *   GET  /v1/identity/sessions/&lt;session id&gt; the session index
- *   GET  /v1/identity/bindings?host=&amp;pid=&amp;include_gone=  the live and lapsed holders on a host; a lapsed one recorded
- *                                          gone only with include_gone=1
+ *   GET  /v1/identity/bindings?host=&amp;pid=    the live and lapsed holders on a host. Without a pid, a lapsed one recorded
+ *                                          gone is listed only with include_gone=1
  *   GET  /v1/identity/bindings?host=&amp;pid=&amp;proc_start=&amp;history=1  (all three required) the newest binding row of every identity that ever
  *                                          held that process, ended or released ones included (the in-place /restart rebind)
  * </pre>

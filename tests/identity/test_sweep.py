@@ -79,7 +79,8 @@ def row_the_sweep_marks_a_crashed_holder_gone_and_leaves_its_own_process_delegat
 
 def row_a_holder_recorded_gone_leaves_the_host_listing_and_is_still_its_own_process_identity(world: World) -> None:
     """nexus-fban1: the host-wide listing leaves out a holder recorded gone, and the token file of such a holder is still
-    cleaned. A lookup by pid returns it, so a running process wrongly recorded gone keeps its identity on ``/clear``."""
+    cleaned. The engine's lookup by pid returns it, so a running process wrongly recorded gone keeps its identity on
+    ``/clear`` with no change in the client."""
     dead = world.seat("dead")
     world.process(120, name="dead")
     world.hook(120, "startup", "sid-120")

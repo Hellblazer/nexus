@@ -223,13 +223,26 @@ class IdentityLapseTest {
                 .allSatisfy(m -> assertThat(m).isEqualTo(env.show(t, (String) m.get("id"))));
         }
         assertThat(env.get(t, "/bindings?host=hostG&include_gone=0").list("bindings")).hasSize(2);
-        assertThat(env.get(t, "/bindings?host=hostG&pid=52").list("bindings")).isEmpty();
-        assertThat(env.get(t, "/bindings?host=hostG&pid=52&include_gone=1").list("bindings"))
-            .extracting(m -> m.get("id")).containsExactly(gone);
         // A rebind clears the verdict and the holder is listed again.
         assertThat(env.bind(t, gone, "start", 1, evOn("hostG", "g2", 53, 530)).status()).isEqualTo(200);
         assertThat(env.get(t, "/bindings?host=hostG").list("bindings")).extracting(m -> m.get("id"))
             .containsExactlyInAnyOrder(lapsed, gone, ephemeral);
+    }
+
+    @Test
+    void aLookupByPidStillReturnsAHolderRecordedGone() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        var dead = evOn("hostP", "d1", 55, 550);
+        String id = env.createSeat(t, "pidgone");
+        env.bind(t, id, "start", 0, dead);
+        assertThat(env.post(t, "/" + id + "/gone", Map.of("expected_generation", 1, "holder_gone", verdictOf(dead)))
+            .status()).isEqualTo(200);
+
+        assertThat(env.get(t, "/bindings?host=hostP").list("bindings")).as("the host-wide listing").isEmpty();
+        assertThat(env.get(t, "/bindings?host=hostP&pid=55").list("bindings"))
+            .as("what the process holds, with no parameter")
+            .singleElement().isEqualTo(env.show(t, id));
     }
 
     @Test

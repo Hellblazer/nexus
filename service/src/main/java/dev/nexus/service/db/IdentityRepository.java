@@ -1122,9 +1122,11 @@ public final class IdentityRepository {
     }
 
     /**
-     * The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. A lapsed holder
-     * recorded gone ({@code gone_at} set) is listed only with {@code includeGone} (nexus-fban1): its row stays until
-     * retention removes it, so a listing that carried it grows with every process that ever died on the host.
+     * The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. The host-wide listing
+     * ({@code pid} null) leaves out a lapsed holder recorded gone ({@code gone_at} set) unless {@code includeGone}
+     * (nexus-fban1): its row stays until retention removes it, so the listing grew with every process that ever died
+     * on the host. A lookup by {@code pid} asks what one process holds and always returns it: a running process
+     * wrongly recorded gone still holds its identity.
      *
      * <p>One select reads the records with their live aliases. Only a row whose lapse is due takes further
      * statements: it is read again under its row lock, lapsed, and judged again as it then stands.
@@ -1140,7 +1142,8 @@ public final class IdentityRepository {
             if (pid != null) {
                 listed = listed.and(IDENTITY_RECORDS.HOLDER_PID.eq(pid));
             }
-            if (!includeGone) {
+            boolean leaveOutGone = pid == null && !includeGone;
+            if (leaveOutGone) {
                 listed = listed.and(IDENTITY_RECORDS.STATE.ne("lapsed").or(IDENTITY_RECORDS.GONE_AT.isNull()));
             }
             var rows = ctx.select(IDENTITY_RECORDS.fields()).select(IDENTITY_ALIASES.NAME)
@@ -1156,7 +1159,7 @@ public final class IdentityRepository {
                     rec = IdentityRows.lock(ctx, tenant, rec.getId());
                     IdentityRows.lapseIfDue(ctx, rec, now);
                     // The locked row may have moved since the select: let go, or recorded gone.
-                    if (!isHeld(rec) || (!includeGone && "lapsed".equals(rec.getState()) && rec.getGoneAt() != null)) {
+                    if (!isHeld(rec) || (leaveOutGone && "lapsed".equals(rec.getState()) && rec.getGoneAt() != null)) {
                         continue;
                     }
                 }
