@@ -1003,8 +1003,13 @@ def test_handoffs_only_updates_no_plugin(crs, monkeypatch, tmp_path, handoffs_on
     assert crs.main() == 0 and len(ran) == updated
 
 
-@pytest.mark.skipif(shutil.which("tmux") is None, reason="no tmux here, so there is no server to reach")
 def test_no_tmux_call_from_a_restart_test_can_find_a_server_of_this_machine(crs) -> None:
-    """The guard in conftest.py: with it gone, a missed stub types into whatever pane has that number."""
-    found = subprocess.run(["tmux", "list-panes", "-a"], capture_output=True, text=True, encoding="utf-8", check=False)
-    assert "TMUX" not in os.environ and found.returncode != 0 and found.stdout == ""
+    """The guard in conftest.py: with it gone, a missed stub types into whatever pane has that number. The socket
+    directory is asserted first, so this fails without the guard on a machine that has no tmux server either."""
+    sockets = Path(os.environ.get("TMUX_TMPDIR", ""))
+    assert sockets.name.startswith("nxt-") and sockets.is_dir() and list(sockets.iterdir()) == []
+    assert "TMUX" not in os.environ and "TMUX_PANE" not in os.environ
+    if shutil.which("tmux"):
+        found = subprocess.run(["tmux", "list-panes", "-a"], capture_output=True, text=True, encoding="utf-8",
+                               check=False)
+        assert found.returncode != 0 and found.stdout == ""

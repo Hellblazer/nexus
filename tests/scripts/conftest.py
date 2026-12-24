@@ -107,7 +107,7 @@ def _restart_tests_reach_no_tmux_server_of_this_machine(
     session's pane on the developer's own tmux server, four times, and passed (nexus-7t5q1). Here no ``tmux`` call can
     find that server: no ``TMUX``, and a socket directory of its own. A test that starts a private server sets its own
     ``TMUX_TMPDIR`` after this one."""
-    if not request.node.path.name.startswith("test_claude_restart_sessions"):
+    if not request.node.path.name.startswith("test_claude_restart"):  # every file that loads the script
         yield
         return
     sockets = tempfile.mkdtemp(prefix="nxt-", dir="/tmp" if os.path.isdir("/tmp") else None)  # short: a socket path is bounded
