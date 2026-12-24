@@ -276,6 +276,29 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
             f"When the file is complete, reply with only: cat {path}")
 
 
+def tell_rejected(s: dict, path: str, why: str, sender: str, ttl: int) -> str:
+    """Tell *s* why its handoff at *path* was not accepted, so it can rewrite it: "mail" or "typed" for how it was
+    told, "" when it could not be. Mailed like the ask, typed where the session has no channel or the mail started
+    no turn, and never typed over unsent text."""
+    notice = (f"claude-restart-sessions has not accepted your restart handoff at {path}: {why}. Nothing has been "
+              f"restarted. Rewrite that file so it passes: keep its four header lines and its title, give each of "
+              f"these `## ` headings something under it: {'; '.join(S._cont().HEADINGS)}; and end it with exactly: "
+              f"{S.handoff_marker(s)} . Then reply with only: cat {path}")
+    sid = s["sessionId"]
+    if S.has_channel(s):
+        before = S.prompt_count(sid)
+        S.withdraw_ask(sid)
+        if (S.mail_ask(s, path, sender, ttl=ttl, body=S.origin_note(s, path) + notice,
+                       note=f"mailing {S.label(s)} why its handoff was not accepted")
+                and S.went_busy(s, before)):
+            return "mail"
+        S.withdraw_ask(sid)
+    if S.typed_note(s, notice):
+        return "typed"
+    S.log(f"WARN {S.label(s)}: not told why its handoff was not accepted: unsent text in its prompt")
+    return ""
+
+
 def start_verdict(session_id: str, nonce: str) -> str | None:
     """"verified" or "refused" as the session's own SessionStart hook output says, or None when its transcript shows
     neither. Only a hook attachment counts: the same words in a prompt or a tool call are not the check's."""
@@ -555,6 +578,7 @@ def hold_for_reboot(found: list[dict], handoffs: dict[str, str]) -> int:
 def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int, sender: str) -> dict[str, str]:
     asked: dict[str, tuple[dict, str, float]] = {}
     refused: set[str] = set()  # sessions whose file has been said to be incomplete
+    told: set[str] = set()  # and those told why, once each
     mailed: dict[str, int] = {}  # sessionId -> consecutive idle reads with no handoff file yet
     done: dict[str, str] = {}
     waiting = list(found)
@@ -629,6 +653,16 @@ def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int,
                 if settled and why and sid not in refused:
                     refused.add(sid)
                     S.log(f"handoff of {S.label(s)} not accepted yet: {why}")
+                # Idle with a file that does not pass: the session believes it is done. Tell it once, and give the
+                # rewrite a whole timeout; a later mtime than this is what counts as the rewrite.
+                if settled and why and sid not in told and S.status(s) in ready:
+                    told.add(sid)
+                    since = S.time.time()
+                    if how := S.tell_rejected(s, path, why, sender, timeout + 300):
+                        S.log(f"told {S.label(s)} why, by {how}; waiting up to {timeout}s for a rewrite")
+                        asked[sid] = (s, path, since)
+                        mailed.pop(sid, None)
+                        continue
                 written = settled and not why
             except OSError:
                 written = False

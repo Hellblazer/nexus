@@ -86,7 +86,8 @@ draft is saved and its path logged). A draft holding pasted text or an image
 cannot be saved from the pane, so that session is left running. A mailed session that starts no
 turn within 60 s, a session without the channel, and a failed send are asked
 by typing instead, and skipped if the prompt holds a draft (nexus-cmqe8). A session whose handoff does not appear within
---handoff-timeout is left running, not restarted, unless --fallback-resume is
+--handoff-timeout is left running, not restarted (one whose file does not pass is told why, once, and given that
+long again to rewrite it), unless --fallback-resume is
 given, in which case it is restarted with --resume (2026-10-31, for 7.91.0).
 
 For a reboot: --fresh --handoffs-only writes the handoffs and records good for 24 h and restarts nothing; after
@@ -1800,6 +1801,7 @@ handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
 record_launch = _RC.record_launch
 record_successor = _RC.record_successor
+tell_rejected = _RC.tell_rejected
 verified_tally = _RC.verified_tally
 identity_generation = _RC.identity_generation
 check_unavailable = _RC.check_unavailable
@@ -2468,6 +2470,18 @@ def typed_ask(s: dict, path: str) -> bool:
         return False
     if not submit(s["pane"], ask_line(s, path), s["file"]):
         log(f"WARN {label(s)}: did not go busy after the handoff prompt; waiting for the file anyway")
+    return True
+
+
+def typed_note(s: dict, text: str) -> bool:
+    """Type a short pointer to *text* into the session's prompt, as :func:`ask_line` does for the ask; False (and
+    nothing typed) if it holds a draft."""
+    if pane_has_draft(s["pane"]):
+        return False
+    note = TMP / f"rj-{s['sessionId'][:8]}.txt"
+    note.write_text(text + "\n", encoding="utf-8")
+    if not submit(s["pane"], f"Do what {note} says", s["file"]):
+        log(f"WARN {label(s)}: did not go busy after the typed note; waiting for the file anyway")
     return True
 
 
@@ -3906,7 +3920,7 @@ TMP = Path("/tmp")
 
 def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifest: dict | None = None) -> list[str]:
     """What this restart leaves behind, logged as footprint lines, after removing its own typed-ask
-    instruction files (``rh-<sid8>.txt``, ``rr-<sid8>-<stamp>.txt``), which nothing reads once the
+    instruction files (``rh-<sid8>.txt``, ``rj-<sid8>.txt``, ``rr-<sid8>-<stamp>.txt``), which nothing reads once the
     round is over. Kept on purpose and named: each handoff and its draft (the back-out path, and
     what a fresh session read), a resumed session's saved draft, and the ready round's replies.
     Also named: any ask withdraw_ask could not confirm gone. *manifest* is the round the roll used
@@ -3918,7 +3932,7 @@ def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifes
     for sid in sorted(sids):
         # The round this roll used only: a newer round's ask file is that round's (stamp-scoped).
         rr = [ASK_DIR / f"rr-{sid}-{manifest['stamp']}.txt"] if manifest["stamp"] else []
-        for f in [TMP / f"rh-{sid}.txt", *rr]:
+        for f in [TMP / f"rh-{sid}.txt", TMP / f"rj-{sid}.txt", *rr]:
             try:
                 f.unlink()
                 removed += 1

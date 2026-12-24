@@ -251,9 +251,10 @@ def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_pa
     assert f"--from-plan {kept}" in _log(tmp_path)
 
 
-def _accepting(crs, monkeypatch, tmp_path, *, body=None, writes=None) -> tuple[dict, str, dict]:
+def _accepting(crs, monkeypatch, tmp_path, *, body=None, writes=None, told=None) -> tuple[dict, str, dict]:
     """Run the script's handoff wait for one session whose ask writes *body* (default: a whole continuation);
-    *writes* replaces what each write does. Returns (session, handoff path, what was accepted)."""
+    *writes* replaces what each write does, and *told* is called with each rejection notice the script sends.
+    Returns (session, handoff path, what was accepted)."""
     s = _session(tmp_path, pid=os.getpid(), pane="%9", file=tmp_path / "s.json")
     path = crs.handoff_path(s)
     crs._cont().ensure_dir(Path(path).parent)
@@ -266,7 +267,14 @@ def _accepting(crs, monkeypatch, tmp_path, *, body=None, writes=None) -> tuple[d
         return True
 
     monkeypatch.setattr(crs, "has_channel", lambda _s: True)
-    monkeypatch.setattr(crs, "mail_ask", lambda *_a, **_k: (writes or write)())
+    def mail(*_a, body: str | None = None, **_k) -> bool:
+        if body is None:
+            return (writes or write)()
+        if told is not None:
+            told(body, path, write)
+        return True
+
+    monkeypatch.setattr(crs, "mail_ask", mail)
     monkeypatch.setattr(crs, "went_busy", lambda *_a, **_k: True)
     monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
     monkeypatch.setattr(crs, "status", lambda _s: "idle")
@@ -860,6 +868,48 @@ def test_a_session_shown_only_part_of_its_file_is_counted_apart(crs, monkeypatch
     assert f"(1 fresh, {tally}" in _log(tmp_path)
     if partial:
         assert "verified for the part shown" in _log(tmp_path)
+
+
+@pytest.mark.parametrize("fixes", [True, False], ids=["rewrites", "does-not"])
+def test_a_rejected_handoff_is_told_why_once_so_it_can_be_rewritten(crs, monkeypatch, tmp_path, fixes: bool) -> None:
+    """Told nothing, the session believes it is done and the restart waits out its whole timeout."""
+    notices: list[str] = []
+
+    def told(notice: str, path: str, _write) -> None:
+        notices.append(notice)
+        if fixes:
+            whole = Path(path).read_text(encoding="utf-8").replace(
+                "## Locked contracts", "## Active blockers\nnone\n\n## Locked contracts", 1)
+            Path(path).write_text(whole, encoding="utf-8")
+            os.utime(path, (crs.time.time(), crs.time.time()))
+
+    s, path, got = _accepting(crs, monkeypatch, tmp_path, told=told,
+                              body=lambda s: continuation_doc(crs, s, skip=("Active blockers",)))
+    assert len(notices) == 1
+    assert "its section '## Active blockers' is missing or empty" in notices[0]
+    assert path in notices[0] and crs.handoff_marker(s) in notices[0]
+    assert (got == {"old-sid": path}) is fixes
+    assert f"told wren why, by mail" in _log(tmp_path)
+
+
+def test_without_the_channel_the_rejection_is_typed_and_never_over_a_draft(crs, monkeypatch, tmp_path) -> None:
+    s = _session(tmp_path, pane="%1")
+    path = crs.handoff_path(s)
+    typed: list[tuple[str, str]] = []
+    monkeypatch.setattr(crs, "TMP", tmp_path)
+    monkeypatch.setattr(crs, "has_channel", lambda _s: False)
+    monkeypatch.setattr(crs, "submit", lambda pane, text, _f: typed.append((pane, text)) or True)
+    s["file"] = tmp_path / "s.json"
+
+    monkeypatch.setattr(crs, "pane_has_draft", lambda _p: True)
+    assert crs.tell_rejected(s, path, "it has no title", "roll", 60) == ""
+    assert typed == [] and "not told" in _log(tmp_path)
+
+    monkeypatch.setattr(crs, "pane_has_draft", lambda _p: False)
+    assert crs.tell_rejected(s, path, "it has no title", "roll", 60) == "typed"
+    pane, line = typed[0]
+    note = Path(line.removeprefix("Do what ").removesuffix(" says"))
+    assert pane == "%1" and "it has no title" in note.read_text(encoding="utf-8")
 
 
 def test_a_file_still_being_written_is_not_accepted(crs, monkeypatch, tmp_path) -> None:
