@@ -27,6 +27,7 @@ from nexus.db.pg_upgrade.floor import (  # moved out at the size ceiling; re-exp
     check_local_pg_version as _check_local_pg_version,
 )
 from nexus.db.t2.shared_ssl import get_shared_ssl_context
+from nexus.doctor_session_starts import check_killed_session_starts as _check_killed_session_starts
 from nexus.doctor_tuple_sweep import (  # noqa: F401 — moved out at the size ceiling; re-exported, run_health_checks calls it
     _TUPLE_SWEEP_LABEL,
     _check_tuple_sweep_freshness,
@@ -12971,6 +12972,7 @@ def run_health_checks(
     results.extend(_step("_check_index_log", lambda: _check_index_log()))
     results.extend(_step("_check_orphan_t1_lease", lambda: _check_orphan_t1_lease()))
     results.extend(_step("_check_orphan_t1_handoff", lambda: _check_orphan_t1_handoff()))
+    results.extend(_step("_check_killed_session_starts", lambda: _check_killed_session_starts()))
     results.extend(_step("_check_garbage", lambda: _check_garbage()))
     results.extend(_step("_check_orphan_checkpoints", lambda: _check_orphan_checkpoints()))
     results.extend(_step("_check_orphan_pipelines", lambda: _check_orphan_pipelines()))

@@ -112,6 +112,7 @@ registrations:
   modules:
   - launch/nx_launch.py
   - nexus.hooks.session_start_verb
+  - nexus.hooks.session_start_runs
   - nexus.session_start_guidance
   audience: EVERY-USER
   gate: none
@@ -472,6 +473,9 @@ modules:
     wrapper: none
     predicates: []
   nexus.hooks.session_start_verb:
+    wrapper: none
+    predicates: []
+  nexus.hooks.session_start_runs:
     wrapper: none
     predicates: []
   nexus.hooks.mcp_connect_wait:
@@ -853,6 +857,24 @@ constants:
   audience: EVERY-USER
   gate: data
   evidence: 'Sam 2026-12-10, RDR facts from T2: one bullet of the routing imperative, sent only where the project has an RDR directory (hooks._project_has_rdr_dir, which fails closed); a project with no RDRs gets GUIDANCE_IMPERATIVE alone'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:KILLED_LINE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: one line, printed only when an earlier session-start hook of this user was killed at its limit (nexus-fban1)'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:MORE_KILLED
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the tail of KILLED_LINE when more than one run was killed'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:EFFECT_CLEAR
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: what a killed clear start lost, inside KILLED_LINE'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.board_due:HEADING

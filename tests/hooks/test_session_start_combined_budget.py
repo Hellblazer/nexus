@@ -26,6 +26,8 @@ Conditional lines, each with its own allowance on top of the ceilings (a start t
 by at most that much, and the tests below hold each and all of them together):
 
 * the resume line on ``clear`` (402 B);
+* one line about ``session-start`` hooks Claude Code killed at their limit (nexus-fban1), printed once by the next start
+  that finishes (under 300 B, pinned in ``test_session_start_killed_runs.py``);
 * the fire-only T2 line, ``WARNING: T2 memory unreachable`` or the stale-substrate warning, capped at
   ``t2_prefix_scan.REACHABILITY_LINE_MAX`` (nexus-8fvp2: T2 trouble is never silent, so the probe survived the scan's move);
 * ``bd prime`` for a project whose beads plugin is off (nexus-dg7i6.4: its only primer), here the 992-byte repo

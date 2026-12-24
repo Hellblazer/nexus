@@ -4266,6 +4266,17 @@ supervisor process, not the Java engine it runs. Memory reads on Linux and
 macOS; on Windows only CPU and threads. With no supervised daemon running the
 row passes and says so. The console's health panel shows the same row.
 
+**Killed session starts row (nexus-fban1).** Claude Code cancels the
+`session-start` hook at the timeout its `hooks.json` entry states, and the
+session then starts without the guidance, the resume line or the T1 handoff.
+"Killed session starts" counts such kills of the last 7 days and names the
+latest (source, session, local time). It warns when there are any; it never
+fails the sweep. The next session start that finishes in an attended session
+also prints one line about them. The markers are under `<config>/hook-runs/`,
+and the 20 newest reported ones are kept in `hook-runs/killed/`, so a count
+past that reads "at least". A kill before the hook's Python verb started (a
+slow `uv` or interpreter start) leaves no marker and is not counted.
+
 **Config directory access row (Windows only, nexus-f9bgu.50).** "Config
 directory access (non-elevated)" fails when the config directory's access list has
 no entry for the current user (the shape an elevated first run leaves, which
