@@ -710,6 +710,14 @@ def _failed_dir(extract_root: Path) -> Path:
     return extract_root.parent / (extract_root.name + ".failed")
 
 
+def _recorded_identity(tree: Path) -> str | None:
+    """The extraction marker of *tree*, or ``None`` when it cannot be read."""
+    try:
+        return (tree / _EXTRACT_MARKER).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def swap_is_unproven(extract_root: Path) -> bool:
     """True while the tree at *extract_root* was swapped in and nothing has started on it: the run ended between the
     two, or the old tree could not be put back."""
@@ -740,27 +748,45 @@ def _hand_over_swap(
 ) -> None:
     """Give the quiesce that made room for a swap the two ways to end it. With no quiesce that restarts a server
     (*state* is not a ``QuiesceState``) the swap is kept at once."""
+    from nexus.daemon.pg_bundle_refresh import set_aside_unproven_pair  # noqa: PLC0415 - deferred, as below
     from nexus.daemon.replace_quiesce import PgSwap, QuiesceState  # noqa: PLC0415 - deferred: the daemon package imports this module
 
     def keep() -> None:
         try:
             (extract_root / _UNPROVEN_FLAG).unlink(missing_ok=True)
-        except OSError as exc:  # it stays unproven, and the next run proves it again
+        except OSError as exc:
+            # It stays unproven, so the next run proves it again: that run needs the previous tree to put back, and
+            # the recovery pair still to be the previous one.
             _log.warning("pg_bundle_unproven_flag_kept", extract_root=str(extract_root), error=str(exc))
+            return
         shutil.rmtree(backup, ignore_errors=True)
         in_place()
 
     def restore() -> None:
         if not backup.is_dir():  # before the tree in place is moved: with no previous one it is all there is
             raise RuntimeError(f"there is no previous bundle at {backup}")
+        rejected = _recorded_identity(extract_root)
         failed = _failed_dir(extract_root)
         shutil.rmtree(failed, ignore_errors=True)
         replace_with_retry(extract_root, failed, platform=platform)
         replace_with_retry(backup, extract_root, platform=platform)
         shutil.rmtree(failed, ignore_errors=True)
+        set_aside_unproven_pair(extract_root.parent, rejected)
+
+    def previous_archive_in_service() -> bool:
+        """The recovery archive in ``service/`` is the one the previous tree was made from: an install that had no
+        recovery pair before the swap has the new one there, or nothing."""
+        from nexus.daemon.binary_install import pg_bundle_dest  # noqa: PLC0415 - deferred import
+
+        recorded = _recorded_identity(backup)
+        archive = pg_bundle_dest(extract_root.parent)
+        try:
+            return recorded in (_archive_identity(archive), _legacy_archive_identity(archive))
+        except OSError:
+            return False
 
     if isinstance(state, QuiesceState):
-        state.pg_swap = PgSwap(keep, restore)
+        state.pg_swap = PgSwap(keep, restore, previous_archive_in_service)
     else:
         keep()
 

@@ -468,7 +468,8 @@ def _servers(world, monkeypatch, *, refuses: tuple[str, ...] = (), running: bool
 
         def _start(event):
             world.events.append(event)
-            seen.append((_tree_variant(world), _pair(world), _old_tree_kept(world).is_dir()))
+            pair = _pair(world) if binary_install.pg_bundle_dest(world.cfg).is_file() else None
+            seen.append((_tree_variant(world), pair, _old_tree_kept(world).is_dir()))
             if _tree_variant(world) in interrupts:
                 raise KeyboardInterrupt
             if _tree_variant(world) in refuses:
@@ -849,6 +850,7 @@ def test_a_tree_left_unproven_is_proven_or_undone_by_the_next_run(world, monkeyp
     [row] = pg_bundle_refresh.check_pg_bundle(world.cfg)
     assert "interrupted" in row.detail, row
     world.events.clear()
+    monkeypatch.setattr(pg_bundle_refresh, "_REFRESH_FAILURES", {})  # the next run is a new process
     seen = _servers(world, monkeypatch, refuses=() if starts else ("pg17",))
 
     _swap(route, world, monkeypatch, tag)

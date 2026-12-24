@@ -36,6 +36,7 @@ major version, or one that would drop pg_background, before anything is stopped.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -146,7 +147,7 @@ def settle_interrupted_swap(
 _PENDING_DIR = "pg-pending"
 #: Under ``<config>/service/``: the recovery pair the last swap replaced, to restore by hand. Nothing reads it.
 _PREVIOUS_DIR = "pg-previous"
-_UNPROVEN_TEXT = "a PostgreSQL bundle swap was interrupted before PostgreSQL had started on the new bundle"
+UNPROVEN_TEXT = "a PostgreSQL bundle swap was interrupted before PostgreSQL had started on the new bundle"
 _RESTORE_PREVIOUS = (
     "the previous PostgreSQL bundle archive is kept in service/pg-previous under the config directory until the next "
     "swap. To go back to it: `nx daemon service stop --with-pg`, copy service/pg-previous/* over service/, remove "
@@ -172,6 +173,26 @@ def _keep_previous(dest: Path, incoming_sha: object) -> bool:
     for kept in (dest, receipt):
         binary_install._atomic_copy(kept, previous / kept.name, executable=False)  # noqa: SLF001
     return True
+
+
+def set_aside_unproven_pair(config_dir: Path, rejected: str | None) -> None:
+    """Move to ``pg-pending`` a pair in the recovery place that the tree marked *rejected* was made from, when
+    PostgreSQL never started on that tree. A download goes there only when there was no pair to protect; it is a
+    candidate like any other, never a recovery pair, and never kept as a previous one. Never raises."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+
+    dest = binary_install.pg_bundle_dest(config_dir)
+    try:
+        if not dest.is_file() or f"sha256={binary_install.compute_sha256(dest)}\n" != rejected:
+            return
+        pending = dest.parent / _PENDING_DIR
+        pending.mkdir(parents=True, exist_ok=True)
+        os.replace(dest, pending / dest.name)
+        receipt = dest.parent / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
+        if receipt.is_file():
+            os.replace(receipt, pending / receipt.name)
+    except OSError as exc:
+        _log.warning("pg_bundle_unproven_pair_not_set_aside", archive=str(dest), error=str(exc))
 
 
 def _discard_pending(archive: Path) -> None:
@@ -223,9 +244,11 @@ def _promote_pending(archive: Path, config_dir: Path, notes: list[str] | None = 
 class BundleRefresh:
     """What a bundle refresh did: ``refreshed`` when a different bundle was swapped in, ``problem``
     the reason when it could not be, and ``next_step`` what an operator can do about it (empty when
-    nothing a person does changes the answer)."""
+    nothing a person does changes the answer). ``settled`` when an earlier run's swap was finished: nothing new was
+    downloaded or swapped in."""
 
     refreshed: bool = False
+    settled: bool = False
     problem: str | None = None
     next_step: str = ""
     #: What the swap has to say about the recovery files. Filled when the stack has started again, so read late.
@@ -237,6 +260,8 @@ class BundleRefresh:
         if self.needs_human:
             return [f"NEEDS HUMAN: {self.needs_human}"]
         said = [f"NOTE: {note}." for note in self.notes]
+        if self.settled:
+            return ["finished the interrupted PostgreSQL bundle swap (the new bundle is kept)", *said]
         if self.refreshed:
             return ["refreshed the PostgreSQL bundle (a different bundle was extracted and swapped in)", *said]
         if self.problem:
@@ -378,8 +403,9 @@ def override_held_note(config_dir: Path, tag: str) -> str | None:
 def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
     """Check the staged candidate, then place it; returns where it now is.
 
-    While an extracted tree was made from other bytes, or was made from these and nothing has started on it, and a
-    recovery archive or its sidecar is in place, the candidate waits in ``pg-pending/`` and they stay (:func:`swap_in_pg_bundle` saves it over them). Otherwise it goes to *dest*.
+    While nothing has started on the extracted tree, or it was made from other bytes and a recovery archive or its
+    sidecar is in place, the candidate waits in ``pg-pending/`` (:func:`swap_in_pg_bundle` saves it once its tree is
+    the one to keep). Otherwise it goes to *dest*.
 
     Keep at most one refused download beside the active archive, outside the
     installer's search path. A later refresh must run the guard again.
@@ -403,10 +429,13 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
         root = pg_bundle.bundle_extract_root(config_dir)
         marker = root / pg_bundle._EXTRACT_MARKER  # noqa: SLF001
         paired = dest.is_file() or (dest.parent / binary_install._PG_SIDECAR_NAME).is_file()
-        if paired and pg_bundle.is_bundle_extracted(root) and (
-            pg_bundle.swap_is_unproven(root)
-            or marker.read_text(encoding="utf-8") != f"sha256={provenance['sha256']}\n"
+        extracted = pg_bundle.is_bundle_extracted(root)
+        unproven = extracted and pg_bundle.swap_is_unproven(root)
+        if unproven or (
+            extracted and paired and marker.read_text(encoding="utf-8") != f"sha256={provenance['sha256']}\n"
         ):
+            if unproven:  # a pair made for that tree, with no earlier one, was never proven either
+                set_aside_unproven_pair(config_dir, marker.read_text(encoding="utf-8"))
             pending = dest.parent / _PENDING_DIR / dest.name
             binary_install._atomic_copy(archive, pending, executable=False)
             binary_install._atomic_write_json(pending.parent / binary_install._PG_SIDECAR_NAME, provenance)
@@ -464,6 +493,15 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         if not refresh_applicable(config_dir):
             prep.done = BundleRefresh()
             return prep
+        key = (str(config_dir), tag)
+        if key in _REFRESH_FAILURES:
+            why, refused = _REFRESH_FAILURES[key]
+            tried = f"{why.rstrip('. ')} (already tried in this run)"
+            if swap_unproven(config_dir):  # the failed swap is still in place: nothing here is unchanged
+                prep.done = BundleRefresh(needs_human=tried)
+            else:
+                prep.done = BundleRefresh(problem=tried, next_step="" if refused else _retry_text(config_dir, tag))
+            return prep
         if swap_unproven(config_dir):
             prep.unproven = True
             return prep
@@ -479,14 +517,6 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
     prep.lacked = not pg_bundle.bundle_has_pg_background(root)
     if prep.lacked and _pinned_bundle_in_place(config_dir, tag):
         prep.done = BundleRefresh(problem=_lacks_text(config_dir, tag))
-        return prep
-    key = (str(config_dir), tag)
-    if key in _REFRESH_FAILURES:
-        why, refused = _REFRESH_FAILURES[key]
-        prep.done = BundleRefresh(
-            problem=f"{why.rstrip('. ')} (already tried in this run)",
-            next_step="" if refused else _retry_text(config_dir, tag),
-        )
         return prep
     try:
         archive = _placed_archive(config_dir, tag)
@@ -535,7 +565,7 @@ def apply_refresh(
         except Exception as exc:  # noqa: BLE001 - "never raises": the tree stays marked, and the next run tries again
             _log.warning("pg_bundle_refresh_failed", tag=prep.tag, stage="settle", error=str(exc), exc_info=True)
             return BundleRefresh(problem=str(exc), next_step="Run `nx upgrade` again to try again.")
-        return BundleRefresh(refreshed=True, notes=notes)
+        return BundleRefresh(settled=True, notes=notes)
     assert prep.archive is not None
     root = pg_bundle.bundle_extract_root(config_dir)
     marker = root / pg_bundle._EXTRACT_MARKER  # noqa: SLF001 - the module's own marker
@@ -758,7 +788,7 @@ def refresh_outdated_bundle(
         return []
     lacks = bundle_lacks_pg_background(config_dir)
     behind = (
-        _UNPROVEN_TEXT if swap_unproven(config_dir)
+        UNPROVEN_TEXT if swap_unproven(config_dir)
         else "the installed PostgreSQL bundle lacks pg_background" if lacks
         else "the installed PostgreSQL 17 bundle is behind the one this release takes"
     )
@@ -837,7 +867,7 @@ def check_pg_bundle(config_dir: Path | None = None) -> list[Any]:
 
     if swap_unproven(config_dir):
         return row(
-            _UNPROVEN_TEXT,
+            UNPROVEN_TEXT,
             "Run nx upgrade when the engine is idle: it starts PostgreSQL on the new bundle, and puts the previous "
             "one back if it does not start",
         )

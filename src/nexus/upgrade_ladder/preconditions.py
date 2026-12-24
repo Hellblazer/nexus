@@ -258,14 +258,17 @@ def _bundle_held_note(config_dir: Path) -> str | None:
 
 
 def _bundle_report(config_dir: Path, *, actions: tuple[str, ...] = ()) -> PreconditionReport:
-    from nexus.daemon.pg_bundle_refresh import bundle_lacks_pg_background, refresh_applicable  # noqa: PLC0415 — deferred, keeps the cold start light
+    from nexus.daemon.pg_bundle_refresh import (  # noqa: PLC0415 — deferred, keeps the cold start light
+        UNPROVEN_TEXT, bundle_lacks_pg_background, refresh_applicable, swap_unproven,
+    )
 
     gap = _bundle_gap(config_dir)
-    behind = (
-        "the extracted PostgreSQL bundle lacks pg_background, so data moves stay blocked"
-        if gap and bundle_lacks_pg_background(config_dir)
-        else "the extracted PostgreSQL 17 bundle is behind the one this release takes"
-    )
+    if gap and swap_unproven(config_dir):
+        behind = UNPROVEN_TEXT
+    elif gap and bundle_lacks_pg_background(config_dir):
+        behind = "the extracted PostgreSQL bundle lacks pg_background, so data moves stay blocked"
+    else:
+        behind = "the extracted PostgreSQL 17 bundle is behind the one this release takes"
     if note := _bundle_held_note(config_dir):
         actions = (*actions, note)
     return PreconditionReport(

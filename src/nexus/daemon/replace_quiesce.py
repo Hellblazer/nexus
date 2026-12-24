@@ -93,10 +93,12 @@ class RestartAfterReplaceError(OSError):
 @dataclass
 class PgSwap:
     """A PostgreSQL bundle swapped in under a quiesce that no server has started on yet. *keep* drops what it
-    displaced and records the new one; *restore* puts the displaced one back."""
+    displaced and records the new one; *restore* puts the displaced one back. *previous_archive_kept* says whether
+    ``service/`` still holds the archive the displaced one was made from (asked before *restore* moves it)."""
 
     keep: Callable[[], None]
     restore: Callable[[], None]
+    previous_archive_kept: Callable[[], bool]
 
 
 @dataclass
@@ -425,6 +427,7 @@ def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool
         on = "on a trial cluster with the new bundle" if trial else "on the new bundle"
         why = f"PostgreSQL did not start {on}: {str(exc).rstrip('. ')}."
         _log.error("pg_bundle_new_server_did_not_start", error=repr(exc), trial=trial, interrupted=interrupted)
+        archived = swap.previous_archive_kept()
         try:
             if not trial and effects.pg_running():  # a start that timed out can leave a server on the new tree
                 effects.stop_pg()
@@ -433,15 +436,22 @@ def _settle_pg_swap(effects: QuiesceOps, state: QuiesceState) -> tuple[str, bool
             _log.error("pg_bundle_restore_failed", error=str(undo), interrupted=interrupted)
             if interrupted:
                 raise exc from undo
+            stop = "stop the stack (`nx daemon service stop --with-pg`)"
+            how = (
+                f"and its archive is still in service/: {stop}, remove pg-bundle/ and run `nx init`."
+                if archived else
+                f"and service/ has no archive of it: {stop}, move pg-bundle/ aside, rename pg-bundle.replaced to "
+                "pg-bundle and run `nx init`."
+            )
             return (
                 f"{why} The previous bundle could not be put back ({str(undo).rstrip('. ')}); it is in "
-                "pg-bundle.replaced under the config directory, and its archive is still in service/: stop the "
-                "stack (`nx daemon service stop --with-pg`), remove pg-bundle/ and run `nx init`.",
+                f"pg-bundle.replaced under the config directory, {how}",
                 False,
             )
         if interrupted:
             raise
-        return f"{why} The previous bundle and its recovery files were put back.", True
+        put_back = "bundle and its recovery files were" if archived else "bundle was"
+        return f"{why} The previous {put_back} put back.", True
     if not trial:
         state.restarted.append("postgresql")
     swap.keep()
