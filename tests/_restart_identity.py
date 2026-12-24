@@ -40,3 +40,9 @@ def continuation_doc(crs, s: dict, *, skip: tuple[str, ...] = ()) -> str:
         if heading not in skip:
             lines += [f"## {heading}", "something", ""]
     return "\n".join([*lines, cont.completion_line(owner, plan["nonce"])]) + "\n"
+
+
+def hand_over_unverified(crs, monkeypatch) -> None:
+    """For a restart test that is not about the continuation: the fresh session is typed `cat <file>` for whatever
+    file the test names."""
+    monkeypatch.setattr(crs, "arm_continuation", lambda _s, handoff, _draft: (f"cat {handoff}", ""))

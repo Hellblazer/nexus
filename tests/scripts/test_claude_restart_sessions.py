@@ -28,6 +28,7 @@ import pytest
 
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock as _fake_clock
+from tests._restart_identity import hand_over_unverified
 from tests._restart_identity import continuation_doc as _continuation_doc
 from tests._restart_identity import identity_stub as _identity_stub
 
@@ -554,6 +555,7 @@ def test_restart_logs_and_types_the_plugin_channel_form_for_a_dev_channel_sessio
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     typed: list[tuple] = []
     monkeypatch.setattr(crs, "tmux", lambda *a: typed.append(a))
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
@@ -579,6 +581,7 @@ def test_restart_hands_started_on_whether_the_dev_dialog_may_be_up(crs, monkeypa
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
     _fake_clock(crs, monkeypatch)
     new = {"sessionId": "new-sid", "pid": 999, "kind": "interactive", "tmux": "x:@1.%1"}

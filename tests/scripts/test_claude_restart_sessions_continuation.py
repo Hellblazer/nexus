@@ -133,8 +133,8 @@ def test_a_session_with_no_identity_writes_under_its_session_name(crs, tmp_path,
     s = _session(tmp_path)
     assert Path(crs.handoff_path(s)).parent.name == "session-old-sid"
     path = _accepted(crs, s)
-    assert crs.arm_continuation(s, path, "") == f"cat {path}"
-    assert "no restart record (the session held no identity when it was asked)" in _log(tmp_path)
+    assert crs.arm_continuation(s, path, "") == (f"cat {path}", "")
+    assert "no restart record (it holds no identity)" in _log(tmp_path)
 
 
 def test_the_record_and_the_plan_carry_identity_generation_sha_nonce_and_expiry(crs, monkeypatch, tmp_path) -> None:
@@ -144,8 +144,9 @@ def test_the_record_and_the_plan_carry_identity_generation_sha_nonce_and_expiry(
     path = _accepted(crs, s)
     now = fake_clock(crs, monkeypatch)[0]
 
-    prompt = crs.arm_continuation(s, path, "")
+    prompt, refused = crs.arm_continuation(s, path, "")
 
+    assert refused == ""
     nonce, sha = s["continuation"]["nonce"], crs._cont().file_sha256(path)
     assert prompt.startswith(f"Restart continuation {nonce}: read {path} and resume from it.")
     record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
@@ -160,18 +161,71 @@ def test_the_record_and_the_plan_carry_identity_generation_sha_nonce_and_expiry(
     assert plan_file.stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize(("change", "why"), [
-    ({"kind": "ephemeral", "name": None}, "it holds no seat"),
-    ({"id": "i8"}, "it holds i8 now, not i7"),
-    ({"generation": None}, "its identity's generation is unknown"),
-], ids=["ephemeral", "identity-changed", "no-generation"])
-def test_a_continuation_that_cannot_be_verified_is_handed_over_unverified(crs, tmp_path, held, change, why) -> None:
+def test_a_session_with_no_seat_is_handed_over_unverified(crs, tmp_path, held) -> None:
+    held.update({"kind": "ephemeral", "name": None})
     s = _session(tmp_path)
     path = _accepted(crs, s)
-    held.update(change)
-    assert crs.arm_continuation(s, path, "/d.txt") == f"cat {path} /d.txt"
-    assert f"no restart record ({why}" in _log(tmp_path)
+    assert crs.arm_continuation(s, path, "/d.txt") == (f"cat {path} /d.txt", "")
+    assert "no restart record (it holds no seat" in _log(tmp_path)
     assert not (tmp_path / "cfg" / "continuations" / "i7" / "expected.json").exists()
+
+
+def _show_fails(crs, monkeypatch) -> None:
+    monkeypatch.setattr(crs, "_nx_identity", lambda *a, **_k: subprocess.CompletedProcess(
+        a, 1, "", "Error: the engine is not answering (connection refused)"))
+    crs.VIEWS.clear()
+
+
+def _write_fails(crs, monkeypatch) -> None:
+    def no(*_a, **_k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(crs._cont(), "write_record", no)
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (lambda crs, mp, held: held.update({"id": "i8"}), "it holds i8 now, not i7"),
+    (lambda crs, mp, held: held.clear(), "it holds no identity now, not i7"),
+    (lambda crs, mp, held: held.update({"generation": None}), "its identity's generation is unknown"),
+    (lambda crs, mp, held: _show_fails(crs, mp), "nx identity show failed: Error: the engine is not answering"),
+    (lambda crs, mp, held: _write_fails(crs, mp), "the record could not be written (PermissionError"),
+], ids=["identity-changed", "identity-gone", "no-generation", "show-fails", "write-fails"])
+def test_a_continuation_that_should_verify_and_cannot_is_refused_never_handed_over_unverified(
+        crs, monkeypatch, tmp_path, held, spoil, why) -> None:
+    typed = _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "FALLBACK_RESUME", False)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    spoil(crs, monkeypatch, held)
+    assert crs.restart(s, path) is False
+    assert typed == [], "the old session is not exited and nothing is typed"
+    assert f"SKIP wren: REFUSED: {why}" in _log(tmp_path) and "left running, not restarted" in _log(tmp_path)
+
+
+def test_a_failed_lookup_at_ask_time_refuses_even_when_it_answers_later(crs, monkeypatch, tmp_path) -> None:
+    good = crs._nx_identity
+    _show_fails(crs, monkeypatch)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    monkeypatch.setattr(crs, "_nx_identity", good)
+    prompt, refused = crs.arm_continuation(s, path, "")
+    assert prompt == "" and "nx identity show failed" in refused and "when it was asked" in refused
+
+
+def test_a_refused_continuation_is_resumed_under_fallback_resume(crs, monkeypatch, tmp_path, held) -> None:
+    typed = _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "FALLBACK_RESUME", True)
+    monkeypatch.setattr(crs, "NO_SLASH", True)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    held.update({"id": "i8"})
+    try:
+        crs.restart(s, path)
+    except crs.RelaunchStalled:
+        pass  # the fake only registers a fresh session; the line typed is what is asserted
+    args = shlex.split(typed[0].split(" && ", 1)[1])
+    assert args[args.index("--resume") + 1] == "old-sid" and path not in typed[0]
+    assert "REFUSED: it holds i8 now, not i7; falling back to --resume" in _log(tmp_path)
 
 
 def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_path) -> None:

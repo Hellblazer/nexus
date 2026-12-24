@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._restart_identity import hand_over_unverified
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 
@@ -314,6 +315,7 @@ def test_a_fresh_restart_never_tries_slash_restart(crs, monkeypatch, tmp_path) -
     monkeypatch.setattr(crs, "slash_restart", lambda _s: pytest.fail("/restart tried on a --fresh restart"))
     handoff = tmp_path / "handoff.md"
     handoff.write_text("h", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     monkeypatch.setattr(crs, "tmux", lambda *a: None)
     monkeypatch.setattr(crs, "alive", lambda pid: False)
     monkeypatch.setattr(crs, "spare_window", lambda *a: "")

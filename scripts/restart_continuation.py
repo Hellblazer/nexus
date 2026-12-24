@@ -42,23 +42,39 @@ _PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat")
 #: How long a fresh session gets to make its first tool call before the restart stops waiting to see it.
 VERIFY_WAIT = 120
 
-def identity_now(sid: str) -> dict:
-    """The identity a session holds now (`nx identity show --session`), or {} when it has none or nx could not say."""
+def identity_lookup(sid: str) -> tuple[dict, str]:
+    """(view, "") for the identity session *sid* holds, ({}, "") when no identity has held it, ({}, why) when nx
+    could not say. A failed call is never read as "holds no identity": such a session would be handed its file
+    unverified."""
     try:
         r = S._nx_identity("show", "--session", sid, "--json")
-        body = json.loads(r.stdout) if r.returncode == 0 else {}
-    except (OSError, S.subprocess.SubprocessError, ValueError):
-        return {}
+    except (OSError, S.subprocess.SubprocessError) as e:
+        return {}, f"nx identity show failed ({type(e).__name__})"
+    if r.returncode != 0:
+        if "unknown_session" in (r.stdout or "") + (r.stderr or ""):
+            return {}, ""
+        return {}, f"nx identity show failed: {S._identity_error(r)}"
+    try:
+        body = json.loads(r.stdout)
+    except ValueError:
+        body = None
     if not isinstance(body, dict) or not S._IDENTITY_ID.fullmatch(str(body.get("id") or "")):
-        return {}
+        return {}, "nx identity show named no identity id"
     S.VIEWS[sid], S.IDENTITIES[sid] = body, (str(body["id"]), "")
-    return body
+    return body, ""
 
 
-def _viewed(sid: str) -> dict:
-    """The identity view this run already read for *sid* (the ask's address came from it), else read now."""
+def identity_now(sid: str) -> dict:
+    """The identity a session holds now, or {} when it has none or nx could not say."""
+    return S.identity_lookup(sid)[0]
+
+
+def _viewed(sid: str) -> tuple[dict, str]:
+    """The identity view this run already read for *sid* (the ask's address came from it), else looked up now."""
     view = S.VIEWS.get(sid) or {}
-    return view if view and S.IDENTITIES.get(sid, ("", ""))[0] == view.get("id") else S.identity_now(sid)
+    if view and S.IDENTITIES.get(sid, ("", ""))[0] == view.get("id"):
+        return view, ""
+    return S.identity_lookup(sid)
 
 
 def continuation_plan(s: dict) -> dict:
@@ -66,13 +82,15 @@ def continuation_plan(s: dict) -> dict:
     `s["continuation"]`. With no identity the file still goes under the continuations directory, in one named for
     the session; the fresh session cannot verify that one."""
     if not s.get("continuation"):
-        held = S._viewed(s["sessionId"])
+        held, failed = S._viewed(s["sessionId"])
         nonce = S._cont().new_nonce()
         ident = str(held.get("id") or "")
         generation = held.get("generation")
         path = S._cont().continuation_path(S.continuations(), ident or f"session-{s['sessionId'][:8]}", nonce)
         s["continuation"] = {"identity": ident, "generation": generation if type(generation) is int else None,
                              "nonce": nonce, "path": str(path)}
+        if failed:
+            s["continuation"]["lookup_failed"] = failed
     return s["continuation"]
 
 
@@ -117,45 +135,58 @@ def finish_plan(path: str) -> None:
         S._drop_plan(path)
 
 
-def record_continuation(s: dict, handoff: str, ttl: float) -> str:
-    """Write the restart record the fresh session's start check reads (`expected.json`, and this run's plan); "" when
-    written, else why this continuation cannot be verified."""
+def record_continuation(s: dict, handoff: str, ttl: float) -> tuple[str, bool]:
+    """Write the restart record the fresh session's start check reads (`expected.json`, and this run's plan).
+
+    ``("", False)`` when written; else ``(why, refused)``. *refused* is False only for a session that holds no
+    identity, or no seat: it has nothing to verify against and may be handed its file unverified. Every other
+    failure refuses the handoff."""
     plan = s.get("continuation") or {}
     if plan.get("path") != handoff:
-        return "this run did not ask for that file"
+        return "this run did not ask for that file", True
+    if plan.get("lookup_failed"):
+        return f"{plan['lookup_failed']} when it was asked", True
+    held, failed = S.identity_lookup(s["sessionId"])
+    if failed:
+        return failed, True
     if not plan.get("identity"):
-        return "the session held no identity when it was asked"
-    held = S.identity_now(s["sessionId"])
+        if held:
+            return f"it held no identity when it was asked and holds {held['id']} now", True
+        return "it holds no identity", False
     if held.get("id") != plan["identity"]:
-        return f"it holds {held.get('id') or 'no identity'} now, not {plan['identity']}"
+        return f"it holds {held.get('id') or 'no identity'} now, not {plan['identity']}", True
     if type(held.get("generation")) is not int:
-        return "its identity's generation is unknown"
+        return "its identity's generation is unknown", True
     if held.get("kind") == "seat" and held.get("name"):
         s.setdefault("nx_seat", held["name"])
     if not s.get("nx_seat"):
-        return "it holds no seat, and a fresh process does not keep an ephemeral identity"
+        if held.get("kind") == "seat":
+            return "its identity is a seat whose name is unknown", True
+        return "it holds no seat, and a fresh process does not keep an ephemeral identity", False
     now = S.time.time()
     try:
         record = S._cont().new_record(identity=plan["identity"], generation=held["generation"], nonce=plan["nonce"],
-                                    path=Path(handoff), expires_at=now + ttl, written_at=now,
-                                    old_session_id=s["sessionId"], seat=s["nx_seat"])
+                                      path=Path(handoff), expires_at=now + ttl, written_at=now,
+                                      old_session_id=s["sessionId"], seat=s["nx_seat"])
         S._cont().write_record(S.continuations(), record)
     except (OSError, ValueError) as e:
-        return f"the record could not be written ({type(e).__name__}: {e})"
+        return f"the record could not be written ({type(e).__name__}: {e})", True
     plan.update(generation=record["generation"], sha256=record["sha256"], expires_at=record["expires_at"], armed=True)
     S.record_in_plan(s)
-    return ""
+    return "", False
 
 
-def arm_continuation(s: dict, handoff: str, draft: str) -> str:
-    """Record *s*'s continuation and return the fresh session's first prompt. One that cannot be verified is still
-    handed to the fresh session, on `cat <file>`, and the log says why."""
-    why = S.record_continuation(s, handoff, S._cont().TTL_S)
+def arm_continuation(s: dict, handoff: str, draft: str) -> tuple[str, str]:
+    """Record *s*'s continuation: ``(first prompt, "")`` for the fresh session, or ``("", why)`` when the handoff is
+    refused. Only a session with no identity or no seat is handed its file unverified, on `cat <file>`."""
+    why, refused = S.record_continuation(s, handoff, S._cont().TTL_S)
+    if refused:
+        return "", why
     if why:
         S.log(f"{S.label(s)}: no restart record ({why}); the fresh session reads its handoff unverified")
-        return f"cat {handoff}" + (f" {draft}" if draft else "")
+        return f"cat {handoff}" + (f" {draft}" if draft else ""), ""
     also = f"Also read {draft}: the unsent text from the old session's prompt." if draft else ""
-    return S._cont().first_prompt(s["continuation"]["nonce"], handoff, also)
+    return S._cont().first_prompt(s["continuation"]["nonce"], handoff, also), ""
 
 
 def handoff_marker(s: dict) -> str:
@@ -349,9 +380,10 @@ def hold_for_reboot(found: list[dict], handoffs: dict[str, str]) -> int:
             continue
         if seat := S.ensure_seat(s):
             S.log(f"{S.label(s)}: {seat}")
-        why = S.record_continuation(s, handoff, S._cont().REBOOT_TTL_S)
+        why, refused = S.record_continuation(s, handoff, S._cont().REBOOT_TTL_S)
         if why:
-            S.log(f"{S.label(s)}: no restart record ({why}); after a reboot it is resumed, not started fresh")
+            S.log(f"{S.label(s)}: {'REFUSED: ' if refused else ''}no restart record ({why}); after a reboot it is "
+                  f"resumed, not started fresh")
         else:
             held += 1
     S.log(f"=== handoffs only: {held} of {len(found)} session(s) recorded for a fresh start; nothing restarted. "

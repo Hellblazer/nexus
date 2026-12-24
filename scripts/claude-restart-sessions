@@ -1435,6 +1435,15 @@ def restart(s: dict, handoff: str = "") -> bool:
     # ephemeral first is what lets the seat survive it; the relaunch path binds the seat by name or NX_SEAT.
     if seat := ensure_seat(s):
         log(f"{name}: {seat}")
+    first = ""
+    if handoff:  # before the exit, so a refused one leaves the session running; it may add the seat for NX_SEAT
+        first, refused = arm_continuation(s, handoff, draft)
+        if refused:
+            if not FALLBACK_RESUME:
+                log(f"SKIP {name}: REFUSED: {refused}; left running, not restarted")
+                return False
+            log(f"{name}: REFUSED: {refused}; falling back to --resume")
+            handoff = ""
     if not handoff:
         done, why = slash_restart(s)
         if done:
@@ -1443,9 +1452,6 @@ def restart(s: dict, handoff: str = "") -> bool:
             log(f"SKIP {name}: {why}; left running, not restarted")
             return False
         log(f"{name}: /restart not taken ({why}); exiting and resuming instead")
-    first = ""
-    if handoff:
-        first = arm_continuation(s, handoff, draft)  # before the command: it may add the seat for NX_SEAT
     cmd = relaunch_command(s, fresh=bool(handoff), first_prompt=first)
     if dev_channel_swapped(s):
         log(f"{name}: relaunching on --channels {PLUGIN_CHANNEL} instead of {DEV_CHANNEL_FLAG} server:nexus, "
@@ -1770,6 +1776,7 @@ PLAN_PATH = ""
 # The continuation half lives in restart_continuation.py, beside this script; these are its names here.
 _RC = _load_by_path("_nx_restart_continuation", Path(__file__).resolve().with_name("restart_continuation.py"))
 _RC.bind(globals())
+identity_lookup = _RC.identity_lookup
 identity_now = _RC.identity_now
 _viewed = _RC._viewed
 continuation_plan = _RC.continuation_plan

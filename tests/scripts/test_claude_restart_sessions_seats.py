@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from nexus.identity.token_file import TokenFile, identity_dir, token_path, write_token_file
+from tests._restart_identity import hand_over_unverified
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 
@@ -249,6 +250,7 @@ def test_restart_makes_the_seat_before_it_relaunches_under_the_name(crs, nx, mon
     monkeypatch.setattr(crs, "NO_SLASH", True)
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     eph = nx.ephemeral("old-sid")
     typed: list[tuple] = []
     monkeypatch.setattr(crs, "tmux", lambda *a: typed.append((a, list(nx.seats))))
