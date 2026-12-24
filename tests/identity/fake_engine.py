@@ -24,10 +24,12 @@ def _refuse(status: int, code: str, message: str, **body: Any) -> IdentityApiErr
 
 
 class FakeEngine:
-    """One tenant. ``now`` is a callable returning epoch seconds, used for ``reserved_until``."""
+    """One tenant. ``now`` is a callable returning epoch seconds, used for ``reserved_until``. ``lists_recorded_gone``
+    models an engine older than nexus-fban1, whose host-wide listing carries the lapsed holders recorded gone."""
 
-    def __init__(self, *, now: Any = lambda: 1_000.0) -> None:
+    def __init__(self, *, now: Any = lambda: 1_000.0, lists_recorded_gone: bool = False) -> None:
         self.now = now
+        self.lists_recorded_gone = lists_recorded_gone
         self.records: dict[str, dict[str, Any]] = {}
         self.aliases: dict[str, dict[str, Any]] = {}
         self.logs: dict[str, list[dict[str, Any]]] = {}
@@ -142,9 +144,11 @@ class FakeEngine:
 
     def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
+        leave_out_gone = pid is None and not include_gone and not self.lists_recorded_gone
         return [self._view(r) for r in self.records.values()
                 if r["state"] in ("live", "lapsed") and r["holder"] and r["holder"].get("host") == host
-                and (pid is None or r["holder"].get("pid") == pid)]
+                and (pid is None or r["holder"].get("pid") == pid)
+                and not (leave_out_gone and r["state"] == "lapsed" and r.get("gone_at"))]
 
     def log(self, identity: str) -> list[dict[str, Any]]:
         self.calls.append(("log", (identity,)))

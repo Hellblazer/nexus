@@ -76,10 +76,12 @@ class FakeProcesses:
 
 
 class FakeClient:
-    """An identity client with fixed answers: sessions maps a session id to its index row."""
+    """An identity client with fixed answers: sessions maps a session id to its index row. ``lists_recorded_gone``
+    models an engine older than nexus-fban1, as :class:`~tests.identity.fake_engine.FakeEngine`'s does."""
 
     def __init__(self, sessions: dict[str, dict[str, Any]] | None = None,
-                 bindings: list[dict[str, Any]] | None = None) -> None:
+                 bindings: list[dict[str, Any]] | None = None, *, lists_recorded_gone: bool = False) -> None:
+        self.lists_recorded_gone = lists_recorded_gone
         self.sessions = sessions or {}
         self.bindings = bindings or []
         self.calls: list[tuple[str, Any]] = []
@@ -90,7 +92,9 @@ class FakeClient:
             raise IdentityApiError(404, "unknown_session", f"no identity has held session {session_id}", {})
         return self.sessions[session_id]
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
+        leave_out_gone = pid is None and not include_gone and not self.lists_recorded_gone
         return [b for b in self.bindings if b.get("holder", {}).get("host") == host
-                and (pid is None or b["holder"].get("pid") == pid)]
+                and (pid is None or b["holder"].get("pid") == pid)
+                and not (leave_out_gone and b.get("state") == "lapsed" and b.get("gone_at"))]

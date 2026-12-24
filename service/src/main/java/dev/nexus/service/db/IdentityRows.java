@@ -36,13 +36,18 @@ final class IdentityRows {
 
     /** The identity row, locked {@code FOR UPDATE}; the compare-and-set on the generation reads it under this lock. */
     static IdentityRecordsRecord lock(DSLContext ctx, String tenant, String id) {
-        IdentityRecordsRecord rec = ctx.selectFrom(IDENTITY_RECORDS)
-            .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
-            .forUpdate().fetchOne();
+        IdentityRecordsRecord rec = lockIfPresent(ctx, tenant, id);
         if (rec == null) {
             throw new IdentityException(404, "unknown_identity", "no identity " + id);
         }
         return rec;
+    }
+
+    /** {@link #lock} for a caller to which a missing row is not an error: the row, locked, or null. */
+    static IdentityRecordsRecord lockIfPresent(DSLContext ctx, String tenant, String id) {
+        return ctx.selectFrom(IDENTITY_RECORDS)
+            .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
+            .forUpdate().fetchOne();
     }
 
     /** The identity row without a lock, or null. */

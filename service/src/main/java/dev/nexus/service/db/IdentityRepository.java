@@ -1129,7 +1129,8 @@ public final class IdentityRepository {
      * wrongly recorded gone still holds its identity.
      *
      * <p>One select reads the records with their live aliases. Only a row whose lapse is due takes further
-     * statements: it is read again under its row lock, lapsed, and judged again as it then stands.
+     * statements: it is read again under its row lock, lapsed, and judged again as it then stands; one removed since
+     * the select is left out.
      */
     public List<Map<String, Object>> bindingsByHost(String tenant, String host, Integer pid, boolean includeGone) {
         if (host == null || host.isBlank()) {
@@ -1156,7 +1157,10 @@ public final class IdentityRepository {
             for (var row : rows) {
                 IdentityRecordsRecord rec = row.into(IDENTITY_RECORDS);
                 if (IdentityRows.lapseDue(rec, now)) {
-                    rec = IdentityRows.lock(ctx, tenant, rec.getId());
+                    rec = IdentityRows.lockIfPresent(ctx, tenant, rec.getId());
+                    if (rec == null) {
+                        continue;   // purged or pruned since the select
+                    }
                     IdentityRows.lapseIfDue(ctx, rec, now);
                     // The locked row may have moved since the select: let go, or recorded gone.
                     if (!isHeld(rec) || (leaveOutGone && "lapsed".equals(rec.getState()) && rec.getGoneAt() != null)) {

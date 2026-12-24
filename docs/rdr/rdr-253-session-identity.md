@@ -449,8 +449,8 @@ the seat. A second `gone` for the same holder appends no row and answers
 whose host is a given host. Its host-wide form, with no `pid`, leaves out a
 lapsed binding whose holder is recorded gone unless the request says
 `include_gone=1`; a lookup by `pid` returns it. At every SessionStart, after
-its own bind or rebind, the hook reads the host-wide form, which holds the live,
-lapsed and `unleased` bindings on its host
+its own bind or rebind, the hook reads the host-wide form, which holds its
+host's live and `unleased` bindings and its lapsed ones not recorded gone
 (under each of this machine's names, `hostname.py:bindings_here`, each holder
 judged by the local-proof rule),
 skips its own process's binding and every delegated identity in this pass (a
@@ -945,7 +945,7 @@ exited, and the dispatcher its delegated ones. The sweep child deletes the token
 of a process whose holder check finds it gone, but only after this run's sweep
 has dealt with that holder: the engine recorded the `gone`, or no longer lists
 the process as the identity's holder (it ended, was released or was taken
-over). A run with no sweep, or a sweep that ended on a 403, deletes no token
+over, or was already recorded gone). A run with no sweep, or a sweep that ended on a 403, deletes no token
 file, because the file may be the only record of the registry directory a live
 binding uses; the same holds for the delegated directory, whose files go only
 when the dispatcher process is gone and not in such a run. A seat's binding rows are kept
@@ -1788,4 +1788,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-20: wording matched to the reviewed engine mail-target check (grant 3; bead nexus-7zu1h): `out` (plain and `mode=replace`) and an `ack` reply to `mailbox/i<digits>` are 404 `unknown_identity` when the tenant has no record of the identity, judged by absence only, never by state, so an ended or unbound identity still accepts mail; a refused reply is judged before the ack and leaves the claim ackable; the mailbox row of the fence table says so. No design change.
 - 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): it works only with a live identity token for that seat, from the session holding it or `--token-file`; the same fence as promote (token names the seat at its current generation, seat held; no token 403 `identity_token_required`, another identity's 403 `not_owner`, a delegated identity's own token 409 `not_a_seat`); renaming any other or an unheld seat still needs the tenant credential; the fence guards against a confused session, not a hostile data-credential holder, and adds no power that holder lacks; a rename cannot be undone (the retired name is never reissued) and has no per-seat cap; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.
 - 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the SessionStart sweep runs in a detached child (`nexus.hooks.identity_sweep_child`), not in the hook; it has a 120 s verdict budget, a random starting row, no request for a row already recorded gone or still reserved, a stop at the first unanswered `gone`, and one child at a time (`sweep.lock`); a compaction start uses the session's own token file and a data credential without one starts none; `NX_IDENTITY_SWEEP_DISABLED=1` turns it off; SessionStart also deletes T1 handoff markers older than 24 h whose MCP server has exited.
-- 2026-12-24: wording amended to match the engine change of bead nexus-fban1: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, so the sweep no longer reads holders it has already reported and `nx identity show --all` no longer lists them; a lookup by `pid` is unchanged. Status stays closed. No verdict, retention or fencing rule changes.
+- 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, and a lookup by `pid` is unchanged, so a sweep no longer reads holders already reported. Status stays closed. No verdict, retention or fencing rule changes.
