@@ -978,41 +978,6 @@ def test_a_send_that_times_out_keeps_its_marker_and_names_the_ask(crs, monkeypat
     assert len(crs.UNWITHDRAWN) == 1 and "mailbox/i9" in crs.UNWITHDRAWN[0] and "timed out" in crs.UNWITHDRAWN[0]
 
 
-@pytest.mark.parametrize(("skip", "counted"), [((), True), (("Active blockers",), False)],
-                         ids=["every-section", "one-section-missing"])
-def test_a_handoff_counts_only_with_every_section(crs, monkeypatch, tmp_path, skip: tuple, counted: bool) -> None:
-    monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
-    s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
-    handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
-    now = [1_000_000.0]
-    body = _continuation_doc(crs, s, skip=skip)
-
-    def write() -> bool:
-        handoff.write_text(body, encoding="utf-8")
-        os.utime(handoff, (now[0], now[0]))
-        return True
-
-    monkeypatch.setattr(crs, "has_channel", lambda _s: True)
-    monkeypatch.setattr(crs, "mail_ask", lambda *_a, **_k: write())
-    monkeypatch.setattr(crs, "went_busy", lambda *_a, **_k: True)
-    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
-    monkeypatch.setattr(crs, "status", lambda _s: "idle")
-    setattr_in(monkeypatch, crs, "time.sleep", lambda _s: None)
-
-    def tick() -> float:
-        now[0] += 7
-        return now[0]
-
-    setattr_in(monkeypatch, crs, "time.time", tick)
-    got = crs.write_handoffs([s], {"idle"}, wait=60, timeout=200)
-    assert (got == {"sid-1": str(handoff)}) is counted
-    said = "not accepted yet: its section '## Active blockers' is missing or empty"
-    assert (said in (tmp_path / "restart.log").read_text()) is not counted
-    if counted:
-        assert handoff.stat().st_mode & 0o777 == 0o600
-
-
 @pytest.mark.parametrize(("reported", "accepted"), [
     ("nx, version 7.93.1", True),
     ("nx, version 7.93.10", False),  # the old substring test read 7.93.1 in 7.93.10 as installed

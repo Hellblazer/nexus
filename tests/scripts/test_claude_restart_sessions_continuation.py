@@ -185,6 +185,46 @@ def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_pa
     assert f"--from-plan {kept}" in _log(tmp_path)
 
 
+def _accepting(crs, monkeypatch, tmp_path, *, body=None, writes=None) -> tuple[dict, str, dict]:
+    """Run the script's handoff wait for one session whose ask writes *body* (default: a whole continuation);
+    *writes* replaces what each write does. Returns (session, handoff path, what was accepted)."""
+    s = {"sessionId": "old-sid", "name": "wren", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
+    path = crs.handoff_path(s)
+    crs._cont().ensure_dir(Path(path).parent)
+    text = continuation_doc(crs, s) if body is None else body(s)
+    now = [1_000_000.0]
+
+    def write() -> bool:
+        Path(path).write_text(text, encoding="utf-8")
+        os.utime(path, (now[0], now[0]))
+        return True
+
+    monkeypatch.setattr(crs, "has_channel", lambda _s: True)
+    monkeypatch.setattr(crs, "mail_ask", lambda *_a, **_k: (writes or write)())
+    monkeypatch.setattr(crs, "went_busy", lambda *_a, **_k: True)
+    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
+    monkeypatch.setattr(crs, "status", lambda _s: "idle")
+    setattr_in(monkeypatch, crs, "time.sleep", lambda _s: None)
+
+    def tick() -> float:
+        now[0] += 7
+        return now[0]
+
+    setattr_in(monkeypatch, crs, "time.time", tick)
+    return s, path, crs.write_handoffs([s], {"idle"}, wait=60, timeout=200)
+
+
+@pytest.mark.parametrize(("skip", "counted"), [((), True), (("Active blockers",), False)],
+                         ids=["every-section", "one-section-missing"])
+def test_a_handoff_counts_only_with_every_section(crs, monkeypatch, tmp_path, skip: tuple, counted: bool) -> None:
+    s, path, got = _accepting(crs, monkeypatch, tmp_path, body=lambda s: continuation_doc(crs, s, skip=skip))
+    assert (got == {"old-sid": path}) is counted
+    said = "not accepted yet: its section '## Active blockers' is missing or empty"
+    assert (said in _log(tmp_path)) is not counted
+    if counted and os.name != "nt":
+        assert Path(path).stat().st_mode & 0o777 == 0o600
+
+
 # ── the relaunch line and the count ───────────────────────────────────────────
 
 
