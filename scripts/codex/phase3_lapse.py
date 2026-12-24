@@ -39,7 +39,10 @@ class EngineRequest:
         return self.method == "POST" and self.path.split("?")[0] == "/v1/identity"
 
     def binds(self, identity: str) -> bool:
-        return self.method == "POST" and self.path.split("?")[0] == f"/v1/identity/{identity}/bind"
+        """A bind of *identity*: the plain ``bind`` route, or ``bind-ephemeral-thread``, which a Codex thread's lease sends
+        for its indexed ephemeral identity (nexus-5movx)."""
+        return self.method == "POST" and self.path.split("?")[0] in (
+            f"/v1/identity/{identity}/bind", f"/v1/identity/{identity}/bind-ephemeral-thread")
 
 
 @dataclass(frozen=True)

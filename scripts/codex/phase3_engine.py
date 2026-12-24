@@ -42,6 +42,9 @@ READ_ONLY_ROUTES = ("/v1/tuples/rd", "/v1/tuples/rdp")
 CLAIM_ID_ROUTES = ("/v1/tuples/ack", "/v1/tuples/nack", "/v1/tuples/renew", "/v1/tuples/release")
 #: The two identity routes ``AuthFilter`` lets through with an expired or unknown identity token (it is treated as absent there).
 IDENTITY_BIND_ROUTE = re.compile(r"/v1/identity/(i[0-9]+)/(bind|renew)")
+#: ``IdentityHandler``'s ``bind-ephemeral-thread``: a Codex thread's ``start`` or ``resume`` of its indexed ephemeral identity
+#: (``IdentityLease._recover_lapse`` and ``_resume_process`` since nexus-5movx). Not on AuthFilter's expired-token list.
+THREAD_BIND_ROUTE = re.compile(r"/v1/identity/(i[0-9]+)/bind-ephemeral-thread")
 SESSION_ROUTES = ("/v1/sessions/start", "/v1/sessions/close")
 #: ``SessionTokenHandler.DEFAULT_TTL_SECONDS``.
 SESSION_TTL_SECONDS = 86_400
@@ -174,7 +177,8 @@ class StubIdentityEngine:
     The real engine's token life is the constant ``IdentityTokenStore.TTL_SECONDS`` (3600 s) and the client takes the life
     from the engine's answer (``identity_token_expires_in_seconds``), so a stand-in that answers a few seconds makes the real
     ``nx-mcp-codex`` lapse its lease in real time. It answers the session lookup (404), the mint of an ephemeral identity (the
-    first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``renew``, ``tuples/out`` and
+    first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``bind-ephemeral-thread`` (the
+    same, behind a thread's preconditions), the show of an identity it minted or a seat it knows, ``renew``, ``tuples/out`` and
     the mailbox read (:data:`READ_ROUTE`), the six consuming verbs, ``rd``/``rdp`` and the two session routes; anything else is a
     404 and is listed in :attr:`unrouted`. Like the engine it answers 401 ``unauthorized`` to a request that carries an expired or
     unknown identity token, except on the identity ``bind`` and ``renew`` routes, where ``AuthFilter`` ignores the token.
@@ -306,6 +310,8 @@ class StubIdentityEngine:
                 if bound[2] != "bind":
                     return 200, {"ok": True}
                 return self._bind(now, bound[1], body or {})
+            if method == "POST" and (thread_bound := THREAD_BIND_ROUTE.fullmatch(route)):
+                return self._bind_ephemeral_thread(now, thread_bound[1], body or {})
             if method == "POST" and route == "/v1/tuples/out":
                 return self._unknown_target(body) or (200, self._store(now, owner, body))
             if method == "POST" and READ_ROUTE.fullmatch(route):
@@ -321,9 +327,36 @@ class StubIdentityEngine:
             return 404, {"error": "unrouted"}
 
     def _index_session(self, identity: str, session: Any) -> None:
-        if isinstance(session, str) and session.strip():
-            self.session_index[session] = identity
-            self._session_gen[session] = self._holders.get(identity, {}).get("generation", 1)
+        """Index *session* to *identity* at its current generation, and record it as the holder's session (the engine's
+        ``holder_session_id``): every caller has just made the process that names it the holder."""
+        named = session if isinstance(session, str) and session.strip() else None
+        if identity in self._holders:
+            self._holders[identity]["session"] = named
+        if named is not None:
+            self.session_index[named] = identity
+            self._session_gen[named] = self._holders.get(identity, {}).get("generation", 1)
+
+    def _bind_ephemeral_thread(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``POST /v1/identity/<id>/bind-ephemeral-thread``: :meth:`_bind` with ``IdentityRepository.bind``'s ``ephemeral``
+        preconditions. The event is ``start`` or ``resume`` (400 ``bad_event``). Past the generation check, the bind is 409
+        ``binding_changed`` unless the identity is ephemeral, the evidence names a session, the identity is unheld or held by
+        that session, and the session index names this identity at this generation (``requireIndex``)."""
+        if body.get("event") not in ("start", "resume"):
+            return 400, {"error": "bad_event", "message": "expected start or resume"}
+        changed = 409, {"error": "binding_changed", "message": "the thread no longer holds this binding"}
+        expected = body.get("expected_generation")
+        rec = self._holders.get(identity)
+        if rec is None:
+            if identity in self._seats and expected == 0:  # a seat (generation 0) is not ephemeral
+                return changed
+            return self._bind(now, identity, body)  # 404 unknown_identity, 400 or 409 generation_conflict, as a bind
+        if expected == rec["generation"]:
+            session = body.get("session_id")
+            held = rec.get("state", "live") in ("live", "lapsed") and rec["holder"] is not None
+            if (not isinstance(session, str) or (held and rec.get("session") != session)
+                    or self.session_index.get(session) != identity or self._session_gen.get(session) != expected):
+                return changed
+        return self._bind(now, identity, body)
 
     def _bind(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """``IdentityRepository.bind`` for the events this stand-in serves. A bind needs an ``event`` the engine knows and an
@@ -411,7 +444,12 @@ class StubIdentityEngine:
         return 200, {"bindings": rows}
 
     def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/<id>``. The engine answers it and the mail fence (:meth:`_unknown_target`) from one record
+        table, so a seat the fence takes mail for is shown too: kind ``seat``, generation 0, ``unheld``, as
+        ``IdentityRepository.insertRecord`` writes one. The product's send check reads this route (nexus-6n1kh)."""
         if identity not in {i.identity for i in self.issued}:
+            if identity in self._seats and identity not in self._holders:
+                return 200, {"id": identity, "kind": "seat", "state": "unheld", "generation": 0, "holder": None}
             return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
         rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None, "evidence": None})
         return 200, {"id": identity, "kind": "ephemeral", "state": rec.get("state", "live"), "generation": rec["generation"],

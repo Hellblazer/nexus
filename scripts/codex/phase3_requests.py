@@ -27,7 +27,7 @@ from phase3_lapse import EngineRequest
 from phase3_model import READ_DEADLINE_S
 
 #: The routes the hook's read sends, by what each is for: the identity bind, the capability probe, the read, the sender lookups.
-_BIND = re.compile(r"/v1/identity(/i[0-9]+/bind)?")
+_BIND = re.compile(r"/v1/identity(/i[0-9]+/bind(-ephemeral-thread)?)?")
 _LOOKUP = re.compile(r"/v1/identity/sessions/.*")
 HOOK_ROUTES = {"/version": "probe", "/v1/tuples/mailbox_peek": "read"}
 #: The tool whose call sends the probe, the read and the lookups (the server's ``mailbox_peek``, which the hook runs): one call sends each
