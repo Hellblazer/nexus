@@ -199,6 +199,12 @@ def test_an_oversized_continuations_draft_is_named_not_shown(root: Path) -> None
     assert str(draft) in said and "half a thought" not in said and c.context_chars(said) <= c.CONTEXT_CAP
 
 
+def test_the_first_prompt_of_an_oversized_continuation_says_what_to_do_when_the_rest_cannot_be_read() -> None:
+    prompt = c.first_prompt(NONCE, "/elsewhere/x.md")
+    assert "If you cannot read the rest, report that and stop." in prompt
+    assert "cannot read the rest" not in c.first_prompt(NONCE)
+
+
 def test_the_first_prompt_of_an_oversized_continuation_says_to_read_the_rest(root: Path) -> None:
     path = armed(root, text=padded(12_000))
     rest = c.prompt_rest(path)

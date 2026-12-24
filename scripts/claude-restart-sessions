@@ -1800,6 +1800,7 @@ handoff_path = _RC.handoff_path
 record_in_plan = _RC.record_in_plan
 record_launch = _RC.record_launch
 record_successor = _RC.record_successor
+verified_tally = _RC.verified_tally
 identity_generation = _RC.identity_generation
 check_unavailable = _RC.check_unavailable
 finish_plan = _RC.finish_plan
@@ -2576,6 +2577,8 @@ STUCK: list[str] = []
 
 #: Old session ids whose fresh session was given its verified continuation (the "M verified" count).
 VERIFIED: set[str] = set()
+#: Those of them whose file was too long to be shown whole.
+PARTIAL: set[str] = set()
 def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = False) -> bool:
     """Confirm the fresh session started on its command-line first prompt (which names the handoff).
 
@@ -3843,7 +3846,7 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
     names = {s["sessionId"]: label(s) for s in found}
     fell_back = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "resumed"] if a.fresh else []
     unverified = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "fresh" and sid not in VERIFIED]
-    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {len(VERIFIED)} verified, "
+    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {verified_tally()}, "
         f"{kinds.count('resumed')} resumed)"
         + (f"; asked --fresh but resumed: {', '.join(fell_back)}" if fell_back else "")
         + (f"; fresh but not verified: {', '.join(unverified)}" if unverified else "")

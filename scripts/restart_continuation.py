@@ -331,8 +331,17 @@ def note_verification(name: str, s: dict, session_id: str) -> None:
     else:
         S.VERIFIED.add(s["sessionId"])
         S.record_successor(s, session_id, (s.get("launched") or {}).get("generation"))
-        what = "the first part" if plan.get("partial") else "the text"
-        S.log(f"OK {name}: continuation verified; {what} of {plan['path']} is in its context")
+        if plan.get("partial"):
+            S.PARTIAL.add(s["sessionId"])
+            S.log(f"OK {name}: continuation verified for the part shown; the first part of {plan['path']} is in its "
+                  f"context and it was told to read the rest, which is not checked")
+        else:
+            S.log(f"OK {name}: continuation verified; the text of {plan['path']} is in its context")
+
+
+def verified_tally() -> str:
+    """The done line's "M verified", with how many of them were shown only part of their file."""
+    return f"{len(S.VERIFIED)} verified" + (f" ({len(S.PARTIAL)} partial)" if S.PARTIAL else "")
 
 
 def check_unavailable() -> str:
@@ -515,7 +524,7 @@ def revive_plan(a: argparse.Namespace) -> int:
         S.log(f"FAIL {S.label(s)}: no live session after {a.verify_timeout}s; check its {a.tmux_session} window")
     resumed = sum(1 for _s, kind, _d in back if kind == "resume")
     unchecked = [S.label(s) for s, _kind, _d in back if (s.get("successor") or {}).get("unverified")]
-    S.log(f"=== relaunch from plan done: {len(back)} of {len(found)} back ({fresh} fresh, {len(S.VERIFIED)} verified, "
+    S.log(f"=== relaunch from plan done: {len(back)} of {len(found)} back ({fresh} fresh, {S.verified_tally()}, "
         f"{resumed} resumed)" + (f"; started unverified: {', '.join(unchecked)}" if unchecked else "")
         + (f"; {running} already live" if running else ""))
     return 0 if len(back) + running == len(found) else 1

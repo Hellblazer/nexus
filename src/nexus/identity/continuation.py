@@ -268,7 +268,7 @@ def first_prompt(nonce: str, rest: str = "") -> str:
     """The restarted session's first prompt. :func:`check_start` reads the nonce back out of it. It names a file only
     when *rest* (:func:`prompt_rest`) says the start check cannot show the whole of it."""
     what = (f"the first part of your verified continuation is in your context above; read the remaining sections from "
-            f"{rest}, then carry on from it" if rest else
+            f"{rest}, then carry on from it. If you cannot read the rest, report that and stop" if rest else
             "your verified continuation is in your context above; carry on from it")
     return (f"Restart continuation {nonce}: {what}. If the session-start check printed continuation REFUSED, or no "
             f"verified continuation is above, report that and stop.")

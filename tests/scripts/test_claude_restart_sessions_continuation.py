@@ -413,6 +413,7 @@ def test_an_oversized_handoff_is_accepted_and_its_launch_says_to_read_the_rest(c
     s["handoff_prompts"] = 1
     prompt, refused = crs.arm_continuation(s, path, "")
     assert refused == "" and f"read the remaining sections from {path}" in prompt
+    assert "If you cannot read the rest, report that and stop" in prompt
     assert s["continuation"]["partial"] is True
 
     monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
@@ -843,6 +844,22 @@ def test_a_refused_record_leaves_no_accepted_hash_in_the_plan_so_the_log_and_the
     assert crs.revive_plan(_from_plan(plan_file)) == 0
     args = _launch_line_args(windows[0])
     assert args[args.index("--resume") + 1] == "old-sid"
+
+
+@pytest.mark.parametrize(("partial", "tally"), [(True, "1 verified (1 partial)"), (False, "1 verified,")],
+                         ids=["partial", "whole"])
+def test_a_session_shown_only_part_of_its_file_is_counted_apart(crs, monkeypatch, tmp_path, partial, tally) -> None:
+    """It is verified for what was shown; whether it read the rest nobody checks."""
+    s, plan_file, _path = _planned(crs, monkeypatch, tmp_path)
+    body = json.loads(plan_file.read_text())
+    if partial:
+        body["sessions"][0]["continuation"]["partial"] = True
+    plan_file.write_text(json.dumps(body))
+    _from_plan_box(crs, monkeypatch, tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    assert f"(1 fresh, {tally}" in _log(tmp_path)
+    if partial:
+        assert "verified for the part shown" in _log(tmp_path)
 
 
 def test_a_file_still_being_written_is_not_accepted(crs, monkeypatch, tmp_path) -> None:
