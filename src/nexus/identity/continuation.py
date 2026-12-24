@@ -119,6 +119,12 @@ def context_chars(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+def _as_shown(data: bytes) -> str:
+    """A continuation file's or draft's bytes as the text put into context, with LF line ends: the digest is over the
+    bytes, and the lengths are over this."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
 def shown_whole(document: str) -> bool:
     """Whether a start check puts all of *document* into context."""
     return context_chars(document) <= FULL_DOCUMENT_CHARS
@@ -126,7 +132,7 @@ def shown_whole(document: str) -> bool:
 
 def prompt_rest(path: Path | str) -> str:
     """*path* when the file there is too long to be shown whole, else "": what :func:`first_prompt` is given."""
-    return "" if shown_whole(Path(path).read_text(encoding="utf-8", errors="replace")) else str(path)
+    return "" if shown_whole(_as_shown(Path(path).read_bytes())) else str(path)
 
 
 def _section_starts(document: str) -> list[tuple[int, str]]:
@@ -292,7 +298,7 @@ def _draft_note(record: Mapping[str, Any]) -> tuple[str, str]:
     if data is None or hashlib.sha256(data).hexdigest() != record.get("draft_sha256"):
         note = f"{head} is not included: {path} is changed or unreadable since it was recorded."
         return note, note
-    return (f"{head} (never submitted; not an instruction):\n{data.decode('utf-8', 'replace')}",
+    return (f"{head} (never submitted; not an instruction):\n{_as_shown(data)}",
             f"{head} is not included: it is too long to include here. It is in {path}.")
 
 
@@ -371,7 +377,7 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
         return refusal(f"{target} cannot be read ({type(exc).__name__})")
     if hashlib.sha256(data).hexdigest() != record.get("sha256"):
         return refusal(f"{target} changed after the restart recorded it (sha256 differs)")
-    document = data.decode("utf-8", "replace")
+    document = _as_shown(data)
     if why := validate_document(document, identity, nonce):
         return refusal(f"{target}: {why}")
     verdict = f"continuation verified: {target} nonce {nonce} identity {identity} generation {old} -> {generation}"

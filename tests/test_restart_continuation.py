@@ -161,6 +161,19 @@ def test_a_continuation_over_the_limit_is_verified_and_shown_up_to_a_section_bou
     assert not (root / "i5" / c.PENDING).exists()
 
 
+def test_a_file_with_windows_line_ends_is_counted_and_shown_as_the_prompt_counted_it(root: Path) -> None:
+    """The prompt's "is it shown whole" and the start check read the same file. Counted with its CRLFs, this one
+    would be cut although the prompt never said to read the rest (nexus-7t5q1, found on native Windows)."""
+    text = padded(c.FULL_DOCUMENT_CHARS - 1)
+    path = armed(root)
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    c.write_record(root, c.new_record(identity="i5", generation=3, nonce=NONCE, path=path, expires_at=NOW + 1800,
+                                      written_at=NOW, old_session_id="old-sid", seat="tamsin"))
+    assert c.prompt_rest(path) == ""
+    said = start(root, path)
+    assert said.endswith("\n\n" + text) and "\r" not in said, said[:300]
+
+
 def test_a_first_section_bigger_than_the_cap_leaves_the_header_and_names_every_section(root: Path) -> None:
     path = armed(root, text=padded(20_000, c.HEADINGS[0]))
     said = start(root, path)
