@@ -26,8 +26,8 @@ is a look and not such a call (nexus-fban1): it takes up the identity the thread
   ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
   no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
 * a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held
-  (its identity is released, see :data:`MAX_THREADS`);
-  never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
+  (its identity is released, see :data:`MAX_THREADS`); leases that hold no identity are counted apart and push out none
+  that does; never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
   keeps one identity from its first token lookup to its last;
 * a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
   at shutdown. Its flagged rows are written to T2 first (:func:`_drain_store`), so ``scratch_manage flag`` is kept past
@@ -60,7 +60,8 @@ _log = structlog.get_logger(__name__)
 
 _NAMESPACE = thread_session.NAMESPACE
 _THREAD_ID = thread_session.THREAD_ID
-#: Leases kept at once; the least recently used is let go and its ephemeral identity RELEASED (RDR-268 Step 8, Sam 2026-12-18),
+#: Leases that hold an identity kept at once, and as many again that hold none (a thread only looked at, nexus-fban1); the
+#: least recently used of each is let go. A let-go lease's ephemeral identity is RELEASED (RDR-268 Step 8, Sam 2026-12-18),
 #: so another process that serves the thread takes the same identity up at once, and a thread that comes back to this process
 #: takes it up again (one ``started_at`` per session). The release runs on a worker of its own, never on the thread that
 #: serves a call (:class:`_Release`): the evicted lease keeps renewing until the release is settled, an attempt that cannot
@@ -343,16 +344,20 @@ class ThreadIdentities:
             return self._leases.get(thread_id)
 
     def ensure(self, thread_id: str) -> Any | None:
-        """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed. A thread
-        let go to keep the cap has its lease shut down and its subscription set dropped; never the thread just served and
-        never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller on the event loop runs it in a
-        thread. The lease is made outside the registry lock, which :meth:`pin` and :meth:`unpin` take on the event loop:
-        the first caller for a thread reserves the slot and builds, any other caller for it waits for that build."""
+        """The lease of *thread_id*, made on first use and made ready for the work at hand: bound, or recovered when its
+        token lapsed; under :func:`identity_lease.resume_only` it takes up the thread's identity and creates none. A thread
+        let go to keep the cap (:meth:`_over_threads_locked`) has its lease shut down and its subscription set dropped;
+        never the thread just served and never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller
+        on the event loop runs it in a thread. The lease is made outside the registry lock, which :meth:`pin` and
+        :meth:`unpin` take on the event loop: the first caller for a thread reserves the slot and builds, any other caller
+        for it waits for that build."""
         with self._lock:
             if self._closed:
                 return None
-            self._served[thread_id] = None
-            self._served.move_to_end(thread_id)
+            # a look loads no subscription set, so a thread only ever looked at takes none of the set slots
+            if thread_id in self._served or not identity_lease.looking():
+                self._served[thread_id] = None
+                self._served.move_to_end(thread_id)
             lease = self._leases.get(thread_id) if self._build is not None else None
             making = None
             owner = False
@@ -371,11 +376,12 @@ class ThreadIdentities:
         with self._lock:
             if lease is not None and self._leases.get(thread_id) is lease:
                 self._leases.move_to_end(thread_id)
-            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
+        if lease is not None:
+            lease.ensure_live()
+        # after the bind: a thread takes an identity slot by holding an identity
+        with self._lock:
+            forgotten, dropped = self._over_threads_locked(thread_id) if not self._closed else ([], [])
         self._release(forgotten, dropped)
-        if lease is None:
-            return None
-        lease.ensure_live()
         return lease
 
     async def ensure_for_call(self, thread_id: str, deadline: float | None) -> bool:
@@ -470,25 +476,31 @@ class ThreadIdentities:
             forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
         self._release(forgotten, dropped, background=True)
 
-    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, _Release]]]:
-        """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
-        used one, and never a thread with a call in flight: it is let go when its last call ends. Only the registry's own
-        books are touched here: the subscription cache is reached by :meth:`_release`, with this lock released, because a
-        set that is loading holds the cache lock and reaches :meth:`lease` for the token header."""
-        forgotten = self._least_used(self._served)
+    def _over_threads_locked(self, serving: str | None = None) -> tuple[list[str], list[tuple[str, _Release]]]:
+        """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Leases that hold an
+        identity and leases that hold none (a thread only looked at, a bind that has not succeeded) are counted apart, so
+        the second kind never pushes out the first. Never the most recently used one or *serving*, and never a thread with
+        a call in flight: it is let go when its last call ends. Only the registry's own books are touched here: the
+        subscription cache is reached by :meth:`_release`, with this lock released, because a set that is loading holds the
+        cache lock and reaches :meth:`lease` for the token header."""
+        forgotten = self._least_used(list(self._served), (serving, next(reversed(self._served), None)))
         for thread_id in forgotten:
             del self._served[thread_id]
-        dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in self._least_used(self._leases)]
+        holding = [t for t, lease in self._leases.items() if getattr(lease, "identity", None) is not None]
+        empty = [t for t in self._leases if t not in set(holding)]
+        keep = (serving, next(reversed(self._leases), None))
+        victims = self._least_used(holding, keep) + self._least_used(empty, keep)
+        dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in victims]
         for t, release in dropped:
             self._releases.setdefault(t, []).append(release)
         return forgotten, dropped
 
-    def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
+    def _least_used(self, held: list[str], keep: tuple[str | None, ...]) -> list[str]:
         victims: list[str] = []
-        for candidate in list(held)[:-1]:
+        for candidate in held:
             if len(held) - len(victims) <= MAX_THREADS:
                 break
-            if not self._busy.get(candidate):
+            if candidate not in keep and not self._busy.get(candidate):
                 victims.append(candidate)
         return victims
 

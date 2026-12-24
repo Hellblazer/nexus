@@ -186,6 +186,13 @@ def _count_failure(now: float, why: str) -> None:
     _log.warning("mailbox_peek_unchecked", why=why, failures=_STATE.failures)
 
 
+def _count_success() -> None:
+    """The engine answered: the breaker counts consecutive failures, so the run starts again."""
+    with _STATE.lock:
+        _STATE.failures = 0
+        _STATE.open_until = 0.0
+
+
 def breaker_open() -> bool:
     """Whether the breaker skips the engine now. The Codex identity bind reads it so an open breaker costs no bind wait."""
     return _STATE.open_until > time.monotonic()
@@ -376,7 +383,10 @@ def _peek(deps: Deps) -> str:
         who = _held_by(deps)
         if who:
             return response(NOTICE_HELD.format(who=who))
-        return response("" if _no_identity(deps) else NOTICE_UNCHECKED)
+        if not _no_identity(deps):
+            return response(NOTICE_UNCHECKED)
+        _count_success()  # the engine answered that this thread has none: a run of failures ends here
+        return response("")
     held = getattr(record, "token", None)
     scope = deps.scope()
     supported = _STATE.capability
@@ -413,9 +423,7 @@ def _peek(deps: Deps) -> str:
     except Exception as exc:  # noqa: BLE001
         return _failed(deps, f"read:{type(exc).__name__}")
     # The breaker measures engine reads. Sender lookups can outlast failures on other threads.
-    with _STATE.lock:
-        _STATE.failures = 0
-        _STATE.open_until = 0.0
+    _count_success()
     _check_cancelled()  # includes the re-read after a refused token
     rows = _labelled(refs, deps.identity_of())
     with _STATE.lock:

@@ -136,6 +136,8 @@ class TickReport:
     forked: bool = False
     superseded: bool = False
     error: str | None = None
+    #: :attr:`IdentityLease.nothing_to_take_up` as this tick left it, read under the tick lock that writes it.
+    nothing_to_take_up: bool = False
 
 
 #: RDR-253 Step 5: called with the new identity whenever a lease adopts one (a late token file, a switch, a
@@ -204,13 +206,18 @@ def resume_only() -> Iterator[None]:
     """The work inside is a look (a Codex thread's prompt-time ``mailbox_peek``, RDR-268), not a call that asks for an
     identity (nexus-fban1). A resumable lease built or made ready here takes up the identity its session already has, live,
     and creates none: not a first one, and not a replacement for one that ended or was released, whether or not a call has
-    asked the lease before. A lease built here stays so, the heartbeat included, until :meth:`IdentityLease.ensure_live`
-    runs outside. A lease that is not resumable is unaffected."""
+    asked the lease before. A lease built here, or one a look here found nothing for, stays so, the heartbeat included,
+    until :meth:`IdentityLease.ensure_live` runs outside. A lease that is not resumable is unaffected."""
     token = _RESUME_ONLY.set(True)
     try:
         yield
     finally:
         _RESUME_ONLY.reset(token)
+
+
+def looking() -> bool:
+    """Whether the work now is a look (:func:`resume_only`)."""
+    return _RESUME_ONLY.get()
 
 
 class IdentityLease:
@@ -268,7 +275,10 @@ class IdentityLease:
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
         # A thread's lease made by a look may only take an identity up, until a call asks for one (:func:`resume_only`).
         self._may_create = not (process_session is not None and process_session.resumable and _RESUME_ONLY.get())
-        self._nothing_to_take_up = False          # the last bind without that permission found no identity to take up
+        # The last bind without that permission found no identity to take up. Written only by _bind_process, under the tick
+        # lock; due() and the property read it with no lock. One bool: a stale read costs at most one heartbeat, which
+        # creates nothing because the look that found nothing also took _may_create back.
+        self._nothing_to_take_up = False
         self._fork_warned: set[str] = set()
         self._started = clock()
         self._next_heartbeat = 0.0
@@ -355,8 +365,8 @@ class IdentityLease:
     def due(self) -> bool:
         """Whether a heartbeat is due now (every second inside the startup window while unbound, else every 60). One is also
         due at once after the wall clock stepped backwards, which would otherwise stall the schedule by the step. None is due
-        while there is no identity to keep and none may be made (:func:`resume_only`): only a call asks again."""
-        if self._nothing_to_take_up and not self._may_create:
+        after a look (:func:`resume_only`) found nothing to take up: only a call asks again."""
+        if self._nothing_to_take_up:
             return False
         now = self._clock()
         return now >= self._next_heartbeat or (self._last_wall is not None and now < self._last_wall)
@@ -405,6 +415,7 @@ class IdentityLease:
                 report.error = f"{type(exc).__name__}: {exc}"
                 _log.warning("identity_lease_tick_failed", error=report.error)
             report.superseded = self.superseded
+            report.nothing_to_take_up = self.nothing_to_take_up
         return report
 
     def _observe_wake(self, now: float) -> None:
@@ -675,9 +686,12 @@ class IdentityLease:
     # ── unbound: the pending bind ───────────────────────────────────────────
 
     def _creating(self) -> bool:
-        """Whether this attempt may make an identity: a call has asked this lease for one, and this work is not a look
-        (:func:`resume_only`), which creates none even for a lease a call has asked before."""
-        return self._may_create and not _RESUME_ONLY.get()
+        """Whether this attempt may make an identity. Not while the work is a look (:func:`resume_only`) at a resumable
+        lease, whether or not a call has asked it before. Nor for a lease born of a look, or one a look found nothing for,
+        until a call asks (:meth:`ensure_live`)."""
+        facts = self._process_session
+        looking_at_it = _RESUME_ONLY.get() and facts is not None and facts.resumable
+        return self._may_create and not looking_at_it
 
     def _bind_process(self) -> bool:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
@@ -694,6 +708,8 @@ class IdentityLease:
             return False
         if view is None:
             if not may_create:
+                # no heartbeat may make one either, not even one already past due(): only the next call
+                self._may_create = False
                 self._nothing_to_take_up = True
                 return False
             evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
@@ -873,18 +889,21 @@ class IdentityLease:
         so a run of calls against an engine that is down is not a run of connect attempts. A call outside
         :func:`resume_only` asks for the identity: from then on the lease may make one. A look that found nothing to take
         up sets no back-off, so the first call after it is not made to wait."""
-        if not _RESUME_ONLY.get():
+        asking = not _RESUME_ONLY.get()
+        if asking:
             self._may_create = True
         if self._process_session is None or self.superseded or self._closed or self._ready():
             return
         with self._ensure_lock:
+            if asking:
+                self._may_create = True   # again: a look that held the lock may have taken it back
             if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
                 return
             suspected = self._suspect
-            self.tick()
+            report = self.tick()
             # a lease taken for a suspect waits out the window even when it recovers: an engine that keeps refusing a fresh
             # token must not be asked to start the identity again at every prompt
-            settled = self._ready() or self.nothing_to_take_up
+            settled = self._ready() or report.nothing_to_take_up
             self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not settled else 0.0
 
     def _pending_bind(self) -> bool:

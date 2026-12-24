@@ -279,6 +279,19 @@ def test_a_thread_with_no_identity_has_no_mail_and_makes_no_call() -> None:
     assert w.reads == [] and w.probes == 0 and mp._STATE.failures == 0
 
 
+def test_a_no_identity_answer_ends_a_run_of_failures() -> None:
+    """The breaker counts consecutive failures; an engine that just answered "no identity" answered."""
+    w = World(answers=[TimeoutError("slow")] * (mp.BREAKER_FAILURES - 1))
+    for _ in range(mp.BREAKER_FAILURES - 1):
+        assert context(mp.peek(w.deps())) == mp.NOTICE_UNCHECKED
+    nobody = w.deps()
+    nobody.token, nobody.no_identity = lambda: None, lambda: True
+    assert mp.peek(nobody) == ""
+    w.answers = [TimeoutError("slow")]
+    assert context(mp.peek(w.deps())) == mp.NOTICE_UNCHECKED
+    assert not mp._STATE.open_until and mp._STATE.failures == 1
+
+
 def test_a_holder_is_named_before_no_identity_is_considered() -> None:
     w = World(token=None)
     deps = w.deps()
