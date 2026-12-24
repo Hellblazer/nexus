@@ -669,6 +669,28 @@ def test_an_unverified_fresh_launch_is_started_fresh_again_from_the_plan_never_r
     assert _entry(plan_file)["successor"] == {"sessionId": "third-sid", "generation": 5}
 
 
+@pytest.mark.parametrize("seatless", [
+    {"kind": "ephemeral", "name": None}, {},
+], ids=["no-seat", "no-identity"])
+def test_a_cat_launch_is_resumed_from_the_plan_and_said_to_have_started_unverified(
+        crs, monkeypatch, tmp_path, held, seatless: dict) -> None:
+    """No start check runs for it, so it can never verify; it is still the session that did the work since the roll."""
+    held.update(seatless) if seatless else held.clear()
+    _s, plan_file, path = _rolled(crs, monkeypatch, tmp_path, why="never asked")
+    successor = _entry(plan_file)["successor"]
+    assert (successor["sessionId"], successor["unverified"]) == ("new-sid", True)
+
+    for reboot in (1, 2):  # the mark survives the resume that the first one records
+        _reboot_again(tmp_path)
+        windows = _from_plan_box(crs, monkeypatch, tmp_path)
+        assert crs.revive_plan(_from_plan(plan_file)) == 0, reboot
+        args = _launch_line_args(windows[0])
+        assert args[args.index("--resume") + 1] == "new-sid" and path not in windows[0]
+    said = _log(tmp_path)
+    assert said.count("wren: resuming new-sid (started unverified: no identity/seat)") == 2
+    assert said.count("(0 fresh, 0 verified, 1 resumed); started unverified: wren") == 2
+
+
 def test_an_unverified_launch_with_no_good_handoff_left_resumes_the_old_session_and_says_so(
         crs, monkeypatch, tmp_path, held) -> None:
     _s, plan_file, path = _rolled(crs, monkeypatch, tmp_path, why="its start check refused it")

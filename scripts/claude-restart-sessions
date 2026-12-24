@@ -91,7 +91,8 @@ given, in which case it is restarted with --resume (2026-10-31, for 7.91.0).
 
 For a reboot: --fresh --handoffs-only writes the handoffs and records good for 24 h and restarts nothing; after
 the reboot, --from-plan <plan> relaunches that plan's sessions. A session whose fresh start verified its
-continuation is resumed, as is one the plan resumed. Every other one starts fresh on its continuation when the file
+continuation is resumed, as is one the plan resumed, and one with no identity or seat, which was started
+unverified and is logged so. Every other one starts fresh on its continuation when the file
 is unchanged and the old session took no prompt since, and else resumes the old session; a fresh start that did not
 verify is never resumed, and the log says which of the two was done. A run that wrote continuations keeps its plan
 for this.
@@ -1542,8 +1543,14 @@ def restart(s: dict, handoff: str = "") -> bool:
                 match = bool(d and d.get("sessionId") == s["sessionId"])
             if (match and int(d.get("pid", 0)) != s["pid"]
                     and str(d.get("tmux", "")).rsplit(".", 1)[-1] == pane and alive(int(d["pid"]))):
-                # A resume is its own successor; a fresh start is one only once its start check verifies it.
-                (record_launch if handoff else record_successor)(s, str(d.get("sessionId")))
+                # A resume is its own successor; a fresh start is one only once its start check verifies it, except
+                # where no check can run (no identity or seat: it was typed `cat`), which is recorded as unverified.
+                if not handoff:
+                    record_successor(s, str(d.get("sessionId")))
+                elif (s.get("continuation") or {}).get("armed"):
+                    record_launch(s, str(d.get("sessionId")))
+                else:
+                    record_successor(s, str(d.get("sessionId")), unverified=True)
                 if not handoff:
                     log(f"OK {name}: resumed {'late ' if late else ''}as pid {d['pid']}")
                     RESULTS[s["sessionId"]] = "resumed"

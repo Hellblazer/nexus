@@ -123,13 +123,13 @@ def record_in_plan(s: dict) -> None:
         S.log(f"WARN {S.label(s)}: could not record its continuation in the plan {S.PLAN_PATH} ({e})")
 
 
-def _note_in_plan(s: dict, key: str, session_id: str, generation: int | None) -> None:
+def _note_in_plan(s: dict, key: str, session_id: str, generation: int | None, **marks: bool) -> None:
     plan = s.get("continuation")
     if not plan:
         return
     if generation is None and type(plan.get("generation")) is int:
         generation = plan["generation"] + 1
-    s[key] = {"sessionId": session_id, "generation": generation}
+    s[key] = {"sessionId": session_id, "generation": generation, **marks}
     S.record_in_plan(s)
 
 
@@ -140,11 +140,13 @@ def record_launch(s: dict, session_id: str, generation: int | None = None) -> No
     _note_in_plan(s, "launched", session_id, generation)
 
 
-def record_successor(s: dict, session_id: str, generation: int | None = None) -> None:
+def record_successor(s: dict, session_id: str, generation: int | None = None, *, unverified: bool = False) -> None:
     """Note in this run's plan that *session_id* took over from *s*, so --from-plan resumes that one and never starts
     the old handoff again. Called for a plain resume, and for a fresh start only once its start check verified the
-    handoff and used the record. *generation* is what its identity is at; by default one past the recorded one."""
-    _note_in_plan(s, "successor", session_id, generation)
+    handoff and used the record. A session with no identity or seat is handed its file with no check to run: it is
+    recorded too, as *unverified*, since it is the one that works on from here. *generation* is what its identity is
+    at; by default one past the recorded one."""
+    _note_in_plan(s, "successor", session_id, generation, **({"unverified": True} if unverified else {}))
 
 
 def identity_generation(identity: str) -> tuple[int | None, str]:
@@ -429,6 +431,8 @@ def revive_plan(a: argparse.Namespace) -> int:
                 S._cont().write_record(S.continuations(), record)
         elif action == "resume":
             S.log(f"{S.label(s)}: resuming, not fresh: {value}")
+        elif action == "successor" and s["successor"].get("unverified"):
+            S.log(f"{S.label(s)}: resuming {value[:8]} (started unverified: no identity/seat)")
         elif action == "successor":
             S.log(f"{S.label(s)}: session {value[:8]} took over from it; resuming that one")
         else:
@@ -469,8 +473,14 @@ def revive_plan(a: argparse.Namespace) -> int:
                 back.append((s, kind, d))
                 S.log(f"OK {S.label(s)}: back as pid {d.get('pid')} ({str(d.get('sessionId'))[:8]})")
                 now_at = generations.get(s["sessionId"])
-                note = S.record_launch if kind == "fresh" else S.record_successor
-                note(s, str(d.get("sessionId")), None if now_at is None else now_at + 1)
+                generation = None if now_at is None else now_at + 1
+                sid = str(d.get("sessionId"))
+                if kind == "fresh":
+                    S.record_launch(s, sid, generation)
+                else:  # a resumed session that had started unverified stays marked so
+                    was = s.get("successor") or {}
+                    S.record_successor(s, sid, generation,
+                                       unverified=bool(was.get("unverified")) and was.get("sessionId") == sid)
         if pending:
             S.time.sleep(1)
     S.TO_WAKE.extend(woken)
@@ -491,8 +501,10 @@ def revive_plan(a: argparse.Namespace) -> int:
     for s, _kind, _target, _pane in pending:
         S.log(f"FAIL {S.label(s)}: no live session after {a.verify_timeout}s; check its {a.tmux_session} window")
     resumed = sum(1 for _s, kind, _d in back if kind == "resume")
+    unchecked = [S.label(s) for s, _kind, _d in back if (s.get("successor") or {}).get("unverified")]
     S.log(f"=== relaunch from plan done: {len(back)} of {len(found)} back ({fresh} fresh, {len(S.VERIFIED)} verified, "
-        f"{resumed} resumed)" + (f"; {running} already live" if running else ""))
+        f"{resumed} resumed)" + (f"; started unverified: {', '.join(unchecked)}" if unchecked else "")
+        + (f"; {running} already live" if running else ""))
     return 0 if len(back) + running == len(found) else 1
 
 
