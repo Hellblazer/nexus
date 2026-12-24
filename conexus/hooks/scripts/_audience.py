@@ -1058,7 +1058,7 @@ def board_reminder_enabled() -> bool:
 
 
 def restart_continuation_check_enabled() -> bool:
-    """The user's ``restart_continuation_check`` setting (default false): whether SessionStart says if the session was
+    """The user's ``restart_continuation_check`` setting (default false): whether the start check says if a session was
     restarted on a verified continuation file. False on any error: it adds text to the session."""
     try:
         return _user_values()["restart_continuation_check"] is True

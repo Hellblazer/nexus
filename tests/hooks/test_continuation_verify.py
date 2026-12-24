@@ -133,7 +133,7 @@ def test_a_check_that_raises_on_a_continuation_launch_says_refused(pending, monk
 
 def test_the_hook_is_its_own_startup_entry_and_session_start_no_longer_carries_it() -> None:
     """Its own output: the file and the session guidance together would pass the cap on one hook's context."""
-    groups = json.loads((REPO / "conexus" / "hooks" / "hooks.json").read_text())["hooks"]["SessionStart"]
+    groups = json.loads((REPO / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
     [group] = [g for g in groups for h in g["hooks"] if h["args"][-1] == "continuation-check"]
     assert group["matcher"] == "startup"
     [hook] = [h for h in group["hooks"] if h["args"][-1] == "continuation-check"]
@@ -164,7 +164,7 @@ def test_the_real_hook_entry_point_end_to_end(tmp_path, bound_after: float) -> N
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "NEXUS_CONFIG_DIR": str(cfg),
            "NX_IDENTITY_TOKEN": str(token), c.CHECK_ENV: "1"}
     done = subprocess.run([str(claude), "-c", script, "claude", "-n", "wren", "--", c.first_prompt(NONCE)],
-                          input=json.dumps(_payload()), env=env, capture_output=True, text=True, timeout=60)
+                          input=json.dumps(_payload()), env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith(f"continuation verified: {path} nonce {NONCE} identity i5 generation 3 -> 4"), (
         done.stdout, done.stderr)

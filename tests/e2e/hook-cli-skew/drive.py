@@ -55,7 +55,8 @@ import shutil
 #: Pre/Post/PostToolUseFailure Bash, removed again 2026-10-25). A stated floor,
 #: not a derived one, on purpose: a derived count falls with the manifest.
 #: 22 with the UserPromptSubmit settings notice, nexus-sby49.12 (21 after the removal above; the notice is a new entry).
-DEFAULT_MIN_EXECUTED = 22
+#: 23 with the SessionStart continuation check, nexus-7t5q1.
+DEFAULT_MIN_EXECUTED = 23
 
 #: What the launcher writes when it finds no CLI (_cli_lookup.missing_note).
 _MISSING_MARK = "is not installed"
