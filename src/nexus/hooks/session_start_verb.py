@@ -69,7 +69,7 @@ def run(payload: dict | None) -> HookResult:
         src = payload.get("source")
         source = src if isinstance(src, str) and src else None
     # nexus-fban1: before the slow parts, look for runs Claude Code killed and write this run's marker.
-    watch = StartWatch.open(session_id=session_id, source=source)
+    watch = StartWatch.begin(session_id=session_id, source=source)
     finished = False
     try:
         output = hooks.session_start(claude_session_id=session_id, source=source)

@@ -239,8 +239,8 @@ def test_an_unattended_session_leaves_the_report_for_a_person(config: Path, monk
 
 def test_two_starts_that_both_see_a_kill_report_it_once(config: Path) -> None:
     _leftover(config, age=300)
-    first = runs_mod.StartWatch.open(session_id="a", source="startup")
-    second = runs_mod.StartWatch.open(session_id="b", source="startup")
+    first = runs_mod.StartWatch.begin(session_id="a", source="startup")
+    second = runs_mod.StartWatch.begin(session_id="b", source="startup")
     outs = [first.with_report(GUIDANCE), second.with_report(GUIDANCE)]
     assert [KILLED in o for o in outs] == [True, False]
 
@@ -249,7 +249,7 @@ def test_a_run_that_finishes_past_the_limit_keeps_its_marker_and_claims_nothing(
     # Where the kill misses the hook process itself (it can outlive the launcher on Windows), its output is discarded.
     leftover = _leftover(config, age=300)
     ticks = [1000.0]
-    watch = runs_mod.StartWatch.open(session_id="slow", source="clear", mono=lambda: ticks[0])
+    watch = runs_mod.StartWatch.begin(session_id="slow", source="clear", mono=lambda: ticks[0])
     ticks[0] += 41
     assert watch.with_report(GUIDANCE) == GUIDANCE
     watch.finish()

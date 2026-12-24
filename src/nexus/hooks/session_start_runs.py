@@ -260,8 +260,8 @@ class StartWatch:
         self._mono = mono
 
     @classmethod
-    def open(cls, *, session_id: str | None, source: str | None, env: Mapping[str, str] | None = None,
-             clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic) -> StartWatch:
+    def begin(cls, *, session_id: str | None, source: str | None, env: Mapping[str, str] | None = None,
+              clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic) -> StartWatch:
         """Look for killed runs, then write this run's marker. Call before the slow parts."""
         env = os.environ if env is None else env
         began = mono()
