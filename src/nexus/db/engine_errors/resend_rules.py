@@ -3,9 +3,12 @@
 """When an HTTP client may send a request again after it failed (nexus-lyfv5).
 
 A connection that drops after the request left does not say whether the engine applied it. A write sent again
-can be applied twice, or undo what another writer did in between, so a write is sent again only on evidence
-the engine never ran it: a connect that was refused or timed out, or a 401 (rejected before the handler).
-A read is sent again on any of the restart signatures.
+can be applied twice, or undo what another writer did in between, so after a transport failure a write is sent
+again only on evidence the engine never ran it: a connect that was refused or timed out, or a 401 (rejected
+before the handler). A read is sent again on any of the restart signatures.
+
+This governs transport failures. A gateway 502/503/504 is an HTTP response and is handled by
+:mod:`nexus.db.gateway_backoff`, which still resends writes on it (not the sweep routes).
 
 ``request_never_ran`` and ``is_retryable_endpoint_error`` serve the httpx clients (the T2 stores, the catalog,
 the pipeline, tuples); the rest serves the urllib vector client.
@@ -24,6 +27,20 @@ def request_never_ran(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 401
     return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionRefusedError))
+
+
+#: httpx failures raised before the request left: no local connection came free, the proxy refused the
+#: tunnel, or the URL names no protocol the client speaks.
+_NEVER_SENT = (httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol)
+
+
+def outcome_is_unknown(exc: BaseException) -> bool:
+    """True when the request may have reached the server, so a failed write may have been applied.
+
+    Narrower than ``not request_never_ran``: the :data:`_NEVER_SENT` failures did not reach the server either,
+    but they are not restart signatures, so nothing resends them.
+    """
+    return not (request_never_ran(exc) or isinstance(exc, _NEVER_SENT))
 
 
 def is_retryable_endpoint_error(exc: Exception) -> bool:

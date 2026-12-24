@@ -80,6 +80,7 @@ from nexus.db.t2.bearer_transport import bearer_httpx_kwargs as _bearer_httpx_kw
 from nexus.db.t2._remint_outcome import after_failed_retry, note_refusal_survived
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
+from nexus.db.pooled_http import MAX_IDLE_SECONDS
 from nexus.db.request_gate import before_request
 from nexus.db.engine_errors.resend_rules import is_retryable_endpoint_error as _is_retryable_endpoint_error
 from nexus.db.engine_errors.resend_rules import request_never_ran
@@ -147,11 +148,12 @@ _DEFAULT_TIMEOUT_S = 30.0
 # with ``serialize=False`` (the taxonomy batch hook, per the design doc's
 # risk note). ``max_keepalive_connections`` is kept at half of
 # ``max_connections`` (httpx's own default ratio) so idle connections don't
-# starve the pool of room for new ones. ``keepalive_expiry`` matches the
-# per-request timeout scale already used elsewhere in this module.
+# starve the pool of room for new ones. ``keepalive_expiry`` stays below the
+# engine's 30 s idle reaper (see ``pooled_http.MAX_IDLE_SECONDS``): a write sent
+# on a connection the engine is closing is not resent (nexus-lyfv5).
 _SHARED_CLIENT_MAX_CONNECTIONS = 16
 _SHARED_CLIENT_MAX_KEEPALIVE_CONNECTIONS = 8
-_SHARED_CLIENT_KEEPALIVE_EXPIRY_S = 30.0
+_SHARED_CLIENT_KEEPALIVE_EXPIRY_S = MAX_IDLE_SECONDS
 
 _SHARED_CLIENT_LIMITS = httpx.Limits(
     max_connections=_SHARED_CLIENT_MAX_CONNECTIONS,

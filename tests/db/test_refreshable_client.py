@@ -2410,7 +2410,7 @@ class TestSharedClient:
             assert passed == _SHARED_CLIENT_LIMITS
             assert passed.max_connections == 16
             assert passed.max_keepalive_connections == 8
-            assert passed.keepalive_expiry == 30.0
+            assert passed.keepalive_expiry == 20.0  # below the engine's 30 s idle reaper
             # The whole point: pinned, not whatever httpx ships as default.
             assert passed != httpx.Limits()
         finally:
