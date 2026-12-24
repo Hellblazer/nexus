@@ -112,11 +112,10 @@ registrations:
   modules:
   - launch/nx_launch.py
   - nexus.hooks.session_start_verb
-  - nexus.hooks.continuation_verify
   - nexus.session_start_guidance
   audience: EVERY-USER
   gate: none
-  evidence: 'product: session id, identity binding, the routing guidance, the mailbox arm (ledger G2, G5); the continuation verdict line only with restart_continuation_check (rule below)'
+  evidence: 'product: session id, identity binding, the routing guidance, the mailbox arm (ledger G2, G5)'
   target_state: as is
   phase: '-'
 - key: SessionStart launch/nx_launch.py nx-hook session-context
@@ -178,6 +177,20 @@ registrations:
   target_state: as is
   phase: '-'
   decision: D5
+- key: SessionStart hooks/scripts/nx_hook_shim.py continuation-check
+  event: SessionStart
+  matcher: startup
+  argv:
+  - hooks/scripts/nx_hook_shim.py
+  - continuation-check
+  modules:
+  - hooks/scripts/nx_hook_shim.py
+  - nexus.hooks.continuation_verify
+  audience: EVERY-USER
+  gate: none
+  evidence: 'nexus-7t5q1: a restarted session is given its verified continuation; says nothing and reads no file unless restart_continuation_check is set or a restart script launched it (rule below)'
+  target_state: as is
+  phase: '-'
 - key: SessionStart hooks/scripts/compact_checkpoint.py inject
   event: SessionStart
   matcher: compact
