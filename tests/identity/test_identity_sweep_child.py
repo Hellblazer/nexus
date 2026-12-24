@@ -50,7 +50,8 @@ class Box:
 
     def __init__(self, tmp_path: Path) -> None:
         self.now = [1_000.0]
-        self.engine = FakeEngine()
+        # an engine older than nexus-fban1 lists recorded-gone holders, so the sweep must still skip them itself
+        self.engine = FakeEngine(lists_recorded_gone=True)
         self.procs = FakeProcesses(tmp_path / "claude-sessions", host=HOST)
         self.identity_dir = tmp_path / "config" / "identity"
 
