@@ -413,7 +413,9 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
     Major version: the reference is the data directory's ``PG_VERSION`` (authoritative, needs no
     binary); without a cluster, the tree in service. The staged tree's major is read with its own
     libraries. A staged major that cannot be read while a reference exists is refused: it is not
-    provably the same major. With no reference at all there is nothing to strand.
+    provably the same major. With no reference at all there is nothing to strand. The one change of major let through is
+    a PostgreSQL 17 tree beside an older data directory with no extracted tree: nothing can serve that directory (the
+    engine refuses it), and ``nx daemon service pg-upgrade`` needs these binaries to move it.
 
     pgvector: on PostgreSQL 17 an extracted tree takes the same version or a newer patch of its line
     (:func:`_keeps_vector_line`); a lost tree takes only the exact recorded archive.
@@ -425,7 +427,8 @@ def _refuse_unsafe_swap(old_root: Path, new_root: Path, identity: str) -> None:
         reference, source = bundle_major(bundle_bin_dir(old_root)), "the bundle in service"
     if reference is not None:
         new = bundle_major(bundle_bin_dir(new_root))
-        if new != reference:
+        for_pg_upgrade = reference < 17 and new == 17 and not is_bundle_extracted(old_root)
+        if new != reference and not for_pg_upgrade:
             _log.warning(
                 "pg_bundle_major_change_refused", extract_root=str(old_root), reference=reference, incoming=new,
             )

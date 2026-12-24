@@ -16,6 +16,12 @@ PostgreSQL is gone, install the same major version first (for example Homebrew
 `postgresql@16`). If you do not need the data, skip all of this: move the data
 directory aside, and `nx init` provisions a new PostgreSQL 17 cluster.
 
+The bundle's PostgreSQL 17 has to be under `pg-bundle/` in the config directory.
+If it is not there, get it with `nx daemon service install-binary <tag>`, which
+downloads and extracts it beside the old data directory. `nx init` downloads
+nothing over an existing data directory, and `pg-upgrade` names the tag when it
+refuses for a missing bundle.
+
 `nx daemon service pg-upgrade --old-bin <bin dir>` does all of this for you: with no
 other flag it prints the plan and changes nothing, `--check-only` runs
 `pg_upgrade --check` against the real cluster with a temporary new one, and `--apply`

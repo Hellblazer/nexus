@@ -5,7 +5,8 @@ The held tag intended to publish, engine-service-v1.0.2, carries a PostgreSQL 19
 and later ordinary tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 and v1.0.1 failed qualification and are
 never published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
 or later, an install whose data directory is PostgreSQL 17 takes that one release's variant, whatever the pin has moved
-to. Every other install takes the asked tag's default.
+to. So does one whose data directory is older: ``nx daemon service pg-upgrade`` takes it to the bundle's PostgreSQL 17.
+Every other install takes the asked tag's default.
 
 The archive is always stored under the default name. In the sidecar ``asset`` is that local name, which the lost-tree
 recovery check reads, and ``source_url`` names the release asset the bytes came from.
@@ -57,7 +58,8 @@ def bundle_source(config_dir: Path, tag: str, platform_tag: str | None = None) -
     match = _TAG_RE.fullmatch(tag)
     if match is None or tuple(int(p) for p in match.groups()) < _FIRST_PG19_DEFAULT:
         return BundleSource(tag, default, 17)
-    if pg_bundle.cluster_major(config_dir) != 17:
+    cluster = pg_bundle.cluster_major(config_dir)
+    if cluster is None or cluster > 17:
         return BundleSource(tag, default, 19)
     variant = f"{default.removesuffix('.txz')}-pg17.12-vector{PG17_VARIANT_VECTOR}-pgbg2.0.5.txz"
     return BundleSource(PG17_SOURCE_TAG, variant, 17, PG17_VARIANT_VECTOR)

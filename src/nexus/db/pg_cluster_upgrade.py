@@ -324,7 +324,13 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
         if not new_bins.bin_dir.is_absolute():  # review r2: a relative NEXUS_PG_BIN would break once cwd moves
             new_bins = type(new_bins).from_dir(_absolute(new_bins.bin_dir))
     except PgBinaryNotFoundError as exc:
-        raise PgUpgradeRefused(f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {exc}") from None
+        from nexus.daemon.binary_install import resolve_service_tag  # noqa: PLC0415 — deferred, heavy; this refusal only
+
+        raise PgUpgradeRefused(
+            f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {exc}\n"
+            "`nx init` downloads nothing over an existing data directory. Download and extract the bundle with "
+            f"`nx daemon service install-binary {resolve_service_tag()} --config-dir {config_dir}`, then run this again."
+        ) from None
     for name in ("pg_upgrade", "vacuumdb"):
         if not (new_bins.bin_dir / name).is_file():
             raise PgUpgradeRefused(f"the bundle at {new_bins.bin_dir} has no {name}")

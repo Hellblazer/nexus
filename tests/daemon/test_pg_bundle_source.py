@@ -201,7 +201,7 @@ def test_the_reported_remedy_names_the_pg17_bundle(world, monkeypatch, mode):
 
 
 @pytest.mark.parametrize(("kw", "said"), [
-    ({"cluster": "16"}, ("PostgreSQL 16", "PostgreSQL 19")),  # no bundle of this release can take it
+    ({"cluster": "16"}, ("PostgreSQL 16", "PostgreSQL 17")),  # a swap moves no data: that is pg-upgrade's job
     ({"vector": "0.7.4"}, ("pgvector 0.8.7", "0.7.4")),       # the variant's pgvector is another line
 ], ids=["major-mismatch", "vector-line"])
 def test_no_remedy_is_promised_that_would_be_refused(world, monkeypatch, kw, said):

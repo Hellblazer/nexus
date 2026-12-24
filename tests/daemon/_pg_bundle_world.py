@@ -52,7 +52,7 @@ def _txz(
     stage = dest_dir / f"_stage_{name}"
     bundle = stage / "bundle"
     (bundle / "bin").mkdir(parents=True)
-    for tool in ("initdb", "pg_ctl", "psql", "createdb"):
+    for tool in ("initdb", "pg_ctl", "psql", "createdb", "pg_upgrade", "vacuumdb"):  # the last two are pg-upgrade's
         f = bundle / "bin" / (tool + _EXE)
         f.write_text("", encoding="utf-8")  # the binaries' presence is what extraction checks; pg_ctl's answer is below
     (bundle / "bin" / "pg_ctl.py").write_text(
