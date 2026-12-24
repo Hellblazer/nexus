@@ -856,6 +856,26 @@ def test_an_edit_made_after_the_handoff_was_accepted_gets_no_reboot_record(crs, 
     assert "REFUSED: no restart record (the file changed after it was accepted)" in _log(tmp_path)
 
 
+def test_a_fresh_start_whose_check_verified_is_counted_and_recorded(crs, monkeypatch, tmp_path) -> None:
+    """The whole road from started_on to the tally: the used record and the hook's attachment in the new transcript."""
+    _restart_env(crs, monkeypatch, tmp_path)
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    crs.arm_continuation(s, path, "")
+    directory = tmp_path / "cfg" / "continuations" / "i7"
+    os.rename(directory / "expected.json", directory / "consumed-new-sid.json")
+    _transcript(tmp_path, "new-sid", [_hook_said(_verified_line(s["continuation"]["nonce"]))])
+    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
+    d = {"sessionId": "new-sid", "pid": 999}
+
+    assert crs.started_on("wren", s, d, path) is True
+
+    assert crs.VERIFIED == {"old-sid"} and crs.verified_tally() == "1 verified"
+    assert _entry(plan_file)["successor"]["sessionId"] == "new-sid"
+
+
 def test_a_refused_record_leaves_no_accepted_hash_in_the_plan_so_the_log_and_the_relaunch_agree(
         crs, monkeypatch, tmp_path) -> None:
     """The plan's hash is what makes --from-plan start fresh: kept after a refusal, "after a reboot it is resumed"
