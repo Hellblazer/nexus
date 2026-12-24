@@ -1025,9 +1025,11 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
     # Hash only the generated entry points and parts, never stale files from a previous render.
     for name in DESCRIPTIONS:
         package = output / "codex" / name
+        entry_points = [p for p in written if p.is_relative_to(package / "skills")
+                        and (p.name == "SKILL.md" or p.match("full-skill-*.md"))]
+        # Keyed on the relative parts, not the Path: WindowsPath ordering ignores case and would reorder the committed manifest.
         files = {p.relative_to(package).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in sorted(written) if p.is_relative_to(package / "skills")
-                 and (p.name == "SKILL.md" or p.match("full-skill-*.md"))}
+                 for p in sorted(entry_points, key=lambda p: p.relative_to(package).parts)}
         write(package / "skill-files.json", _json(files))
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
     write(output / CATALOG, _json({"name": title[0], "interface": {"displayName": title[1]},
