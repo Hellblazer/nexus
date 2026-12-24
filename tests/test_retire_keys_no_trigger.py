@@ -82,6 +82,8 @@ class TestNoAutomaticTrigger:
         # the stage B merge gate's read-route table (nexus-p2m1x.34) classifies every route the engine's router dispatches as READ or NOT_READ,
         # /v1/admin/chunk-keys among them (NOT_READ); a table of routes names them and calls none, and only the engine's route enumeration test reads it
         "service/src/test/resources/rdr229/p40b-routes.tsv",
+        # nexus-lyfv5: drives the client's resend rule over each write route against a server that answers nothing; no engine is called
+        "tests/db/test_lyfv5_write_not_resent.py",
     }
     #: Tables that list repository paths with a count beside each (the file-size, context-budget and scrub ratchets,
     #: nexus-3ceda.1/.12/.7): one names tests/test_retire_keys.py as a path, which calls nothing. Each is checked to

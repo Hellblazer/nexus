@@ -784,7 +784,7 @@ def _request_once(
     req = urllib.request.Request(
         base_url + path, data=data, headers=headers, method=method
     )
-    if _is_non_replayable_path(path):
+    if method != "GET" and _is_non_replayable_path(path):
         # A write the server may already have run when the connection drops:
         # the transport must not replay it on its own.
         from nexus.db.pooled_http import mark_non_replayable  # noqa: PLC0415 — deferred import — keeps module load light
@@ -1697,7 +1697,7 @@ def _request(
             raise
         # nexus-utbip, nexus-lyfv5: a write is resent only on evidence the server never ran it;
         # a reset or broken pipe may follow an applied write. upsert-chunks is the exception.
-        if _is_non_replayable_path(path) and not _proves_request_not_executed(exc):
+        if method != "GET" and _is_non_replayable_path(path) and not _proves_request_not_executed(exc):
             raise
         _log.info(
             "vector_endpoint_reresolve",

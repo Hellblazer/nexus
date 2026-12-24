@@ -162,3 +162,10 @@ def test_a_vector_read_and_a_content_addressed_upsert_are_still_resent(
         hvc._post(path, {})
 
     assert endpoint.seen == [f"POST {path}"] * 2, caught.value  # type: ignore[attr-defined]
+
+
+def test_a_vector_get_under_an_admin_route_is_still_resent(endpoint: ThreadingHTTPServer) -> None:
+    with pytest.raises(Exception) as caught:  # noqa: PT011 — the type depends on the endpoint's posture
+        hvc._get("/v1/admin/chunk-keys/sweep/jobs/j")
+
+    assert endpoint.seen == ["GET /v1/admin/chunk-keys/sweep/jobs/j"] * 2, caught.value  # type: ignore[attr-defined]

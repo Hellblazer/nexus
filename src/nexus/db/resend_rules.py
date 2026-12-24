@@ -162,16 +162,14 @@ def is_t3_write_path(path: str) -> bool:
     )
 
 
-#: The chunk-key maintenance routes that write. They are guarded by their own call, not by the suffix list above.
-_CHUNK_KEYS_WRITE_PATTERN: re.Pattern[str] = re.compile(
-    r"/v1/admin/chunk-keys/(?:sweep(?:/jobs/[^/]+/cancel)?|add-constraints|validate-constraints)$"
-)
+#: The maintenance routes under here write too, behind their own guard rather than the suffix list above.
+_ADMIN_PREFIX = "/v1/admin/"
 
 
 def is_non_replayable_path(path: str) -> bool:
-    """A vector route sent again only on evidence the engine never ran it: every write except upsert-chunks.
+    """A vector POST sent again only on evidence the engine never ran it: every write except upsert-chunks.
 
-    upsert-chunks is content-addressed (ON CONFLICT on tenant, collection and chash), and the indexer's own
+    A GET is a read whatever its path, so the caller asks only about other methods. upsert-chunks is content-addressed (ON CONFLICT on tenant, collection and chash), and the indexer's own
     retry relies on sending it again.
     """
     if path.endswith("/upsert-chunks"):
@@ -179,5 +177,5 @@ def is_non_replayable_path(path: str) -> bool:
     return (
         is_non_idempotent_sweep_path(path)
         or is_t3_write_path(path)
-        or _CHUNK_KEYS_WRITE_PATTERN.search(path) is not None
+        or path.startswith(_ADMIN_PREFIX)
     )
