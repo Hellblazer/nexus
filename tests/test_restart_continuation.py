@@ -193,6 +193,42 @@ def test_a_document_that_is_not_the_one_asked_for_is_rejected(text: str, needle:
     assert needle in c.validate_document(text, "i5", NONCE)
 
 
+#: Heading lines of five handoffs written by the command before this check existed (2026-12-20 to 12-24).
+_REAL_HEADINGS = {
+    "numbered, one short": ("1. What just shipped / state at handoff", "2. Where state lives", "3. Literal first actions",
+                            "4. Open work", "5. Active blockers", "6. Locked contracts / invariants",
+                            "7. What you should NOT do", "8. Workflow lessons from this session"),
+    "numbered from 1, second halves and short": (
+        "1. State at handoff", "2. Where state lives", "3. Literal first actions", "4. Open work", "5. Active blockers",
+        "6. Locked contracts", "7. What you should NOT do", "8. Workflow lessons from this session"),
+    "numbered in full": ("1. What just shipped / state at handoff", "2. Where state lives", "3. Literal first actions",
+                         "4. Open work / bead graph", "5. Active blockers", "6. Locked contracts / invariants",
+                         "7. What you should NOT do", "8. Workflow lessons from this session"),
+    "unnumbered": ("What just shipped / state at handoff", "Where state lives", "Literal first actions",
+                   "Open work / bead graph", "Active blockers", "Locked contracts / invariants",
+                   "What you should NOT do", "Workflow lessons from this session"),
+    "parenthesis numbers": tuple(f"{n}) {h}" for n, h in enumerate(c.HEADINGS, start=2)),
+}
+
+
+def with_headings(headings: tuple[str, ...]) -> str:
+    lines = [*c.header_lines("i5", 3, NONCE, NOW + 1800), "", "# Continuation: the work", ""]
+    for heading in headings:
+        lines += [f"## {heading} (2026-12-24)", "- something", ""]
+    return "\n".join([*lines, c.completion_line("i5", NONCE)]) + "\n"
+
+
+@pytest.mark.parametrize("headings", _REAL_HEADINGS.values(), ids=_REAL_HEADINGS.keys())
+def test_numbered_and_slash_half_headings_are_the_sections(headings: tuple[str, ...]) -> None:
+    assert c.validate_document(with_headings(headings), "i5", NONCE) == ""
+
+
+def test_a_renamed_section_is_still_missing() -> None:
+    headings = ("2. State at handoff", "3. Where state lives", "4. Literal first actions", "5. Open work",
+                "6. Active blockers", "7. Locked contracts", "8. Do not", "9. Lessons")
+    assert "What you should NOT do" in c.validate_document(with_headings(headings), "i5", NONCE)
+
+
 def test_a_heading_quoted_in_a_code_block_is_not_that_section() -> None:
     text = document(drop="Active blockers").replace(
         "- about Where state lives", "```\n## Active blockers\n- none\n```")

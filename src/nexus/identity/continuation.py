@@ -95,6 +95,14 @@ def completion_line(identity: str, nonce: str) -> str:
     return f"HANDOFF-COMPLETE {identity} {nonce}"
 
 
+def _section(heading: str) -> str | None:
+    """Which of :data:`HEADINGS` a ``## `` line's text is: after an optional ``N.`` or ``N)``, the heading in full or
+    either half of a slash title, as sessions write them."""
+    name = re.sub(r"^\d+[.)]\s*", "", heading.strip()).lower()
+    return next((h for h in HEADINGS
+                 if any(name.startswith(form.strip().lower()) for form in (h, *h.split(" / ")))), None)
+
+
 def validate_document(text: str, identity: str, nonce: str) -> str:
     """"" when *text* is a whole continuation for *identity* and *nonce*, else why it is not.
 
@@ -121,7 +129,7 @@ def validate_document(text: str, identity: str, nonce: str) -> str:
             continue
         elif not fenced and line.startswith("## "):
             name = line[3:].strip().lower()
-            current = next((h for h in HEADINGS if name.startswith(h.lower())), None)
+            current = _section(name)
             if current is not None:
                 sections.setdefault(current, False)
             continue
