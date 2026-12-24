@@ -148,7 +148,7 @@ def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
         except FileExistsError:
             try:
                 young = time.time() - path.stat().st_mtime <= SWEEP_BUDGET_S + ALARM_MARGIN_S
-                text = path.read_text().strip()
+                text = path.read_text(encoding="utf-8").strip()
                 holder = int(text) if text.isdecimal() else None
                 if young and (holder is None or pid_alive(holder)):
                     return False, holder
@@ -159,7 +159,7 @@ def _take_lock(identity_dir: Path) -> tuple[bool, int | None]:
         except OSError as exc:
             _log().warning("identity_sweep_lock_unavailable", error=f"{type(exc).__name__}: {exc}")
             return True, None
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(str(os.getpid()))
         return True, None
     return False, None
@@ -169,7 +169,7 @@ def _release_lock(identity_dir: Path) -> None:
     """Remove the lock this process holds; another holder's is left."""
     path = identity_dir / LOCK_NAME
     try:
-        if path.read_text().strip() == str(os.getpid()):
+        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
             path.unlink()
     except OSError:
         pass

@@ -2113,6 +2113,7 @@ nexus-7srul
 nexus-7srul.1
 nexus-7t3w1
 nexus-7t4a
+nexus-7t5q1
 nexus-7t86z
 nexus-7tlhl
 nexus-7tlhl.1
@@ -4111,6 +4112,7 @@ nexus-fam6l.1
 nexus-fams8
 nexus-far1c
 nexus-fb6x
+nexus-fban1
 nexus-fbtyl
 nexus-fbv
 nexus-fc21q
@@ -6674,6 +6676,7 @@ nexus-ooaut.1
 nexus-oonrn
 nexus-ootmr
 nexus-ooxh
+nexus-ooz77
 nexus-op10y
 nexus-op2r1
 nexus-opem

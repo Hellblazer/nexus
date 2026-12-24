@@ -506,17 +506,20 @@ def test_a_second_child_exits_at_once_while_the_first_one_sweeps(
 
 #: past every platform's maximum pid: no such process
 _NO_PID = 90_000_001
+#: this test's own pid, named rather than written into the parameters: xdist workers must collect the same ids
+_ALIVE = "this process"
 
 
 @pytest.mark.parametrize("holder,age_s,runs", [
-    (os.getpid(), 0, False),        # a sweep that is running
-    (os.getpid(), 150, False),      # still inside the alarm horizon (210 s)
-    (os.getpid(), 300, True),       # older than any sweep can live: the pid was given to another process
+    (_ALIVE, 0, False),             # a sweep that is running
+    (_ALIVE, 150, False),           # still inside the alarm horizon (210 s)
+    (_ALIVE, 300, True),            # older than any sweep can live: the pid was given to another process
     (_NO_PID, 0, True),             # a sweep that was killed
     (None, 0, False),               # created, its pid not written yet
 ])
 def test_a_lock_holds_only_while_its_sweep_can_still_be_running(
-        box: Box, monkeypatch: pytest.MonkeyPatch, holder: int | None, age_s: int, runs: bool) -> None:
+        box: Box, monkeypatch: pytest.MonkeyPatch, holder: int | str | None, age_s: int, runs: bool) -> None:
+    holder = os.getpid() if holder == _ALIVE else holder
     box.dead(10_000)
     _child_world(box, monkeypatch)
     lock = box.identity_dir / child.LOCK_NAME
