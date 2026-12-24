@@ -72,7 +72,7 @@ def row_the_sweep_marks_a_crashed_holder_gone_and_leaves_its_own_process_delegat
     assert (world.identity(rebound)["generation"], world.identity(rebound)["holder"]["pid"]) == (2, 106)
 
     again = sweep_host(world.client, world.procs, host=world.host, own=(102, 102_000), identity_dir=world.identity_dir)
-    assert again.recorded_gone == [] and again.checked >= 1, "a second verdict for the same holder answers recorded:false"
+    assert again.recorded_gone == [] and again.already_gone == [crashed], "a holder already recorded gone is sent nothing"
     assert world.events(crashed).count("gone") == 1
 
 

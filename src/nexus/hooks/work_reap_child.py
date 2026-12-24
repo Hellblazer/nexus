@@ -34,11 +34,17 @@ def spawn(session_id: str) -> bool:
     """Start the reap child for *session_id* and return at once; True when one started. Never raises, never waits."""
     if not session_id or session_id == "unknown" or os.environ.get(DISABLE_ENV, "") == "1":
         return False
+    return spawn_detached("nexus.hooks.work_reap_child", session_id)
+
+
+def spawn_detached(module: str, *args: str) -> bool:
+    """Start ``python -m <module> <args>`` detached from this hook (no stream of the hook's, its own session, the stable
+    cwd) and return at once; True when it started. Never raises, never waits. SessionStart's two children use it."""
     try:
         from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 — stdlib-only helper, deferred to the spawn
         from nexus.util.stable_cwd import detached_spawn_kwargs  # noqa: PLC0415 — stdlib-only helper, deferred to the spawn
 
-        argv = [sys.executable, "-m", "nexus.hooks.work_reap_child", session_id]
+        argv = [sys.executable, "-m", module, *args]
         common: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                                   "stderr": subprocess.DEVNULL, "close_fds": True, **detached_spawn_kwargs()}
         if os.name == "nt":
@@ -55,7 +61,7 @@ def spawn(session_id: str) -> bool:
                 warnings.simplefilter("ignore", ResourceWarning)
                 del child
             return True
-    except Exception:  # noqa: BLE001 — a reap never costs the session start anything
+    except Exception:  # noqa: BLE001 — a detached child never costs the session start anything
         return False
     return False
 

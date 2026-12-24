@@ -197,7 +197,7 @@ def _write_t1_handoff_markers(new_session_id: str, identity_fields: dict | None 
     """
     try:
         from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred import; rare/branch-local path
-        from nexus.daemon.t1_handoff import write_handoff_marker  # noqa: PLC0415 — deferred import; rare/branch-local path
+        from nexus.daemon.t1_handoff import prune_dead_handoff_markers, write_handoff_marker  # noqa: PLC0415 — deferred import; rare/branch-local path
         from nexus.session import (  # noqa: PLC0415 — deferred import; rare/branch-local path
             find_immediate_claude_pid,
             find_mcp_sibling_pids,
@@ -230,6 +230,7 @@ def _write_t1_handoff_markers(new_session_id: str, identity_fields: dict | None 
                     error_class=type(cause).__name__, errno=getattr(cause, "errno", None),
                     winerror=getattr(cause, "winerror", None),
                 )
+        prune_dead_handoff_markers(config_dir)  # nexus-fban1: a server that died before its tick leaves its marker forever
     except Exception as exc:  # noqa: BLE001 — best-effort; hook must never crash session-start over a T1-scope convenience feature
         _logger().warning("t1_handoff_marker_write_failed", error_class=type(exc).__name__, errno=getattr(exc, "errno", None))
 
@@ -382,7 +383,6 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
         return now
 
     # RDR-253 Step 3: bind this session to its identity (the policy table) before the marker, which carries the result.
-    # The host sweep is deferred past the markers (nexus-fban1): they carry the bind's result, never the sweep's.
     identity = _bind_identity(session_id, source)
     mark = lap("bind_ms", began)
 
@@ -401,10 +401,13 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
             _spawn_work_reap(session_id)
         except Exception:  # noqa: BLE001 — session start must never break on a reap
             pass
-    # The host sweep the bind deferred (nexus-fban1): bounded by SWEEP_BUDGET_S, after every write that needs only the bind.
     mark = lap("reap_ms", mark)
-    _finish_identity(identity)
-    mark = lap("sweep_ms", mark)
+    # nexus-fban1: the host sweep runs detached, after every write that needs only the bind; the hook never waits for it.
+    if (request := getattr(identity, "sweep_request", None)) is not None:
+        from nexus.hooks.identity_sweep_child import spawn as _spawn_sweep  # noqa: PLC0415 — stdlib-only, deferred
+
+        _spawn_sweep(request)
+    mark = lap("sweep_spawn_ms", mark)
 
     # nexus-gff3g: do NOT claim "T1 scratch initialized" here. This hook only
     # records the session-id; T1 chroma is owned by the MCP server's FastMCP
@@ -445,21 +448,10 @@ def _bind_identity(session_id: str, source: str | None):
     try:
         from nexus.hooks.identity_bind import bind_at_session_start  # noqa: PLC0415 — deferred: a hook pays its import cost on every invocation
 
-        return bind_at_session_start(session_id, source, defer_sweep=True)
+        return bind_at_session_start(session_id, source)
     except Exception as exc:  # noqa: BLE001 — session start must never break on identity
         _logger().warning("identity_bind_unavailable", error=str(exc))
         return None
-
-
-def _finish_identity(identity) -> None:
-    """Run the host sweep :func:`_bind_identity` deferred past the marker writes (nexus-fban1). Never raises."""
-    finish = getattr(identity, "finish", None)
-    if not callable(finish):
-        return
-    try:
-        finish()
-    except Exception as exc:  # noqa: BLE001 — session start must never break on the sweep
-        _logger().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
 
 
 def _identity_marker_fields(identity, source: str | None) -> dict:

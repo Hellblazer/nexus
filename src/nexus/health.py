@@ -2624,8 +2624,11 @@ def _check_orphan_t1_handoff() -> list[HealthResult]:
     either the live or the claimed variant, depending on exactly when it
     died — the marker is never consumed and persists on disk indefinitely.
     Functionally safe (the handoff watcher's own staleness check rejects a
-    stale marker even after pid reuse), but it is unbounded disk litter
-    with no other sweep touching it. Neither live T1 on-disk artifact
+    stale marker even after pid reuse), but it is disk litter. SessionStart
+    also removes the ones older than 24 h when it writes new markers
+    (:func:`nexus.daemon.t1_handoff.prune_dead_handoff_markers`, nexus-fban1);
+    this check reaps an orphan of any age and reports what neither can
+    remove. Neither live T1 on-disk artifact
     self-reaps on read: ``read_t1_session_lease`` treats an expired lease
     as absent but does not unlink the file either, which is why
     :func:`_check_orphan_t1_lease` exists as an explicit sweep for THAT

@@ -13,16 +13,20 @@ counts it as skipped, never as an error.
 Local files the hook owns the cleanup of: the token files of processes the holder check finds gone, and the
 pending files whose process is not running or whose start time differs.
 
-The sweep's cost is bounded, however many bindings the host has piled up (nexus-fban1). A holder the engine has already
-recorded gone (its view carries ``gone_at``) is not reported again: the engine keeps listing it, and on 2026-12-24 the dev
-Mac's listing held 643 such rows among 945, each one a round trip on every start that held a live token. The ``gone`` calls
-a sweep does send stop at :data:`SWEEP_BUDGET_S`; the holders it did not reach wait for the next start.
+SessionStart does not wait for the sweep (nexus-fban1): it runs in a detached child
+(:mod:`nexus.hooks.identity_sweep_child`). Its cost is bounded however many bindings the host has piled up. A holder the
+engine has already recorded gone (its view carries ``gone_at``) is not reported again: an engine may keep listing it, and
+on 2026-12-24 the dev Mac's listing held 643 such rows among 945, each one a round trip on every start that held a live
+token. A holder still inside its reservation is not sent either, when the reservation binds the credential. The child's
+``gone`` calls stop at :data:`SWEEP_BUDGET_S`, and it starts at a random row, so rows the engine keeps refusing cannot use
+every sweep's budget ahead of the others.
 """
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +34,7 @@ import structlog
 
 from nexus.identity import token_contract
 from nexus.identity.bind_client import (
-    GONE_NOT_LAPSED, GONE_ROW, GONE_STALE, GONE_STOP, GONE_WAIT, IdentityApiError, gone_kwargs, gone_refusal,
+    GONE_NOT_LAPSED, GONE_ROW, GONE_STALE, GONE_STOP, GONE_WAIT, SCOPE_DATA, IdentityApiError, gone_kwargs, gone_refusal,
     gone_token_sent,
 )
 from nexus.identity.hostname import bindings_here
@@ -41,9 +45,10 @@ from nexus.identity.token_file import delete_token_file, parse_token_name, read_
 #: A temp file this old is a crashed writer's.
 TMP_MAX_AGE_S: float = 600.0
 
-#: The time one SessionStart sweep may spend sending ``gone`` verdicts (the main and the delegated sweep together), against
-#: the hook's 40 s timeout: about 30 verdicts at the cloud engine's measured 163 ms round trip (nexus-fban1).
-SWEEP_BUDGET_S: float = 5.0
+#: The time SessionStart's detached sweep may spend sending ``gone`` verdicts (the main and the delegated sweep together), a
+#: safety limit that nothing waits on. The dev Mac's backlog of 916 verdicts measured 87.6 s on 2026-12-24 (nexus-fban1),
+#: so 120 s clears a backlog of that size in one run; a larger one is finished by later starts.
+SWEEP_BUDGET_S: float = 120.0
 
 
 def already_recorded_gone(view: Mapping[str, Any]) -> bool:
@@ -52,9 +57,35 @@ def already_recorded_gone(view: Mapping[str, Any]) -> bool:
     return bool(view.get("gone_at")) and view.get("state") != "live"
 
 
-def budget_spent(deadline: float | None, clock: Callable[[], float]) -> bool:
-    """Whether a sweep with *deadline* (on *clock*) has used its time; never with no deadline."""
-    return deadline is not None and clock() >= deadline
+class Budget:
+    """The time one sweep may spend sending ``gone``, counted from the first :meth:`start` on a monotonic clock. The
+    sweep starts it when the listing has returned, and the delegated sweep shares it."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float] | None = None) -> None:
+        self.seconds = seconds
+        self._clock = clock if clock is not None else time.monotonic
+        self._deadline: float | None = None
+
+    def start(self) -> None:
+        if self._deadline is None:
+            self._deadline = self._clock() + self.seconds
+
+    def spent(self) -> bool:
+        return self._deadline is not None and self._clock() >= self._deadline
+
+
+def still_reserved(client: Any, view: Mapping[str, Any], *, now: float) -> bool:
+    """Whether the engine would refuse a ``gone`` for *view* as still reserved, so none is worth sending. The reservation
+    binds the data credential's ``gone`` alone, and not for an unleased holder (RDR-253); a view or a client that does not
+    say is sent to the engine, which decides."""
+    until = view.get("reserved_until")
+    if getattr(client, "scope", None) != SCOPE_DATA or view.get("lease") == "unleased" or not isinstance(until, str):
+        return False
+    try:
+        return datetime.fromisoformat(until.replace("Z", "+00:00")).timestamp() > now
+    except ValueError:
+        return False
+
 
 _log = structlog.get_logger(__name__)
 
@@ -97,8 +128,11 @@ class SweepReport:
     already_gone: list[str] = field(default_factory=list)
     #: the ``gone`` requests this sweep sent (the main and the delegated sweep)
     gone_calls: int = 0
-    #: the sweep stopped at its deadline with holders left to report
+    #: the sweep's budget ran out with holders left to report
     budget_exhausted: bool = False
+    #: listed identities whose holder the sweep found gone and whose verdict is still owed: not sent (the budget, the
+    #: reservation) or refused for now. Their token files are kept
+    unrecorded: list[str] = field(default_factory=list)
     token_files_removed: list[str] = field(default_factory=list)
     tmp_files_removed: list[str] = field(default_factory=list)
     pending_files_removed: list[str] = field(default_factory=list)
@@ -125,10 +159,10 @@ def stop_reason(report: SweepReport) -> str:
 
 
 def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int, int | None] | None,
-               identity_dir: Path, token: Any = None, deadline: float | None = None,
-               clock: Callable[[], float] = time.monotonic) -> SweepReport:
+               identity_dir: Path, token: Any = None, budget: Budget | None = None,
+               start_at: Callable[[int], int] | None = None, now: Callable[[], float] = time.time) -> SweepReport:
     """Report the gone holders on *host* to ``gone``. *own* is ``(pid, started_at)`` of the calling process, whose
-    binding is skipped. The token file of every holder found gone is deleted too. A holder is judged only against the
+    binding is skipped. The token file of every holder whose verdict the engine answered is deleted too. A holder is judged only against the
     registry directory its own token file names (:func:`~nexus.identity.holder.check_holder`): one bound by a Claude
     under another ``CLAUDE_CONFIG_DIR`` is left alone, not reported gone. ``gone`` is the tenant credential's, or a data
     credential's with *token*, the live identity token of the calling session (Sam 2026-12-08, ask i256-gone-scope option
@@ -139,17 +173,22 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
     cannot be reached at all still ends the sweep, by its own error.
 
     A binding the engine has already recorded gone (:func:`already_recorded_gone`) is counted in ``already_gone`` and
-    sent nothing; :func:`clean_local_files` removes its token file. With *deadline* (a :data:`SWEEP_BUDGET_S` budget on
-    *clock*) the sweep sends no ``gone`` past it and sets ``budget_exhausted``: the holders it did not reach are left for
-    the next start (nexus-fban1)."""
+    sent nothing; :func:`clean_local_files`, which every caller runs after the sweep, removes its token file. One still
+    inside its reservation (:func:`still_reserved`, on the wall clock *now*) is counted in ``skipped_reserved`` without a
+    call. With a *budget*, started when the listing has returned, no ``gone`` is sent once it is spent and
+    ``budget_exhausted`` is set; the rows after are still judged. *start_at* (given the number of rows) picks the row the
+    sweep starts at, so that rows the engine keeps refusing do not come first on every run (nexus-fban1)."""
     report = SweepReport()
     views = bindings_here(client, host, identity_dir=identity_dir)
+    if budget is not None:
+        budget.start()
     report.listed = len(views)
     report.swept = True
     for v in views:
         if isinstance(v.get("holder"), Mapping):
             report.holders[v["id"]] = (v["holder"].get("pid"), v["holder"].get("started_at"))
-    for view in views:
+    first = start_at(len(views)) % len(views) if start_at is not None and views else 0
+    for view in [*views[first:], *views[:first]]:
         holder = view.get("holder")
         if view.get("kind") == "delegated":
             report.skipped_delegated += 1
@@ -175,9 +214,14 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             else:
                 report.other_host += 1
             continue
-        if budget_spent(deadline, clock):
+        if still_reserved(client, view, now=now()):
+            report.skipped_reserved += 1
+            report.unrecorded.append(view["id"])
+            continue
+        if budget is not None and budget.spent():
             report.budget_exhausted = True
-            return report
+            report.unrecorded.append(view["id"])
+            continue
         report.gone_calls += 1
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
@@ -190,14 +234,17 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
                 return report
             if refusal == GONE_WAIT:  # a lapsed holder inside its reservation: a later sweep records it
                 report.skipped_reserved += 1
+                report.unrecorded.append(view["id"])
                 continue
             if refusal == GONE_NOT_LAPSED:  # a leased holder whose lease is running: not this credential's to record
                 report.skipped_not_lapsed += 1
+                report.unrecorded.append(view["id"])
                 continue
             if refusal == GONE_ROW:  # rebound, or already recorded, since the read, or another host's: not ours to mark
                 report.skipped_rebound += 1
                 continue
             report.failed.append(view["id"])
+            report.unrecorded.append(view["id"])
             _log.warning("identity_sweep_gone_failed", identity=view["id"], status=exc.status, code=exc.code)
             continue
         if answer.get("recorded"):

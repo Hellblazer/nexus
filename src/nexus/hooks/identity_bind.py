@@ -3,8 +3,9 @@
 """The SessionStart hook's identity leg (RDR-253 Step 3, nexus-hczdo.1.4).
 
 :func:`bind_at_session_start` gathers what the process knows about itself (its Claude pid, OS start time, registry
-file, launch name), applies the policy table (:class:`nexus.identity.binder.SessionBinder`), runs the host sweep and
-the local file cleanup, and returns what the hook should say and what the T1 handoff marker should carry. It never
+file, launch name), applies the policy table (:class:`nexus.identity.binder.SessionBinder`), and returns what the hook
+should say, what the T1 handoff marker should carry and what the detached host sweep needs
+(:mod:`nexus.hooks.identity_sweep_child`; the hook itself sends no sweep request, nexus-fban1). It never
 raises: a SessionStart hook must not fail a session over identity, so an engine that cannot be reached, or a bug
 here, becomes one line saying the session is unbound.
 
@@ -33,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nexus.hooks.identity_sweep_child import SweepRequest
 from nexus.identity.binder import HANDOFF_SOURCES, NX_SEAT_ENV, BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.holder import Processes, epoch_seconds, this_host
 
@@ -49,18 +51,11 @@ _PENDING_NOTICE = ("identity: not bound yet. The Claude registry file did not ap
 class IdentityResult:
     outcome: BindOutcome | None = None
     notices: list[str] = field(default_factory=list)
-    sweep: Any = None
-    #: the host sweep, when the caller asked to run it after its own writes (``defer_sweep``): :meth:`finish` runs it
-    deferred: Callable[[], None] | None = None
+    #: what the host sweep needs, when the bind calls for one; the hook starts the sweep detached after its markers
+    sweep_request: SweepRequest | None = None
 
     def text(self) -> str:
         return "\n".join(self.notices)
-
-    def finish(self) -> None:
-        """Run the deferred sweep, once; nothing when there is none. Never raises (the sweep logs its own failure)."""
-        run, self.deferred = self.deferred, None
-        if run is not None:
-            run()
 
 
 def launch_name_from_args(args: str) -> str | None:
@@ -88,19 +83,14 @@ def _claude_args(pid: int) -> str:
 def bind_at_session_start(
     session_id: str, source: str | None, *, env: Mapping[str, str] | None = None, claude_pid: int | None = None,
     procs: Processes | Any | None = None, client: Any = None, config_dir: Path | None = None,
-    clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep, defer_sweep: bool = False,
+    clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
 ) -> IdentityResult:
-    """Run the identity leg of SessionStart. Every argument after *source* but *defer_sweep* is an injection seam for the
-    tests; the hook passes none of them.
-
-    With *defer_sweep* the host sweep does not run here: it is left in ``result.deferred`` for the caller to run with
-    :meth:`IdentityResult.finish` once the writes that need only the bind (the T1 handoff markers) are done, and the
-    engine client stays open until then (nexus-fban1). The sweep spends at most
-    :data:`~nexus.identity.sweep.SWEEP_BUDGET_S` of *clock* on ``gone`` verdicts either way."""
+    """Run the identity leg of SessionStart. Every argument after *source* is an injection seam for the tests; the
+    hook passes none of them."""
     result = IdentityResult()
     try:
         _run(result, session_id, source or "", env if env is not None else os.environ, claude_pid, procs, client,
-             config_dir, clock, sleep, defer_sweep)
+             config_dir, clock, sleep)
     except Exception as exc:  # noqa: BLE001 — a hook must never fail a session over identity
         _log().warning("identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
         result.notices.append("identity: not bound (the identity step failed; see the nx log)")
@@ -115,7 +105,7 @@ def _log():
 
 def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str, str], claude_pid: int | None,
          procs: Processes | Any | None, client: Any, config_dir: Path | None, clock: Callable[[], float],
-         sleep: Callable[[float], None], defer_sweep: bool = False) -> None:
+         sleep: Callable[[float], None]) -> None:
     # The client switch: a harness or automation that holds an engine credential it must not bind an identity with
     # sets NX_IDENTITY_BIND=0. Checked before anything reads the machine or builds a client.
     if (env.get(NX_IDENTITY_BIND_ENV) or "").strip() == "0":
@@ -161,34 +151,18 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
     except IdentityUnavailableError as exc:
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
         return
-    close = engine.close if client is None else (lambda: None)
     try:
-        _bind_and_sweep(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
-    except BaseException:
-        close()
-        raise
-    sweep = result.deferred
-    if sweep is None:
-        close()
-        return
-
-    def sweep_then_close() -> None:
-        try:
-            sweep()
-        finally:
-            close()
-
-    result.deferred = sweep_then_close
-    if not defer_sweep:
-        result.finish()
+        _bind(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
+    finally:
+        if client is None:
+            engine.close()
 
 
-def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
-                    procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
-                    session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
-    from nexus.identity.delegated import clean_delegated_files, clean_delegated_tmp, sweep_delegated  # noqa: PLC0415
+def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
+          procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
+          session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
     from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
-    from nexus.identity.sweep import SWEEP_BUDGET_S, clean_local_files, live_token, stop_reason, sweep_host  # noqa: PLC0415
+    from nexus.identity.sweep import clean_local_files  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
@@ -216,43 +190,8 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
     if outcome.action in ("unbound",):
         return
 
-    def sweep() -> None:
-        started = time.monotonic()
-        # The budget is on the injected clock, so a test drives it; the engine's own timeouts bound each request.
-        deadline = clock() + SWEEP_BUDGET_S
-        report = None
-        try:
-            # A data credential records a gone verdict through the live token this very bind wrote (Sam 2026-12-08, ask
-            # i256-gone-scope option 1); a tenant credential drops it, and the sweep's own 403 handling covers an engine
-            # that does not admit the data credential.
-            token = live_token(outcome.token_file, now=clock())
-            report = sweep_host(engine, procs, host=host, own=(claude_pid, facts.started_at), identity_dir=directory,
-                                token=token, deadline=deadline, clock=clock)
-            clean_local_files(directory, procs, host=host, own_token=outcome.token_file, report=report)
-            result.sweep = report
-            # Step 4 (nexus-hczdo.1.5): a delegated identity's holder is its dispatcher process; a dead one is recorded
-            # gone here, and the token files it left in identity/delegated/ are removed.
-            # A sweep that ended on a 403 (a credential that may not report gone) deletes no token file (RDR "Retention").
-            if not report.forbidden:
-                sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
-                                token=token, deadline=deadline, clock=clock)
-            if report.forbidden:
-                # The sweep ended before it finished and cleaned nothing: say why, so the hook does not end silently.
-                _log().info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
-                            code=report.stop_code, reason=stop_reason(report))
-            if not report.forbidden:
-                clean_delegated_files(directory, procs, host=host)
-                clean_delegated_tmp(directory)
-        except Exception as exc:  # noqa: BLE001 — the sweep is housekeeping; the bind above already stands
-            _log().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
-        if report is not None:
-            # One line per start, so a slow sweep is a count in hook.log, not a guess (nexus-fban1).
-            _log().info("identity_sweep_done", listed=report.listed, checked=report.checked,
-                        already_gone=len(report.already_gone), gone_calls=report.gone_calls,
-                        recorded_gone=len(report.recorded_gone), budget_exhausted=report.budget_exhausted,
-                        forbidden=report.forbidden, elapsed_ms=int((time.monotonic() - started) * 1000))
-
-    result.deferred = sweep
+    result.sweep_request = SweepRequest(identity_dir=directory, claude_pid=claude_pid, started_at=facts.started_at,
+                                        token_file=outcome.token_file)
 
 
 def handoff_fields(result: IdentityResult, source: str | None) -> dict[str, Any]:

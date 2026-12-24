@@ -20,7 +20,7 @@ and hands their views back in ``SweepReport.delegated_views``); :func:`sweep_del
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -95,16 +95,22 @@ def check_dispatcher(holder: Mapping[str, Any], *, procs: Processes | Any, host:
 
 def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str, Any]], *, host: str,
                     report: Any = None, identity_dir: Path | None = None, token: Any = None,
-                    deadline: float | None = None, clock: Callable[[], float] = time.monotonic) -> list[str]:
+                    budget: Any = None, now: Callable[[], float] = time.time) -> list[str]:
     """Report each delegated identity in *views* (live or lapsed bindings on *host*) whose dispatcher is gone to the
     ``gone`` route, with *token* (the calling session's live identity token) when a data credential sends one. Returns the
     ids the engine recorded. A 403 (a credential that may not report ``gone``, or no token) ends it
     quietly and, with a *report* (the main sweep's), marks it ``forbidden`` so the caller deletes no token file; a 409 (rebound, or recorded already) is skipped, as in the main sweep; a 409 ``self_target`` and any other failure of one row is
     logged as a failed row and the rest are still checked.
 
-    As in the main sweep (nexus-fban1), a view the engine has already recorded gone is sent nothing, and no ``gone`` is
-    sent past *deadline* (on *clock*); with a *report* that stop sets ``budget_exhausted``."""
-    from nexus.identity.sweep import already_recorded_gone, budget_spent  # noqa: PLC0415 — sweep imports this module's peers; deferred as TMP_MAX_AGE_S is
+    As in the main sweep (nexus-fban1), a view the engine has already recorded gone is sent nothing, neither is one still
+    inside a reservation that binds the credential (on the wall clock *now*), and no ``gone`` is sent once *budget*
+    (:class:`~nexus.identity.sweep.Budget`, the main sweep's) is spent; with a *report* that stop sets
+    ``budget_exhausted``, and every id whose verdict is still owed is added to its ``unrecorded``."""
+    from nexus.identity.sweep import already_recorded_gone, still_reserved  # noqa: PLC0415 — sweep imports this module's peers; deferred as TMP_MAX_AGE_S is
+
+    def owed(identity: str) -> None:
+        if report is not None:   # as for ``already_gone``: a report is any object with the main sweep's counters
+            report.unrecorded = [*getattr(report, "unrecorded", []), identity]
 
     recorded: list[str] = []
     for view in views:
@@ -117,10 +123,16 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
             continue
         if check_dispatcher(holder, procs=procs, host=host, identity_dir=identity_dir, identity=str(view.get("id"))).state != GONE:
             continue
-        if budget_spent(deadline, clock):
+        if still_reserved(client, view, now=now()):
+            if report is not None:
+                report.skipped_reserved += 1
+            owed(view["id"])
+            continue
+        if budget is not None and budget.spent():
             if report is not None:
                 report.budget_exhausted = True
-            return recorded
+            owed(view["id"])
+            continue
         if report is not None:
             report.gone_calls = getattr(report, "gone_calls", 0) + 1
         try:
@@ -135,16 +147,20 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
                 return recorded
             if refusal == GONE_WAIT and report is not None:  # inside its reservation: counted as in the main sweep
                 report.skipped_reserved += 1
+                owed(view["id"])
                 continue
             if refusal == GONE_NOT_LAPSED and report is not None:
                 report.skipped_not_lapsed += 1
+                owed(view["id"])
                 continue
             if refusal is not None:  # rebound, recorded, another host's, or counted by no report
                 continue
             _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
+            owed(view["id"])
             continue
         except IdentityUnavailableError as exc:
             _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
+            owed(view["id"])
             continue
         if answer.get("recorded"):
             recorded.append(view["id"])
@@ -172,10 +188,12 @@ def clean_delegated_tmp(identity_dir: Path, *, now: float | None = None) -> list
     return removed
 
 
-def clean_delegated_files(identity_dir: Path, procs: Processes | Any, *, host: str) -> list[str]:
+def clean_delegated_files(identity_dir: Path, procs: Processes | Any, *, host: str,
+                          keep: Collection[str] = ()) -> list[str]:
     """Delete the token files in the delegated directory whose dispatcher process is gone (it died before it could
-    delete its own). A file with no readable record, or whose dispatcher runs or cannot be judged, stays. Returns the
-    names removed."""
+    delete its own). A file with no readable record, or whose dispatcher runs or cannot be judged, stays. So does the
+    file of an identity in *keep*, whose ``gone`` verdict the sweep still owes: for a row under a name that is not a
+    machine key, the file is the proof that the row is this machine's. Returns the names removed."""
     removed: list[str] = []
     directory = delegated_dir(identity_dir)
     try:
@@ -183,6 +201,8 @@ def clean_delegated_files(identity_dir: Path, procs: Processes | Any, *, host: s
     except OSError:
         return removed
     for path in files:
+        if path.stem in keep:
+            continue
         record = read_token_file(path)
         if record is None:
             continue

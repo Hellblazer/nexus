@@ -4,10 +4,11 @@
 On the dev Mac on 2026-12-24 the engine listed 945 bindings for the host, 643 of them already recorded gone (a ``gone_at``
 the engine keeps listing). A start that held a live identity token sent ``gone`` once per listed holder judged gone, 916
 round trips at a median 163 ms: 87.6 s measured against the hook's 40 s timeout, so Claude Code cancelled every ``/clear``
-start before its T1 handoff markers or resume line were written. These tests hold the three fixes: a holder the engine
-has already recorded gone costs no ``gone`` call, the calls a start does send stop at :data:`SWEEP_BUDGET_S`, and the
-handoff marker is written before the sweep starts. Tenant-free: the engine is :class:`tests.identity.fake_engine.FakeEngine`,
-which lists a recorded-gone holder and answers a repeat ``gone`` with ``recorded: false`` as the real engine does.
+start before its T1 handoff markers or resume line were written. These tests hold the fixes: the hook sends no verdict
+itself but starts a detached sweep after its markers, a holder the engine has already recorded gone costs no ``gone``
+call, and the calls one sweep sends stop at :data:`SWEEP_BUDGET_S` (the sweep's own behaviour is in
+``test_identity_sweep_child.py``). Tenant-free: the engine is :class:`tests.identity.fake_engine.FakeEngine`, which lists
+a recorded-gone holder and answers a repeat ``gone`` with ``recorded: false`` as the real engine does.
 """
 from __future__ import annotations
 
@@ -19,8 +20,10 @@ import pytest
 import structlog
 from structlog.testing import capture_logs
 
+from nexus.hooks import identity_sweep_child
 from nexus.hooks.identity_bind import bind_at_session_start
 from nexus.identity.bind_client import IdentityClient
+from nexus.identity.sweep import SWEEP_BUDGET_S, Budget
 from nexus.identity.token_file import TokenFile, token_path, write_token_file
 from tests.identity.fake_engine import FakeEngine
 from tests.identity.fakes import HOST, FakeProcesses
@@ -63,9 +66,19 @@ class Box:
 
         self.engine.gone = gone  # type: ignore[method-assign]
 
-    def start(self, source: str = "startup") -> Any:
-        return bind_at_session_start("sid-500", source, env={}, claude_pid=OWN_PID, procs=self.procs, client=self.engine,
-                                     config_dir=self.config, clock=lambda: self.now[0], sleep=lambda s: None)
+    def bind(self, source: str = "startup", **kw: Any) -> Any:
+        """The hook's identity leg."""
+        kw.setdefault("client", self.engine)
+        return bind_at_session_start("sid-500", source, env={}, claude_pid=OWN_PID, procs=self.procs,
+                                     config_dir=self.config, clock=lambda: self.now[0], sleep=lambda s: None, **kw)
+
+    def start(self, source: str = "startup") -> tuple[Any, Any]:
+        """One start: the identity leg, then the sweep its detached child runs. ``(result, report)``."""
+        result = self.bind(source)
+        report = identity_sweep_child.run_sweep(
+            self.engine, self.procs, result.sweep_request, now=lambda: self.now[0],
+            budget=Budget(SWEEP_BUDGET_S, clock=lambda: self.now[0]), start_at=lambda n: 0)
+        return result, report
 
 
 @pytest.fixture
@@ -92,29 +105,39 @@ def test_holders_the_engine_already_recorded_gone_cost_the_sweep_no_gone_call(bo
                                      pid=10_000, started_at=10_000_000, proc_start=T0, host=HOST,
                                      registry_dir=str(box.procs.sessions_dir)))
 
-    result = box.start()
+    result, report = box.start()
 
     assert result.outcome is not None and result.outcome.action == "ephemeral"
     assert box.engine.ids_called("gone") == [], "a recorded-gone holder is not reported again"
-    assert result.sweep.listed >= 400 and len(result.sweep.already_gone) == 400
+    assert report.listed >= 400 and len(report.already_gone) == 400
     assert not left.exists(), "the token file of a recorded-gone holder is still removed"
 
 
-def test_the_sweep_stops_at_its_budget_however_many_holders_wait_for_a_verdict(box: Box, info_logs: None) -> None:
-    from nexus.identity.sweep import SWEEP_BUDGET_S  # noqa: PLC0415 — the product's bound, named by the assertion
+def test_the_identity_leg_sends_no_sweep_request_of_its_own_and_closes_the_client_it_opened(box: Box) -> None:
+    box.dead_holders(3, recorded_gone=False)
 
-    box.dead_holders(600, recorded_gone=False)
+    result = box.bind(client=None)                                  # the leg opens its client from the config
+
+    routes = [name for name, _ in box.engine.calls]
+    assert result.sweep_request is not None
+    assert "gone" not in routes and all(a[1] is not None for a in box.engine.ids_called("bindings_by_host"))
+    assert routes.count("close") == 1 and routes[-1] == "close"
+
+
+def test_the_sweep_stops_at_its_budget_however_many_holders_wait_for_a_verdict(box: Box, info_logs: None) -> None:
+    box.dead_holders(1_000, recorded_gone=False)
     box.slow_gone()
     ceiling = int(SWEEP_BUDGET_S / RTT_S) + 1
 
     with capture_logs() as logs:
-        first = box.start()
+        _, first = box.start()
     sent = [c[0] for c in box.engine.ids_called("gone")]
 
-    assert 0 < len(sent) <= ceiling, f"{len(sent)} gone calls in one start; the budget allows {ceiling}"
-    assert first.sweep.budget_exhausted
+    assert 0 < len(sent) <= ceiling, f"{len(sent)} gone calls in one sweep; the budget allows {ceiling}"
+    assert first.budget_exhausted
     done = [e for e in logs if e.get("event") == "identity_sweep_done"]
     assert len(done) == 1 and done[0]["budget_exhausted"] is True and done[0]["gone_calls"] == len(sent)
+    assert {"skipped_rebound", "skipped_reserved", "skipped_not_lapsed", "failed"} <= set(done[0])
 
     box.start()                                                    # the next start picks up where this one stopped
     again = [c[0] for c in box.engine.ids_called("gone")]
@@ -127,9 +150,8 @@ def test_the_sweep_stops_at_its_budget_however_many_holders_wait_for_a_verdict(b
 @pytest.fixture
 def hook(box: Box, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """``nexus.hooks.session_start`` with the identity leg on *box* and its other machine-touching legs stubbed; returns
-    the order in which the T1 handoff marker write and the sweep ran."""
+    the order in which the two marker writes and the sweep's spawn ran."""
     from nexus import hooks  # noqa: PLC0415
-    from nexus.identity import sweep as sweep_module  # noqa: PLC0415
 
     order: list[str] = []
     for name in ("NX_SESSION_ID", "NX_IDENTITY_TOKEN", "NX_IDENTITY_BIND", "NX_SEAT"):
@@ -138,28 +160,23 @@ def hook(box: Box, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr("nexus.session.find_immediate_claude_pid", lambda *a, **k: OWN_PID)
     monkeypatch.setattr("nexus.session._command_name_of", lambda pid: "claude")
     monkeypatch.setattr("nexus.hooks.identity_bind.Processes", lambda *a, **k: box.procs)
-    monkeypatch.setattr(hooks, "_write_t1_handoff_markers", lambda sid, fields=None: order.append("marker"))
-    monkeypatch.setattr(hooks, "_write_tuple_watch_session_marker", lambda sid: None)
+    monkeypatch.setattr(hooks, "_write_t1_handoff_markers", lambda sid, fields=None: order.append("t1_marker"))
+    monkeypatch.setattr(hooks, "_write_tuple_watch_session_marker", lambda sid: order.append("watch_marker"))
     monkeypatch.setattr(hooks, "_stale_mcp_host_warning", lambda: "")
     monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, bound=True: "")
-    real_sweep = sweep_module.sweep_host
-
-    def sweep(*a: Any, **k: Any) -> Any:
-        order.append("sweep")
-        return real_sweep(*a, **k)
-
-    monkeypatch.setattr(sweep_module, "sweep_host", sweep)
+    monkeypatch.setattr(identity_sweep_child, "spawn", lambda request: order.append("sweep_spawn"))
     box.dead_holders(3, recorded_gone=False)
     return order
 
 
-def test_the_handoff_marker_is_written_before_the_sweep_starts(hook: list[str]) -> None:
-    """The marker carries the bind's result, never the sweep's, so it does not wait for the sweep."""
+def test_both_markers_are_written_before_the_sweep_is_started_and_the_hook_sends_no_verdict(box: Box, hook: list[str]) -> None:
+    """The markers carry the bind's result, never the sweep's, so they do not wait for it."""
     from nexus import hooks  # noqa: PLC0415
 
     hooks.session_start(claude_session_id="sid-500", source="clear")
 
-    assert hook == ["marker", "sweep"]
+    assert hook == ["t1_marker", "watch_marker", "sweep_spawn"]
+    assert box.engine.ids_called("gone") == []
 
 
 def test_a_session_start_logs_its_start_and_its_finish_with_the_time_each_stage_took(hook: list[str], info_logs: None) -> None:
@@ -175,4 +192,4 @@ def test_a_session_start_logs_its_start_and_its_finish_with_the_time_each_stage_
     assert events.index("session_start_started") < events.index("session_start_finished")
     assert (started["session_id"], started["source"]) == ("sid-500", "clear")
     assert finished["session_id"] == "sid-500" and isinstance(finished["elapsed_ms"], int)
-    assert {"bind_ms", "markers_ms", "sweep_ms", "render_ms"} <= set(finished)
+    assert {"bind_ms", "markers_ms", "sweep_spawn_ms", "render_ms"} <= set(finished) and "sweep_ms" not in finished

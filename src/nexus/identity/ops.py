@@ -42,7 +42,7 @@ from nexus.identity.holder import (
     normalise_instant, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, holder_is_local
-from nexus.identity.sweep import sweep_host
+from nexus.identity.sweep import clean_local_files, sweep_host
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
 _ID = re.compile(r"^i[0-9]+$")
@@ -625,6 +625,8 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
                            identity_dir=env.identity_dir, token=token)
     if report.forbidden:
         return [_stopped_line(report)]
+    # The token files of holders the engine had already recorded gone, listed or not: the sweep sends nothing for them.
+    clean_local_files(env.identity_dir, env.procs, host=env.host, report=report)
     gone = [*report.recorded_gone, *delegated_gone]
     return [f"{report.listed} bindings on {describe_host(env.host)}: {len(gone)} recorded gone"
             + (f" ({', '.join(gone)})" if gone else "")
