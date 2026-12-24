@@ -820,6 +820,31 @@ def test_an_edit_made_after_the_handoff_was_accepted_gets_no_reboot_record(crs, 
     assert "REFUSED: no restart record (the file changed after it was accepted)" in _log(tmp_path)
 
 
+def test_a_refused_record_leaves_no_accepted_hash_in_the_plan_so_the_log_and_the_relaunch_agree(
+        crs, monkeypatch, tmp_path) -> None:
+    """The plan's hash is what makes --from-plan start fresh: kept after a refusal, "after a reboot it is resumed"
+    would be followed by a fresh start."""
+    s = _session(tmp_path, pid=os.getpid(), pane="%9", file=str(tmp_path / "s.json"))
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    crs.record_in_plan(s)
+    assert _entry(plan_file)["continuation"]["sha256"]
+    _write_fails(crs, monkeypatch)
+    fake_clock(crs, monkeypatch)
+
+    assert crs.hold_for_reboot([s], {"old-sid": path}) == 1
+    assert "sha256" not in _entry(plan_file)["continuation"]
+    assert "after a reboot it is resumed, not started fresh" in _log(tmp_path)
+
+    monkeypatch.setattr(crs, "PLAN_PATH", "")
+    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "")
+    windows = _from_plan_box(crs, monkeypatch, tmp_path, sid="old-sid")
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    args = _launch_line_args(windows[0])
+    assert args[args.index("--resume") + 1] == "old-sid"
+
+
 def test_a_file_still_being_written_is_not_accepted(crs, monkeypatch, tmp_path) -> None:
     """Whole, but changed in the last 10 seconds: the session may not have finished with it."""
     asked: list[tuple[Path, str]] = []

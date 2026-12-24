@@ -178,6 +178,19 @@ def finish_plan(path: str) -> None:
 
 
 def record_continuation(s: dict, handoff: str, ttl: float, draft: str = "") -> tuple[str, bool]:
+    """:func:`_write_record`, and where no record was written the accepted hash is dropped from this run's plan, so
+    --from-plan resumes the session, as the log says it will, and does not start it fresh on a file nothing can
+    verify."""
+    why, refused = _write_record(s, handoff, ttl, draft)
+    plan = s.get("continuation") or {}
+    if why and "sha256" in plan:
+        for key in ("sha256", "expires_at", "armed"):
+            plan.pop(key, None)
+        S.record_in_plan(s)
+    return why, refused
+
+
+def _write_record(s: dict, handoff: str, ttl: float, draft: str) -> tuple[str, bool]:
     """Write the restart record the fresh session's start check reads (`expected.json`, and this run's plan).
 
     ``("", False)`` when written; else ``(why, refused)``. *refused* is False only for a session that holds no
