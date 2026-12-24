@@ -58,6 +58,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/substantive-critic/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
 - `conexus/hooks/scripts/_session_facts.py` — nexus-lyfv5, the board fact check reads an engine version of any major and "engine tag vX.Y.Z" as the engine's tag, and calls a wait on one possibly over only when its GitHub release is out.
 - `conexus/hooks/scripts/compact_checkpoint.py` — nexus-lyfv5, the checkpoint looks up that release with `gh`.
+- `conexus/launch/nx_setup.py` — nexus-lyfv5, on Linux `nx setup` counts a run or build that has exited but was never collected (a zombie) as gone, so `status` reads it as interrupted and the lock is reclaimed.
 
 
 ## Deferred to the next client release

@@ -175,7 +175,7 @@ def _run_auto_approve_entry(event: str, tmp_path: Path) -> subprocess.CompletedP
 def test_auto_approve_pretooluse_allows_through_uv_and_the_shim(tmp_path: Path) -> None:
     proc = _run_auto_approve_entry("PreToolUse", tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "allow" in proc.stdout, proc.stdout
+    assert "allow" in proc.stdout, (proc.stdout, proc.stderr)
 
 
 def test_the_hook_env_is_posix_minimal_and_windows_keeps_what_uv_needs() -> None:

@@ -29,6 +29,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import warnings
 from collections.abc import Callable, Iterator
@@ -58,6 +59,41 @@ NEVER_ALIVE_PID: int = 2**22 + 1
 #: pid -> Windows job handle for children spawned by :func:`popen_in_group`. Always empty on
 #: POSIX, where the process group is the containment.
 _JOBS: dict[int, int] = {}
+
+
+_PR_SET_CHILD_SUBREAPER = 36
+_PR_GET_CHILD_SUBREAPER = 37
+
+
+@contextlib.contextmanager
+def orphans_held() -> Iterator[None]:
+    """Linux: a process orphaned while the block runs, by something this test started, comes to this process instead
+    of pid 1, and stays a zombie once it exits, as under a pid 1 that never collects. When the block ends the
+    subreaper flag goes back to what it was and every zombie child of this process is collected (one a ``Popen``
+    still tracks included). One still running then stays this process's child and is not collected here. Elsewhere
+    (no subreaper) nothing changes."""
+    if sys.platform != "linux":
+        yield
+        return
+    import ctypes  # noqa: PLC0415 -- Linux only here
+
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def prctl(option: int, argument: Any) -> None:
+        unused = ctypes.c_ulong(0)
+        if libc.prctl(option, argument, unused, unused, unused) != 0:
+            raise OSError(ctypes.get_errno(), f"prctl({option}) failed")
+
+    before = ctypes.c_int(0)
+    prctl(_PR_GET_CHILD_SUBREAPER, ctypes.byref(before))
+    prctl(_PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(1))
+    try:
+        yield
+    finally:
+        prctl(_PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(before.value))
+        with contextlib.suppress(ChildProcessError):
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
 
 
 def group_popen_kwargs() -> dict[str, Any]:

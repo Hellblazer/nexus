@@ -27,8 +27,9 @@ from typing import Any
 
 import pytest
 
+from nexus.daemon.service_registry import pid_running, process_state
 from tests._child_encoding import PYTHON_CHILD_ENCODING
-from tests._child_process import kill_if_identity
+from tests._child_process import kill_if_identity, orphans_held
 from tests._module_seam import setattr_in
 from tests._platform import (
     IS_WINDOWS,
@@ -345,16 +346,10 @@ def box(tmp_path: Path) -> Box:
 
 
 def _alive(pid: int) -> bool:
-    """Whether the process *pid* is running. Windows: an exit-code query, because
-    ``os.kill(pid, 0)`` there sends Ctrl-C to the target's console group."""
+    """Whether the process *pid* is running; one that has exited and waits to be collected is not. Windows: an
+    exit-code query, because ``os.kill(pid, 0)`` there sends Ctrl-C to the target's console group."""
     if not IS_WINDOWS:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
+        return pid_running(pid)
     import ctypes  # noqa: PLC0415 -- Windows only
     from ctypes import wintypes  # noqa: PLC0415 -- Windows only
 
@@ -1182,18 +1177,27 @@ def test_a_run_killed_inside_nx_init_resumes_with_nx_init(box: Box) -> None:
     the next run runs ``nx init`` again."""
     box.layout()
     box.behave([{"prog": "nx", "match": ["init"], "sleep": 60, "effects": box.init_effects()}])
-    box.start("local")
-    init = box.wait_call("nx", "init")
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and not (box.config / "pg_credentials").exists():
-        time.sleep(0.05)
-    assert (box.config / "pg_credentials").exists()
-    pid = box.status_file()["pid"]
-    _terminate(pid, *_run_identity(box))
-    _terminate(init["pid"], str(box.tools))
-    old = time.time() - 120
-    os.utime(box.setup / "lock" / "heartbeat", (old, old))
-    assert box.status()["state"] == "interrupted"
+    # On Linux the killed run stays uncollected until the block ends, so ``status`` is asked about a dead process that
+    # ``kill(pid, 0)`` still answers for. A prompt pid 1 would collect it first and leave that case to chance.
+    with orphans_held():
+        box.start("local")
+        init = box.wait_call("nx", "init")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (box.config / "pg_credentials").exists():
+            time.sleep(0.05)
+        assert (box.config / "pg_credentials").exists()
+        pid = box.status_file()["pid"]
+        # A kill returns before the process has gone, and ``status`` reads a run or a build that is still there as
+        # running. The run goes first, so it cannot see ``nx init`` die and record a failure.
+        _terminate(pid, *_run_identity(box))
+        _wait_for(lambda: not _alive(pid), 30, "the killed run's exit")
+        _terminate(init["pid"], str(box.tools))
+        _wait_for(lambda: not _alive(init["pid"]), 30, "the killed nx init's exit")
+        if sys.platform == "linux":
+            assert process_state(pid) == "Z", "the killed run was collected, so status is not asked about a zombie"
+        old = time.time() - 120
+        os.utime(box.setup / "lock" / "heartbeat", (old, old))
+        assert box.status()["state"] == "interrupted"
     box.behave([{"prog": "nx", "match": ["init"]}])
     box.log.write_text("", encoding="utf-8")
     out = box.start("local")

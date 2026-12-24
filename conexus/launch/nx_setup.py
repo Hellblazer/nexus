@@ -196,7 +196,8 @@ the machine sleeps. The reclaim is refused while the ``pid`` in ``status.json`` 
 ``lock/child`` (the pid of the child program the run was waiting on, written by ``_Run.cmd``) names a live
 process and is under :data:`STEP_TIMEOUT_SECONDS` old: a run killed outright (SIGKILL) leaves its child
 running, and a second bootstrap beside it is what the lock exists to prevent. The age bounds are what keep a pid
-the system reused for another program from refusing for ever. A dead pid, or none, changes nothing.
+the system reused for another program from refusing for ever. A dead pid, or none, changes nothing; on Linux a
+process that has exited and has not been collected (a zombie) is dead.
 
 **The status file** is owner-only from the call that creates it. POSIX:
 ``os.open(..., O_CREAT | O_EXCL, 0o600)``, so the umask can only narrow it. Windows:
@@ -684,11 +685,25 @@ def _reclaim(setup: Path, lock: Path, seen_owner: str | None) -> bool:
             os.rmdir(guard)
 
 
+def _exited_uncollected(pid: int) -> bool:
+    """*pid* has exited and waits for its parent to collect it (a zombie), which ``kill(pid, 0)`` still answers for.
+    Linux, from ``/proc``: a detached run's parent is pid 1 or a subreaper, which in a container may never collect it.
+    Anything unreadable reads as not exited."""
+    if sys.platform != "linux":
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            stat_line = handle.read()
+    except OSError:
+        return False
+    return stat_line.rpartition(b")")[2].split()[:1] == [b"Z"]  # the state follows comm, which may hold ")"
+
+
 def _live_pid(value: Any) -> bool:
     """*value* is a pid (a positive integer) of a process that has not exited, and not this process."""
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0 or value == os.getpid():
         return False
-    return _endpoint_resolve.pid_alive(value)
+    return _endpoint_resolve.pid_alive(value) and not _exited_uncollected(value)
 
 
 def _recorded_holder(setup: Path, lock: Path, data: dict[str, Any] | None = None) -> str | None:
