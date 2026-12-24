@@ -52,16 +52,6 @@ def _isolate_wire_contract_ledger(
 
 
 @pytest.fixture(autouse=True)
-def _restart_prune_never_touches_the_real_tmp(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
-) -> None:
-    """scripts/claude-restart-sessions prunes old handoff files at write time (nexus-2v7da). Any test here
-    that reaches _roll or main would otherwise prune the operator's real /tmp; point the prune at a scratch
-    dir for every test. A test that sets or clears NX_RESTART_PRUNE_DIR itself still wins."""
-    monkeypatch.setenv("NX_RESTART_PRUNE_DIR", str(tmp_path_factory.mktemp("restart-prune")))
-
-
-@pytest.fixture(autouse=True)
 def _push_script_is_no_codex_shell_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """``scripts/git-push-develop.sh`` commits to a claim code when CODEX_THREAD_ID is set (nexus-o5x5r), which a test run from inside a
     Codex shell would inherit and then see an extra record option. The claim tests set it on purpose (``test_git_push_develop_sh_claim.py``)."""

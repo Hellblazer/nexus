@@ -10,7 +10,8 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, restart_continuation_check,
+#                              advice_block, preflight, ci_wait, commit_scope_audit,
 #                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
 #                              subagent_rules_agents
 #             REMOVE           never
@@ -111,10 +112,11 @@ registrations:
   modules:
   - launch/nx_launch.py
   - nexus.hooks.session_start_verb
+  - nexus.hooks.continuation_verify
   - nexus.session_start_guidance
   audience: EVERY-USER
   gate: none
-  evidence: 'product: session id, identity binding, the routing guidance, the mailbox arm (ledger G2, G5)'
+  evidence: 'product: session id, identity binding, the routing guidance, the mailbox arm (ledger G2, G5); the continuation verdict line only with restart_continuation_check (rule below)'
   target_state: as is
   phase: '-'
 - key: SessionStart launch/nx_launch.py nx-hook session-context
@@ -482,6 +484,10 @@ modules:
   nexus.hooks.identity_bind:
     wrapper: none
     predicates: []
+  nexus.hooks.continuation_verify:
+    wrapper: local_try
+    predicates:
+    - restart_continuation_check_enabled
   nexus.hooks.rdr_verb:
     wrapper: none
     predicates: []
@@ -1014,6 +1020,13 @@ constants:
   target_state: as is
   phase: '-'
 rules:
+- id: restart-continuation-check
+  module: nexus.hooks.continuation_verify
+  audience: SETTING:restart_continuation_check
+  gate: setting
+  evidence: 'nexus-7t5q1: SessionStart says continuation verified or REFUSED for a session launched on a restart continuation prompt only when the user sets restart_continuation_check; off, nothing is read and nothing printed'
+  target_state: as is
+  phase: '-'
 - id: U1b
   module: hooks/scripts/routing/_user_git_seatbelt.py
   audience: EVERY-USER

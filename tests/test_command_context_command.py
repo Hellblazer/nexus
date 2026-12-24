@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -1279,228 +1280,6 @@ def test_nx_preflight_double_dash_terminator(
 
 
 # ---------------------------------------------------------------------------
-# P2.4: _sanitize_slug helper
-# ---------------------------------------------------------------------------
-
-
-def test_sanitize_slug_lowercase() -> None:
-    """_sanitize_slug must lowercase its input."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("HELLO") == "hello"
-
-
-def test_sanitize_slug_spaces_to_dash() -> None:
-    """_sanitize_slug replaces spaces with dashes."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("hello world") == "hello-world"
-
-
-def test_sanitize_slug_punctuation_to_dash() -> None:
-    """_sanitize_slug replaces non-alnum chars with a single dash."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("hello/world.foo") == "hello-world-foo"
-
-
-def test_sanitize_slug_collapses_repeated_separators() -> None:
-    """_sanitize_slug collapses multiple consecutive non-alnum runs to one dash."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("a--b") == "a-b"
-    assert _sanitize_slug("hello  world") == "hello-world"
-    assert _sanitize_slug("a/./b") == "a-b"
-
-
-def test_sanitize_slug_strips_leading_trailing_dashes() -> None:
-    """_sanitize_slug strips leading and trailing dashes."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("-hello-") == "hello"
-    assert _sanitize_slug("__foo__") == "foo"
-
-
-def test_sanitize_slug_alphanumeric_passthrough() -> None:
-    """_sanitize_slug leaves lowercase alnum strings unchanged."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("abc123") == "abc123"
-
-
-def test_sanitize_slug_mixed_case_and_separators() -> None:
-    """_sanitize_slug handles mixed-case with separators end to end."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("RDR-130 P2.4") == "rdr-130-p2-4"
-
-
-def test_sanitize_slug_empty_string_returns_empty() -> None:
-    """_sanitize_slug on empty input returns empty string (caller applies fallback)."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("") == ""
-
-
-def test_sanitize_slug_all_separators_returns_empty() -> None:
-    """_sanitize_slug on all-separator input returns empty string."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    assert _sanitize_slug("---") == ""
-    assert _sanitize_slug("...") == ""
-
-
-# ---------------------------------------------------------------------------
-# P2.4: compute_continuation_path
-# ---------------------------------------------------------------------------
-
-
-def test_compute_continuation_path_base_when_not_exists() -> None:
-    """compute_continuation_path returns base path when exists returns False."""
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
-
-    now = datetime(2026, 5, 26, 14, 30)
-    result = compute_continuation_path(
-        repo_safe="nexus",
-        slug="rdr-130-p2",
-        now=now,
-        out_dir=Path("/tmp"),
-        exists=lambda p: False,
-    )
-    assert result == Path("/tmp/nexus-continuation-nexus-rdr-130-p2-2026-05-26.md")
-
-
-def test_compute_continuation_path_hhmm_suffix_when_exists() -> None:
-    """compute_continuation_path appends HHMM suffix when base path exists."""
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
-
-    now = datetime(2026, 5, 26, 14, 30)
-    result = compute_continuation_path(
-        repo_safe="nexus",
-        slug="rdr-130-p2",
-        now=now,
-        out_dir=Path("/tmp"),
-        exists=lambda p: True,
-    )
-    assert result == Path("/tmp/nexus-continuation-nexus-rdr-130-p2-2026-05-26-1430.md")
-
-
-def test_compute_continuation_path_exact_filename_no_exists() -> None:
-    """Exact filename assertion for base case (fixed clock, fixed slug)."""
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
-
-    now = datetime(2026, 1, 1, 9, 5)
-    result = compute_continuation_path(
-        repo_safe="repo",
-        slug="session",
-        now=now,
-        out_dir=Path("/tmp"),
-        exists=lambda p: False,
-    )
-    assert result.name == "nexus-continuation-repo-session-2026-01-01.md"
-
-
-def test_compute_continuation_path_exact_filename_with_hhmm() -> None:
-    """Exact HHMM-suffixed filename (fixed clock, midnight edge)."""
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
-
-    now = datetime(2026, 12, 31, 0, 0)
-    result = compute_continuation_path(
-        repo_safe="my-repo",
-        slug="main",
-        now=now,
-        out_dir=Path("/tmp"),
-        exists=lambda p: True,
-    )
-    assert result.name == "nexus-continuation-my-repo-main-2026-12-31-0000.md"
-
-
-def test_compute_continuation_path_does_not_call_wall_clock(monkeypatch) -> None:
-    """compute_continuation_path never calls datetime.now() internally."""
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
-
-    # Poison datetime.now to catch any internal call
-    def _poison(*args, **kwargs):  # noqa: ANN001
-        raise AssertionError("compute_continuation_path must not call datetime.now()")
-
-    monkeypatch.setattr("nexus.commands.command_context.datetime", type(
-        "FakeDatetime", (), {"now": staticmethod(_poison)}
-    )())
-
-    now = datetime(2026, 5, 26, 10, 0)
-    # Should not raise even with poisoned datetime
-    result = compute_continuation_path(
-        repo_safe="nexus",
-        slug="test",
-        now=now,
-        out_dir=Path("/tmp"),
-        exists=lambda p: False,
-    )
-    assert result.name == "nexus-continuation-nexus-test-2026-05-26.md"
-
-
-# ---------------------------------------------------------------------------
-# P2.4: REPO_SAFE / SLUG fallback derivation helpers
-# ---------------------------------------------------------------------------
-
-
-def test_repo_safe_fallback_empty_cwd_name() -> None:
-    """When cwd.name sanitizes to empty, fallback is 'repo'."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    name = _sanitize_slug("---")
-    repo_safe = name if name else "repo"
-    assert repo_safe == "repo"
-
-
-def test_slug_from_topic_non_empty() -> None:
-    """When topic is non-empty, SLUG = _sanitize_slug(topic)."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    topic = "rdr-130 p2.4"
-    slug = _sanitize_slug(topic)
-    assert slug == "rdr-130-p2-4"
-
-
-def test_slug_fallback_to_branch() -> None:
-    """When topic is empty, SLUG = _sanitize_slug(branch)."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    branch = "feature/rdr-130-p2-command-context"
-    slug = _sanitize_slug(branch)
-    assert slug == "feature-rdr-130-p2-command-context"
-
-
-def test_slug_fallback_session_when_empty_branch() -> None:
-    """When both topic and branch produce empty slug, fallback is 'session'."""
-    from nexus.commands.command_context import _sanitize_slug
-
-    branch = "---"
-    raw_slug = _sanitize_slug(branch)
-    slug = raw_slug if raw_slug else "session"
-    assert slug == "session"
-
-
-def test_title_topic_uses_topic_verbatim_when_given() -> None:
-    """TITLE_TOPIC equals topic string verbatim when topic is non-empty."""
-    topic = "rdr-130 P2"
-    title_topic = topic  # verbatim
-    assert title_topic == "rdr-130 P2"
-
-
-def test_title_topic_uses_branch_name_when_no_topic() -> None:
-    """TITLE_TOPIC = 'current branch <branch>' when topic is empty."""
-    branch = "feature/rdr-130-p2"
-    title_topic = f"current branch {branch}"
-    assert title_topic == "current branch feature/rdr-130-p2"
-
-
-# ---------------------------------------------------------------------------
 # P2.4: stub fixture for continuation subprocess calls
 # ---------------------------------------------------------------------------
 
@@ -1580,54 +1359,71 @@ def test_continuation_has_target_file_line(
     assert "**Target file:**" in result.output
 
 
-def test_continuation_target_names_the_session(
+def test_continuation_target_is_under_the_nexus_config_dir_named_for_the_identity(
     tmp_path: Path, monkeypatch, stub_continuation_subprocess
 ) -> None:
-    """Two sessions on one branch in one minute get two files (nexus-73vf4):
-    the target carries the first 8 characters of the session id."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NX_SESSION_ID", raising=False)
+    """nexus-7t5q1: never a temp directory; the header and last line a restart's start check reads."""
     from nexus.cli import main
+    from nexus.identity import token_header
 
-    targets = []
-    for sid in ("aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"):
-        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
-        out = CliRunner().invoke(main, ["command-context", "continuation"]).output
-        [line] = [ln for ln in out.splitlines() if ln.startswith("**Target file:**")]
-        targets.append(line)
-    assert "-aaaaaaaa-" in targets[0]
-    assert "-bbbbbbbb-" in targets[1]
-    assert targets[0] != targets[1]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(token_header, "recorded", lambda: SimpleNamespace(identity="i12", generation=4))
+    result = CliRunner().invoke(main, ["command-context", "continuation"])
+    assert result.exit_code == 0, result.output
+    [line] = [ln for ln in result.output.splitlines() if ln.startswith("**Target file:**")]
+    target = Path(line.split("`")[1])
+    assert target.parent == tmp_path / "cfg" / "continuations" / "i12"
+    assert _re.fullmatch(r"[0-9a-f]{32}\.md", target.name)
+    block = result.output.split("### Continuation file", 1)[1]
+    for wanted in ("Continuation-Identity: i12", "Continuation-Generation: 4", f"Continuation-Nonce: {target.stem}",
+                   "Continuation-Expires: ", f"`HANDOFF-COMPLETE i12 {target.stem}`", f"chmod 600 {target}"):
+        assert wanted in block
+    if os.name != "nt":
+        assert target.parent.stat().st_mode & 0o777 == 0o700
 
 
-def test_continuation_target_without_a_session_keeps_the_old_name(
-    tmp_path: Path, monkeypatch, stub_continuation_subprocess
+@pytest.mark.parametrize(("sid", "directory"), [
+    ("aaaaaaaa-1111-2222-3333-444444444444", "session-aaaaaaaa"), ("", "unbound"), ("../../x", "unbound"),
+], ids=["session", "no-session", "unsafe-session"])
+def test_continuation_target_without_an_identity(
+    tmp_path: Path, monkeypatch, stub_continuation_subprocess, sid: str, directory: str
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("NX_SESSION_ID", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     from nexus.cli import main
+    from nexus.identity import token_header
 
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("NX_SESSION_ID", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+    monkeypatch.setattr(token_header, "recorded", lambda: None)
     out = CliRunner().invoke(main, ["command-context", "continuation"]).output
     [line] = [ln for ln in out.splitlines() if ln.startswith("**Target file:**")]
-    assert _re.search(r"nexus-continuation-[a-z0-9-]+-\d{4}-\d{2}-\d{2}(-\d{4})?\.md", line)
+    assert Path(line.split("`")[1]).parent == tmp_path / "cfg" / "continuations" / directory
 
 
-def test_compute_continuation_path_with_session() -> None:
-    from datetime import datetime
-    from nexus.commands.command_context import compute_continuation_path
+def test_the_continuation_command_removes_week_old_continuations_and_survives_a_failing_prune(
+    tmp_path: Path, monkeypatch, stub_continuation_subprocess
+) -> None:
+    from nexus.cli import main
+    from nexus.identity import continuation as cont
 
-    now = datetime(2026, 5, 26, 14, 30)
-    base = compute_continuation_path(
-        repo_safe="nexus", slug="main", now=now, out_dir=Path("/tmp"),
-        exists=lambda p: False, session="9f640074",
-    )
-    taken = compute_continuation_path(
-        repo_safe="nexus", slug="main", now=now, out_dir=Path("/tmp"),
-        exists=lambda p: True, session="9f640074",
-    )
-    assert base == Path("/tmp/nexus-continuation-nexus-main-9f640074-2026-05-26.md")
-    assert taken == Path("/tmp/nexus-continuation-nexus-main-9f640074-2026-05-26-1430.md")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    directory = tmp_path / "cfg" / "continuations" / "i1"
+    directory.mkdir(parents=True)
+    old = directory / f"{'a' * 32}.md"
+    old.write_text("x", encoding="utf-8")
+    os.utime(old, (1_000_000, 1_000_000))
+    assert CliRunner().invoke(main, ["command-context", "continuation"]).exit_code == 0
+    assert not old.exists()
+
+    def boom(*_a, **_k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(cont, "prune", boom)
+    result = CliRunner().invoke(main, ["command-context", "continuation"])
+    assert result.exit_code == 0 and "**Target file:**" in result.output
 
 
 def test_continuation_has_topic_line(
@@ -1753,56 +1549,6 @@ def test_continuation_non_git_dir_does_not_crash(
     assert result.exit_code == 0, result.output
 
 
-# ---------------------------------------------------------------------------
-# P2.4: fallback WIRING -- the subcommand applies repo/session fallbacks and
-# they flow into the emitted target path (not just the _sanitize_slug unit).
-# ---------------------------------------------------------------------------
-
-
-def test_continuation_repo_safe_fallback_in_target_path(
-    tmp_path: Path, monkeypatch, stub_continuation_subprocess
-) -> None:
-    """A cwd whose basename sanitizes to empty yields '-repo-' in the path.
-
-    Drives REPO_SAFE = _sanitize_slug(cwd.name) or "repo" through the live
-    subcommand (cwd basename "---" sanitizes to ""), with a well-formed topic
-    so only the repo segment exercises the fallback.
-    """
-    degenerate = tmp_path / "---"
-    degenerate.mkdir()
-    monkeypatch.chdir(degenerate)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(
-        main, ["command-context", "continuation", "--", "release notes"]
-    )
-    assert result.exit_code == 0, result.output
-    # repo segment fell back to "repo"; slug came from the topic.
-    assert "nexus-continuation-repo-release-notes-" in result.output
-
-
-def test_continuation_session_slug_fallback_in_target_path(
-    tmp_path: Path, monkeypatch, stub_continuation_subprocess
-) -> None:
-    """A topic that sanitizes to empty yields '-session-' in the path.
-
-    Drives SLUG = _sanitize_slug(topic) or "session" through the live
-    subcommand (topic "..." sanitizes to ""), with a well-formed cwd basename
-    so only the slug segment exercises the fallback.
-    """
-    named = tmp_path / "myproj"
-    named.mkdir()
-    monkeypatch.chdir(named)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "continuation", "--", "..."])
-    assert result.exit_code == 0, result.output
-    # repo segment came from cwd basename; slug fell back to "session".
-    assert "nexus-continuation-myproj-session-" in result.output
-
-
 def test_continuation_nx_memory_uses_raw_basename(
     tmp_path: Path, monkeypatch, stub_continuation_subprocess
 ) -> None:
@@ -1818,8 +1564,6 @@ def test_continuation_nx_memory_uses_raw_basename(
     assert result.exit_code == 0, result.output
     # Raw "MyRepo", not the sanitized slug "myrepo".
     assert "### nx memory (MyRepo_active) titles" in result.output
-    # The handoff filename DOES use the sanitized slug.
-    assert "nexus-continuation-myrepo-" in result.output
 
 
 def test_continuation_double_dash_terminator(
@@ -1834,24 +1578,6 @@ def test_continuation_double_dash_terminator(
         main, ["command-context", "continuation", "--", "some topic"]
     )
     assert result.exit_code == 0, result.output
-
-
-def test_continuation_target_file_is_in_tmp(
-    tmp_path: Path, monkeypatch, stub_continuation_subprocess
-) -> None:
-    """continuation output contains a path starting with /tmp/nexus-continuation."""
-    monkeypatch.chdir(tmp_path)
-    runner = CliRunner()
-    from nexus.cli import main
-
-    result = runner.invoke(main, ["command-context", "continuation"])
-    if os.name == "nt":
-        # Windows has no /tmp: the handoff goes to the user's temp directory.
-        import tempfile
-
-        assert f"{Path(tempfile.gettempdir()) / 'nexus-continuation-'}" in result.output
-    else:
-        assert "/tmp/nexus-continuation-" in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -2154,144 +1880,6 @@ def test_knowledge_collections_returns_empty_on_t3_exception(monkeypatch) -> Non
         lambda: (_ for _ in ()).throw(RuntimeError("engine down")),
     )
     assert cc._knowledge_collections() == []
-
-
-# ---------------------------------------------------------------------------
-# (h) Pruning old handoff files at write time (nexus-2v7da)
-# ---------------------------------------------------------------------------
-
-from nexus.commands import command_context as _cc  # noqa: E402 -- the section's seam, bound before any fixture patches it
-
-_REAL_PRUNE_AT_WRITE = _cc._prune_handoffs_at_write
-
-
-@pytest.fixture(autouse=True)
-def _never_prune_the_real_tmp(monkeypatch) -> None:
-    """Every CliRunner run of ``continuation`` in this file would otherwise delete old handoffs from the
-    developer's real /tmp. Tests that pin the prune put the real function back (``_REAL_PRUNE_AT_WRITE``)
-    and point ``_continuation_dir`` at a tmp_path."""
-    monkeypatch.setattr(_cc, "_prune_handoffs_at_write", lambda _out_dir: None)
-
-
-_DAY = 24 * 3600.0
-
-
-def _touch(path: Path, age_days: float, now: float) -> Path:
-    path.write_text("x", encoding="utf-8")
-    os.utime(path, (now - age_days * _DAY, now - age_days * _DAY))
-    return path
-
-
-def test_prune_removes_only_old_files_matching_the_exact_handoff_name(tmp_path: Path) -> None:
-    """59 handoffs sat in /tmp never pruned. Old + exact name => removed; everything else is left alone."""
-    import time
-
-    from nexus.commands.command_context import prune_continuation_files
-
-    now = time.time()
-    old = _touch(tmp_path / "nexus-continuation-nexus-main-2026-01-01.md", 8, now)
-    old_restart = _touch(tmp_path / "nexus-continuation-restart-linda-1a2b3c4d-20260101-101010.md", 30, now)
-    fresh = _touch(tmp_path / "nexus-continuation-nexus-main-2026-11-04.md", 6, now)
-    not_md = _touch(tmp_path / "nexus-continuation-nexus-main-2026-01-01.md.draft.txt", 40, now)
-    other_prefix = _touch(tmp_path / "other-nexus-continuation-x-2026-01-01.md", 40, now)
-    unrelated = _touch(tmp_path / "notes.md", 40, now)
-    near_miss = _touch(tmp_path / "nexus-continuations-x.md", 40, now)
-    subdir = tmp_path / "nexus-continuation-dir.md"
-    subdir.mkdir()
-    os.utime(subdir, (now - 40 * _DAY, now - 40 * _DAY))
-    nested = _touch(subdir / "nexus-continuation-inner-2026-01-01.md", 40, now)
-
-    removed = prune_continuation_files(tmp_path, now=now)
-
-    assert sorted(p.name for p in removed) == sorted([old.name, old_restart.name])
-    assert not old.exists() and not old_restart.exists()
-    for kept in (fresh, not_md, other_prefix, unrelated, near_miss, nested):
-        assert kept.exists(), kept
-    assert subdir.is_dir(), "a directory with a matching name is not a handoff file"
-
-
-def test_prune_boundary_is_seven_days(tmp_path: Path) -> None:
-    import time
-
-    from nexus.commands.command_context import prune_continuation_files
-
-    now = time.time()
-    just_over = _touch(tmp_path / "nexus-continuation-a-2026-01-01.md", 7.01, now)
-    just_under = _touch(tmp_path / "nexus-continuation-b-2026-01-01.md", 6.99, now)
-    prune_continuation_files(tmp_path, now=now)
-    assert not just_over.exists() and just_under.exists()
-
-
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
-def test_prune_never_follows_or_removes_a_symlink(tmp_path: Path) -> None:
-    import time
-
-    from nexus.commands.command_context import prune_continuation_files
-
-    now = time.time()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    target = _touch(outside / "precious.md", 400, now)
-    link = tmp_path / "nexus-continuation-link-2026-01-01.md"
-    link.symlink_to(target)
-    os.utime(link, (now - 40 * _DAY, now - 40 * _DAY), follow_symlinks=False)
-    prune_continuation_files(tmp_path, now=now)
-    assert link.is_symlink() and target.exists()
-
-
-def test_prune_tolerates_a_missing_directory_and_a_vanishing_file(tmp_path: Path, monkeypatch) -> None:
-    import time
-
-    from nexus.commands.command_context import prune_continuation_files
-
-    assert prune_continuation_files(tmp_path / "absent", now=time.time()) == []
-    now = time.time()
-    _touch(tmp_path / "nexus-continuation-a-2026-01-01.md", 9, now)
-    real_unlink = Path.unlink
-
-    def raced(self: Path, *a, **k):
-        real_unlink(self, *a, **k)
-        raise FileNotFoundError(self)
-
-    monkeypatch.setattr(Path, "unlink", raced)
-    assert prune_continuation_files(tmp_path, now=now) == [], "an unlink that failed is not reported as removed"
-
-
-def test_the_continuation_command_prunes_the_directory_it_names_the_target_in(
-    tmp_path: Path, monkeypatch, stub_continuation_subprocess
-) -> None:
-    """The prune runs at write time: the command that names the new handoff's path, in that directory."""
-    import time
-
-    from nexus.cli import main
-    from nexus.commands import command_context as cc
-
-    out_dir = tmp_path / "tmpdir"
-    out_dir.mkdir()
-    now = time.time()
-    old = _touch(out_dir / "nexus-continuation-x-2026-01-01.md", 9, now)
-    keep = _touch(out_dir / "keep.md", 90, now)
-    monkeypatch.setattr(cc, "_continuation_dir", lambda: out_dir)
-    monkeypatch.setattr(cc, "_prune_handoffs_at_write", _REAL_PRUNE_AT_WRITE)
-    monkeypatch.chdir(tmp_path)
-    result = CliRunner().invoke(main, ["command-context", "continuation"])
-    assert result.exit_code == 0, result.output
-    assert not old.exists() and keep.exists()
-    assert str(out_dir / "nexus-continuation-") in result.output
-
-
-def test_a_prune_failure_never_fails_the_command(tmp_path: Path, monkeypatch, stub_continuation_subprocess) -> None:
-    from nexus.cli import main
-    from nexus.commands import command_context as cc
-
-    def boom(*_a, **_k):
-        raise OSError("disk on fire")
-
-    monkeypatch.setattr(cc, "prune_continuation_files", boom)
-    monkeypatch.setattr(cc, "_prune_handoffs_at_write", _REAL_PRUNE_AT_WRITE)
-    monkeypatch.chdir(tmp_path)
-    result = CliRunner().invoke(main, ["command-context", "continuation"])
-    assert result.exit_code == 0, result.output
 
 
 def test_continuation_prints_the_projects_commit_scope_audit_under_its_label(

@@ -68,7 +68,19 @@ def run(payload: dict | None) -> HookResult:
         src = payload.get("source")
         source = src if isinstance(src, str) and src else None
     output = hooks.session_start(claude_session_id=session_id, source=source)
-    return HookResult(stdout=with_resume(with_curation(output, payload), payload))
+    output = with_resume(with_curation(output, payload), payload)
+    return HookResult(stdout=with_continuation(output, payload))
+
+
+def with_continuation(output: str | None, payload: dict | None) -> str | None:
+    """nexus-7t5q1: the continuation verdict for a restarted session, after the identity bind above. Off unless the
+    account's ``restart_continuation_check`` setting is true; nothing it does can cost the guidance above it."""
+    try:
+        from nexus.hooks.continuation_verify import with_continuation_check  # noqa: PLC0415 -- guarded
+
+        return with_continuation_check(output, payload)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return output
 
 
 def with_curation(output: str | None, payload: dict | None) -> str | None:

@@ -28,6 +28,7 @@ import pytest
 
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock as _fake_clock
+from tests._restart_identity import continuation_doc as _continuation_doc
 from tests._restart_identity import identity_stub as _identity_stub
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
@@ -745,9 +746,8 @@ def test_write_handoffs_routes_mail_then_typing(crs, monkeypatch, tmp_path, chan
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
     handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
-    marker = crs.handoff_marker(s)
-    body = "# Handoff\n\n## 1. State\n" + "x" * 300 + f"\n{marker}\n"
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
+    body = _continuation_doc(crs, s)
     typed: list[str] = []
 
     now = [1_000_000.0]
@@ -978,14 +978,15 @@ def test_a_send_that_times_out_keeps_its_marker_and_names_the_ask(crs, monkeypat
     assert len(crs.UNWITHDRAWN) == 1 and "mailbox/i9" in crs.UNWITHDRAWN[0] and "timed out" in crs.UNWITHDRAWN[0]
 
 
-@pytest.mark.parametrize(("headings", "counted"), [(2, True), (1, False)], ids=["two-headings", "one-heading"])
-def test_a_handoff_needs_two_headings(crs, monkeypatch, tmp_path, headings: int, counted: bool) -> None:
+@pytest.mark.parametrize(("skip", "counted"), [((), True), (("Active blockers",), False)],
+                         ids=["every-section", "one-section-missing"])
+def test_a_handoff_counts_only_with_every_section(crs, monkeypatch, tmp_path, skip: tuple, counted: bool) -> None:
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
     handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
     now = [1_000_000.0]
-    body = "".join(f"# H{i}\n" for i in range(headings)) + "x" * 300 + f"\n{crs.handoff_marker(s)}\n"
+    body = _continuation_doc(crs, s, skip=skip)
 
     def write() -> bool:
         handoff.write_text(body, encoding="utf-8")
@@ -1006,6 +1007,10 @@ def test_a_handoff_needs_two_headings(crs, monkeypatch, tmp_path, headings: int,
     setattr_in(monkeypatch, crs, "time.time", tick)
     got = crs.write_handoffs([s], {"idle"}, wait=60, timeout=200)
     assert (got == {"sid-1": str(handoff)}) is counted
+    said = "not accepted yet: its section '## Active blockers' is missing or empty"
+    assert (said in (tmp_path / "restart.log").read_text()) is not counted
+    if counted:
+        assert handoff.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize(("reported", "accepted"), [
@@ -1946,7 +1951,7 @@ def _loop_with_mail(crs, monkeypatch, tmp_path, *, busy: bool) -> list[str]:
     """
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(tmp_path / "h.md"))
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(tmp_path / "h.md"))
     order: list[str] = []
 
     def mail(*_a, **_k) -> bool:
@@ -1978,8 +1983,8 @@ def test_a_written_handoff_withdraws_its_mailed_ask(crs, monkeypatch, tmp_path) 
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
     handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
-    body = "# Handoff\n\n## 1. State\n" + "x" * 300 + f"\n{crs.handoff_marker(s)}\n"
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
+    body = _continuation_doc(crs, s)
     now = [1_000_000.0]
 
     def mail(*_a, **_k) -> bool:
@@ -2129,12 +2134,13 @@ def test_a_round_started_during_the_roll_is_left_alone(crs, rd, tmpdirs, monkeyp
 
 def test_the_report_finds_this_run_s_handoffs_by_stamp_when_the_roll_was_interrupted(crs, rd, tmpdirs, monkeypatch) -> None:
     t = tmpdirs
-    monkeypatch.setattr(crs, "RUN", {"handoff_stamp": "20261102-184822"})
-    (t / "nexus-continuation-restart-alpha-aaaa1111-20261102-184822.md").write_text("h", encoding="utf-8")
-    (t / "nexus-continuation-restart-alpha-aaaa1111-20261101-000000.md").write_text("old", encoding="utf-8")
-    lines = crs.footprint_report([{"sessionId": "aaaa1111-rest", "name": "alpha"}], {}, None)
+    asked, earlier = t / f"{'a' * 32}.md", t / f"{'b' * 32}.md"
+    asked.write_text("h", encoding="utf-8")
+    earlier.write_text("old", encoding="utf-8")
+    s = {"sessionId": "aaaa1111-rest", "name": "alpha", "continuation": {"path": str(asked)}}
+    lines = crs.footprint_report([s], {}, None)
     assert lines[1].startswith("footprint: kept 1 handoff(s)")
-    assert "20261102-184822.md" in lines[1] and "20261101" not in lines[1]
+    assert asked.name in lines[1] and earlier.name not in lines[1]
 
 
 def test_a_later_withdrawal_clears_an_earlier_failure(crs, rd, tmpdirs, monkeypatch) -> None:
@@ -2778,10 +2784,10 @@ def test_the_done_line_names_a_late_resume_and_a_claude_that_never_exited(crs, m
     _fake, _panes, _found, code = _three(crs, monkeypatch, tmp_path, pane)
     done = next(ln for ln in _log_text(tmp_path).splitlines() if "=== done:" in ln)
     if first == "late":
-        assert code == 0 and done.endswith("3 of 3 restarted (0 fresh, 3 resumed); resumed late: wren"), done
+        assert code == 0 and done.endswith("3 of 3 restarted (0 fresh, 0 verified, 3 resumed); resumed late: wren"), done
     else:
         assert code == 1 and done.endswith(
-            "2 of 3 restarted (0 fresh, 2 resumed); never exited, not relaunched: wren (pid 111, pane %1)"), done
+            "2 of 3 restarted (0 fresh, 0 verified, 2 resumed); never exited, not relaunched: wren (pid 111, pane %1)"), done
 
 
 @pytest.mark.parametrize("why", ["no-pane-to-relaunch-into", "claude-never-registers"])

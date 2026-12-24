@@ -29,3 +29,14 @@ def identity_stub(unbound: set[str] = frozenset(), calls: list | None = None) ->
             return subprocess.CompletedProcess(args, 1, "", "Error: unknown_session\n")
         return subprocess.CompletedProcess(args, 0, json.dumps({"id": identity_of(sid), "kind": "ephemeral"}), "")
     return fake
+
+
+def continuation_doc(crs, s: dict, *, skip: tuple[str, ...] = ()) -> str:
+    """The handoff a session would write for *s*: the header, the title, every section but *skip*, the marker last."""
+    plan = crs.continuation_plan(s)
+    owner, cont = crs.continuation_owner(plan), crs._cont()
+    lines = cont.header_lines(owner, plan["generation"] or 0, plan["nonce"], 2_000_000_000.0) + ["# Continuation: t", ""]
+    for heading in cont.HEADINGS:
+        if heading not in skip:
+            lines += [f"## {heading}", "something", ""]
+    return "\n".join([*lines, cont.completion_line(owner, plan["nonce"])]) + "\n"

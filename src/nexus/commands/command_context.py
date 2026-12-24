@@ -559,135 +559,8 @@ def render_nx_preflight(cwd: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
-# P2.4: continuation path computation and context helpers
+# P2.4: continuation context helpers (the target file: continuation_target.py)
 # ---------------------------------------------------------------------------
-
-
-def _sanitize_slug(text: str) -> str:
-    """Return a filesystem-safe lowercase slug from *text*.
-
-    Mirrors the bash pipeline used in continuation.md:
-      tr A-Z a-z | tr -c a-z0-9 - | sed 's/--*/-/g' | sed 's/^-//;s/-$//'
-
-    Algorithm:
-      1. Lowercase.
-      2. Replace each run of non-``[a-z0-9]`` chars with a single ``-``.
-      3. Strip leading and trailing ``-``.
-
-    Returns an empty string when no alnum chars are present; callers apply
-    their own fallback (``"repo"``, ``"session"``, etc.).
-
-    Args:
-        text: Any string (branch name, topic, repo basename, etc.).
-
-    Returns:
-        A slug string containing only ``[a-z0-9-]``, with no leading or
-        trailing dash, or ``""`` when the input has no alnum content.
-    """
-    lowered = text.lower()
-    dashed = re.sub(r"[^a-z0-9]+", "-", lowered)
-    return dashed.strip("-")
-
-
-def compute_continuation_path(
-    *,
-    repo_safe: str,
-    slug: str,
-    now: datetime,
-    out_dir: Path,
-    exists: Callable[[Path], bool],
-    session: str = "",
-) -> Path:
-    """Return the target path for a continuation handoff file.
-
-    Constructs ``<out_dir>/nexus-continuation-<repo_safe>-<slug>[-<session>]-<YYYY-MM-DD>.md``.
-    *session* (the first 8 characters of the session id, when one is known)
-    keeps two sessions on one repo and branch from writing one file in the
-    same minute, where the last writer won (nexus-73vf4).
-    When *exists* returns ``True`` for the base path (i.e., a same-day file
-    already exists), appends a ``-HHMM`` suffix so successive invocations on
-    the same day do not silently overwrite prior handoffs.
-
-    The *now* and *exists* parameters are mandatory injection points so the
-    function is deterministic under test: callers pass a fixed ``datetime``
-    and a ``lambda`` predicate rather than the function consulting wall-clock
-    or the filesystem internally.
-
-    Args:
-        repo_safe: Sanitized repo basename (e.g. ``"nexus"``).
-        slug: Sanitized topic or branch slug (e.g. ``"rdr-130-p2"``).
-        now: The datetime to use for date/time formatting.
-        out_dir: Directory for the handoff file (e.g. ``Path("/tmp")``).
-        exists: Predicate called with the base ``Path``; returns ``True`` when
-                the file already exists.
-
-    Returns:
-        Absolute ``Path`` to the target handoff file.
-    """
-    date_str = now.strftime("%Y-%m-%d")
-    stem = f"nexus-continuation-{repo_safe}-{slug}" + (f"-{session}" if session else "")
-    base = out_dir / f"{stem}-{date_str}.md"
-    if exists(base):
-        hhmm = now.strftime("%H%M")
-        return out_dir / f"{stem}-{date_str}-{hhmm}.md"
-    return base
-
-
-#: A handoff file this module (and ``scripts/claude-restart-sessions``) writes, whole name.
-#: ``fullmatch`` on the entry name: a draft (``.md.draft.txt``) or a lookalike is not a handoff.
-_HANDOFF_NAME_RE = re.compile(r"nexus-continuation-[A-Za-z0-9._-]+\.md")
-#: Handoffs older than this are removed when a new one is about to be written (nexus-2v7da).
-_HANDOFF_MAX_AGE_S = 7 * 24 * 3600.0
-
-
-def prune_continuation_files(out_dir: Path, *, now: float) -> list[Path]:
-    """Remove handoff files in *out_dir* whose mtime is more than 7 days before *now*.
-
-    Only regular files directly in *out_dir* whose whole name matches
-    ``nexus-continuation-<...>.md`` are candidates: no glob delete, no recursion, no symlink
-    (never followed, never removed), no directory. Returns the paths actually removed; a
-    missing directory or a file that cannot be removed is skipped, never raised.
-    """
-    removed: list[Path] = []
-    try:
-        entries = list(os.scandir(out_dir))
-    except OSError:
-        return removed
-    for entry in entries:
-        if not _HANDOFF_NAME_RE.fullmatch(entry.name):
-            continue
-        try:
-            if not entry.is_file(follow_symlinks=False):
-                continue
-            if now - entry.stat(follow_symlinks=False).st_mtime <= _HANDOFF_MAX_AGE_S:
-                continue
-            path = Path(entry.path)
-            path.unlink()
-        except OSError:
-            continue
-        removed.append(path)
-    return removed
-
-
-def _prune_handoffs_at_write(out_dir: Path) -> None:
-    """Prune old handoffs from the directory the new one is named in. Never raises."""
-    import time  # noqa: PLC0415 — only the write-time call needs it
-
-    try:
-        prune_continuation_files(out_dir, now=time.time())
-    except Exception:  # noqa: BLE001 — housekeeping must not fail the command that names the handoff
-        pass
-
-
-def _continuation_dir() -> Path:
-    """Where a continuation handoff is written: ``/tmp`` on POSIX, the user's
-    temp directory on Windows, where ``/tmp`` names ``\\tmp`` on the current
-    drive, a directory that does not normally exist (RDR-224)."""
-    if os.name == "nt":
-        import tempfile  # noqa: PLC0415 — Windows-only branch
-
-        return Path(tempfile.gettempdir())
-    return Path("/tmp")
 
 
 def _git_working_state(cwd: Path) -> list[str]:
@@ -1508,49 +1381,32 @@ def nx_preflight(args: tuple[str, ...]) -> None:
 def continuation(args: tuple[str, ...]) -> None:
     """Print path and mechanical session context for a continuation handoff.
 
-    Computes the dated ``/tmp/nexus-continuation-*.md`` target path and
+    Names the target file under ``<nexus config>/continuations/`` and
     gathers working-state context (cwd, branch, HEAD, upstream, ahead/behind,
     git status, recent commits, open PRs, in-progress and ready beads,
     nx-memory titles, feedback-memory filenames).  Does NOT write the handoff
     file -- that is the agent's responsibility via ``## Action`` in the skill.
 
     The topic is taken from trailing ``args`` (joined with spaces).  When no
-    topic is supplied, the current git branch is used as slug.
+    topic is supplied, it names the current git branch.
 
     Output mirrors the shell block in ``continuation.md`` lines 11-124.
     """
     cwd = Path.cwd()
     topic = " ".join(args).strip()
 
-    # ---- Resolve repo + slug -----------------------------------------------
-    repo_safe = _sanitize_slug(cwd.name) or "repo"
-
+    # ---- Topic ---------------------------------------------------------------
     branch = _current_branch(cwd)
+    title_topic = topic or f"current branch {branch}"
 
-    if topic:
-        slug = _sanitize_slug(topic) or "session"
-        title_topic = topic
-    else:
-        slug = _sanitize_slug(branch) or "session"
-        title_topic = f"current branch {branch}"
-
-    # ---- Compute output path ------------------------------------------------
+    # ---- Target file --------------------------------------------------------
     from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
-    from nexus.session import resolve_explicit_session_id  # noqa: PLC0415 — command-local import (session)
+    from nexus.commands.continuation_target import continuation_target  # noqa: PLC0415 — command-local import
 
-    out_dir = _continuation_dir()
-    _prune_handoffs_at_write(out_dir)
-    out = compute_continuation_path(
-        repo_safe=repo_safe,
-        slug=slug,
-        now=datetime.now(),
-        out_dir=out_dir,
-        exists=Path.exists,
-        session=_sanitize_slug((resolve_explicit_session_id() or "")[:8]),
-    )
+    target = continuation_target()
 
     # ---- Emit header lines --------------------------------------------------
-    print(f"**Target file:** `{out}`")
+    print(f"**Target file:** `{target.path}`")
     print("")
     print(f"**Topic:** {title_topic}")
     print("")
@@ -1604,3 +1460,8 @@ def continuation(args: tuple[str, ...]) -> None:
     for line in _feedback_memories_block(cwd):
         print(line)
     print("")
+
+    # ---- How to write the target file ---------------------------------------
+    # Last, under its own heading: the compaction checkpoint omits it.
+    for line in target.lines:
+        print(line)

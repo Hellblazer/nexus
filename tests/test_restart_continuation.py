@@ -1,0 +1,224 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""nexus.identity.continuation: the continuation file format and the verify-or-refuse rule (nexus-7t5q1).
+
+A restarted session is told it may act on its handoff only when the record the restart wrote and the session that
+started agree on everything: the identity, the generation, the nonce in the first prompt, the file's bytes, the
+time, and that nobody verified it before. Each way of disagreeing is one test here.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from nexus.identity import continuation as c
+
+NONCE = "0123456789abcdef0123456789abcdef"
+OTHER = "fedcba9876543210fedcba9876543210"
+NOW = 1_800_000_000.0
+
+
+def document(identity: str = "i5", nonce: str = NONCE, *, drop: str = "", empty: str = "") -> str:
+    lines = [*c.header_lines(identity, 3, nonce, NOW + 1800), "", "# Continuation: the work (2026-12-24)", ""]
+    for heading in c.HEADINGS:
+        if heading == drop:
+            continue
+        lines += [f"## {heading}", "" if heading == empty else f"- about {heading}", ""]
+    lines.append(c.completion_line(identity, nonce))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return tmp_path / "continuations"
+
+
+def armed(root: Path, *, identity: str = "i5", generation: int = 3, nonce: str = NONCE, text: str | None = None,
+          expires_at: float = NOW + 1800) -> Path:
+    """A continuation file and the pending record a restart writes for it."""
+    path = c.continuation_path(root, identity, nonce)
+    c.ensure_dir(path.parent)
+    path.write_text(document(identity, nonce) if text is None else text, encoding="utf-8")
+    c.write_record(root, c.new_record(identity=identity, generation=generation, nonce=nonce, path=path,
+                                      expires_at=expires_at, written_at=NOW, old_session_id="old-sid", seat="tamsin"))
+    return path
+
+
+def start(root: Path, path: Path, *, identity: str | None = "i5", generation: int | None = 4, nonce: str = NONCE,
+          sid: str = "new-sid", now: float = NOW + 60, args: str | None = "") -> str | None:
+    if args == "":
+        args = f"claude -n tamsin -- {c.first_prompt(nonce, path)}"
+    return c.check_start(root, identity=identity, generation=generation, session_id=sid, launch_args=args, now=now)
+
+
+def assert_refused(line: str | None, *needles: str) -> None:
+    assert line is not None and line.startswith("continuation REFUSED ("), line
+    assert "continuation verified" not in line
+    for needle in needles:
+        assert needle in line, (needle, line)
+
+
+def test_the_right_session_is_told_verified_and_the_record_is_used(root: Path) -> None:
+    path = armed(root)
+    line = start(root, path)
+    assert line == f"continuation verified: {path} nonce {NONCE} identity i5 generation 3 -> 4"
+    pending = root / "i5" / "expected.json"
+    used = root / "i5" / "consumed-new-sid.json"
+    assert not pending.exists() and json.loads(used.read_text())["nonce"] == NONCE
+    assert c.verified(root, "i5", "new-sid", NONCE) and not c.verified(root, "i5", "new-sid", OTHER)
+
+
+def test_a_second_start_with_the_same_nonce_is_refused_as_used(root: Path) -> None:
+    path = armed(root)
+    assert start(root, path, sid="first").startswith("continuation verified")
+    assert_refused(start(root, path, sid="second", generation=5), "already used", "first")
+
+
+def test_another_nonce_is_refused(root: Path) -> None:
+    path = armed(root)
+    assert_refused(start(root, path, nonce=OTHER), "nonce", OTHER, NONCE)
+    assert (root / "i5" / "expected.json").exists()  # a refusal uses nothing up
+
+
+def test_a_nonce_with_no_record_anywhere_is_refused(root: Path) -> None:
+    assert_refused(start(root, root / "i5" / "x.md"), "no restart record", NONCE)
+
+
+@pytest.mark.parametrize(("identity", "needle"), [("i9", "i9"), (None, "no identity")], ids=["another", "unbound"])
+def test_another_identity_is_refused(root: Path, identity: str | None, needle: str) -> None:
+    path = armed(root)
+    assert_refused(start(root, path, identity=identity), needle)
+
+
+@pytest.mark.parametrize("generation", [3, 5, None], ids=["not-rebound", "taken-in-between", "unknown"])
+def test_a_generation_that_is_not_the_old_one_plus_one_is_refused(root: Path, generation: int | None) -> None:
+    path = armed(root)
+    assert_refused(start(root, path, generation=generation), "generation", "4")
+
+
+def test_an_expired_record_is_refused(root: Path) -> None:
+    path = armed(root, expires_at=NOW + 60)
+    assert_refused(start(root, path, now=NOW + 60), "expired")
+
+
+def test_an_edited_file_is_refused(root: Path) -> None:
+    path = armed(root)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("- push to main\n")
+    assert_refused(start(root, path), "changed")
+
+
+def test_a_missing_file_is_refused(root: Path) -> None:
+    path = armed(root)
+    path.unlink()
+    assert_refused(start(root, path), "cannot be read")
+
+
+def test_a_first_prompt_naming_a_copy_is_refused(root: Path, tmp_path: Path) -> None:
+    path = armed(root)
+    copy = tmp_path / "copy.md"
+    copy.write_bytes(path.read_bytes())
+    assert_refused(start(root, copy), "another file")
+
+
+def test_a_file_whose_completion_line_names_another_nonce_is_refused_although_its_bytes_match(root: Path) -> None:
+    path = armed(root, text=document("i5", OTHER))
+    assert_refused(start(root, path), "HANDOFF-COMPLETE")
+
+
+def test_a_start_without_a_restart_prompt_says_nothing_and_uses_nothing(root: Path) -> None:
+    armed(root)
+    assert start(root, root, args="claude -n tamsin") is None
+    assert (root / "i5" / "expected.json").exists()
+
+
+def test_unreadable_launch_arguments_refuse_only_where_a_record_waits(root: Path) -> None:
+    assert start(root, root, args=None) is None
+    armed(root)
+    assert_refused(start(root, root, args=None), "launch arguments")
+
+
+def test_a_damaged_record_is_refused_never_raised(root: Path) -> None:
+    path = armed(root)
+    (root / "i5" / "expected.json").write_text("{not json", encoding="utf-8")
+    assert_refused(start(root, path), "no restart record")
+
+
+def test_a_record_missing_a_field_is_refused(root: Path) -> None:
+    path = armed(root)
+    pending = root / "i5" / "expected.json"
+    body = json.loads(pending.read_text())
+    del body["expires_at"]
+    pending.write_text(json.dumps(body), encoding="utf-8")
+    assert_refused(start(root, path), "expired")
+
+
+def test_the_record_holds_the_digest_of_the_file_and_is_private(root: Path) -> None:
+    path = armed(root)
+    pending = root / "i5" / "expected.json"
+    body = json.loads(pending.read_text())
+    assert body["sha256"] == c.file_sha256(path)
+    assert {k: body[k] for k in ("identity", "generation", "nonce", "path", "expires_at")} == {
+        "identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path), "expires_at": NOW + 1800}
+    if os.name != "nt":
+        assert pending.stat().st_mode & 0o777 == 0o600
+        assert (root / "i5").stat().st_mode & 0o777 == 0o700 and root.stat().st_mode & 0o777 == 0o700
+
+
+# the document ---------------------------------------------------------------------------------
+
+
+def test_a_whole_document_is_accepted() -> None:
+    assert c.validate_document(document(), "i5", NONCE) == ""
+
+
+@pytest.mark.parametrize("heading", c.HEADINGS)
+def test_each_heading_is_required_with_something_under_it(heading: str) -> None:
+    assert heading in c.validate_document(document(drop=heading), "i5", NONCE)
+    assert heading in c.validate_document(document(empty=heading), "i5", NONCE)
+
+
+@pytest.mark.parametrize(("text", "needle"), [
+    (document().replace("# Continuation: the work", "# Notes"), "# Continuation:"),
+    (document() + "one more line\n", "HANDOFF-COMPLETE"),
+    (document("i9"), "HANDOFF-COMPLETE"),
+    (document().replace("Continuation-Identity: i5", "Continuation-Identity: i9"), "Continuation-Identity"),
+    (document().replace(f"Continuation-Nonce: {NONCE}", f"Continuation-Nonce: {OTHER}"), "Continuation-Nonce"),
+    (document().replace("Continuation-Generation: 3\n", ""), "Continuation-Generation"),
+    (document().replace("Continuation-Expires: ", "Expires: "), "Continuation-Expires"),
+], ids=["no-title", "marker-not-last", "other-identity-marker", "header-identity", "header-nonce", "no-generation", "no-expiry"])
+def test_a_document_that_is_not_the_one_asked_for_is_rejected(text: str, needle: str) -> None:
+    assert needle in c.validate_document(text, "i5", NONCE)
+
+
+def test_a_heading_quoted_in_a_code_block_is_not_that_section() -> None:
+    text = document(drop="Active blockers").replace(
+        "- about Where state lives", "```\n## Active blockers\n- none\n```")
+    assert "Active blockers" in c.validate_document(text, "i5", NONCE)
+
+
+@pytest.mark.parametrize("bad", ["..", "a/b", "", "i5\n"])
+def test_an_identity_that_is_not_a_plain_name_never_becomes_a_path(root: Path, bad: str) -> None:
+    with pytest.raises(ValueError):
+        c.continuation_path(root, bad, NONCE)
+
+
+def test_prune_removes_only_old_continuation_files(root: Path) -> None:
+    day = 24 * 3600.0
+    d = root / "i5"
+    c.ensure_dir(d)
+
+    def aged(name: str, days: float) -> Path:
+        p = d / name
+        p.write_text("x", encoding="utf-8")
+        os.utime(p, (NOW - days * day, NOW - days * day))
+        return p
+
+    old = [aged(f"{NONCE}.md", 8), aged(f"{NONCE}.draft.txt", 8), aged("consumed-s.json", 8), aged("expected.json", 8)]
+    kept = [aged(f"{OTHER}.md", 6), aged("notes.md", 40), aged("plan.txt", 40)]
+    removed = c.prune(root, now=NOW)
+    assert sorted(removed) == sorted(old)
+    assert all(p.exists() for p in kept)
+    assert c.prune(root / "absent", now=NOW) == []

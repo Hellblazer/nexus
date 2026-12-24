@@ -57,8 +57,18 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/substantive-critic/SKILL.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
 - `codex/conexus/skills/substantive-critic/full-skill-1.md` — nexus-5movx, refresh reviewer write restrictions and skill hashes for identity_promote.
 - `conexus/hooks/scripts/_session_facts.py` — nexus-lyfv5, the board fact check reads an engine version of any major and "engine tag vX.Y.Z" as the engine's tag, and calls a wait on one possibly over only when its GitHub release is out.
-- `conexus/hooks/scripts/compact_checkpoint.py` — nexus-lyfv5, the checkpoint looks up that release with `gh`.
+- `conexus/hooks/scripts/compact_checkpoint.py` — nexus-lyfv5, the checkpoint looks up that release with `gh`; nexus-7t5q1, it leaves the continuation command's new file-format block out.
 - `conexus/launch/nx_setup.py` — nexus-lyfv5, on Linux the plugin's setup script counts a run or build that has exited but was never collected (a zombie) as gone, so `status` reads it as interrupted and the lock is reclaimed.
+- `conexus/README.md` — nexus-7t5q1, where continuations are written and the new user-only setting.
+- `conexus/commands/continuation.md` — nexus-7t5q1, the handoff goes to `<nexus config>/continuations/<identity>/<nonce>.md` with its header and completion lines.
+- `conexus/registry.yaml` — nexus-7t5q1, the continuation command's description names the new directory.
+- `conexus/hooks/scripts/_audience.py` — nexus-7t5q1, the user setting restart_continuation_check, off by default.
+- `codex/conexus/hooks/scripts-manifest.json` — nexus-7t5q1, regenerated for that helper.
+- `codex/conexus/hooks/scripts/_audience.py` — nexus-7t5q1, the generated Codex mirror of that helper.
+- `codex/conexus/registry.yaml` — nexus-7t5q1, the generated Codex mirror of the registry.
+- `codex/conexus/skill-files.json` — nexus-7t5q1, skill hashes for the continuation skill.
+- `codex/conexus/skills/continuation/SKILL.md` — nexus-7t5q1, the generated Codex mirror of the continuation command.
+- `codex/conexus/skills/continuation/full-skill-1.md` — nexus-7t5q1, the generated Codex mirror of the continuation command.
 
 
 ## Deferred to the next client release

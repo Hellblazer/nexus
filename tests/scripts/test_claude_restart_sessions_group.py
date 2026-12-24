@@ -89,7 +89,6 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
         "SENT_ASKS": {}, "SENT_MARKERS": {}, "MADE_MARKERS": set(), "UNWITHDRAWN": [],
     }.items():
         monkeypatch.setattr(crs, attr, value)
-    monkeypatch.setenv("NX_RESTART_PRUNE_DIR", str(tmp_path / "prune"))
     monkeypatch.delenv("TMUX_PANE", raising=False)
     fake_clock(crs, monkeypatch)
     e = Env(crs, tmp_path, monkeypatch)

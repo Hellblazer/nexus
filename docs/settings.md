@@ -67,6 +67,7 @@ Example user file:
 | `session_state_post` | boolean | `false` | no | yes | user only | `false` |
 | `t1_nudge` | boolean | `true` | no | yes | user only | `true` |
 | `board_reminder` | boolean | `true` | no | yes | user only | `true` |
+| `restart_continuation_check` | boolean | `false` | no | yes | user only | `false` |
 
 Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETTINGS` in `conexus/hooks/scripts/_audience.py`, and `tests/test_settings_docs_lint.py` fails when it and the table in the code disagree. The last column is the value a key falls to when its value is bad (see [When a file is wrong](#when-a-file-is-wrong)).
 
@@ -86,6 +87,7 @@ Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETT
 - `session_state_post`: lets the tmux state hook post each Claude session's state (working, waiting, needs, held, clear) to your own engine, as the `session/state` tuple the board reads. Off, the hook posts nothing and sends no request. The helper finds the engine and the credential the way the telemetry senders do: from the files under `.config/nexus` in your account's home (the saved `service_url` and its token, else the running local engine's lease), never from `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NEXUS_CONFIG_DIR`, `HOME` or a proxy variable, which a repository can set. With the key on and no engine configured there, no credential for it, or a bearer that would go over plain http off this machine, the helper writes one line to `.config/nexus/logs/session_state_post.log` (in your account's home, mode 0600) and sends nothing.
 - `t1_nudge`: the reminder, when a named agent stops with no T1 write, to write its findings. A code reviewer or critic is never reminded: its hand-back is its record. Off means off for every other agent type. The dispatch record is governed by `telemetry` alone.
 - `board_reminder`: the reminder, on a prompt you type, that your session's threads-board entry has a `needs_sam:` line that names no open ask (free text, or a pointer to an ask that is answered or gone), so the session clears it. A pointer to an open ask gets no reminder. It fires only on a prompt you type into that session. An answer a peer relays, or one you type into a different session, reaches the board only if the relaying session runs `nx ask answer` on the asker's ask, which closes it and clears the red; a free-text `needs_sam:` line has no such path. It rides the mailbox-drain hook: a thread beside the drain reads one entry from the `threads` project (plus the answer record of each ask a line names) and the line is printed after any mail, which is written first; a slow board holds the hook's exit for up to its budget (`NX_BOARD_NEEDS_BUDGET_S`, 2 s by default, at most 4 s, plus 0.5 s). With no identity, no board entry or no such line, it prints nothing. Off, it reads nothing.
+- `restart_continuation_check`: at a session's startup, say whether it was restarted on a verified continuation file. A restart script that hands a fresh session a handoff writes a record beside the file (`<nexus config>/continuations/<identity>/expected.json`: identity, generation, sha256, nonce, expiry) and launches the session with a first prompt naming the nonce and the file. With the setting on, SessionStart adds `continuation verified` when the identity is the same, the generation is the old one plus one, the record has not expired, the file's sha256 matches and the record was not used before, then marks it used; otherwise `continuation REFUSED` with the reason. A session started any other way is told nothing.
 
 ### Advice row ids
 
@@ -126,7 +128,7 @@ Before any of it is printed it is cleaned: control characters removed, one line 
 | `advice_block` | The union over the same project copies and your user file. A file can add a row and none can remove one another added. |
 | `brief_questions` | Generic questions first, then the project's, then yours. |
 | `preflight`, `ci_wait`, `commit_scope_audit`, `release_tag_check`, `credential_helper`, `integration_branch`, `subagent_rules`, `subagent_rules_agents` | Project only. In the user file they are reported and ignored. |
-| `telemetry`, `session_state_post`, `t1_nudge`, `board_reminder` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
+| `telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
 
 The project file is also read at `HEAD` for `advice_block` (and `subagent_git`, so a removed value committed there is reported) only. A subagent in the shared checkout could delete or edit the working-tree file, and the advice row a project blocks would then only warn; the committed copy still blocks it. A maintainer's own edit that loosens `advice_block` takes effect once it is committed, and `show` says so: it prints that the working copy is looser than `HEAD` for that key and that the committed value holds until the change is committed (and "no committed copy" when `HEAD` has none). The text keys are read from the working-tree file. The `HEAD` read runs git only when the advice hook is about to decide something the committed copy could change, and a repository with no project file anywhere runs no git for settings.
 
@@ -145,7 +147,7 @@ A key whose value is bad falls to its default, and so does every key of a file t
 | a list key is not a list | key empty | key empty |
 | a list item of the wrong type, or an unknown advice row id | item dropped | item dropped |
 | text over its limit, on more than one line, or with control characters | key absent | project-only keys are ignored here |
-| `telemetry`, `session_state_post`, `t1_nudge` or `board_reminder` is not a boolean | cannot be set | `telemetry` and `session_state_post` false, `t1_nudge` and `board_reminder` true |
+| `telemetry`, `session_state_post`, `t1_nudge`, `board_reminder` or `restart_continuation_check` is not a boolean | cannot be set | `telemetry`, `session_state_post` and `restart_continuation_check` false, `t1_nudge` and `board_reminder` true |
 | unknown key (the report suggests the closest name) | ignored | ignored |
 | a key in the wrong file | ignored | ignored |
 | `version` newer than known | known keys read | known keys read |

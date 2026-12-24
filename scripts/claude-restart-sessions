@@ -62,15 +62,23 @@ foreground, and restarts nothing unless every step holds:
 Then every session restarts, so all of them come back on the same version.
 
 With --fresh each session first writes a continuation handoff to a path this
-script names (one per session: name, session id and time, so sessions on the
-same repo and branch never share the continuation command's default file),
-all sessions at once; then each is exited and started with a fresh context
-(no --resume, same name, flags, pane and cwd) with `cat <path>` as its first
-prompt on the command line. The ask goes as conexus mail to the session's own
+script names, <nexus config>/continuations/<identity id>/<nonce>.md (mode 0600, the config directory being
+NEXUS_CONFIG_DIR or ~/.config/nexus), all sessions at once; then each is exited and started with a fresh context
+(no --resume, same name, flags, pane and cwd, and NX_SEAT for a session that holds a seat) with `Restart
+continuation <nonce>: read <path> ...` as its first prompt on the command line. A handoff counts when it has the
+header naming identity, generation, nonce and expiry, every section of the continuation command with something
+under it, and `HANDOFF-COMPLETE <identity> <nonce>` last. Before each exit the script writes expected.json
+beside it (identity, generation, sha256, nonce, expiry 30 minutes) and the same into the plan; the new session's
+SessionStart check (setting restart_continuation_check, off by default) compares them with what started and prints
+"continuation verified" or "continuation REFUSED (<reason>)". The done line says how many came back fresh and how
+many of those verified the file and read it with their first tool call. A session with no identity or no seat
+cannot be verified: it is started on `cat <path>` and the log says why.
+
+The ask goes as conexus mail to the session's own
 mailbox when it was launched with the conexus channel (--channels
 plugin:conexus@nexus-plugins), so nothing is typed into its prompt and an
 unsent draft there is left alone through the ask; at the restart the draft is
-saved next to the handoff (<handoff>.draft.txt, mode 0600) and handed to the
+saved next to the handoff (<nonce>.draft.txt, mode 0600) and handed to the
 fresh session with it, since exiting clears the input box (a resumed session's
 draft is saved and its path logged). A draft holding pasted text or an image
 cannot be saved from the pane, so that session is left running. A mailed session that starts no
@@ -78,6 +86,11 @@ turn within 60 s, a session without the channel, and a failed send are asked
 by typing instead, and skipped if the prompt holds a draft (nexus-cmqe8). A session whose handoff does not appear within
 --handoff-timeout is left running, not restarted, unless --fallback-resume is
 given, in which case it is restarted with --resume (2026-10-31, for 7.91.0).
+
+For a reboot: --fresh --handoffs-only writes the handoffs and records good for 24 h and restarts nothing; after
+the reboot, --from-plan <plan> relaunches that plan's sessions, each fresh on its continuation when the file is
+unchanged and the old session took no prompt since, else resumed (the session that already read it, or the old
+one). A run that wrote continuations keeps its plan for this.
 
 A pane whose process is claude itself (no shell under it, as a `tmux new-window 'claude ...'` leaves it)
 would close with the exit and take the relaunch line with it (nexus-8rh0u: six windows in the 7.96.0
@@ -1396,8 +1409,11 @@ def restart(s: dict, handoff: str = "") -> bool:
         # A prompt after the handoff means the session did work the handoff does not carry. Read
         # from the transcript, not statusUpdatedAt: plugin hooks move that timestamp on their own.
         worked_after = "handoff_prompts" in s and prompt_count(s["sessionId"]) > s["handoff_prompts"]
-        if not ok_file or worked_after:
+        accepted = (s.get("continuation") or {}).get("sha256")
+        changed = bool(ok_file and accepted and _cont().file_sha256(handoff) != accepted)
+        if not ok_file or worked_after or changed:
             why = (f"handoff {handoff} is gone or empty now" if not ok_file
+                   else f"handoff {handoff} changed after it was accepted" if changed
                    else f"it took a prompt after writing {handoff}")
             if not FALLBACK_RESUME:
                 log(f"SKIP {name}: {why}; left running, not restarted")
@@ -1427,7 +1443,7 @@ def restart(s: dict, handoff: str = "") -> bool:
         log(f"{name}: /restart not taken ({why}); exiting and resuming instead")
     first = ""
     if handoff:
-        first = f"cat {handoff}" + (f" {draft}" if draft else "")
+        first = arm_continuation(s, handoff, draft)  # before the command: it may add the seat for NX_SEAT
     cmd = relaunch_command(s, fresh=bool(handoff), first_prompt=first)
     if dev_channel_swapped(s):
         log(f"{name}: relaunching on --channels {PLUGIN_CHANNEL} instead of {DEV_CHANNEL_FLAG} server:nexus, "
@@ -1534,40 +1550,71 @@ _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 _OTHER_ESCAPE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-ln-z]|\][^\x07]*\x07|[()][A-Za-z0-9])")
 
 
-def typed_text(line: str) -> str:
-    """The characters of a captured pane line (``capture-pane -e``) that are not drawn dim.
+#: Foreground colours Claude Code draws its ghost text in where it does not use SGR 2: bright black (the light-ansi
+#: theme) and the greys of the 256-colour and truecolour themes (light: 38;5;240, or 38;2;95;95;95 in truecolour).
+_GREY_256 = frozenset({8, 59, 102, 145, 188, *range(236, 251)})
 
-    Claude Code draws its suggested next prompt in dim text (SGR 2) after the prompt mark:
-    ``ESC[39m❯ ESC[2mgo Step 0ESC[0m``. That is ghost text, not something the user typed,
-    and before nexus-nuyju it made six of nine sessions read as holding a draft on the
-    7.92.0 restart. SGR 2 turns dim on; 0 and 22 turn it off; other parameters (colours)
-    leave it as it is, and the
-    sub-parameters of an extended colour (``38;5;2`` is colour 2, not dim) are skipped.
+
+def _grey_rgb(values: list[str]) -> bool:
+    if len(values) != 3 or not all(v.isdigit() for v in values):
+        return False
+    rgb = [int(v) for v in values]
+    return max(rgb) - min(rgb) <= 12 and 48 <= min(rgb) and max(rgb) <= 208
+
+
+def typed_text(line: str) -> str:
+    """The characters of a captured pane line (``capture-pane -e``) that are not drawn as ghost text, plus the
+    prompt mark whatever its colour.
+
+    Claude Code draws its suggested next prompt after the prompt mark, and how depends on the theme: dim (SGR 2,
+    the dark themes: ``ESC[39m❯ ESC[2mgo Step 0ESC[0m``) or a grey foreground (the light themes:
+    ``ESC[39m❯ ESC[38;5;240mcreate the test fileESC[39m``; observed on 2.1.358). Neither is something the user
+    typed, whose text is drawn in the default foreground (a slash command in an accent colour). Before nexus-nuyju
+    the dim form made six of nine sessions read as holding a draft; the grey form did the same on 2026-12-22 and
+    turned fresh restarts into resumes (nexus-7t5q1). The sub-parameters of an extended colour are colour values
+    (``38;5;2`` is colour 2, not dim).
     """
     out: list[str] = []
-    dim = False
+    dim = grey = False
     pos = 0
     line = _OTHER_ESCAPE.sub("", line)
+
+    def keep(chunk: str) -> None:
+        if not (dim or grey):
+            out.append(chunk)
+        elif chunk.lstrip().startswith("\u276f") and not "".join(out).strip():
+            out.append(chunk[:chunk.index("\u276f") + 1])  # the mark itself, never what follows it
+
     for m in _SGR.finditer(line):
-        if not dim:
-            out.append(line[pos:m.start()])
+        keep(line[pos:m.start()])
         params = re.split(r"[;:]", m.group(1) or "0")  # ITU colon form too: 38:5:2
         i = 0
         while i < len(params):
             param = params[i]
             if param in ("38", "48", "58") and i + 1 < len(params):
-                # Extended colour: 38;5;N or 38;2;R;G;B. Its sub-parameters are colour
-                # values, so a 2 among them (colour index 2) is not dim.
-                i += 3 if params[i + 1] == "5" else 5 if params[i + 1] == "2" else 1
+                # Extended colour: 38;5;N or 38;2;R;G;B; only the foreground (38) can be ghost grey.
+                form = params[i + 1]
+                if param == "38":
+                    if form == "5":
+                        index = params[i + 2] if i + 2 < len(params) else ""
+                        grey = index.isdigit() and int(index) in _GREY_256
+                    else:
+                        grey = form == "2" and _grey_rgb(params[i + 2:i + 5])
+                i += 3 if form == "5" else 5 if form == "2" else 1
                 continue
-            if param in ("", "0", "22"):
+            if param in ("", "0"):
+                dim = grey = False
+            elif param == "22":
                 dim = False
             elif param == "2":
                 dim = True
+            elif param == "90":
+                grey = True
+            elif param == "39" or (len(param) == 2 and param.isdigit() and (param[0] == "3" or param[0] == "9")):
+                grey = False
             i += 1
         pos = m.end()
-    if not dim:
-        out.append(line[pos:])
+    keep(line[pos:])
     return "".join(out)
 
 
@@ -1653,7 +1700,7 @@ def save_draft(s: dict, base: str) -> tuple[str, str]:
     except OSError as e:
         return "", f"its unsent draft could not be saved to {path} ({e})"
     log(f"{label(s)}: unsent draft saved to {path}" + ("; the fresh session gets it with its handoff"
-                                                       if base.startswith("/tmp/nexus-continuation-restart-") else ""))
+                                                       if Path(base).parent.parent == continuations() else ""))
     return path, ""
 
 
@@ -1680,8 +1727,153 @@ def _safe_label(s: dict) -> str:
     return "".join(c if c.isalnum() or c in "-_." else "-" for c in label(s))
 
 
-def handoff_path(s: dict, stamp: str) -> str:
-    return f"/tmp/nexus-continuation-restart-{_safe_label(s)}-{s['sessionId'][:8]}-{stamp}.md"
+_CONT_MODULE: object = None
+
+
+def _cont():
+    """``nexus.identity.continuation``: where a continuation lives and what makes one count (nexus-7t5q1). Loaded
+    by path (it is standard library only), so this script needs no nexus install of its own."""
+    global _CONT_MODULE
+    if _CONT_MODULE is None:
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[1] / "src" / "nexus" / "identity" / "continuation.py"
+        spec = importlib.util.spec_from_file_location("_nx_continuation", path)
+        module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        _CONT_MODULE = module
+    return _CONT_MODULE
+
+
+def config_dir() -> Path:
+    override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".config" / "nexus"
+
+
+def continuations() -> Path:
+    return _cont().continuations_root(config_dir())
+
+
+def identity_now(sid: str) -> dict:
+    """The identity a session holds now (`nx identity show --session`), or {} when it has none or nx could not say."""
+    try:
+        r = _nx_identity("show", "--session", sid, "--json")
+        body = json.loads(r.stdout) if r.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if not isinstance(body, dict) or not _IDENTITY_ID.fullmatch(str(body.get("id") or "")):
+        return {}
+    VIEWS[sid], IDENTITIES[sid] = body, (str(body["id"]), "")
+    return body
+
+
+def _viewed(sid: str) -> dict:
+    """The identity view this run already read for *sid* (the ask's address came from it), else read now."""
+    view = VIEWS.get(sid) or {}
+    return view if view and IDENTITIES.get(sid, ("", ""))[0] == view.get("id") else identity_now(sid)
+
+
+def continuation_plan(s: dict) -> dict:
+    """The identity, generation, nonce and path of *s*'s continuation, made once per session and run and kept in
+    `s["continuation"]`. With no identity the file still goes under the continuations directory, in one named for
+    the session; the fresh session cannot verify that one."""
+    if not s.get("continuation"):
+        held = _viewed(s["sessionId"])
+        nonce = _cont().new_nonce()
+        ident = str(held.get("id") or "")
+        generation = held.get("generation")
+        path = _cont().continuation_path(continuations(), ident or f"session-{s['sessionId'][:8]}", nonce)
+        s["continuation"] = {"identity": ident, "generation": generation if type(generation) is int else None,
+                             "nonce": nonce, "path": str(path)}
+    return s["continuation"]
+
+
+def continuation_owner(plan: dict) -> str:
+    """The name the file's header and last line carry: its directory's (the identity id, else the session)."""
+    return Path(plan["path"]).parent.name
+
+
+def handoff_path(s: dict) -> str:
+    return continuation_plan(s)["path"]
+
+
+#: This run's plan file (the detached half), so each continuation is copied into it.
+PLAN_PATH = ""
+#: The keys of a session entry a reboot needs to relaunch it on its continuation.
+_PLANNED_KEYS = ("continuation", "handoff_prompts", "nx_seat")
+
+
+def record_in_plan(s: dict) -> None:
+    """Copy *s*'s continuation (identity, generation, sha256, nonce, expiry) into this run's plan, so --from-plan can
+    relaunch it after a reboot. A plan that cannot be rewritten is logged and the restart goes on."""
+    if not PLAN_PATH:
+        return
+    try:
+        body = json.loads(Path(PLAN_PATH).read_text(encoding="utf-8"))
+        for entry in body["sessions"]:
+            if entry.get("sessionId") == s["sessionId"]:
+                entry.update({k: s[k] for k in _PLANNED_KEYS if k in s})
+        tmp = f"{PLAN_PATH}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, default=str)
+        os.replace(tmp, PLAN_PATH)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log(f"WARN {label(s)}: could not record its continuation in the plan {PLAN_PATH} ({e})")
+
+
+def finish_plan(path: str) -> None:
+    """Drop this run's plan, unless it records continuations: those are what --from-plan relaunches from after a
+    reboot, and prune_plans removes the file after a day."""
+    try:
+        keep = any("continuation" in e for e in json.loads(Path(path).read_text(encoding="utf-8"))["sessions"])
+    except (OSError, ValueError, KeyError, TypeError):
+        keep = False
+    if keep:
+        log(f"plan kept for a relaunch after a reboot (within 24 h): claude-restart-sessions --from-plan {path}")
+    else:
+        _drop_plan(path)
+
+
+def record_continuation(s: dict, handoff: str, ttl: float) -> str:
+    """Write the restart record the fresh session's start check reads (`expected.json`, and this run's plan); "" when
+    written, else why this continuation cannot be verified."""
+    plan = s.get("continuation") or {}
+    if plan.get("path") != handoff:
+        return "this run did not ask for that file"
+    if not plan.get("identity"):
+        return "the session held no identity when it was asked"
+    held = identity_now(s["sessionId"])
+    if held.get("id") != plan["identity"]:
+        return f"it holds {held.get('id') or 'no identity'} now, not {plan['identity']}"
+    if type(held.get("generation")) is not int:
+        return "its identity's generation is unknown"
+    if held.get("kind") == "seat" and held.get("name"):
+        s.setdefault("nx_seat", held["name"])
+    if not s.get("nx_seat"):
+        return "it holds no seat, and a fresh process does not keep an ephemeral identity"
+    now = time.time()
+    try:
+        record = _cont().new_record(identity=plan["identity"], generation=held["generation"], nonce=plan["nonce"],
+                                    path=Path(handoff), expires_at=now + ttl, written_at=now,
+                                    old_session_id=s["sessionId"], seat=s["nx_seat"])
+        _cont().write_record(continuations(), record)
+    except (OSError, ValueError) as e:
+        return f"the record could not be written ({type(e).__name__}: {e})"
+    plan.update(generation=record["generation"], sha256=record["sha256"], expires_at=record["expires_at"], armed=True)
+    record_in_plan(s)
+    return ""
+
+
+def arm_continuation(s: dict, handoff: str, draft: str) -> str:
+    """Record *s*'s continuation and return the fresh session's first prompt. One that cannot be verified is still
+    handed to the fresh session, on `cat <file>`, and the log says why."""
+    why = record_continuation(s, handoff, _cont().TTL_S)
+    if why:
+        log(f"{label(s)}: no restart record ({why}); the fresh session reads its handoff unverified")
+        return f"cat {handoff}" + (f" {draft}" if draft else "")
+    also = f"Also read {draft}: the unsent text from the old session's prompt." if draft else ""
+    return _cont().first_prompt(s["continuation"]["nonce"], handoff, also)
 
 
 def resume_draft_base(s: dict) -> str:
@@ -1701,7 +1893,8 @@ def ask_line(s: dict, path: str) -> str:
 
 
 def handoff_marker(s: dict) -> str:
-    return f"HANDOFF-COMPLETE {s['sessionId']}"
+    plan = continuation_plan(s)
+    return _cont().completion_line(continuation_owner(plan), plan["nonce"])
 
 
 def ask_marker(s: dict, path: str) -> Path:
@@ -1799,11 +1992,17 @@ def mail_note(s: dict, path: str) -> str:
 
 def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
     origin = origin_note(s, path) if mailed else ""
+    plan = continuation_plan(s)
+    header = _cont().header_lines(continuation_owner(plan), plan["generation"] or 0, plan["nonce"],
+                                  time.time() + _cont().TTL_S)
     return (origin + f"Restart handoff for {label(s)} (coordinated restart; this session restarts with a fresh context "
-            f"and reads the file you write as its first prompt). Write your continuation handoff now in the "
-            f"9-section format (Markdown headings) of the conexus continuation command (run `nx command-context continuation` for the "
-            f"working state; do its session-retro audits), but save it to {path} and NOT to the Target file it "
-            f"names, and do not invoke the continuation skill's chat reply: every session is writing one at once. "
+            f"and reads the file you write as its first prompt). Write your continuation handoff now as the conexus "
+            f"continuation command does (run `nx command-context continuation` for the working state; do its "
+            f"session-retro audits), but save it to {path} (then `chmod 600` it) and NOT to the Target file it names, "
+            f"and do not invoke the continuation skill's chat reply: every session is writing one at once. The file "
+            f"starts with these four lines exactly:\n" + "\n".join(header) + "\n"
+            f"then a `{_cont().TITLE_PREFIX} <topic>` title, then these `## ` headings, each with something under it: "
+            + "; ".join(_cont().HEADINGS) + ". "
             f"Do not ask questions; if the working state has no repository or beads, write the handoff from this "
             f"conversation. Also list peers you are mid-conversation with (name and what each is waiting on), "
             f"board topics you subscribe to, and your threads board entry title so the fresh session keeps it. "
@@ -1814,6 +2013,8 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
 #: session id -> (identity id, why none): what `nx identity show --session` said, kept per session id for the run.
 #: An ask goes to the session's identity mailbox (RDR-253 Phase 2: a session drains only mailbox/<its identity id>).
 IDENTITIES: dict[str, tuple[str, str]] = {}
+#: session id -> the whole `nx identity show --json` record last read for it (its generation, kind and seat name).
+VIEWS: dict[str, dict] = {}
 _IDENTITY_ID = re.compile(r"i[0-9]+")
 
 
@@ -1831,10 +2032,13 @@ def target_identity(sid: str) -> tuple[str, str]:
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0:
         try:
-            ident = str(json.loads(r.stdout).get("id") or "")
+            view = json.loads(r.stdout)
+            ident = str(view.get("id") or "")
         except (ValueError, AttributeError):
-            ident = ""
+            view, ident = {}, ""
         found = (ident, "") if _IDENTITY_ID.fullmatch(ident) else ("", "nx identity show named no identity id")
+        if found[0]:
+            VIEWS[sid] = view
     elif "unknown_session" in out:
         found = ("", "the session holds no identity (unknown_session)")
     else:
@@ -1993,8 +2197,7 @@ def _target_token_file(s: dict) -> str | None:
     pid, started = s.get("pid"), s.get("startedAt")
     if not pid or isinstance(started, bool) or not isinstance(started, int):
         return None
-    override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
-    path = (Path(override) if override else Path.home() / ".config" / "nexus") / "identity" / f"{pid}.{started}.token"
+    path = config_dir() / "identity" / f"{pid}.{started}.token"
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2413,13 +2616,9 @@ def write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int,
 
 #: This run's handoff stamp once write_handoffs picks it: the footprint report finds the handoffs by
 #: it when the roll is interrupted before write_handoffs returns them.
-RUN: dict[str, str] = {"handoff_stamp": ""}
-
-
 def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int, sender: str) -> dict[str, str]:
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    RUN["handoff_stamp"] = stamp
     asked: dict[str, tuple[dict, str, float]] = {}
+    refused: set[str] = set()  # sessions whose file has been said to be incomplete
     mailed: dict[str, int] = {}  # sessionId -> consecutive idle reads with no handoff file yet
     done: dict[str, str] = {}
     waiting = list(found)
@@ -2431,10 +2630,16 @@ def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int,
                 waiting.remove(s)
             elif status(s) in ready:
                 waiting.remove(s)
-                path = handoff_path(s, stamp)
+                path = handoff_path(s)
                 if Path(path).exists():
                     log(f"SKIP {label(s)}: {path} already exists; no handoff asked, not restarted")
                     continue
+                if continuations() in Path(path).parents:
+                    try:
+                        _cont().ensure_dir(Path(path).parent)
+                    except OSError as e:
+                        log(f"SKIP {label(s)}: cannot create {Path(path).parent} ({e}); no handoff asked, not restarted")
+                        continue
                 t0 = time.time()
                 how = "mail"
                 n0 = prompt_count(s["sessionId"])
@@ -2477,23 +2682,29 @@ def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int,
                     continue
             elif sid in mailed:
                 mailed[sid] = 0
+            plan = continuation_plan(s)
             try:
                 st = Path(path).stat()
-                lines = [l.strip() for l in Path(path).read_text(encoding="utf-8", errors="replace").splitlines()]
-                lines = [l for l in lines if l]
-                # The marker on the last line is the completeness proof; the size floor only rules
-                # out a file holding little more than the marker. 1000 bytes refused a complete
-                # 959-byte handoff from a short session (nexus-cmqe8, 2026-11-01).
-                # Headings: the ask names the continuation command's sectioned format, so a
-                # marker with a line or two of text is not a handoff.
-                written = (st.st_mtime >= t0 and st.st_size >= 200 and time.time() - st.st_mtime > 10
-                           and bool(lines) and lines[-1] == handoff_marker(s)
-                           and sum(1 for ln in lines if ln.startswith("#")) >= 2)
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+                # The whole document is the completeness proof: header, every section filled, the marker last
+                # (nexus-cmqe8 refused a byte floor that rejected a complete short handoff; nexus-7t5q1 replaced it).
+                why = _cont().validate_document(text, continuation_owner(plan), plan["nonce"])
+                settled = st.st_mtime >= t0 and time.time() - st.st_mtime > 10
+                if settled and why and sid not in refused:
+                    refused.add(sid)
+                    log(f"handoff of {label(s)} not accepted yet: {why}")
+                written = settled and not why
             except OSError:
                 written = False
             if written and status(s) in ready:
                 done[sid] = path
                 s["handoff_prompts"] = prompt_count(sid)
+                try:
+                    os.chmod(path, 0o600)
+                    plan.update(sha256=_cont().file_sha256(path), expires_at=time.time() + _cont().TTL_S)
+                    record_in_plan(s)
+                except OSError as e:
+                    log(f"WARN {label(s)}: could not secure and hash {path} ({e})")
                 log(f"handoff written by {label(s)}: {path} ({st.st_size} bytes)")
             elif not alive(s["pid"]):
                 done[sid] = ""
@@ -2558,8 +2769,63 @@ LATE: list[str] = []
 STUCK: list[str] = []
 
 
+#: Old session ids whose fresh session verified its continuation and read it first (the "M verified" count).
+VERIFIED: set[str] = set()
+#: How long a fresh session gets to make its first tool call before the restart stops waiting to see it.
+VERIFY_WAIT = 120
+
+
+def first_tool_use(session_id: str) -> str | None:
+    """The input of the session's first tool call (JSON text), or None while it has made none."""
+    for f in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if '"tool_use"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            content = (d.get("message") or {}).get("content") if d.get("type") == "assistant" else None
+            for c in content if isinstance(content, list) else []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    return json.dumps(c.get("input"), ensure_ascii=False)
+    return None
+
+
+def verification(plan: dict, session_id: str, wait: float = VERIFY_WAIT) -> str:
+    """"" once the new session used up the restart record and its first tool call read the file; else why not."""
+    deadline = time.time() + wait
+    while True:
+        used = _cont().verified(continuations(), plan["identity"], session_id, plan["nonce"])
+        first = first_tool_use(session_id)
+        if first is not None:
+            if not used:
+                return "its session-start check did not verify it (the check is off, or it refused)"
+            return "" if plan["path"] in first else "its first tool call did not read the file"
+        if time.time() > deadline:
+            return (f"it made no tool call within {int(wait)}s" if used
+                    else "its session-start check did not verify it (the check is off, or it refused)")
+        time.sleep(2)
+
+
+def note_verification(name: str, s: dict, session_id: str) -> None:
+    plan = s.get("continuation") or {}
+    if not plan.get("armed"):
+        return
+    why = verification(plan, session_id)
+    if why:
+        log(f"WARN {name}: continuation NOT verified: {why}")
+    else:
+        VERIFIED.add(s["sessionId"])
+        log(f"OK {name}: continuation verified, and its first tool call read {plan['path']}")
+
+
 def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = False) -> bool:
-    """Confirm the fresh session started on its command-line first prompt (`cat <handoff>`).
+    """Confirm the fresh session started on its command-line first prompt (which names the handoff).
 
     The prompt is on the command line, so nothing is typed; the outcome checked is the new
     transcript recording it as the first user message.
@@ -2567,8 +2833,9 @@ def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = Fal
     sid = str(d.get("sessionId"))
     for _ in range(120):
         if transcript_has(sid, handoff):
-            log(f"OK {name}: fresh as pid {d.get('pid')} ({sid[:8]}), started on cat {handoff}")
+            log(f"OK {name}: fresh as pid {d.get('pid')} ({sid[:8]}), started on its handoff {handoff}")
             RESULTS[s["sessionId"]] = "fresh"
+            note_verification(name, s, sid)
             return True
         if not alive(int(d.get("pid", 0) or 0)):
             break
@@ -2576,7 +2843,7 @@ def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = Fal
     why = (f"; it was launched with {DEV_CHANNEL_FLAG}, whose channel confirmation dialog is the likely cause "
            f"(press its key in {s['pane']})" if dev_dialog else "")
     log(f"WARN {name}: fresh as pid {d.get('pid')} ({sid[:8]}) but its transcript never recorded "
-        f"`cat {handoff}`{why}; check {s['pane']} and give it that prompt yourself")
+        f"a first prompt naming {handoff}{why}; check {s['pane']} and give it `cat {handoff}` yourself")
     return False
 
 
@@ -2673,6 +2940,134 @@ def revive(a: argparse.Namespace) -> int:
     ok = len(launched) - len(pending)
     log(f"=== revive done: {ok} of {len(launched)} resumed")
     return 0 if not pending else 1
+
+
+def _live_session_ids() -> set[str]:
+    records = [read(p) or {} for p in SESSIONS.glob("*.json")]
+    return {d.get("sessionId") for d in records if alive(int(d.get("pid", 0) or 0))}
+
+
+def revive_plan(a: argparse.Namespace) -> int:
+    """After a reboot (--from-plan): relaunch one plan's sessions, each in a new window of --tmux-session. One whose
+    continuation is still good starts fresh on it with NX_SEAT; one whose continuation was already read resumes the
+    session that read it; any other is resumed, and the log says why."""
+    try:
+        _server, planned, _skipped = load_plan(a.from_plan)
+        created = float(json.loads(Path(a.from_plan).read_text(encoding="utf-8"))["created"])
+    except (PlanError, OSError, ValueError, KeyError) as e:
+        log(f"ABORT: {e}")
+        print(f"ABORT: {e}")
+        return EXIT_REFUSED
+    global PLAN_PATH
+    PLAN_PATH = "" if a.dry_run else a.from_plan
+    found = [s for s in planned
+             if (not a.only or s.get("name") in a.only) and not skipped(s.get("name"), s["sessionId"], a.skip)]
+    live = _live_session_ids()
+    if not a.dry_run:
+        log(f"=== relaunch from plan {a.from_plan}: {len(found)} session(s)")
+        if tmux_run("has-session", "-t", a.tmux_session).returncode != 0:
+            tmux("new-session", "-d", "-s", a.tmux_session)
+    before = {p.name for p in SESSIONS.glob("*.json")}
+    launched: list[tuple[dict, str, str, str]] = []  # (planned entry, "fresh"|"resume", session id to resume, pane)
+    for s in found:
+        action, value = _cont().reboot_action(s, continuations(), now=time.time(), plan_created=created,
+                                              prompts_now=prompt_count(s["sessionId"]))
+        target = value if action == "consumed" else s["sessionId"]
+        if target in live or s["sessionId"] in live:
+            log(f"SKIP {label(s)}: session {target[:8]} is already live")
+            continue
+        if not Path(s.get("cwd") or "/nonexistent").is_dir():
+            log(f"SKIP {label(s)}: cwd {s.get('cwd')} no longer exists")
+            continue
+        first = ""
+        if action == "fresh":
+            plan = s["continuation"]
+            first = _cont().first_prompt(plan["nonce"], plan["path"])
+            if not a.dry_run:
+                now = time.time()
+                record = _cont().new_record(
+                    identity=plan["identity"], generation=plan["generation"], nonce=plan["nonce"],
+                    path=Path(plan["path"]), expires_at=min(now + _cont().TTL_S, created + _cont().REBOOT_TTL_S),
+                    written_at=now, old_session_id=s["sessionId"], seat=s["nx_seat"])
+                _cont().write_record(continuations(), record)
+        elif action == "resume":
+            log(f"{label(s)}: resuming, not fresh: {value}")
+        else:
+            log(f"{label(s)}: its continuation was already read by session {value[:8]}; resuming that one")
+        cmd = relaunch_command({**s, "sessionId": target}, fresh=action == "fresh", first_prompt=first)
+        if a.dry_run:
+            print(f"{label(s)}  {'fresh' if action == 'fresh' else 'resume'}\n    {cmd}")
+            continue
+        out = tmux_run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", a.tmux_session, "-n", label(s),
+                       "-c", s["cwd"], f"{cmd}; exec $SHELL -l")
+        pane = out.stdout.strip()
+        if out.returncode != 0 or not pane:
+            log(f"FAIL {label(s)}: could not open a window in {a.tmux_session} ({out.stderr.strip()[:160]})")
+            continue
+        log(f"launched {label(s)} in {pane}: {'fresh on ' + s['continuation']['path'] if first else 'resume ' + target[:8]}")
+        launched.append((s, "fresh" if first else "resume", target, pane))
+    if a.dry_run:
+        print(f"{len(found)} session(s) in the plan")
+        return 0
+    pending, deadline = list(launched), time.time() + a.verify_timeout
+    back: list[tuple[dict, str, dict]] = []
+    woken: list[dict] = []
+    while pending and time.time() < deadline:
+        for path in SESSIONS.glob("*.json"):
+            d = read(path) or {}
+            if not alive(int(d.get("pid", 0) or 0)):
+                continue
+            pane = str(d.get("tmux", "")).rsplit(".", 1)[-1]
+            for entry in list(pending):
+                s, kind, target, window = entry
+                if kind == "resume" and d.get("sessionId") == target:
+                    woken.append(_resumed(d, path, window))
+                elif not (kind == "fresh" and path.name not in before and pane == window):
+                    continue
+                pending.remove(entry)
+                back.append((s, kind, d))
+                log(f"OK {label(s)}: back as pid {d.get('pid')} ({str(d.get('sessionId'))[:8]})")
+        if pending:
+            time.sleep(1)
+    TO_WAKE.extend(woken)
+    wake_resumed()
+    fresh = 0
+    for s, kind, d in back:
+        if kind == "fresh":
+            sid = str(d.get("sessionId"))
+            deadline = time.time() + a.verify_timeout
+            while not transcript_has(sid, s["continuation"]["path"]) and time.time() < deadline:
+                time.sleep(1)
+            if not transcript_has(sid, s["continuation"]["path"]):
+                log(f"WARN {label(s)}: fresh, but its transcript never recorded the first prompt; check its window")
+                continue
+            fresh += 1
+            note_verification(label(s), {**s, "continuation": {**s["continuation"], "armed": True}}, sid)
+    for s, _kind, _target, _pane in pending:
+        log(f"FAIL {label(s)}: no live session after {a.verify_timeout}s; check its {a.tmux_session} window")
+    resumed = sum(1 for _s, kind, _d in back if kind == "resume")
+    log(f"=== relaunch from plan done: {len(back)} of {len(found)} back ({fresh} fresh, {len(VERIFIED)} verified, "
+        f"{resumed} resumed)")
+    return 0 if len(back) == len(found) else 1
+
+
+def hold_for_reboot(found: list[dict], handoffs: dict[str, str]) -> int:
+    """--handoffs-only: write each continuation's record for a day and restart nothing."""
+    held = 0
+    for s in found:
+        handoff = handoffs.get(s["sessionId"], "")
+        if not handoff:
+            continue
+        if seat := ensure_seat(s):
+            log(f"{label(s)}: {seat}")
+        why = record_continuation(s, handoff, _cont().REBOOT_TTL_S)
+        if why:
+            log(f"{label(s)}: no restart record ({why}); after a reboot it is resumed, not started fresh")
+        else:
+            held += 1
+    log(f"=== handoffs only: {held} of {len(found)} session(s) recorded for a fresh start; nothing restarted. "
+        f"After the reboot: claude-restart-sessions --from-plan {PLAN_PATH}")
+    return 0 if held == len(found) else 1
 
 
 def ready_path(s: dict, stamp: str) -> str:
@@ -3528,6 +3923,12 @@ def main() -> int:
     ap.add_argument("--endpoint", default=ENDPOINT, help="cloud engine read for the engine gate")
     ap.add_argument("--fresh", action="store_true",
                     help="each session writes a continuation handoff, then restarts with a fresh context on it (see above)")
+    ap.add_argument("--handoffs-only", action="store_true",
+                    help="with --fresh: write the handoffs and their restart records (good for 24 h) and restart "
+                         "nothing; for a reboot, then --from-plan")
+    ap.add_argument("--from-plan", default="", metavar="PATH",
+                    help="after a reboot: relaunch the sessions of this plan file, fresh on their continuations where "
+                         "still good, else resumed")
     ap.add_argument("--fallback-resume", action="store_true",
                     help="with --fresh: a session with no usable handoff is restarted with --resume instead of left running")
     ap.add_argument("--keep-dev-channel", action="store_true",
@@ -3574,7 +3975,7 @@ def main() -> int:
     ap.add_argument("--caller-pane", default="", help=argparse.SUPPRESS)
     ap.add_argument("--plan", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
-    global FALLBACK_RESUME, KEEP_DEV_CHANNEL, NO_WAKE, NO_SLASH, SKIPPED_OFF_SERVER
+    global FALLBACK_RESUME, KEEP_DEV_CHANNEL, NO_WAKE, NO_SLASH, SKIPPED_OFF_SERVER, PLAN_PATH
     FALLBACK_RESUME = a.fallback_resume
     NO_SLASH = a.no_slash_restart
     KEEP_DEV_CHANNEL = a.keep_dev_channel
@@ -3586,9 +3987,15 @@ def main() -> int:
         # `--group "$GROUP"` with the variable unset: an empty name must never read as no --group, a round of everyone.
         print("--group needs a group name and the one given is blank; nothing asked")
         return EXIT_REFUSED
+    if a.from_plan:
+        return revive_plan(a)
     if a.revive:
         return revive(a)
 
+    if a.handoffs_only and not a.fresh:
+        ap.error("--handoffs-only goes with --fresh")
+    if a.handoffs_only and a.nx:
+        ap.error("--handoffs-only restarts nothing, so it takes no --nx")
     if a.fresh and a.resume:
         ap.error("--fresh and --resume are opposites; give one")
     if a.ask_ready and a.status:
@@ -3645,6 +4052,7 @@ def main() -> int:
             _drop_plan(a.plan)
             return EXIT_REFUSED
         SKIPPED_OFF_SERVER = plan_skipped + len(planned) - len(found)
+        PLAN_PATH = a.plan
     if not a.detached:
         server, skipped_n = None, 0
         if not a.dry_run:
@@ -3678,8 +4086,9 @@ def main() -> int:
             return 2
     if a.dry_run:
         for s in found:
-            h = handoff_path(s, time.strftime("%Y%m%d-%H%M%S")) if a.fresh else ""
-            cmd = relaunch_command(s, a.fresh, first_prompt=f"cat {h}" if h else "")
+            h = handoff_path(s) if a.fresh else ""
+            first = _cont().first_prompt(continuation_plan(s)["nonce"], h) if h else ""
+            cmd = relaunch_command(s, a.fresh, first_prompt=first)
             print(f"{s.get('name')}  pid={s['pid']}  pane={s['pane']}  status={s.get('status')}\n    {cmd}")
             if a.fresh:
                 print(f"    handoff -> {h}, asked by {'mail' if has_channel(s) else 'typing'}")
@@ -3732,7 +4141,7 @@ def main() -> int:
     round_used = load_manifest()[0]
     try:
         withdraw_ready_asks(round_used)
-        if not a.no_update:
+        if not a.no_update and not a.handoffs_only:
             update_plugins()
         # Restart whichever session goes idle first, so one busy session holds up no
         # other. The caller's own session goes last, once the others are done, so it
@@ -3745,60 +4154,22 @@ def main() -> int:
     finally:
         withdraw_ready_asks(round_used)
         footprint_report(found, LAST_HANDOFFS, round_used)
-        _drop_plan(a.plan)
+        finish_plan(a.plan)
 
 
 #: The handoffs write_handoffs returned for this run, for the footprint report (empty until then).
 LAST_HANDOFFS: dict[str, str] = {}
 
-#: A handoff file by whole name (this script's restart handoffs and `nx command-context continuation`'s).
-#: A draft (`.draft.txt`), a ready reply or a lookalike never matches.
-_HANDOFF_NAME_RE = re.compile(r"nexus-continuation-[A-Za-z0-9._-]+\.md")
-HANDOFF_MAX_AGE_S = 7 * 24 * 3600.0
-
-
-def prune_old_handoffs(directory: Path, *, now: float) -> list[str]:
-    """Remove handoff files in `directory` over 7 days old; return the paths removed (nexus-2v7da).
-
-    Candidates are regular files directly in `directory` whose whole name matches
-    `nexus-continuation-<...>.md`: no glob delete, no recursion, no directory, and a symlink is
-    neither followed nor removed. A missing directory or a file that cannot be removed is skipped.
-    """
-    removed: list[str] = []
-    try:
-        entries = list(os.scandir(directory))
-    except OSError:
-        return removed
-    for entry in entries:
-        if not _HANDOFF_NAME_RE.fullmatch(entry.name):
-            continue
-        try:
-            if not entry.is_file(follow_symlinks=False):
-                continue
-            if now - entry.stat(follow_symlinks=False).st_mtime <= HANDOFF_MAX_AGE_S:
-                continue
-            os.unlink(entry.path)
-        except OSError:
-            continue
-        removed.append(entry.path)
-    return removed
-
-
 def _prune_handoffs_at_write() -> None:
-    """Prune old handoffs just before a roll writes new ones. Never raises.
-
-    The directory is TMP unless `NX_RESTART_PRUNE_DIR` names another one: the tests set it, because
-    without the override a test's roll would prune the operator's own /tmp. Only the prune moves; the
-    handoffs themselves are still written under /tmp.
-    """
-    directory = Path(os.environ.get("NX_RESTART_PRUNE_DIR") or TMP)
+    """Remove continuation files, drafts and records over 7 days old just before a roll writes new ones. Never
+    raises."""
     try:
-        removed = prune_old_handoffs(directory, now=time.time())
+        removed = _cont().prune(continuations(), now=time.time())
     except Exception as e:  # noqa: BLE001 -- housekeeping must not stop a roll
         log(f"handoff prune skipped: {e}")
         return
     if removed:
-        log(f"pruned {len(removed)} handoff file(s) older than 7 days from {directory}")
+        log(f"pruned {len(removed)} continuation file(s) older than 7 days from {continuations()}")
 
 
 def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers: list[dict], ready: set[str],
@@ -3810,8 +4181,10 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
         _prune_handoffs_at_write()
         handoffs = write_handoffs(found, ready, a.wait, a.handoff_timeout, sender)
         LAST_HANDOFFS.update(handoffs)
+        if a.handoffs_only:
+            return hold_for_reboot(found, handoffs)
         if a.nx and not converge(a.nx, Path(a.repo), a.endpoint, False, False, install=True):
-            log("=== ABORT: install failed after the handoffs; no session restarted (handoffs kept in /tmp)")
+            log(f"=== ABORT: install failed after the handoffs; no session restarted (handoffs kept under {continuations()})")
             return 2
         if not a.fallback_resume:
             others = [s for s in others if s["sessionId"] in handoffs]
@@ -3833,7 +4206,13 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
         return EXIT_STALLED
     wake_resumed()
     kinds = list(RESULTS.values())
-    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {kinds.count('resumed')} resumed)"
+    names = {s["sessionId"]: label(s) for s in found}
+    fell_back = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "resumed"] if a.fresh else []
+    unverified = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "fresh" and sid not in VERIFIED]
+    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {len(VERIFIED)} verified, "
+        f"{kinds.count('resumed')} resumed)"
+        + (f"; asked --fresh but resumed: {', '.join(fell_back)}" if fell_back else "")
+        + (f"; fresh but not verified: {', '.join(unverified)}" if unverified else "")
         + (f"; resumed late: {', '.join(LATE)}" if LATE else "")
         + (f"; never exited, not relaunched: {', '.join(STUCK)}" if STUCK else "") + _skipped_note())
     return 0 if ok == len(found) else 1
@@ -3924,11 +4303,10 @@ def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifes
     def mine(pattern: str) -> list[str]:
         return sorted(str(f) for sid in sids for f in TMP.glob(pattern.format(sid=glob.escape(sid))))
 
-    # This run's handoffs, not every earlier one on disk: those write_handoffs returned, and those with
-    # this run's stamp (the files of a roll interrupted before write_handoffs returned).
-    by_stamp = mine("nexus-continuation-restart-*-{sid}-" + glob.escape(RUN["handoff_stamp"]) + ".md") \
-        if RUN["handoff_stamp"] else []
-    kept_handoffs = sorted(set((handoffs or {}).values()) | set(by_stamp))
+    # This run's handoffs, not every earlier one on disk: those write_handoffs returned, and those this run asked
+    # for that are on disk (the files of a roll interrupted before write_handoffs returned).
+    asked = {p for s in found if (p := (s.get("continuation") or {}).get("path")) and Path(p).exists()}
+    kept_handoffs = sorted(set((handoffs or {}).values()) | asked)
     # A handoff's draft sits beside it with the .md replaced (save_draft's base is the handoff minus its suffix).
     drafts = sorted(d for p in kept_handoffs if Path(d := str(Path(p).with_suffix("")) + ".draft.txt").exists())
     drafts += mine("claude-restart-*-{sid}-*.draft.txt")

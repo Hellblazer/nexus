@@ -117,6 +117,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("session_state_post", "bool", False, False, True, "user only", False),
         Setting("t1_nudge", "bool", True, False, True, "user only", True),
         Setting("board_reminder", "bool", True, False, True, "user only", True),
+        Setting("restart_continuation_check", "bool", False, False, True, "user only", False),
     )
 }
 _STRICTNESS_KEYS = ("subagent_git", "advice_block")
@@ -839,7 +840,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     s.values["brief_questions"] = list(s.project_questions) + list(s.user_questions)
     if s.values["brief_questions"]:
         s.sources["brief_questions"] = "+".join(n for n, q in (("project", s.project_questions), ("user", s.user_questions)) if q)
-    for key in ("telemetry", "session_state_post", "t1_nudge", "board_reminder"):
+    for key in ("telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check"):
         if key in user.values:
             s.values[key], s.sources[key] = user.values[key], "user"
     s.user = {k: _default_of(sp) for k, sp in SETTINGS.items() if sp.user and k != "version"}
@@ -919,7 +920,7 @@ def user_settings() -> "dict[str, object]":
         return _user_values()
     except BaseException:  # noqa: BLE001
         return {"subagent_git": SEATBELT, "advice_block": [], "brief_questions": [], "telemetry": False,
-                "session_state_post": False, "t1_nudge": True, "board_reminder": True}
+                "session_state_post": False, "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False}
 
 
 def advice_blocked(payload: object, head: bool = False) -> "frozenset[str]":
@@ -1054,6 +1055,15 @@ def board_reminder_enabled() -> bool:
         return _user_values()["board_reminder"] is not False
     except BaseException:  # noqa: BLE001
         return True
+
+
+def restart_continuation_check_enabled() -> bool:
+    """The user's ``restart_continuation_check`` setting (default false): whether SessionStart says if the session was
+    restarted on a verified continuation file. False on any error: it adds text to the session."""
+    try:
+        return _user_values()["restart_continuation_check"] is True
+    except BaseException:  # noqa: BLE001
+        return False
 
 
 def project_text(payload: object, key: str) -> "str | None":

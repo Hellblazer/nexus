@@ -74,7 +74,6 @@ src/nexus/commands/catalog_cmds/doctor.py 1948
 src/nexus/commands/catalog_cmds/integrity.py 1709
 src/nexus/commands/catalog_cmds/reconcile_stale.py 1514
 src/nexus/commands/collection.py 3031
-src/nexus/commands/command_context.py 1600
 src/nexus/commands/daemon.py 2519
 src/nexus/commands/doctor.py 4783
 src/nexus/commands/dt.py 2484

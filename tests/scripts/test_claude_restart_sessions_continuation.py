@@ -1,0 +1,389 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+"""scripts/claude-restart-sessions: restarts from a verified continuation (nexus-7t5q1).
+
+The grey pane lines are ``tmux capture-pane -e`` captures from Claude Code 2.1.358 (2026-12-24): the light themes draw
+the suggested next prompt in grey, not dim, and the script read it as an unsent draft, which left fresh restarts to be
+resumed instead.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests._module_seam import setattr_in
+from tests._restart_fake_clock import fake_clock
+from tests._restart_identity import continuation_doc
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
+RULE = "\x1b[38;5;245m" + "─" * 40
+
+
+def _load():
+    loader = importlib.machinery.SourceFileLoader("claude_restart_sessions_continuation", str(SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def held() -> dict:
+    """What `nx identity show --session` answers; a test changes it to change the session's identity."""
+    return {"id": "i7", "kind": "seat", "name": "wren", "generation": 3}
+
+
+@pytest.fixture
+def crs(monkeypatch, tmp_path, held):
+    module = _load()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # transcripts
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(module, "LOG", tmp_path / "restart.log")
+    monkeypatch.setattr(module, "PLAN_DIR", tmp_path / "plans")
+    monkeypatch.setattr(module, "SESSIONS", tmp_path / "sessions")
+    (tmp_path / "sessions").mkdir()
+    monkeypatch.setattr(module, "_nx_identity", lambda *a, **_k: subprocess.CompletedProcess(
+        a, 0 if held else 1, json.dumps(held) if held else "", "" if held else "unknown_session"))
+    monkeypatch.setattr(module, "ensure_seat", lambda _s: "")
+    monkeypatch.setattr(module, "wake_resumed", lambda: None)
+    return module
+
+
+def _log(tmp_path: Path) -> str:
+    path = tmp_path / "restart.log"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def _session(tmp_path: Path, **extra) -> dict:
+    return {"sessionId": "old-sid", "name": "wren", "pid": 111, "pane": "%1", "cwd": str(tmp_path),
+            "argv": "claude -n wren", "tmux": "x:@1.%1", **extra}
+
+
+def _accepted(crs, s: dict) -> str:
+    """The session has written its handoff and the script has accepted it; returns its path."""
+    path = crs.handoff_path(s)
+    crs._cont().ensure_dir(Path(path).parent)
+    Path(path).write_text(continuation_doc(crs, s), encoding="utf-8")
+    s["continuation"]["sha256"] = crs._cont().file_sha256(path)
+    s["handoff_prompts"] = 1
+    return path
+
+
+# ── F2: a grey suggestion is not a draft ──────────────────────────────────────
+
+
+def _pane(prompt_line: str) -> str:
+    return "\n".join(["some transcript text", RULE, prompt_line, RULE, "  footer"])
+
+
+@pytest.mark.parametrize(("line", "draft"), [
+    ("\x1b[39m❯\xa0\x1b[38;5;240mcreate the test file\x1b[39m", False),
+    ("\x1b[39m❯\xa0\x1b[90mcreate test_mathx.py with that test and run it\x1b[39m", False),
+    ("\x1b[39m❯\xa0\x1b[38;2;95;95;95mcreate test_mathx.py with that test\x1b[39m", False),
+    ("\x1b[39m❯\xa0\x1b[2mcreate the test file\x1b[0m", False),
+    ("\x1b[39m❯\xa0zebra typed by hand \x1b[38;5;63m/help \x1b[39m@x `code` !bash", True),
+    ("\x1b[39m❯\xa0\x1b[38;5;63m/help\x1b[39m", True),
+    ("\x1b[39m❯\xa0typed \x1b[38;5;240mand a grey tail\x1b[39m", True),
+    ("\x1b[39m❯\xa0\x1b[38;5;240m❯ a suggestion that opens with the mark\x1b[39m", False),
+    ("\x1b[39m❯\xa0\x1b[38;5;16mblack text set explicitly\x1b[39m", True),
+    ("\x1b[39m❯\xa0\x1b[38;2;20;200;20mgreen text\x1b[39m", True),
+], ids=["light-256", "light-ansi", "light-truecolour", "dark-dim", "typed-with-slash", "slash-only",
+        "typed-grey-tail", "ghost-with-mark", "explicit-black", "rgb-not-grey"])
+def test_only_text_the_user_typed_counts_as_a_draft(crs, line: str, draft: bool) -> None:
+    assert crs.has_draft(_pane(line)) is draft
+    assert bool(crs.draft_text(_pane(line))) is draft
+
+
+# ── the handoff's path, ask and records ───────────────────────────────────────
+
+
+def test_the_handoff_goes_under_the_nexus_config_dir_named_for_the_identity(crs, tmp_path) -> None:
+    s = _session(tmp_path)
+    path = Path(crs.handoff_path(s))
+    plan = s["continuation"]
+    assert path == tmp_path / "cfg" / "continuations" / "i7" / f"{plan['nonce']}.md"
+    assert (plan["identity"], plan["generation"]) == ("i7", 3)
+    assert crs.handoff_path(s) == str(path), "one path per session and run"
+    assert crs.handoff_marker(s) == f"HANDOFF-COMPLETE i7 {plan['nonce']}"
+
+
+def test_the_ask_gives_the_header_the_sections_and_the_last_line_and_fits_a_tuple(crs, tmp_path) -> None:
+    s = _session(tmp_path)
+    path = crs.handoff_path(s)
+    ask = crs.handoff_prompt(s, path, mailed=True)
+    nonce = s["continuation"]["nonce"]
+    for line in ("Continuation-Identity: i7", "Continuation-Generation: 3", f"Continuation-Nonce: {nonce}",
+                 "Continuation-Expires: ", f"HANDOFF-COMPLETE i7 {nonce}", path, "chmod 600"):
+        assert line in ask
+    assert all(h in ask for h in crs._cont().HEADINGS)
+    assert len(ask.encode()) <= 4096
+
+
+def test_a_session_with_no_identity_writes_under_its_session_name(crs, tmp_path, held) -> None:
+    held.clear()
+    s = _session(tmp_path)
+    assert Path(crs.handoff_path(s)).parent.name == "session-old-sid"
+    path = _accepted(crs, s)
+    assert crs.arm_continuation(s, path, "") == f"cat {path}"
+    assert "no restart record (the session held no identity when it was asked)" in _log(tmp_path)
+
+
+def test_the_record_and_the_plan_carry_identity_generation_sha_nonce_and_expiry(crs, monkeypatch, tmp_path) -> None:
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    now = fake_clock(crs, monkeypatch)[0]
+
+    prompt = crs.arm_continuation(s, path, "")
+
+    nonce, sha = s["continuation"]["nonce"], crs._cont().file_sha256(path)
+    assert prompt.startswith(f"Restart continuation {nonce}: read {path} and resume from it.")
+    record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
+    assert {k: record[k] for k in ("identity", "generation", "nonce", "path", "sha256", "seat", "old_session_id")} == {
+        "identity": "i7", "generation": 3, "nonce": nonce, "path": path, "sha256": sha, "seat": "wren",
+        "old_session_id": "old-sid"}
+    assert record["expires_at"] == pytest.approx(now + 30 * 60)
+    entry = json.loads(plan_file.read_text())["sessions"][0]
+    assert entry["continuation"] == {"identity": "i7", "generation": 3, "nonce": nonce, "path": path, "sha256": sha,
+                                     "expires_at": record["expires_at"], "armed": True}
+    assert (entry["nx_seat"], entry["handoff_prompts"]) == ("wren", 1)
+    assert plan_file.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"kind": "ephemeral", "name": None}, "it holds no seat"),
+    ({"id": "i8"}, "it holds i8 now, not i7"),
+    ({"generation": None}, "its identity's generation is unknown"),
+], ids=["ephemeral", "identity-changed", "no-generation"])
+def test_a_continuation_that_cannot_be_verified_is_handed_over_unverified(crs, tmp_path, held, change, why) -> None:
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    held.update(change)
+    assert crs.arm_continuation(s, path, "/d.txt") == f"cat {path} /d.txt"
+    assert f"no restart record ({why}" in _log(tmp_path)
+    assert not (tmp_path / "cfg" / "continuations" / "i7" / "expected.json").exists()
+
+
+def test_a_run_that_wrote_a_continuation_keeps_its_plan(crs, monkeypatch, tmp_path) -> None:
+    s = _session(tmp_path)
+    plain, kept = crs.write_plan([dict(s)], ("/sock", 1)), crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(kept))
+    crs.arm_continuation(s, _accepted(crs, s), "")
+    crs.finish_plan(str(plain))
+    crs.finish_plan(str(kept))
+    assert not plain.exists() and kept.exists()
+    assert f"--from-plan {kept}" in _log(tmp_path)
+
+
+# ── the relaunch line and the count ───────────────────────────────────────────
+
+
+def _restart_env(crs, monkeypatch, tmp_path) -> list[str]:
+    """restart() with no tmux: returns the list the typed launch line lands in; the new session then registers."""
+    typed: list[str] = []
+    new = {"sessionId": "new-sid", "pid": 999, "kind": "interactive", "tmux": "x:@1.%1"}
+
+    def fake_tmux(*a) -> None:
+        if "-l" in a:
+            typed.append(a[-1])
+            (tmp_path / "sessions" / "new.json").write_text(json.dumps(new), encoding="utf-8")
+
+    monkeypatch.setattr(crs, "tmux", fake_tmux)
+    monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
+    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
+    monkeypatch.setattr(crs, "pane_state", lambda _p: None)
+    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
+    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "auto")
+    fake_clock(crs, monkeypatch)
+    return typed
+
+
+def test_the_relaunch_line_carries_the_seat_the_mode_and_the_nonce_prompt(crs, monkeypatch, tmp_path) -> None:
+    typed = _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "started_on", lambda *_a, **_k: True)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+
+    assert crs.restart(s, path) is True
+
+    assert len(typed) == 1
+    args = shlex.split(typed[0].split(" && ", 1)[1])
+    assert args[0] == "NX_SEAT=wren"
+    assert args[args.index("--permission-mode") + 1] == "auto" and "--resume" not in args
+    assert args[-2] == "--"
+    assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
+
+
+def test_a_handoff_changed_after_it_was_accepted_is_not_restarted_on(crs, monkeypatch, tmp_path) -> None:
+    typed = _restart_env(crs, monkeypatch, tmp_path)
+    monkeypatch.setattr(crs, "FALLBACK_RESUME", False)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    Path(path).write_text(Path(path).read_text(encoding="utf-8").replace("something", "edited", 1), encoding="utf-8")
+    assert crs.restart(s, path) is False
+    assert typed == [] and "changed after it was accepted; left running, not restarted" in _log(tmp_path)
+
+
+def _transcript(tmp_path: Path, sid: str, rows: list[dict]) -> None:
+    project = tmp_path / "home" / ".claude" / "projects" / "p"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _tool_use(target: str) -> dict:
+    return {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "reading"}, {"type": "tool_use", "name": "Read", "input": {"file_path": target}}]}}
+
+
+@pytest.mark.parametrize(("used", "first_read", "verdict"), [
+    (True, "the file", ""),
+    (True, "another", "its first tool call did not read the file"),
+    (False, "the file", "did not verify it"),
+    (True, None, "it made no tool call"),
+    (False, None, "did not verify it"),
+], ids=["verified", "read-something-else", "check-refused-or-off", "no-tool-call", "nothing"])
+def test_verified_means_the_record_was_used_and_the_first_tool_call_read_the_file(
+    crs, monkeypatch, tmp_path, used, first_read, verdict,
+) -> None:
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    crs.arm_continuation(s, path, "")
+    fake_clock(crs, monkeypatch)
+    directory = tmp_path / "cfg" / "continuations" / "i7"
+    if used:
+        os.rename(directory / "expected.json", directory / "consumed-new-sid.json")
+    if first_read:
+        target = path if first_read == "the file" else "/etc/hosts"
+        _transcript(tmp_path, "new-sid", [_tool_use(target), _tool_use(path)])
+    why = crs.verification(s["continuation"], "new-sid", wait=4)
+    assert (why == "") if not verdict else (verdict in why)
+    crs.note_verification("wren", s, "new-sid")
+    assert ("old-sid" in crs.VERIFIED) is (not verdict)
+
+
+def test_the_done_line_counts_fresh_and_verified_and_names_who_was_resumed_instead(crs, monkeypatch, tmp_path) -> None:
+    found = [{"sessionId": sid, "name": name} for sid, name in (("a", "alpha"), ("b", "beta"), ("c", "gamma"))]
+    monkeypatch.setattr(crs, "_prune_handoffs_at_write", lambda: None)
+    monkeypatch.setattr(crs, "write_handoffs", lambda *_a, **_k: {"a": "/a.md", "b": "/b.md"})
+
+    def run(pending, *_a, **_k) -> int:
+        for s in pending:
+            crs.RESULTS[s["sessionId"]] = "resumed" if s["sessionId"] == "c" else "fresh"
+            if s["sessionId"] == "a":
+                crs.VERIFIED.add("a")
+        return len(pending)
+
+    monkeypatch.setattr(crs, "run_when_idle", run)
+    a = argparse.Namespace(fresh=True, wait=1, handoff_timeout=1, nx=None, fallback_resume=True, handoffs_only=False,
+                           repo=str(tmp_path), endpoint="")
+    assert crs._roll(a, found, found, [], {"idle"}, None) == 0
+    done = [ln for ln in _log(tmp_path).splitlines() if "=== done" in ln][0]
+    assert "3 of 3 restarted (2 fresh, 1 verified, 1 resumed)" in done
+    assert "asked --fresh but resumed: gamma" in done and "fresh but not verified: beta" in done
+
+
+# ── a reboot: --handoffs-only, then --from-plan ───────────────────────────────
+
+
+def test_handoffs_only_records_for_a_day_and_restarts_nothing(crs, monkeypatch, tmp_path) -> None:
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    now = fake_clock(crs, monkeypatch)[0]
+
+    def handoffs(found, *_a, **_k) -> dict:
+        return {x["sessionId"]: _accepted(crs, x) for x in found}
+
+    monkeypatch.setattr(crs, "write_handoffs", handoffs)
+    monkeypatch.setattr(crs, "run_when_idle", lambda *_a, **_k: pytest.fail("restarted"))
+    a = argparse.Namespace(fresh=True, wait=1, handoff_timeout=1, nx=None, fallback_resume=False, handoffs_only=True,
+                           repo=str(tmp_path), endpoint="")
+    assert crs._roll(a, [s], [s], [], {"idle"}, None) == 0
+    record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
+    assert record["expires_at"] == pytest.approx(now + 24 * 3600)
+    assert f"claude-restart-sessions --from-plan {plan_file}" in _log(tmp_path)
+
+
+def _planned(crs, monkeypatch, tmp_path) -> tuple[dict, Path, str]:
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    crs.arm_continuation(s, path, "")
+    monkeypatch.setattr(crs, "PLAN_PATH", "")
+    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
+    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "")
+    return s, plan_file, path
+
+
+def _from_plan(plan_file: Path, **extra) -> argparse.Namespace:
+    return argparse.Namespace(from_plan=str(plan_file), only=[], skip=[], dry_run=False, tmux_session="vibes",
+                              verify_timeout=5, **extra)
+
+
+@pytest.mark.parametrize(("meanwhile", "expect"), [
+    ("nothing", "fresh"), ("edited", "resume"), ("prompted", "resume"), ("read", "consumer"),
+])
+def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
+    crs, monkeypatch, tmp_path, meanwhile: str, expect: str,
+) -> None:
+    s, plan_file, path = _planned(crs, monkeypatch, tmp_path)
+    directory = tmp_path / "cfg" / "continuations" / "i7"
+    if meanwhile == "edited":
+        Path(path).write_text("changed", encoding="utf-8")
+    elif meanwhile == "prompted":
+        monkeypatch.setattr(crs, "prompt_count", lambda _sid: 2)
+    elif meanwhile == "read":
+        os.rename(directory / "expected.json", directory / "consumed-reader-sid.json")
+    else:
+        (directory / "expected.json").unlink()  # pruned or lost over the reboot: --from-plan writes it again
+    windows: list[str] = []
+    registered = {"sessionId": {"fresh": "new-sid", "resume": "old-sid", "consumer": "reader-sid"}[expect],
+                  "pid": 999, "kind": "interactive", "tmux": "vibes:@2.%9"}
+
+    def tmux_run(*a) -> subprocess.CompletedProcess:
+        if a[0] == "new-window":
+            windows.append(a[-1])
+            (tmp_path / "sessions" / "new.json").write_text(json.dumps(registered), encoding="utf-8")
+        return subprocess.CompletedProcess(a, 0, "%9\n", "")
+
+    monkeypatch.setattr(crs, "tmux_run", tmux_run)
+    monkeypatch.setattr(crs, "alive", lambda pid: pid == 999)
+    monkeypatch.setattr(crs, "_resumed", lambda d, _p, pane: {**d, "pane": pane})
+    monkeypatch.setattr(crs, "transcript_has", lambda *_a: True)
+    checked: list[str] = []
+    monkeypatch.setattr(crs, "note_verification", lambda _n, _s, sid: checked.append(sid))
+    fake_clock(crs, monkeypatch)
+
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+
+    assert len(windows) == 1
+    args = shlex.split(windows[0].split(" && ", 1)[1].rsplit(";", 1)[0])
+    if expect == "fresh":
+        assert args[0] == "NX_SEAT=wren" and "--resume" not in args
+        assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
+        assert checked == ["new-sid"]
+        assert (directory / "expected.json").exists()
+        assert "(1 fresh, 0 verified, 0 resumed)" in _log(tmp_path)
+    else:
+        assert args[args.index("--resume") + 1] == registered["sessionId"]
+        assert checked == [] and "(0 fresh, 0 verified, 1 resumed)" in _log(tmp_path)
+
+
+def test_from_plan_refuses_a_plan_over_a_day_old(crs, monkeypatch, tmp_path) -> None:
+    _s, plan_file, _path = _planned(crs, monkeypatch, tmp_path)
+    body = json.loads(plan_file.read_text())
+    body["created"] -= 25 * 3600
+    plan_file.write_text(json.dumps(body))
+    setattr_in(monkeypatch, crs, "subprocess.run", lambda *a, **_k: pytest.fail(f"ran {a}"))
+    assert crs.revive_plan(_from_plan(plan_file)) == crs.EXIT_REFUSED

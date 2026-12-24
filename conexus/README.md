@@ -24,7 +24,7 @@ claude --plugin-dir ./conexus
 The defaults suit most users. To turn on telemetry, to block an advice row, or to add your own text to what the plugin tells dispatched agents, write one of two JSON files:
 
 - `.nexus/project.json`, tracked in a repository. It can tighten the plugin or add text, and it cannot loosen a rule or turn telemetry on.
-- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
+- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
 
 ```json
 { "version": 1, "advice_block": ["whole_disk_scan"], "telemetry": true }
@@ -426,7 +426,7 @@ the invocation reads the same and the surface is marked per line below:
 - `/conexus:pdf-process` (command) → `nx index pdf` CLI *(was → pdf-chromadb-processor agent)*
 
 **Utility commands** (no agent dispatch, no MCP call — direct local action):
-- `/conexus:continuation [topic]` — write a handoff document under `/tmp/` (the user's temp directory on Windows) capturing branch, in-progress beads, open PRs, and active T2 memory. Use at session close. The chat reply is one `cat <path>` line to paste after `/clear`.
+- `/conexus:continuation [topic]` — write a handoff document under `<nexus config>/continuations/<identity>/` (mode 0600) capturing branch, in-progress beads, open PRs, and active T2 memory. Use at session close. The chat reply is one `cat <path>` line to paste after `/clear`.
 - `/conexus:nx-preflight` — verify conexus plugin dependencies (CLI, doctor, beads).
 - `/conexus:setup` — set up Nexus through the nexus server's `setup` and `setup_status` tools: show what is missing, ask, then install the CLI and a service in the background. It has no `nx` shell line, because it must work where `nx` does not exist.
 
