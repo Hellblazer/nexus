@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import sys
@@ -61,6 +62,8 @@ def crs(monkeypatch, tmp_path, held):
         a, 0 if held else 1, json.dumps(held) if held else "", "" if held else "unknown_session"))
     monkeypatch.setattr(module, "ensure_seat", lambda _s: "")
     monkeypatch.setattr(module, "wake_resumed", lambda: None)
+    monkeypatch.setattr(module, "ASK_DIR", tmp_path)  # a typed ask writes its instructions here
+    monkeypatch.setattr(module, "typed_ask", lambda *_a: pytest.fail("the script typed an ask into a pane"))
     return module
 
 
@@ -721,16 +724,20 @@ def test_an_edit_made_after_the_handoff_was_accepted_gets_no_reboot_record(crs, 
 
 def test_a_file_still_being_written_is_not_accepted(crs, monkeypatch, tmp_path) -> None:
     """Whole, but changed in the last 10 seconds: the session may not have finished with it."""
-    s = _session(tmp_path, pid=os.getpid(), pane="%9", file=tmp_path / "s.json")
-    path = Path(crs.handoff_path(s))
+    asked: list[tuple[Path, str]] = []
+
+    def body(s: dict) -> str:
+        asked.append((Path(crs.handoff_path(s)), continuation_doc(crs, s)))
+        return asked[0][1]
 
     def write() -> bool:
-        path.write_text(continuation_doc(crs, s), encoding="utf-8")
+        path, text = asked[0]
+        path.write_text(text, encoding="utf-8")
         os.utime(path, (4e9, 4e9))  # its last change is never 10 seconds past
         return True
 
-    _s, _path, got = _accepting(crs, monkeypatch, tmp_path, writes=write)
-    assert got == {} and "no handoff at" in _log(tmp_path)
+    _s, path, got = _accepting(crs, monkeypatch, tmp_path, body=body, writes=write)
+    assert got == {} and Path(path).is_file() and "no handoff at" in _log(tmp_path)
 
 
 def test_the_plan_holds_the_accepted_hash_before_anything_is_restarted(crs, monkeypatch, tmp_path) -> None:
@@ -757,3 +764,10 @@ def test_handoffs_only_updates_no_plugin(crs, monkeypatch, tmp_path, handoffs_on
     monkeypatch.setattr(sys, "argv", ["claude-restart-sessions", "--detached", "--plan", str(plan), "--fresh",
                                       "--force", *flags])
     assert crs.main() == 0 and len(ran) == updated
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="no tmux here, so there is no server to reach")
+def test_no_tmux_call_from_a_restart_test_can_find_a_server_of_this_machine(crs) -> None:
+    """The guard in conftest.py: with it gone, a missed stub types into whatever pane has that number."""
+    found = subprocess.run(["tmux", "list-panes", "-a"], capture_output=True, text=True, encoding="utf-8", check=False)
+    assert "TMUX" not in os.environ and found.returncode != 0 and found.stdout == ""
