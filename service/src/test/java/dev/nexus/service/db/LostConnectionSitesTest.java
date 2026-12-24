@@ -119,20 +119,6 @@ class LostConnectionSitesTest {
         retried(script);
     }
 
-    // ── single writes that leave the same rows when repeated ───────────────
-
-    @Test
-    void aSessionMintIsRetriedWithTheValuesItComputedBefore() {
-        var script = Script.oneDeadConnection();
-
-        var issued = tokens(script).issueSessionToken("t1", "s1", 60);
-
-        retried(script);
-        var first = script.borrowed.get(0).bound;
-        assertThat(script.borrowed.get(1).bound).as("the same hash and expiry").isEqualTo(first)
-            .contains(issued.tokenHash());
-    }
-
     // ── single writes whose second run would change the outcome ────────────
 
     /** Each write, by the statement verb it sends. */
@@ -144,6 +130,7 @@ class LostConnectionSitesTest {
     /** The revocation selects its match first, on a connection of its own. */
     private static final List<SingleWrite> SINGLE_WRITES = List.of(
         new SingleWrite("delete", script -> tokens(script).closeSession("t1", "s1")),
+        new SingleWrite("insert", script -> tokens(script).issueSessionToken("t1", "s1", 60)),
         new SingleWrite("insert", script -> new InstallPingRepository(script.dataSource(), CLOCK)
             .record(new InstallPingRepository.Ping(new UUID(0, 1), "1.0.0", "local", "linux", "x86_64", "3.12"))),
         new SingleWrite("update", script -> tokens(script).revokeToken(SELECTOR)));

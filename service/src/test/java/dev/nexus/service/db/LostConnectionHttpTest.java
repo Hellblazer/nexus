@@ -8,6 +8,7 @@ import dev.nexus.service.db.ScriptedConnections.Script;
 import dev.nexus.service.db.ScriptedConnections.Scripted;
 import dev.nexus.service.http.AuthFilter;
 import dev.nexus.service.http.PlanHandler;
+import dev.nexus.service.http.SessionTokenHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -139,6 +140,34 @@ class LostConnectionHttpTest {
             AuthFilter.IDENTITY_HEADER, "identity-token");
 
         assertThat(response.statusCode()).isEqualTo(503);
+    }
+
+    /** The outcome is unknown, so the answer is a 500: the client's gateway ladder replays a 503, not a 500. */
+    @Test
+    void aSessionMintThatLosesItsConnectionMidWriteAnswers500AndRunsOnce() throws Exception {
+        // the caller's token lookup, then the mint: its probe answers and its insert loses the connection
+        var database = new Script(n -> n == 0 ? tokenRow()
+            : n == 1 ? Scripted.failingLaterStatement(sqlState("08006")) : Scripted.healthy());
+        var store = new TokenStore(database.dataSource(), CLOCK);
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/v1/sessions", new SessionTokenHandler(store))
+            .getFilters().add(new AuthFilter(new TokenCache(store, CLOCK), store));
+        server.start();
+        var request = HttpRequest.newBuilder(URI.create(
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/sessions/start"))
+            .header("Authorization", "Bearer some-token")
+            .POST(HttpRequest.BodyPublishers.ofString("{\"session_id\":\"s1\",\"ttl_seconds\":60}"))
+            .build();
+
+        HttpResponse<String> response;
+        try (HttpClient http = TestHttp.client()) {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(500);
+        assertThat(response.body()).contains("internal server error").doesNotContain("session_token\"");
+        assertThat(database.borrowed.stream().flatMap(c -> c.statements.stream())
+            .filter(sql -> sql.startsWith("insert"))).hasSize(1);
     }
 
     @Test

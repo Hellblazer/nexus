@@ -27,13 +27,13 @@ import java.util.function.Supplier;
  * caller's can have taken effect:
  * <ul>
  *   <li>{@link #borrow}: ready a connection (begin, stamp) before any of the caller's work;</li>
- *   <li>{@link #repeatable}: an operation that is safe to run again in full, a read or an idempotent write;</li>
+ *   <li>{@link #repeatable}: an operation that is safe to run again in full, whatever others did in between;</li>
  *   <li>{@link #writeOnce}: a write that must not run twice, on a connection that has just answered a probe;</li>
  *   <li>{@link #transaction}: a transaction whose first statement is a setting, retried while the work has
  *       not started.</li>
  * </ul>
- * A connection lost while a write that is not idempotent is running leaves no retry: whether the server applied
- * it is unknown.
+ * A connection lost while a write is running leaves no retry unless a second run is harmless: whether the server
+ * applied it is unknown.
  *
  * <p>A Hikari pool gets one retry, since soft eviction leaves no older connection to borrow. Any other
  * DataSource gives no such handle, so it is bounded at one more than the pool size.
@@ -152,8 +152,9 @@ public final class LostConnectionRetry {
 
     /**
      * Run {@code operation}, which borrows its own connection, and run it again if that connection turns out
-     * to be lost. Only for an operation whose second run is harmless: a read, or a write that sets values
-     * rather than adding to them.
+     * to be lost. Only for an operation whose second run is harmless: the server may have applied the first and
+     * another caller may have written since. A read qualifies. Setting fixed values is not enough for a write:
+     * an upsert run again recreates a row deleted in between, or overwrites what replaced it.
      */
     public static <T> T repeatable(DataSource dataSource, String site, Supplier<T> operation) {
         return retryWhile(dataSource, site, () -> true, operation);

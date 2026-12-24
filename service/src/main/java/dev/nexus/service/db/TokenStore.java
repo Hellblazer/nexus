@@ -852,6 +852,10 @@ public final class TokenStore {
      * token (the old session token is immediately invalidated), keeping at most one live
      * token per logical session (Decision 2).
      *
+     * <p>The upsert runs once ({@link LostConnectionRetry#writeOnce}). If the connection is lost while it runs,
+     * this throws and whether the server applied it is unknown: either nothing changed, or the row now holds a
+     * hash whose raw token nobody has, which the next mint replaces and the expiry sweep otherwise deletes.
+     *
      * @param tenant     the session's tenant (not {@code '*'})
      * @param sessionId  the logical session id
      * @param ttlSeconds session-token lifetime (must be positive)
@@ -869,8 +873,9 @@ public final class TokenStore {
         String hash = TokenHashing.sha256Hex(raw);
         OffsetDateTime expiresAt =
             OffsetDateTime.ofInstant(clock.instant().plusSeconds(ttlSeconds), ZoneOffset.UTC);
-        // Safe to repeat: the upsert writes the hash and expiry computed above, whatever it finds.
-        LostConnectionRetry.repeatable(dataSource, "session_token_mint", () -> dsl().insertInto(SESSION_TOKENS)
+        // Once: a replay after a lost acknowledgement would recreate a row that closeSession deleted in between,
+        // or put this hash back over a later mint's and invalidate its live token.
+        LostConnectionRetry.writeOnce(dataSource, "session_token_mint", ctx -> ctx.insertInto(SESSION_TOKENS)
             .columns(SESSION_TOKENS.SESSION_TOKEN_HASH, SESSION_TOKENS.TENANT_ID,
                      SESSION_TOKENS.SESSION_ID, SESSION_TOKENS.EXPIRES_AT)
             .values(hash, tenant, sessionId, expiresAt)
