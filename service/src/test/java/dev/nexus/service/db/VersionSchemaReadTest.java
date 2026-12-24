@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.TestHttp;
 import com.sun.net.httpserver.HttpServer;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.db.ScriptedConnections.Script;
@@ -141,7 +142,7 @@ class VersionSchemaReadTest {
     }
 
     private static String version(HttpServer server) throws Exception {
-        try (HttpClient http = HttpClient.newHttpClient()) {
+        try (HttpClient http = TestHttp.client()) {
             var request = HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/version")).GET().build();
             return http.send(request, HttpResponse.BodyHandlers.ofString()).body();

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.TestHttp;
 import com.sun.net.httpserver.HttpServer;
 import dev.nexus.service.db.ScriptedConnections.Script;
 import dev.nexus.service.db.ScriptedConnections.Scripted;
@@ -79,7 +80,7 @@ class LostConnectionHttpTest {
         for (int i = 0; i < headers.length; i += 2) {
             request.header(headers[i], headers[i + 1]);
         }
-        try (HttpClient http = HttpClient.newHttpClient()) {
+        try (HttpClient http = TestHttp.client()) {
             return http.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
         }
     }

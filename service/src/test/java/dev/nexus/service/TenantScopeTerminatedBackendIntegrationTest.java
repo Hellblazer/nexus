@@ -130,7 +130,7 @@ class TenantScopeTerminatedBackendIntegrationTest {
     @Test
     void anUncachedTokenRequestAfterEveryBackendIsTerminatedSucceeds() throws Exception {
         try (HikariDataSource serviceDs = pool(SERVICE_ROLE, SERVICE_PASSWORD);
-             HttpClient http = HttpClient.newHttpClient()) {
+             HttpClient http = TestHttp.client()) {
             var service = new NexusService(0, BOOT_TOKEN, serviceDs);
             service.start();
             try {

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.TestHttp;
 import com.sun.net.httpserver.HttpServer;
 import dev.nexus.service.db.ScriptedConnections.Script;
 import dev.nexus.service.db.ScriptedConnections.Scripted;
@@ -26,7 +27,7 @@ class HealthProbeTest {
         var server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/health", new HealthHandler(dataSource));
         server.start();
-        try (HttpClient http = HttpClient.newHttpClient()) {
+        try (HttpClient http = TestHttp.client()) {
             var request = HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/health")).GET().build();
             return http.send(request, HttpResponse.BodyHandlers.ofString());
