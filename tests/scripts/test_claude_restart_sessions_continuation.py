@@ -122,8 +122,10 @@ def test_the_ask_gives_the_header_the_sections_and_the_last_line_and_fits_a_tupl
     ask = crs.handoff_prompt(s, path, mailed=True)
     nonce = s["continuation"]["nonce"]
     for line in ("Continuation-Identity: i7", "Continuation-Generation: 3", f"Continuation-Nonce: {nonce}",
-                 "Continuation-Expires: ", f"HANDOFF-COMPLETE i7 {nonce}", path, "chmod 600"):
+                 "Continuation-Expires: ", f"HANDOFF-COMPLETE i7 {nonce}",
+                 f"nx command-context continuation --target {path}", "under 8500 characters"):
         assert line in ask
+    assert "chmod" not in ask, "the script sets the mode; a chmod in the ask can stop a session on a permission prompt"
     assert all(h in ask for h in crs._cont().HEADINGS)
     assert len(ask.encode()) <= 4096
 
@@ -148,7 +150,7 @@ def test_the_record_and_the_plan_carry_identity_generation_sha_nonce_and_expiry(
 
     assert refused == ""
     nonce, sha = s["continuation"]["nonce"], crs._cont().file_sha256(path)
-    assert prompt.startswith(f"Restart continuation {nonce}: read {path} and resume from it.")
+    assert prompt == crs._cont().first_prompt(nonce) and path not in prompt
     record = json.loads((tmp_path / "cfg" / "continuations" / "i7" / "expected.json").read_text())
     assert {k: record[k] for k in ("identity", "generation", "nonce", "path", "sha256", "seat", "old_session_id")} == {
         "identity": "i7", "generation": 3, "nonce": nonce, "path": path, "sha256": sha, "seat": "wren",
@@ -315,7 +317,7 @@ def test_the_relaunch_line_carries_the_seat_the_mode_and_the_nonce_prompt(crs, m
     assert args[:2] == ["NX_RESTART_CONTINUATION_CHECK=1", "NX_SEAT=wren"]
     assert args[args.index("--permission-mode") + 1] == "auto" and "--resume" not in args
     assert args[-2] == "--"
-    assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
+    assert args[-1] == crs._cont().first_prompt(s["continuation"]["nonce"])
 
 
 def test_a_handoff_changed_after_it_was_accepted_is_not_restarted_on(crs, monkeypatch, tmp_path) -> None:
@@ -334,20 +336,30 @@ def _transcript(tmp_path: Path, sid: str, rows: list[dict]) -> None:
     (project / f"{sid}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
 
-def _tool_use(target: str) -> dict:
-    return {"type": "assistant", "message": {"content": [
-        {"type": "text", "text": "reading"}, {"type": "tool_use", "name": "Read", "input": {"file_path": target}}]}}
+def _hook_said(text: str, *, event: str = "SessionStart", as_list: bool = False) -> dict:
+    content = [text] if as_list else text
+    return {"type": "attachment", "attachment": {"type": "hook_success", "hookEvent": event, "content": content}}
 
 
-@pytest.mark.parametrize(("used", "first_read", "verdict"), [
-    (True, "the file", ""),
-    (True, "another", "its first tool call did not read the file"),
-    (False, "the file", "did not verify it"),
-    (True, None, "it made no tool call"),
-    (False, None, "did not verify it"),
-], ids=["verified", "read-something-else", "check-refused-or-off", "no-tool-call", "nothing"])
-def test_verified_means_the_record_was_used_and_the_first_tool_call_read_the_file(
-    crs, monkeypatch, tmp_path, used, first_read, verdict,
+def _verified_line(nonce: str) -> str:
+    return f"continuation verified: /p.md nonce {nonce} identity i7 generation 3 -> 4\n\nYour verified continuation"
+
+
+@pytest.mark.parametrize(("used", "rows", "verdict"), [
+    (True, lambda n: [_hook_said("guidance"), _hook_said(_verified_line(n))], ""),
+    (True, lambda n: [_hook_said(_verified_line(n), as_list=True)], ""),
+    (True, lambda n: [_hook_said(_verified_line("0" * 32))], "shows no 'continuation verified'"),
+    (True, lambda n: [{"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "rm -f /p.md"}}]}}], "shows no 'continuation verified'"),
+    (True, lambda n: [_hook_said(_verified_line(n), event="UserPromptSubmit")], "shows no 'continuation verified'"),
+    (True, lambda n: [{"type": "user", "message": {"content": _verified_line(n)}}], "shows no 'continuation verified'"),
+    (False, lambda n: [_hook_said(_verified_line(n))], "never used its record"),
+    (False, lambda n: [_hook_said("continuation REFUSED (expired). Nothing")], "its start check refused it"),
+    (False, lambda n: [], "never used its record"),
+], ids=["verified", "additional-context", "another-nonce", "only-a-tool-call", "another-event", "a-typed-line",
+        "record-not-used", "refused", "nothing"])
+def test_verified_means_the_record_was_used_and_the_hook_said_so_for_that_nonce(
+    crs, monkeypatch, tmp_path, used, rows, verdict,
 ) -> None:
     s = _session(tmp_path)
     path = _accepted(crs, s)
@@ -356,13 +368,46 @@ def test_verified_means_the_record_was_used_and_the_first_tool_call_read_the_fil
     directory = tmp_path / "cfg" / "continuations" / "i7"
     if used:
         os.rename(directory / "expected.json", directory / "consumed-new-sid.json")
-    if first_read:
-        target = path if first_read == "the file" else "/etc/hosts"
-        _transcript(tmp_path, "new-sid", [_tool_use(target), _tool_use(path)])
+    _transcript(tmp_path, "new-sid", rows(s["continuation"]["nonce"]))
     why = crs.verification(s["continuation"], "new-sid", wait=4)
-    assert (why == "") if not verdict else (verdict in why)
+    assert (why == "") if not verdict else (verdict in why), why
     crs.note_verification("wren", s, "new-sid")
     assert ("old-sid" in crs.VERIFIED) is (not verdict)
+
+
+@pytest.mark.parametrize("seated", [True, False], ids=["verified-launch", "cat-launch"])
+def test_the_fresh_start_is_recognised_by_its_nonce_or_by_the_file_it_was_told_to_cat(
+    crs, monkeypatch, tmp_path, held, seated: bool,
+) -> None:
+    if not seated:
+        held.update({"kind": "ephemeral", "name": None})
+    _restart_env(crs, monkeypatch, tmp_path)
+    s = _session(tmp_path)
+    path = _accepted(crs, s)
+    looked: list[str] = []
+    monkeypatch.setattr(crs, "transcript_has", lambda _sid, text: looked.append(text) or True)
+    monkeypatch.setattr(crs, "note_verification", lambda *_a: None)
+    assert crs.restart(s, path) is True
+    assert looked == [s["continuation"]["nonce"] if seated else path]
+
+
+def test_the_record_names_the_saved_draft_and_a_relaunch_from_the_plan_keeps_it(crs, monkeypatch, tmp_path) -> None:
+    s = _session(tmp_path)
+    plan_file = crs.write_plan([dict(s)], ("/sock", 1))
+    monkeypatch.setattr(crs, "PLAN_PATH", str(plan_file))
+    path = _accepted(crs, s)
+    draft = Path(path).with_suffix(".draft.txt")
+    draft.write_text("half a thought", encoding="utf-8")
+    crs.arm_continuation(s, path, str(draft))
+    pending = tmp_path / "cfg" / "continuations" / "i7" / "expected.json"
+    assert json.loads(pending.read_text())["draft"] == str(draft)
+
+    pending.unlink()
+    monkeypatch.setattr(crs, "last_permission_mode", lambda _sid: "")
+    _from_plan_box(crs, monkeypatch, tmp_path)
+    assert crs.revive_plan(_from_plan(plan_file)) == 0
+    record = json.loads(pending.read_text())
+    assert (record["draft"], record["draft_sha256"]) == (str(draft), crs._cont().file_sha256(draft))
 
 
 def test_the_done_line_counts_fresh_and_verified_and_names_who_was_resumed_instead(crs, monkeypatch, tmp_path) -> None:
@@ -465,7 +510,7 @@ def test_from_plan_starts_fresh_only_on_an_unchanged_unread_continuation(
     args = shlex.split(windows[0].split(" && ", 1)[1].rsplit(";", 1)[0])
     if expect == "fresh":
         assert args[:2] == ["NX_RESTART_CONTINUATION_CHECK=1", "NX_SEAT=wren"] and "--resume" not in args
-        assert args[-1].startswith(f"Restart continuation {s['continuation']['nonce']}: read {path} ")
+        assert args[-1] == crs._cont().first_prompt(s["continuation"]["nonce"])
         assert checked == ["new-sid"]
         assert (directory / "expected.json").exists()
         assert "(1 fresh, 0 verified, 0 resumed)" in _log(tmp_path)

@@ -64,15 +64,16 @@ Then every session restarts, so all of them come back on the same version.
 With --fresh each session first writes a continuation handoff to a path this
 script names, <nexus config>/continuations/<identity id>/<nonce>.md (mode 0600, the config directory being
 NEXUS_CONFIG_DIR or ~/.config/nexus), all sessions at once; then each is exited and started with a fresh context
-(no --resume, same name, flags, pane and cwd, and NX_SEAT for a session that holds a seat) with `Restart
-continuation <nonce>: read <path> ...` as its first prompt on the command line. A handoff counts when it has the
+(no --resume, same name, flags, pane and cwd, and NX_SEAT for a session that holds a seat) on the prompt `Restart
+continuation <nonce>: your verified continuation is in your context above; ...`. A handoff counts when it has the
 header naming identity, generation, nonce and expiry, every section of the continuation command with something
-under it, and `HANDOFF-COMPLETE <identity> <nonce>` last. Before each exit the script writes expected.json
-beside it (identity, generation, sha256, nonce, expiry 30 minutes) and the same into the plan; the new session's
-SessionStart check (setting restart_continuation_check, off by default) compares them with what started and prints
-"continuation verified" or "continuation REFUSED (<reason>)". The done line says how many came back fresh and how
-many of those verified the file and read it with their first tool call. A session with no identity or no seat
-cannot be verified: it is started on `cat <path>` and the log says why.
+under it, `HANDOFF-COMPLETE <identity> <nonce>` last, and at most 9000 characters. Before each exit the script
+writes expected.json beside it (identity, generation, sha256, nonce, expiry 30 minutes) and the same into the plan;
+the new session's SessionStart check (setting restart_continuation_check, off by default) compares them with what
+started and puts "continuation verified" and the file's text into its context, or "continuation REFUSED (<reason>)"
+and no text. The done line says how many came back fresh and how many of those were given their verified
+continuation. A session with no identity or no seat cannot be verified: it is started on `cat <path>` and the log
+says why.
 
 The ask goes as conexus mail to the session's own
 mailbox when it was launched with the conexus channel (--channels
@@ -1791,7 +1792,7 @@ record_continuation = _RC.record_continuation
 arm_continuation = _RC.arm_continuation
 handoff_marker = _RC.handoff_marker
 handoff_prompt = _RC.handoff_prompt
-first_tool_use = _RC.first_tool_use
+start_verdict = _RC.start_verdict
 verification = _RC.verification
 note_verification = _RC.note_verification
 _live_session_ids = _RC._live_session_ids
@@ -2557,7 +2558,7 @@ LATE: list[str] = []
 STUCK: list[str] = []
 
 
-#: Old session ids whose fresh session verified its continuation and read it first (the "M verified" count).
+#: Old session ids whose fresh session was given its verified continuation (the "M verified" count).
 VERIFIED: set[str] = set()
 def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = False) -> bool:
     """Confirm the fresh session started on its command-line first prompt (which names the handoff).
@@ -2566,8 +2567,11 @@ def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = Fal
     transcript recording it as the first user message.
     """
     sid = str(d.get("sessionId"))
+    # A verified launch's prompt names the nonce and no file; an unverified one is `cat <file>`.
+    armed = s.get("continuation") or {}
+    named = armed["nonce"] if armed.get("armed") else handoff
     for _ in range(120):
-        if transcript_has(sid, handoff):
+        if transcript_has(sid, named):
             log(f"OK {name}: fresh as pid {d.get('pid')} ({sid[:8]}), started on its handoff {handoff}")
             RESULTS[s["sessionId"]] = "fresh"
             note_verification(name, s, sid)
@@ -3694,7 +3698,7 @@ def main() -> int:
     if a.dry_run:
         for s in found:
             h = handoff_path(s) if a.fresh else ""
-            first = _cont().first_prompt(continuation_plan(s)["nonce"], h) if h else ""
+            first = _cont().first_prompt(continuation_plan(s)["nonce"]) if h else ""
             cmd = relaunch_command(s, a.fresh, first_prompt=first)
             print(f"{s.get('name')}  pid={s['pid']}  pane={s['pane']}  status={s.get('status')}\n    {cmd}")
             if a.fresh:

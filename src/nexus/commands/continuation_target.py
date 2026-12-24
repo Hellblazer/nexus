@@ -35,9 +35,27 @@ def _owner() -> tuple[str, int]:
         return "unbound", 0
 
 
-def continuation_target() -> Target:
-    """Name a new handoff file for this session. Never fails over housekeeping: a prune or mkdir that cannot run
-    is left to the write itself to report."""
+def _requested_target(path: Path) -> Target:
+    """The file a restart request named. The request carries its header and last line, so none are printed here: two
+    sets would name two nonces."""
+    root = continuation.continuations_root(config.nexus_config_dir())
+    if path.parent.parent == root:
+        try:
+            continuation.ensure_dir(path.parent)
+        except OSError:
+            pass
+    return Target(path=path, lines=(
+        "### Continuation file",
+        "",
+        "The restart request names this file and gives its header and its last line: use those exactly.",
+    ))
+
+
+def continuation_target(requested: Path | None = None) -> Target:
+    """Name a new handoff file for this session, or the one a restart *requested*. Never fails over housekeeping: a
+    prune or mkdir that cannot run is left to the write itself to report."""
+    if requested is not None:
+        return _requested_target(requested)
     owner, generation = _owner()
     if owner == "session":
         owner = "unbound"

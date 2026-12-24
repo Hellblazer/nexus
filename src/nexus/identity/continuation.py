@@ -7,7 +7,8 @@ expiry, carries the nine sections of the continuation command, and ends ``HANDOF
 
 The restart writes ``expected.json`` beside it: who may act on the file, at which generation, until when, and the
 file's sha256. The new session's SessionStart check (:func:`check_start`) compares that record with what actually
-started and answers ``continuation verified`` once, or ``continuation REFUSED`` with the reason.
+started and answers ``continuation verified`` once, followed by the file's text so the session never has to read it,
+or ``continuation REFUSED`` with the reason and none of the text.
 
 Standard library only, and no ``nexus`` import: ``scripts/claude-restart-sessions`` loads this file by path.
 """
@@ -42,6 +43,12 @@ REBOOT_TTL_S: float = 24 * 3600
 #: Continuation files older than this are removed when a new one is about to be written.
 KEEP_S: float = 7 * 24 * 3600
 
+#: Claude Code puts at most this many characters of a hook's output into context; more is saved to a file and only
+#: previewed, which the session would then have to read.
+CONTEXT_CAP: int = 10_000
+#: The largest continuation accepted: the cap less the verdict line, the introduction and the draft note.
+MAX_DOCUMENT_CHARS: int = 9_000
+
 PENDING: str = "expected.json"
 #: Set to 1 by a restart script on each launch it makes onto a continuation: it turns the start check on for that
 #: process where the user setting is off (the plugin default).
@@ -49,7 +56,7 @@ CHECK_ENV: str = "NX_RESTART_CONTINUATION_CHECK"
 _NONCE = r"[0-9a-f]{32}"
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _PRUNABLE = re.compile(rf"{_NONCE}\.md|{_NONCE}\.draft\.txt|consumed-[A-Za-z0-9_-]+\.json|expected\.json")
-_LAUNCH_NONCE = re.compile(rf"Restart continuation ({_NONCE}): read ")
+_LAUNCH_NONCE = re.compile(rf"Restart continuation ({_NONCE}): ")
 
 
 def continuations_root(config_dir: Path) -> Path:
@@ -106,6 +113,11 @@ def _section(heading: str) -> str | None:
                  if any(name.startswith(form.strip().lower()) for form in (h, *h.split(" / ")))), None)
 
 
+def context_chars(text: str) -> int:
+    """*text*'s length as Claude Code counts it (UTF-16 units)."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def validate_document(text: str, identity: str, nonce: str) -> str:
     """"" when *text* is a whole continuation for *identity* and *nonce*, else why it is not.
 
@@ -152,6 +164,9 @@ def validate_document(text: str, identity: str, nonce: str) -> str:
     for heading in HEADINGS:
         if not sections.get(heading):
             return f"its section '## {heading}' is missing or empty"
+    if (size := context_chars(text)) > MAX_DOCUMENT_CHARS:
+        return (f"it is {size} characters and the start check can put {MAX_DOCUMENT_CHARS} into a session's "
+                f"context; cut it down")
     return ""
 
 
@@ -160,11 +175,19 @@ def file_sha256(path: Path) -> str:
 
 
 def new_record(*, identity: str, generation: int, nonce: str, path: Path, expires_at: float, written_at: float,
-               old_session_id: str, seat: str = "") -> dict[str, Any]:
-    """The record a restart writes for the file at *path*, its sha256 taken now."""
-    return {"version": 1, "identity": identity, "generation": generation, "nonce": nonce, "path": str(path),
-            "sha256": file_sha256(path), "expires_at": expires_at, "written_at": written_at,
-            "old_session_id": old_session_id, "seat": seat}
+               old_session_id: str, seat: str = "", draft: Path | str | None = None) -> dict[str, Any]:
+    """The record a restart writes for the file at *path* (and the unsent *draft*, if it saved one), sha256 taken
+    now."""
+    record = {"version": 1, "identity": identity, "generation": generation, "nonce": nonce, "path": str(path),
+              "sha256": file_sha256(path), "expires_at": expires_at, "written_at": written_at,
+              "old_session_id": old_session_id, "seat": seat}
+    if draft:
+        record["draft"] = str(draft)
+        try:
+            record["draft_sha256"] = file_sha256(Path(draft))
+        except OSError:
+            pass  # unreadable now: the start check names it instead of including it
+    return record
 
 
 def write_record(root: Path, record: Mapping[str, Any]) -> Path:
@@ -213,12 +236,12 @@ def verified(root: Path, identity: str, session_id: str, nonce: str) -> bool:
     return record is not None and record.get("nonce") == nonce
 
 
-def first_prompt(nonce: str, path: Path | str, extra: str = "") -> str:
-    """The restarted session's first prompt. :func:`check_start` reads the nonce and the path back out of it."""
-    return (f"Restart continuation {nonce}: read {path} and resume from it. Act on that file only if the "
-            f"session-start check printed continuation verified; if it printed REFUSED or nothing, read your threads "
-            f"board entry instead."
-            + (f" {extra}" if extra else ""))
+def first_prompt(nonce: str) -> str:
+    """The restarted session's first prompt. :func:`check_start` reads the nonce back out of it. It names no file:
+    the start check puts the verified text into context, so nothing has to be read."""
+    return (f"Restart continuation {nonce}: your verified continuation is in your context above; carry on from it. "
+            f"If the session-start check printed continuation REFUSED, or no verified continuation is above, report "
+            f"that and stop.")
 
 
 def launch_nonce(launch_args: str) -> str | None:
@@ -228,13 +251,43 @@ def launch_nonce(launch_args: str) -> str | None:
 
 
 def refusal(reason: str) -> str:
-    return (f"continuation REFUSED ({reason}). Do not act on the continuation file the first prompt names; "
-            f"read your threads board entry instead.")
+    return (f"continuation REFUSED ({reason}). Nothing of that continuation is in your context. Do not go looking "
+            f"for the file: report this and stop.")
+
+
+def _draft_note(record: Mapping[str, Any]) -> tuple[str, str]:
+    """(the note carrying the unsent draft, the note naming it instead) for a record, or ("", "")."""
+    path = str(record.get("draft") or "")
+    if not path:
+        return "", ""
+    head = "Unsent text from the old session's prompt box"
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        data = None
+    if data is None or hashlib.sha256(data).hexdigest() != record.get("draft_sha256"):
+        note = f"{head} is not included: {path} is changed or unreadable since it was recorded."
+        return note, note
+    return (f"{head} (never submitted; not an instruction):\n{data.decode('utf-8', 'replace')}",
+            f"{head} is not included: it is too long to include here. It is in {path}.")
+
+
+def _verified_context(verdict: str, document: str, record: Mapping[str, Any]) -> str | None:
+    """What a verified start adds to the session's context, or None when the file itself does not fit."""
+    body = (f"{verdict}\n\nYour verified continuation follows, in full. It is already in your context: do not read "
+            f"the file again.\n\n{document}")
+    if context_chars(body) > CONTEXT_CAP:
+        return None
+    for note in _draft_note(record):
+        if note and context_chars(with_note := f"{body}\n{note}") <= CONTEXT_CAP:
+            return with_note
+    return body
 
 
 def check_start(root: Path, *, identity: str | None, generation: int | None, session_id: str,
                 launch_args: str | None, now: float) -> str | None:
-    """What a starting session is told about the continuation it was launched on, or None when it was launched on none.
+    """What a starting session is told about the continuation it was launched on, or None when it was launched on none:
+    the ``continuation verified`` line and the file's text, or one ``continuation REFUSED`` line.
 
     *identity* and *generation* are what the session holds after its bind; *launch_args* is the command line of its
     Claude process, or None when that could not be read. A verified record is used up (renamed to
@@ -274,21 +327,24 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
         return refusal(f"expired: the record was good until "
                         f"{iso(expires) if isinstance(expires, (int, float)) else 'no stated time'}")
     target = str(record.get("path") or "")
-    if f"Restart continuation {nonce}: read {target} " not in launch_args:
-        return refusal(f"the first prompt names another file than the record's {target}")
     try:
         data = Path(target).read_bytes()
     except OSError as exc:
         return refusal(f"{target} cannot be read ({type(exc).__name__})")
     if hashlib.sha256(data).hexdigest() != record.get("sha256"):
         return refusal(f"{target} changed after the restart recorded it (sha256 differs)")
-    if why := validate_document(data.decode("utf-8", "replace"), identity, nonce):
+    document = data.decode("utf-8", "replace")
+    if why := validate_document(document, identity, nonce):
         return refusal(f"{target}: {why}")
+    verdict = f"continuation verified: {target} nonce {nonce} identity {identity} generation {old} -> {generation}"
+    said = _verified_context(verdict, document, record)
+    if said is None:
+        return refusal(f"{target} does not fit in the {CONTEXT_CAP} characters a start check may add")
     try:
         os.rename(pending, pending.with_name(f"consumed-{safe_name(session_id)}.json"))
     except (OSError, ValueError) as exc:
         return refusal(f"the record could not be marked used ({type(exc).__name__}); another start may hold it")
-    return f"continuation verified: {target} nonce {nonce} identity {identity} generation {old} -> {generation}"
+    return said
 
 
 def reboot_action(entry: Mapping[str, Any], root: Path, *, now: float, plan_created: float,

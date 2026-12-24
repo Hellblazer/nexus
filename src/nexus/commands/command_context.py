@@ -1378,7 +1378,9 @@ def nx_preflight(args: tuple[str, ...]) -> None:
 
 @command_context.command("continuation")
 @click.argument("args", nargs=-1)
-def continuation(args: tuple[str, ...]) -> None:
+@click.option("--target", "requested", type=click.Path(dir_okay=False, path_type=Path), default=None,
+              help="The handoff file a restart request named; its header and last line are the request's.")
+def continuation(args: tuple[str, ...], requested: Path | None) -> None:
     """Print path and mechanical session context for a continuation handoff.
 
     Names the target file under ``<nexus config>/continuations/`` and
@@ -1403,7 +1405,7 @@ def continuation(args: tuple[str, ...]) -> None:
     from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
     from nexus.commands.continuation_target import continuation_target  # noqa: PLC0415 — command-local import
 
-    target = continuation_target()
+    target = continuation_target(requested)
 
     # ---- Emit header lines --------------------------------------------------
     print(f"**Target file:** `{target.path}`")

@@ -1402,6 +1402,25 @@ def test_continuation_target_without_an_identity(
     assert Path(line.split("`")[1]).parent == tmp_path / "cfg" / "continuations" / directory
 
 
+def test_a_restart_request_target_is_the_only_header_and_last_line(
+    tmp_path: Path, monkeypatch, stub_continuation_subprocess
+) -> None:
+    """The restart request gives the file, its header and its last line; the command must not give a second set."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    wanted = tmp_path / "cfg" / "continuations" / "i12" / f"{'a' * 32}.md"
+    from nexus.cli import main
+
+    result = CliRunner().invoke(main, ["command-context", "continuation", "--target", str(wanted)])
+    assert result.exit_code == 0, result.output
+    assert f"**Target file:** `{wanted}`" in result.output
+    block = result.output.split("### Continuation file", 1)[1]
+    assert "use those exactly" in block
+    for second in ("Continuation-Nonce", "Continuation-Identity", "HANDOFF-COMPLETE", "chmod"):
+        assert second not in block
+    assert wanted.parent.is_dir()
+
+
 def test_the_continuation_command_removes_week_old_continuations_and_survives_a_failing_prune(
     tmp_path: Path, monkeypatch, stub_continuation_subprocess
 ) -> None:

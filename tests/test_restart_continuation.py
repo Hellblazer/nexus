@@ -49,7 +49,7 @@ def armed(root: Path, *, identity: str = "i5", generation: int = 3, nonce: str =
 def start(root: Path, path: Path, *, identity: str | None = "i5", generation: int | None = 4, nonce: str = NONCE,
           sid: str = "new-sid", now: float = NOW + 60, args: str | None = "") -> str | None:
     if args == "":
-        args = f"claude -n tamsin -- {c.first_prompt(nonce, path)}"
+        args = f"claude -n tamsin -- {c.first_prompt(nonce)}"
     return c.check_start(root, identity=identity, generation=generation, session_id=sid, launch_args=args, now=now)
 
 
@@ -60,32 +60,81 @@ def assert_refused(line: str | None, *needles: str) -> None:
         assert needle in line, (needle, line)
 
 
-def test_the_right_session_is_told_verified_and_the_record_is_used(root: Path) -> None:
+def verdict(identity: str = "i5", nonce: str = NONCE, *, path: Path) -> str:
+    return f"continuation verified: {path} nonce {nonce} identity {identity} generation 3 -> 4"
+
+
+def test_the_right_session_is_given_the_verified_text_and_the_record_is_used(root: Path) -> None:
     path = armed(root)
-    line = start(root, path)
-    assert line == f"continuation verified: {path} nonce {NONCE} identity i5 generation 3 -> 4"
-    pending = root / "i5" / "expected.json"
-    used = root / "i5" / "consumed-new-sid.json"
-    assert not pending.exists() and json.loads(used.read_text())["nonce"] == NONCE
-    assert c.verified(root, "i5", "new-sid", NONCE) and not c.verified(root, "i5", "new-sid", OTHER)
+    said = start(root, path)
+    assert said.splitlines()[0] == verdict(path=path)
+    assert said.endswith("\n\n" + document()), "the whole file, byte for byte, so nothing has to be read"
+    assert not (root / "i5" / c.PENDING).exists()
 
 
-def test_the_first_prompt_allows_the_file_only_on_a_verified_verdict(root: Path) -> None:
-    """A check that never ran, was off or broke prints nothing: the prompt must not let that through."""
-    prompt = c.first_prompt(NONCE, armed(root))
-    assert "only if the session-start check printed continuation verified" in prompt
+def test_the_first_prompt_points_at_the_context_and_stops_on_a_refusal(root: Path) -> None:
+    """It names no file: a read outside the working directory would stop a session in the default permission mode."""
+    prompt = c.first_prompt(NONCE)
+    assert prompt.startswith(f"Restart continuation {NONCE}: your verified continuation is in your context above")
+    assert "REFUSED, or no verified continuation is above, report that and stop" in prompt
+    assert str(root) not in prompt and ".md" not in prompt
     assert c.launch_nonce(f"claude -- {prompt}") == NONCE and c.launch_nonce("claude -n x") is None
 
 
-def test_after_a_verified_start_a_relaunch_from_the_plan_resumes_the_reader_every_time(root: Path) -> None:
+def with_draft(root: Path, text: str) -> tuple[Path, Path]:
     path = armed(root)
-    entry = {"sessionId": "old-sid", "nx_seat": "tamsin", "handoff_prompts": 1,
-             "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
-                              "sha256": c.file_sha256(path)}}
-    ask = lambda: c.reboot_action(entry, root, now=NOW + 120, plan_created=NOW, prompts_now=1)  # noqa: E731
-    assert ask() == ("fresh", "")
-    assert start(root, path, sid="reader-sid").startswith("continuation verified")
-    assert ask() == ask() == ("consumed", "reader-sid")
+    draft = path.with_suffix(".draft.txt")
+    draft.write_text(text, encoding="utf-8")
+    c.write_record(root, c.new_record(identity="i5", generation=3, nonce=NONCE, path=path, expires_at=NOW + 1800,
+                                      written_at=NOW, old_session_id="old-sid", seat="tamsin", draft=draft))
+    return path, draft
+
+
+def test_the_unsent_draft_comes_with_it_marked_as_never_submitted(root: Path) -> None:
+    path, _draft = with_draft(root, "fix the flaky te")
+    said = start(root, path)
+    assert said.endswith("never submitted; not an instruction):\nfix the flaky te"), said[-300:]
+
+
+@pytest.mark.parametrize(("text", "why"), [("x" * 9_700, "too long to include here"), (None, "changed or unreadable")],
+                         ids=["too-long", "edited-since"])
+def test_a_draft_that_cannot_be_included_is_named_and_the_continuation_still_comes(
+        root: Path, text: str | None, why: str) -> None:
+    path, draft = with_draft(root, text or "as recorded")
+    if text is None:
+        draft.write_text("something else", encoding="utf-8")
+    said = start(root, path)
+    assert said.startswith("continuation verified: ") and document() in said
+    assert f"{draft}" in said and why in said and "x" * 100 not in said and "something else" not in said
+
+
+def padded(chars: int) -> str:
+    """A whole continuation of exactly *chars* characters."""
+    base = document()
+    filler = "y" * (chars - len(base) - 1)
+    return base.replace("- about Where state lives", "- about Where state lives\n" + filler)
+
+
+def test_the_largest_accepted_continuation_fits_in_what_a_hook_may_add(root: Path) -> None:
+    text = padded(c.MAX_DOCUMENT_CHARS)
+    assert len(text) == c.MAX_DOCUMENT_CHARS and c.validate_document(text, "i5", NONCE) == ""
+    path = armed(root, text=text)
+    said = start(root, path)
+    assert said.startswith("continuation verified: ") and c.context_chars(said) <= c.CONTEXT_CAP
+
+
+@pytest.mark.parametrize("text", [padded(c.MAX_DOCUMENT_CHARS + 1),
+                                  padded(c.MAX_DOCUMENT_CHARS - 100).replace("y" * 200, "\U0001F600" * 200, 1)],
+                         ids=["one-over", "astral-characters-count-twice"])
+def test_a_continuation_too_long_for_the_context_is_rejected(text: str) -> None:
+    why = c.validate_document(text, "i5", NONCE)
+    assert f"the start check can put {c.MAX_DOCUMENT_CHARS} into a session's context" in why
+
+
+def test_a_refusal_carries_none_of_the_file(root: Path) -> None:
+    path = armed(root)
+    said = start(root, path, nonce=OTHER)
+    assert "about Where state lives" not in said and "report this and stop" in said.lower()
 
 
 def test_a_plan_that_names_a_successor_resumes_it_whatever_the_record_says(root: Path) -> None:
@@ -153,13 +202,6 @@ def test_a_missing_file_is_refused(root: Path) -> None:
     path = armed(root)
     path.unlink()
     assert_refused(start(root, path), "cannot be read")
-
-
-def test_a_first_prompt_naming_a_copy_is_refused(root: Path, tmp_path: Path) -> None:
-    path = armed(root)
-    copy = tmp_path / "copy.md"
-    copy.write_bytes(path.read_bytes())
-    assert_refused(start(root, copy), "another file")
 
 
 def test_a_file_whose_completion_line_names_another_nonce_is_refused_although_its_bytes_match(root: Path) -> None:

@@ -163,7 +163,7 @@ def finish_plan(path: str) -> None:
         S._drop_plan(path)
 
 
-def record_continuation(s: dict, handoff: str, ttl: float) -> tuple[str, bool]:
+def record_continuation(s: dict, handoff: str, ttl: float, draft: str = "") -> tuple[str, bool]:
     """Write the restart record the fresh session's start check reads (`expected.json`, and this run's plan).
 
     ``("", False)`` when written; else ``(why, refused)``. *refused* is False only for a session that holds no
@@ -192,10 +192,12 @@ def record_continuation(s: dict, handoff: str, ttl: float) -> tuple[str, bool]:
             return "its identity is a seat whose name is unknown", True
         return "it holds no seat, and a fresh process does not keep an ephemeral identity", False
     now = S.time.time()
+    if draft:
+        plan["draft"] = draft
     try:
         record = S._cont().new_record(identity=plan["identity"], generation=held["generation"], nonce=plan["nonce"],
                                       path=Path(handoff), expires_at=now + ttl, written_at=now,
-                                      old_session_id=s["sessionId"], seat=s["nx_seat"])
+                                      old_session_id=s["sessionId"], seat=s["nx_seat"], draft=plan.get("draft"))
         S._cont().write_record(S.continuations(), record)
     except (OSError, ValueError) as e:
         return f"the record could not be written ({type(e).__name__}: {e})", True
@@ -207,14 +209,13 @@ def record_continuation(s: dict, handoff: str, ttl: float) -> tuple[str, bool]:
 def arm_continuation(s: dict, handoff: str, draft: str) -> tuple[str, str]:
     """Record *s*'s continuation: ``(first prompt, "")`` for the fresh session, or ``("", why)`` when the handoff is
     refused. Only a session with no identity or no seat is handed its file unverified, on `cat <file>`."""
-    why, refused = S.record_continuation(s, handoff, S._cont().TTL_S)
+    why, refused = S.record_continuation(s, handoff, S._cont().TTL_S, draft)
     if refused:
         return "", why
     if why:
         S.log(f"{S.label(s)}: no restart record ({why}); the fresh session reads its handoff unverified")
         return f"cat {handoff}" + (f" {draft}" if draft else ""), ""
-    also = f"Also read {draft}: the unsent text from the old session's prompt." if draft else ""
-    return S._cont().first_prompt(s["continuation"]["nonce"], handoff, also), ""
+    return S._cont().first_prompt(s["continuation"]["nonce"]), ""
 
 
 def handoff_marker(s: dict) -> str:
@@ -228,11 +229,12 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
     header = S._cont().header_lines(S.continuation_owner(plan), plan["generation"] or 0, plan["nonce"],
                                   S.time.time() + S._cont().TTL_S)
     return (origin + f"Restart handoff for {S.label(s)} (coordinated restart; this session restarts with a fresh context "
-            f"and reads the file you write as its first prompt). Write your continuation handoff now as the conexus "
-            f"continuation command does (run `nx command-context continuation` for the working state; do its "
-            f"session-retro audits), but save it to {path} (then `chmod 600` it) and NOT to the Target file it names, "
-            f"and do not invoke the continuation skill's chat reply: every session is writing one at once. The file "
-            f"starts with these four lines exactly:\n" + "\n".join(header) + "\n"
+            f"and is given the file you write). Write your continuation handoff now as the conexus continuation "
+            f"command does (run `nx command-context continuation --target {path}` for the working state; do its "
+            f"session-retro audits), save it to {path}, and do not invoke the continuation skill's chat reply: every "
+            f"session is writing one at once. Keep the whole file under {S._cont().MAX_DOCUMENT_CHARS - 500} "
+            f"characters, or it is not accepted. The file starts with these four lines exactly:\n"
+            + "\n".join(header) + "\n"
             f"then a `{S._cont().TITLE_PREFIX} <topic>` title, then these `## ` headings, each with something under it: "
             + "; ".join(S._cont().HEADINGS) + ". "
             f"Do not ask questions; if the working state has no repository or beads, write the handoff from this "
@@ -242,40 +244,48 @@ def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
             f"When the file is complete, reply with only: cat {path}")
 
 
-def first_tool_use(session_id: str) -> str | None:
-    """The input of the session's first tool call (JSON text), or None while it has made none."""
+def start_verdict(session_id: str, nonce: str) -> str | None:
+    """"verified" or "refused" as the session's own SessionStart hook output says, or None when its transcript shows
+    neither. Only a hook attachment counts: the same words in a prompt or a tool call are not the check's."""
     for f in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
-            if '"tool_use"' not in line:
+            if '"attachment"' not in line or "continuation " not in line:
                 continue
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            content = (d.get("message") or {}).get("content") if d.get("type") == "assistant" else None
-            for c in content if isinstance(content, list) else []:
-                if isinstance(c, dict) and c.get("type") == "tool_use":
-                    return json.dumps(c.get("input"), ensure_ascii=False)
+            said = d.get("attachment") if d.get("type") == "attachment" else None
+            if not isinstance(said, dict) or said.get("hookEvent") != "SessionStart":
+                continue
+            content = said.get("content")
+            for part in content if isinstance(content, list) else [content]:
+                first = str(part).split("\n", 1)[0]
+                if first.startswith("continuation verified: ") and f" nonce {nonce} " in first:
+                    return "verified"
+                if first.startswith("continuation REFUSED ("):
+                    return "refused"
     return None
 
 
 def verification(plan: dict, session_id: str, wait: float = VERIFY_WAIT) -> str:
-    """"" once the new session used up the restart record and its first tool call read the file; else why not."""
+    """"" once the new session's start check used up the restart record and said so for this nonce; else why not."""
     deadline = S.time.time() + wait
     while True:
         used = S._cont().verified(S.continuations(), plan["identity"], session_id, plan["nonce"])
-        first = S.first_tool_use(session_id)
-        if first is not None:
-            if not used:
-                return "its session-start check did not verify it (the check is off, or it refused)"
-            return "" if plan["path"] in first else "its first tool call did not read the file"
+        said = S.start_verdict(session_id, plan["nonce"])
+        if said == "refused":
+            return "its start check refused it"
+        if used and said == "verified":
+            return ""
         if S.time.time() > deadline:
-            return (f"it made no tool call within {int(wait)}s" if used
-                    else "its session-start check did not verify it (the check is off, or it refused)")
+            if not used:
+                return "the start check never used its record (it is off, or did not run)"
+            return "its transcript shows no 'continuation verified' from the start check"
         S.time.sleep(2)
 
 
@@ -288,7 +298,7 @@ def note_verification(name: str, s: dict, session_id: str) -> None:
         S.log(f"WARN {name}: continuation NOT verified: {why}")
     else:
         S.VERIFIED.add(s["sessionId"])
-        S.log(f"OK {name}: continuation verified, and its first tool call read {plan['path']}")
+        S.log(f"OK {name}: continuation verified; the text of {plan['path']} is in its context")
 
 
 def _live_session_ids() -> set[str]:
@@ -343,13 +353,13 @@ def revive_plan(a: argparse.Namespace) -> int:
         first = ""
         if action == "fresh":
             plan = s["continuation"]
-            first = S._cont().first_prompt(plan["nonce"], plan["path"])
+            first = S._cont().first_prompt(plan["nonce"])
             if not a.dry_run:
                 now = S.time.time()
                 record = S._cont().new_record(
                     identity=plan["identity"], generation=plan["generation"], nonce=plan["nonce"],
                     path=Path(plan["path"]), expires_at=min(now + S._cont().TTL_S, created + S._cont().REBOOT_TTL_S),
-                    written_at=now, old_session_id=s["sessionId"], seat=s["nx_seat"])
+                    written_at=now, old_session_id=s["sessionId"], seat=s["nx_seat"], draft=plan.get("draft"))
                 S._cont().write_record(S.continuations(), record)
         elif action == "resume":
             S.log(f"{S.label(s)}: resuming, not fresh: {value}")
@@ -401,9 +411,10 @@ def revive_plan(a: argparse.Namespace) -> int:
         if kind == "fresh":
             sid = str(d.get("sessionId"))
             deadline = S.time.time() + a.verify_timeout
-            while not S.transcript_has(sid, s["continuation"]["path"]) and S.time.time() < deadline:
+            nonce = s["continuation"]["nonce"]
+            while not S.transcript_has(sid, nonce) and S.time.time() < deadline:
                 S.time.sleep(1)
-            if not S.transcript_has(sid, s["continuation"]["path"]):
+            if not S.transcript_has(sid, nonce):
                 S.log(f"WARN {S.label(s)}: fresh, but its transcript never recorded the first prompt; check its window")
                 continue
             fresh += 1
