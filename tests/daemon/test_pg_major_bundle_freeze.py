@@ -21,6 +21,7 @@ from nexus.daemon.pg_bundle_source import bundle_source
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
+from tests.db._pg_major_fakes import job_lock
 
 _TAG = "engine-service-v9.9.9"
 
@@ -73,17 +74,18 @@ class Install:
             side, system_identifier="1", source_major=17, target_major=19, source_tree_digest="a" * 64,
             data_path=data, tree_path=tree, data_checksums=False,
         )
-        for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(phase) + 1]:
-            if step is Phase.STAGED:
-                for path in (side / "postgres.next", side / "pg-bundle.next"):
-                    path.mkdir()
-                    (path / "PG_VERSION").write_text("19\n", encoding="ascii")
-            if step is Phase.SWAPPING:
-                st.record_smoke(side, omitted_groups=(), target_system_identifier="2")
-            if step is Phase.SWAPPED:
-                for rename in st.forward_renames(st.read_state(side)):
-                    os.rename(rename.source, rename.target)
-            st.advance(side, step, target_archive_digest=self.digest)
+        with job_lock(side):
+            for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(phase) + 1]:
+                if step is Phase.STAGED:
+                    for path in (side / "postgres.next", side / "pg-bundle.next"):
+                        path.mkdir()
+                        (path / "PG_VERSION").write_text("19\n", encoding="ascii")
+                if step is Phase.SWAPPING:
+                    st.record_smoke(side, omitted_groups=(), target_system_identifier="2")
+                if step is Phase.SWAPPED:
+                    for rename in st.forward_renames(st.read_state(side)):
+                        os.rename(rename.source, rename.target)
+                st.advance(side, step, target_archive_digest=self.digest)
         st.state_path(self.cfg).parent.mkdir(exist_ok=True)
         shutil.copy(st.state_path(side), st.state_path(self.cfg))
 

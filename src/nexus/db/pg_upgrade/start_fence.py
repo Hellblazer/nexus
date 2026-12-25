@@ -48,7 +48,7 @@ from nexus.util.process_group import leads_own_group, safe_killpg_group
 _log = structlog.get_logger(__name__)
 
 #: The tier whose spawn lock every PostgreSQL starter takes (``storage_service_daemon._REGISTRY_TIER``).
-_TIER = "storage_service"
+_TIER = st.SPAWN_LOCK_TIER
 #: Fenced, and nothing swapped yet: the source cluster and tree are where they were.
 _ABANDONABLE: tuple[st.Phase, ...] = st.PRE_SWAP_PHASES[st.PRE_SWAP_PHASES.index(st.Phase.FENCED):]
 _JOB_PROCESSES = "pg-major-job-processes.json"
@@ -218,9 +218,16 @@ def _stop_leftovers(config_dir: Path, record: st.MigrationState) -> None:
         if _works_in(row["pid"], Path(row["cwd"])):
             _stop_job_process(row["pid"])
     for data, tree in ((record.data_next_path, record.tree_next_path), (record.data_path, record.tree_path)):
-        pid = _postmaster_pid(data)
-        if pid is not None and _works_in(pid, data):
+        if (pid := live_server(data)) is not None:
             _stop_server(tree if tree.is_dir() else record.tree_path, data, pid)
+
+
+def live_server(data: Path) -> int | None:
+    """The pid of the PostgreSQL running on *data*, or ``None``: the one ``postmaster.pid`` names, while it is a
+    live process of this user working there. Raises :class:`~nexus.db.pg_upgrade.state.MigrationStateError` when a
+    live process's directory cannot be read."""
+    pid = _postmaster_pid(data)
+    return pid if pid is not None and _works_in(pid, data) else None
 
 
 def _works_in(pid: int, directory: Path) -> bool:

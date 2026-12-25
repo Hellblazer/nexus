@@ -16,7 +16,8 @@ recorded direction plus the directories that exist say what is left to do. The r
 file: the directories decide.
 
 Every write is a temp file, fsync, replace, fsync of the directory, and returns only once all four are done.
-There is no lock here: the one writer is the job, which holds the service spawn lock.
+The one writer is the job, which holds the service spawn lock. Nothing here takes it; ``fenced``, the first phase
+that refuses a start, is refused without it.
 """
 from __future__ import annotations
 
@@ -36,10 +37,13 @@ from pathlib import Path
 import structlog
 
 from nexus.daemon.replace_guard import replace_with_retry
+from nexus.daemon.service_registry import spawn_lock_filename, spawn_lock_held_here
 
 SCHEMA_VERSION: int = 1
 STATE_FILENAME: str = "pg-major-migration.json"
 _STATE_SUBDIR: str = "service"
+#: The tier whose spawn lock the job holds, and every PostgreSQL starter takes.
+SPAWN_LOCK_TIER: str = "storage_service"
 #: The two forms a digest is taken in: bare, and as the bundle's extraction marker writes it.
 _DIGEST_RE: re.Pattern[str] = re.compile(r"sha256=([0-9a-f]{64})\n?|([0-9a-f]{64})")
 _COMMAND: str = "nx daemon service pg-upgrade"
@@ -211,6 +215,12 @@ def fsync_dir(path: Path, *, platform: str | None = None) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def holds_spawn_lock(config_dir: Path) -> bool:
+    """Whether the calling thread holds the service spawn lock of *config_dir*: the job does, from the drain until
+    admission and through any reversal."""
+    return spawn_lock_held_here(Path(config_dir).absolute() / spawn_lock_filename(SPAWN_LOCK_TIER))
 
 
 def read_state(config_dir: Path) -> MigrationState | None:
@@ -411,6 +421,11 @@ def advance(
     if current is None or phase not in _TRANSITIONS.get(current.phase, frozenset()):
         was = "nothing" if current is None else current.phase.value
         raise IllegalTransition(f"cannot record {phase.value} after {was}")
+    if phase is Phase.FENCED and not holds_spawn_lock(config_dir):
+        raise IllegalTransition(
+            "cannot record fenced: the job does not hold the service spawn lock, so the next start would take the "
+            "record for a dead run's"
+        )
     if phase is Phase.SWAPPING and not current.smoke_passed:
         raise IllegalTransition(
             "cannot record swapping: no engine smoke check of the PostgreSQL "

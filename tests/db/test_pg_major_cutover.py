@@ -2,14 +2,18 @@
 """Interrupt each rename. Only disk state survives into the next call."""
 import hashlib
 import json
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from nexus.daemon.binary_install import pg_bundle_asset_name
+from nexus.daemon.service_registry import SpawnLockBusyError, spawn_lock_filename, spawn_lock_held_here
 from nexus.db.pg_upgrade import cutover as job
 from nexus.db.pg_upgrade import source_check, state
 from nexus.db.pg_upgrade.state import IllegalTransition, Phase
+from tests.db._pg_major_fakes import child, job_lock
 
 OK = SimpleNamespace(ok=True)
 
@@ -19,7 +23,14 @@ class Crash(BaseException):
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def held(tmp_path):
+    """The job's hold of the service spawn lock; a test that wants no job releases it."""
+    with job_lock(tmp_path) as hold:
+        yield hold
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, held):
     root = tmp_path
     for name in ("postgres", "pg-bundle"):
         for suffix, major in (("", "17"), (".next", "19")):
@@ -396,3 +407,94 @@ def test_finalize_with_matching_identities_needs_no_caller_id(site):
     retain(site)
     assert finalize(site).phase is Phase.FINALIZED
     assert not (site / "postgres.pg17").exists()
+
+
+# -- the job's preconditions ---------------------------------------------------
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["validated", "admitted"])
+def test_cutover_and_rollback_need_the_spawn_lock(site, held, admitted):
+    if admitted:
+        job.cutover(site, OK)
+    before, record = live(site), state.read_state(site)
+    held.release()
+
+    for call in (lambda: job.cutover(site, OK), lambda: job.rollback(site, discard_writes=True)):
+        with pytest.raises(IllegalTransition, match="spawn lock"):
+            call()
+
+    assert live(site) == before and state.read_state(site) == record
+
+
+_RUNNING = [("cutover", "postgres"), ("cutover", "postgres.next"), ("rollback", "postgres.next"),
+            ("rollback_admitted", "postgres"), ("rollback_admitted", "postgres.pg17")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+@pytest.mark.parametrize(("step", "data"), _RUNNING, ids=["-".join(case) for case in _RUNNING])
+def test_a_running_server_on_any_data_directory_stops_the_job(site, step, data):
+    """A rollback under a live 19 would record ``rolled_back`` while 19 went on serving from ``.next``."""
+    if step == "rollback_admitted":
+        job.cutover(site, OK)
+    record = state.read_state(site)
+    with child(site / data) as server:
+        (site / data / "postmaster.pid").write_text(f"{server.pid}\n{site / data}\n")
+        before = live(site)
+        with pytest.raises(IllegalTransition, match="still running"):
+            if step == "cutover":
+                job.cutover(site, OK)
+            else:
+                job.rollback(site, discard_writes=True)
+
+        assert live(site) == before and state.read_state(site) == record
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+def test_a_stale_postmaster_pid_does_not_stop_the_job(site, tmp_path):
+    """The pid a dead server left is another process's by now, working somewhere else."""
+    with child(tmp_path) as stranger:
+        (site / "postgres/postmaster.pid").write_text(f"{stranger.pid}\n")
+
+        assert job.cutover(site, OK).phase is Phase.ADMITTED
+
+
+def test_finalize_reads_the_live_cluster_and_deletes_under_the_spawn_lock(site, held, monkeypatch):
+    retain(site)
+    held.release()
+    path = site / spawn_lock_filename("storage_service")
+    seen = []
+    remove, probe = job.rmtree, source_check.run_bounded
+
+    def delete(target):
+        seen.append(("delete", spawn_lock_held_here(path)))
+        remove(target)
+
+    def identify(argv, **kwargs):
+        seen.append(("identify", spawn_lock_held_here(path)))
+        return probe(argv, **kwargs)
+
+    monkeypatch.setattr(job, "rmtree", delete)
+    monkeypatch.setattr(source_check, "run_bounded", identify)
+
+    assert finalize(site).phase is Phase.FINALIZED
+
+    assert seen == [("identify", True)] + [("delete", True)] * 3
+    with job_lock(site):
+        pass
+
+
+def test_finalize_refuses_while_another_holds_the_spawn_lock(site, held):
+    retain(site)
+    held.release()
+    others: list = []
+    other = threading.Thread(target=lambda: others.append(job_lock(site)))
+    other.start()
+    other.join()
+    try:
+        with pytest.raises(SpawnLockBusyError):
+            finalize(site)
+    finally:
+        others[0].release()
+
+    assert state.read_state(site).finalize_started_at is None
+    assert (site / "postgres.pg17").is_dir()

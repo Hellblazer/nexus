@@ -13,15 +13,19 @@ import re
 import shlex
 import stat
 import sys
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
 from nexus.daemon.binary_install import pg_bundle_dest
+from nexus.daemon.service_registry import SpawnLockHold
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Action, Phase, Rollback
 from tests._module_seam import setattr_in
+from tests.db._pg_major_fakes import job_lock
 
 #: The forward chain, written out here: it is the specification, not a copy of the module's tuple.
 FORWARD = [
@@ -53,6 +57,8 @@ class World:
     """A config dir holding a 17 cluster and tree, and the staged 19 pair beside them."""
 
     cfg: Path
+    #: The job's hold of the service spawn lock; a test that wants no job releases it.
+    lock: SpawnLockHold | None = None
 
     @property
     def data(self) -> Path:
@@ -139,11 +145,13 @@ SWAPPED = {"postgres": "data19", "pg-bundle": "tree19", "postgres.pg17": "data17
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
+def world(tmp_path: Path) -> Iterator[World]:
     made = World(tmp_path / "config")
     made.cluster(made.data, 17)
     made.bundle(made.tree, 17)
-    return made
+    with job_lock(made.cfg) as held:
+        made.lock = held
+        yield made
 
 
 # -- the file ---------------------------------------------------------------
@@ -357,7 +365,8 @@ def test_refusal_names_the_command_for_this_config_dir(tmp_path: Path, phase: Ph
     spaced = World(tmp_path / "a dir")
     spaced.cluster(spaced.data, 17)
     spaced.bundle(spaced.tree, 17)
-    spaced.at(phase)
+    with job_lock(spaced.cfg):
+        spaced.at(phase)
     refusal = st.start_refusal(spaced.cfg)
     assert refusal is not None
     named = f"--config-dir {shlex.quote(str(spaced.cfg))}"
@@ -614,6 +623,28 @@ def test_the_smoke_is_not_recorded_against_the_source_cluster(world: World) -> N
 
     with pytest.raises(st.IllegalTransition, match="source cluster"):
         st.record_smoke(world.cfg, omitted_groups=(), target_system_identifier="7412345678901234567")
+
+    assert world.file().read_bytes() == before
+
+
+@pytest.mark.parametrize("holder", ["nobody", "another-thread"])
+@pytest.mark.parametrize("earlier", [Phase.PLANNED, Phase.STAGED], ids=str)
+def test_fenced_is_recorded_only_by_the_job_holding_the_spawn_lock(world: World, holder: str, earlier: Phase) -> None:
+    """A fence recorded without the lock would be abandoned by the next start as a dead job's."""
+    world.at(earlier)
+    before = world.file().read_bytes()
+    world.lock.release()
+    held: list = []
+    if holder == "another-thread":
+        other = threading.Thread(target=lambda: held.append(job_lock(world.cfg)))
+        other.start()
+        other.join()
+    try:
+        with pytest.raises(st.IllegalTransition, match="spawn lock"):
+            st.advance(world.cfg, Phase.FENCED)
+    finally:
+        for hold in held:
+            hold.release()
 
     assert world.file().read_bytes() == before
 

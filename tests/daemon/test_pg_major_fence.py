@@ -41,6 +41,7 @@ from nexus.db.pg_upgrade import source_check, start_fence
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
 from tests._module_seam import setattr_in
+from tests.db._pg_major_fakes import child, job_lock
 
 _POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the major-version job, and so its recovery, is POSIX only")
 
@@ -83,18 +84,19 @@ def record(cfg: Path, phase: Phase | str | None) -> None:
         st.advance(cfg, Phase.ROLLED_BACK)
         return
     target = Phase.ADMITTED if phase == PARTIAL else Phase.SWAPPED if phase is Phase.ROLLING_BACK else phase
-    for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(target) + 1]:
-        if step is Phase.STAGED:
-            _cluster(cfg / "postgres.next", 19)
-            (cfg / "pg-bundle.next").mkdir()
-        if step is Phase.SWAPPING:
-            st.record_smoke(cfg, omitted_groups=(), target_system_identifier="7499999999999999999")
-        if step is Phase.SWAPPED:
-            for rename in st.forward_renames(st.read_state(cfg)):
-                os.rename(rename.source, rename.target)
-        if step is Phase.FINALIZED:
-            st.begin_finalize(cfg)
-        st.advance(cfg, step)
+    with job_lock(cfg):
+        for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(target) + 1]:
+            if step is Phase.STAGED:
+                _cluster(cfg / "postgres.next", 19)
+                (cfg / "pg-bundle.next").mkdir()
+            if step is Phase.SWAPPING:
+                st.record_smoke(cfg, omitted_groups=(), target_system_identifier="7499999999999999999")
+            if step is Phase.SWAPPED:
+                for rename in st.forward_renames(st.read_state(cfg)):
+                    os.rename(rename.source, rename.target)
+            if step is Phase.FINALIZED:
+                st.begin_finalize(cfg)
+            st.advance(cfg, step)
     if phase is Phase.ROLLING_BACK:
         st.advance(cfg, Phase.ROLLING_BACK)
     if phase == PARTIAL:
@@ -553,23 +555,6 @@ def test_a_missing_source_cluster_keeps_the_fence_and_the_target(cfg: Path, veri
 
 
 # -- what the dead job left running -------------------------------------------
-
-
-@contextlib.contextmanager
-def child(cwd: Path) -> Iterator[subprocess.Popen]:
-    """A process of this test's own, sleeping in *cwd*. Stopped here if the fence did not stop it."""
-    proc = subprocess.Popen(
-        [sys.executable, "-I", "-c", "import time; print('up', flush=True); time.sleep(120)"],
-        cwd=cwd, stdout=subprocess.PIPE, start_new_session=True,
-    )
-    try:
-        assert proc.stdout is not None and proc.stdout.readline() == b"up\n"
-        yield proc
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait(timeout=30)
-        proc.stdout.close()
 
 
 @_POSIX

@@ -2,23 +2,28 @@
 """Cut over a validated local cluster, or restore the retained source (nexus-3rc7t.16).
 
 The job serializes migration commands. It calls cutover and rollback with
-both servers stopped under the spawn lock, inside quiesced(restart_after=False).
-Release that lock before start_and_verify. The private engine smoke belongs
-to validation, before handing the stopped target to cutover.
+both servers stopped under the spawn lock, inside quiesced(restart_after=False);
+both refuse without the lock or with a server running on a data directory.
+Release that lock before start_and_verify. finalize takes it for its last
+checks and the deletion. The private engine smoke belongs to validation,
+before handing the stopped target to cutover.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from shutil import rmtree
 from typing import Protocol
 
 from nexus.daemon.replace_guard import replace_with_retry
+from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials
 from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.recovery_pair import move_pair, preflight_pair, require_promoted_pair
 from nexus.db.pg_upgrade.source_check import live_target_identifier, target_identifier, verify_source
+from nexus.db.pg_upgrade.start_fence import live_server
 from nexus.db.pg_upgrade.state import Action, IllegalTransition, MigrationState, NextAction, Phase
 
 
@@ -74,12 +79,33 @@ def _rename(root: Path, record: MigrationState, plan: NextAction) -> None:
         state.fsync_dir(step.source.parent)
 
 
+def _require_job(root: Path) -> None:
+    if not state.holds_spawn_lock(root):
+        raise IllegalTransition("this step needs the service spawn lock, which the upgrade job does not hold")
+
+
+def _require_stopped(record: MigrationState) -> None:
+    """No directory of either cluster may move, or be recorded as restored, under a running server."""
+    for data in (record.data_path, record.data_next_path, record.data_retained_path):
+        if (pid := live_server(data)) is not None:
+            raise IllegalTransition(f"PostgreSQL is still running on {data} (pid {pid}): stop it and run this again")
+
+
+def _job_lock(root: Path) -> AbstractContextManager[object]:
+    """The spawn lock, taken without waiting unless this thread holds it already."""
+    if state.holds_spawn_lock(root):
+        return nullcontext()
+    return ServiceRegistry(dir=root, tier=state.SPAWN_LOCK_TIER).try_hold_spawn_lock()
+
+
 def rollback(config_dir: Path, *, discard_writes: bool = False) -> MigrationState:
     """Restore and verify 17 before permitting a restart. Keep 19 at .next."""
     root = config_dir.absolute()
+    _require_job(root)
     record, plan = _current(root)
     if record.phase is Phase.ROLLED_BACK:
         return record
+    _require_stopped(record)
     if record.phase in (Phase.ADMITTED, Phase.RETAINED) and not discard_writes:
         raise IllegalTransition(
             "Rollback loses every write made on PostgreSQL 19. "
@@ -101,11 +127,13 @@ def rollback(config_dir: Path, *, discard_writes: bool = False) -> MigrationStat
 def cutover(config_dir: Path, verdict: Verdict | None = None) -> MigrationState:
     """Start with a fresh validation verdict or resume a committed swap direction."""
     root = config_dir.absolute()
+    _require_job(root)
     record, plan = _current(root)
     if record.phase is Phase.VALIDATED and verdict is None:
         raise IllegalTransition("a fresh validation verdict is required")
     if record.phase not in (Phase.VALIDATED, Phase.SWAPPING, Phase.SWAPPED, Phase.ADMITTED):
         raise IllegalTransition(f"cannot cut over from {record.phase}")
+    _require_stopped(record)
     try:
         if record.phase is Phase.VALIDATED:
             if verdict is None or verdict.ok is not True:
@@ -186,28 +214,30 @@ def finalize(
         if (proof is None or proof.major != record.target_major
                 or not math.isfinite(proof.created_at) or proof.created_at <= admitted):
             raise IllegalTransition("the verified backup is not from this post-admission PostgreSQL 19 cluster")
-        if _current(root)[0] != record:
-            raise IllegalTransition("upgrade changed during backup verification")
         backup = getattr(proof, "system_identifier", None)
         if not backup:
             raise IllegalTransition("missing PostgreSQL 19 backup identifier")
-    live = live_target_identifier(record)
-    if live != target:
-        if live == backup:
-            raise IllegalTransition("smoke target identifier differs from the live cluster and backup")
-        raise IllegalTransition("live PostgreSQL 19 identifier differs from the smoke target")
-    if backup is not None and backup != target:
-        raise IllegalTransition("backup identifier differs from the smoke target and live cluster")
-    if target_system_identifier is not None and target_system_identifier != target:
-        raise IllegalTransition("caller identifier differs from the smoke target")
-    if plan.action is Action.AWAIT_FINALIZE:
-        state.begin_finalize(root)
-    for path in retained:
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            rmtree(path)
-        state.fsync_dir(path.parent)
-    return state.advance(root, Phase.FINALIZED)
+    # The restore check above can take minutes and needs no lock. From here no start and no other command may move.
+    with _job_lock(root):
+        if _current(root)[0] != record:
+            raise IllegalTransition("upgrade changed during backup verification")
+        live = live_target_identifier(record)
+        if live != target:
+            if live == backup:
+                raise IllegalTransition("smoke target identifier differs from the live cluster and backup")
+            raise IllegalTransition("live PostgreSQL 19 identifier differs from the smoke target")
+        if backup is not None and backup != target:
+            raise IllegalTransition("backup identifier differs from the smoke target and live cluster")
+        if target_system_identifier is not None and target_system_identifier != target:
+            raise IllegalTransition("caller identifier differs from the smoke target")
+        if plan.action is Action.AWAIT_FINALIZE:
+            state.begin_finalize(root)
+        for path in retained:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                rmtree(path)
+            state.fsync_dir(path.parent)
+        return state.advance(root, Phase.FINALIZED)

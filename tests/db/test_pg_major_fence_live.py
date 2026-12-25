@@ -27,6 +27,7 @@ from nexus.db.pg_upgrade import start_fence
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
 from tests._child_process import integration_pg_conf, pg_data_tempdir, stop_and_remove_cluster
+from tests.db._pg_major_fakes import job_lock
 from tests.db._service_fixture import substrate_cache_root
 
 pytestmark = [
@@ -97,16 +98,17 @@ class Install:
             tree_path=self.tree, data_checksums=self.control("Data page checksum version") != "0",
         )
         found = st.read_state(self.cfg)
-        for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(phase) + 1]:
-            if step is Phase.STAGED:
-                found.data_next_path.mkdir()
-                found.tree_next_path.mkdir()
-            if step is Phase.SWAPPED:
-                for rename in st.forward_renames(st.read_state(self.cfg)):
-                    os.rename(rename.source, rename.target)
-            if step is Phase.SWAPPING:
-                st.record_smoke(self.cfg, omitted_groups=(), target_system_identifier="2")
-            st.advance(self.cfg, step)
+        with job_lock(self.cfg):
+            for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(phase) + 1]:
+                if step is Phase.STAGED:
+                    found.data_next_path.mkdir()
+                    found.tree_next_path.mkdir()
+                if step is Phase.SWAPPED:
+                    for rename in st.forward_renames(st.read_state(self.cfg)):
+                        os.rename(rename.source, rename.target)
+                if step is Phase.SWAPPING:
+                    st.record_smoke(self.cfg, omitted_groups=(), target_system_identifier="2")
+                st.advance(self.cfg, step)
 
 
 @pytest.fixture

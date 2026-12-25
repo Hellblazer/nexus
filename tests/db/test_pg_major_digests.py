@@ -14,11 +14,11 @@ from pathlib import Path
 import pytest
 
 from nexus.daemon.binary_install import pg_bundle_asset_name, pg_bundle_dest
-from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import recovery_pair, source_check
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
+from tests.db._pg_major_fakes import job_lock
 from tests.db.test_pg_major_source_check import _PRIVATE, _SYSTEM_ID, PgProcesses
 
 _SOURCE, _TARGET = b"recovery archive 17", b"recovery archive 19"
@@ -60,7 +60,7 @@ def test_every_reader_takes_the_record_made_from_either_form(
 ) -> None:
     _install(tmp_path)
     _begin(tmp_path, form.format(_SOURCE_HEX))
-    with ServiceRegistry(dir=tmp_path, tier="storage_service").try_hold_spawn_lock():
+    with job_lock(tmp_path):
         st.advance(tmp_path, Phase.FENCED)
     record = st.advance(tmp_path, Phase.STAGED, target_archive_digest=form.format(_TARGET_HEX))
     assert (record.source_tree_digest, record.target_archive_digest) == (_SOURCE_HEX, _TARGET_HEX)
@@ -94,7 +94,7 @@ def test_anything_else_is_refused_and_nothing_is_written(tmp_path: Path, value: 
     assert not st.state_path(tmp_path).exists()
 
     _begin(tmp_path, "b" * 64)
-    with ServiceRegistry(dir=tmp_path, tier="storage_service").try_hold_spawn_lock():
+    with job_lock(tmp_path):
         st.advance(tmp_path, Phase.FENCED)
     before = st.state_path(tmp_path).read_bytes()
     with pytest.raises(ValueError, match="target_archive_digest"):
