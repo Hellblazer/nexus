@@ -17,7 +17,6 @@ import dev.nexus.service.jooq.binding.Vector;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
 import liquibase.Liquibase;
-import liquibase.change.core.RawSQLChange;
 import liquibase.changelog.ChangeSet;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
@@ -103,36 +102,33 @@ class WalkLockPreflightIntegrationTest {
      * before returning, which would release the very locks we want to count. */
     private static void measureSharedEntriesBeforeCommit(HikariDataSource ds, long expected) throws Exception {
         try (Connection conn = ds.getConnection()) {
-            Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(conn));
-            try (Liquibase lb = new Liquibase(MASTER, new ClassLoaderResourceAccessor(), database)) {
-                ChangeSet walk = lb.listUnrunChangeSets(new Contexts(), new LabelExpression()).stream()
-                    .filter(change -> WALK.equals(change.getId())).findFirst().orElseThrow();
-                conn.setAutoCommit(false);
-                try (var sql = conn.createStatement()) {
-                    for (var change : walk.getChanges()) {
-                        sql.execute(((RawSQLChange) change).getSql());
-                    }
-                    // A single lock tag can have several modes. Count the tag once, including object
-                    // locks and the backend's transaction locks, without charging fast-path rows.
-                    try (var rows = sql.executeQuery("""
-                            SELECT count(*), count(*) FILTER (WHERE locktype = 'relation'),
-                                   count(*) FILTER (WHERE locktype = 'object')
-                            FROM (SELECT DISTINCT locktype, database, relation, page, tuple, virtualxid,
-                                                  transactionid, classid, objid, objsubid
-                                    FROM pg_catalog.pg_locks
-                                   WHERE pid = pg_backend_pid() AND granted AND NOT fastpath) AS tags
-                            """)) {
-                        assertThat(rows.next()).isTrue();
-                        long entries = rows.getLong(1);
-                        assertThat(rows.getLong(2)).as("walk relation entries").isGreaterThan(leaves(9));
-                        assertThat(rows.getLong(3)).as("walk object entries").isPositive();
-                        PartitionScratch.evidence("PG19_WALK entries=" + entries + " relations=" + rows.getLong(2)
-                            + " objects=" + rows.getLong(3) + " estimate=" + expected);
-                        assertThat(entries).isLessThanOrEqualTo(expected);
-                    }
-                } finally {
-                    conn.rollback();
-                }
+            conn.setAutoCommit(false);
+            try {
+                PgContainerHelper.replayChangeset(conn,
+                    "db/changelog/vectors-030-model-tenant-partition-functions.xml", WALK);
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                // A lock tag can have several modes. Count it once, including object and transaction
+                // locks but excluding fast-path rows, on the connection that still holds the locks.
+                var type = DSL.field(DSL.name("locktype"), String.class);
+                var tags = ctx.selectDistinct(type, DSL.field(DSL.name("database")), DSL.field(DSL.name("relation")),
+                        DSL.field(DSL.name("page")), DSL.field(DSL.name("tuple")), DSL.field(DSL.name("virtualxid")),
+                        DSL.field(DSL.name("transactionid")), DSL.field(DSL.name("classid")),
+                        DSL.field(DSL.name("objid")), DSL.field(DSL.name("objsubid")))
+                    .from(DSL.table(DSL.name("pg_catalog", "pg_locks")))
+                    .where(DSL.field(DSL.name("pid"), Integer.class).eq(DSL.function("pg_backend_pid", Integer.class)))
+                    .and(DSL.field(DSL.name("granted"), Boolean.class).isTrue())
+                    .and(DSL.field(DSL.name("fastpath"), Boolean.class).isFalse())
+                    .asTable("tags");
+                var counts = ctx.select(DSL.count(), DSL.count().filterWhere(type.eq("relation")),
+                        DSL.count().filterWhere(type.eq("object")))
+                    .from(tags).fetchSingle();
+                assertThat(counts.value2().longValue()).as("walk relation entries").isGreaterThan(leaves(9));
+                assertThat(counts.value3()).as("walk object entries").isPositive();
+                PartitionScratch.evidence("PG19_WALK entries=" + counts.value1() + " relations=" + counts.value2()
+                    + " objects=" + counts.value3() + " estimate=" + expected);
+                assertThat(counts.value1().longValue()).isLessThanOrEqualTo(expected);
+            } finally {
+                conn.rollback();
             }
         }
     }
