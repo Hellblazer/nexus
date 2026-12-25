@@ -80,6 +80,11 @@ def _claude_args(pid: int) -> str:
         return ""
 
 
+def launch_name_of(pid: int) -> str | None:
+    """The ``-n`` name the Claude process *pid* was launched with, or None."""
+    return launch_name_from_args(_claude_args(pid))
+
+
 def bind_at_session_start(
     session_id: str, source: str | None, *, env: Mapping[str, str] | None = None, claude_pid: int | None = None,
     procs: Processes | Any | None = None, client: Any = None, config_dir: Path | None = None,
@@ -169,7 +174,7 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
     if source != "compact" and not binder.await_registry(facts):
-        facts.name = facts.name or launch_name_from_args(_claude_args(claude_pid))
+        facts.name = facts.name or launch_name_of(claude_pid)
         if proc_start is not None:
             write_pending(directory, Pending(session_id=session_id, source=source, seat=facts.seat, name=facts.name,
                                              os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),

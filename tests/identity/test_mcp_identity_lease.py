@@ -13,7 +13,7 @@ import pytest
 
 from nexus.identity.bind_client import IdentityApiError, evidence_body
 from nexus.identity.token_file import read_token_file, token_path
-from nexus.mcp.identity_lease import HEARTBEAT_S, IdentityLease, ProcessSession, resume_only
+from nexus.mcp.identity_lease import HEARTBEAT_S, RELEASED, IdentityLease, ProcessSession, resume_only
 from tests.identity.conftest import T0, VERSION, World
 
 T1 = "2026-11-17T09:00:00Z"
@@ -212,7 +212,28 @@ def row_a_process_owned_lease_whose_identity_was_removed_binds_a_new_one_and_a_c
         assert lease.tick().renewed
 
 
+def row_releasing_a_removed_identity_has_nothing_to_free_though_the_engine_answers_401(world: World) -> None:
+    """A data credential's ``release`` carries the identity's own token, which the engine removed with the identity: the
+    answer is the bare 401 of any refused credential, and only the record says there is nothing left to free."""
+    world.procs.start(4003, T0, registry=False)
+    facts = ProcessSession(session_id=world.q("thread-4003"), name=world.q("example"), host=world.host, pid=4003,
+                           started_at=4_003_000, proc_start=T0, resumable=True)
+    lease = IdentityLease(client_factory=lambda: world.data_client, config_dir=world.config_dir, process_session=facts,
+                          procs=world.procs, clock=lambda: world.now, client_version=VERSION)
+    lease.tick()
+    first, token = lease.identity, lease.token
+    assert first is not None and token is not None
+    _remove(world, first)
+    with pytest.raises(IdentityApiError) as refused:
+        world.data_client.bind_ephemeral_thread(first, "release", 1, evidence_body(
+            session_id=facts.session_id, client_version=VERSION, host=facts.host, pid=facts.pid,
+            started_at=facts.started_at, proc_start=facts.proc_start), token=token)
+    assert (refused.value.status, refused.value.code) == (401, "unauthorized")
+    assert lease.release_identity() == RELEASED and lease.identity is None
+
+
 ROWS = (
+    row_releasing_a_removed_identity_has_nothing_to_free_though_the_engine_answers_401,
     row_a_server_whose_identity_was_removed_binds_a_new_one_on_its_next_heartbeat,
     row_a_process_owned_lease_whose_identity_was_removed_binds_a_new_one_and_a_codex_look_does_not,
     row_a_fresh_server_reads_its_token_file_renews_each_minute_and_a_sleep_lapses_and_revives_without_a_generation_change,

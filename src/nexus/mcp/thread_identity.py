@@ -198,6 +198,10 @@ class _Release:
         self._cancelled = False
         self._finishing = False
         self._settled = False
+        # A lease on its way out never makes an identity, one removed included: neither this worker's ticks nor a registry
+        # heartbeat that listed the lease before it was evicted.
+        if retire := getattr(lease, "retire", None):
+            retire()
 
     def start(self) -> bool:
         """Start the worker. A worker that cannot start settles the release at once (the lease is shut down, the books
@@ -256,8 +260,7 @@ class _Release:
         with self._cv:
             if self._cancelled:
                 return
-        with identity_lease.resume_only():   # a lease on its way out never makes an identity, one removed included
-            self.lease.tick()
+        self.lease.tick()
 
     def _wait(self, delay: float) -> None:
         """Wait *delay* seconds, ticking the lease whenever its heartbeat is due; ends early on :meth:`cancel`."""

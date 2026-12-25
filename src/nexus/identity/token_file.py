@@ -161,23 +161,36 @@ def read_token_file(path: Path) -> TokenFile | None:
     )
 
 
+@contextlib.contextmanager
+def creating_locked(path: Path) -> Iterator[None]:
+    """Hold the lock under which an identity is created for the token file at *path*: a lock of its own
+    (``<name>.bind.lock``), since the writes made while it is held take the file's."""
+    with locked(Path(path).with_name(Path(path).name + ".bind")):
+        yield
+
+
 def delete_token_file(path: Path) -> None:
-    """Best-effort, idempotent delete, of the file and its lock."""
-    for victim in (Path(path), Path(path).with_name(Path(path).name + ".lock")):
+    """Best-effort, idempotent delete, of the file and its locks: for a file whose process is done with it."""
+    for victim in (Path(path), Path(path).with_name(Path(path).name + ".lock"),
+                   Path(path).with_name(Path(path).name + ".bind.lock")):
         with contextlib.suppress(OSError):
             victim.unlink()
 
 
 def delete_files_naming(directory: Path, pid: int, identity: str) -> None:
-    """Delete the token files of process *pid* that name *identity*, which the engine has no record of. Each is read and
-    deleted under its lock, so a file a hook has just rewritten for another identity is left. Best effort."""
+    """Delete the token files of process *pid* that name *identity*, which the engine has no record of, each with its
+    write lock. Each is read and deleted under that lock, so a file a hook has just rewritten for another identity is left.
+    The process is still running and may bind again, so its creation lock stays. Best effort."""
     for path in token_files(directory):
         if parse_token_name(path)[0] != pid:
             continue
         with contextlib.suppress(OSError), locked(path):
             record = read_token_file(path)
-            if record is not None and record.identity == identity:
-                path.unlink()
+            if record is None or record.identity != identity:
+                continue
+            path.unlink()
+            with contextlib.suppress(OSError):     # Windows keeps a file that is open: the next sweep has it
+                path.with_name(path.name + ".lock").unlink()
 
 
 def token_files(directory: Path) -> list[Path]:

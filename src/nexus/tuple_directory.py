@@ -379,7 +379,7 @@ def _leased_identity() -> str:
 
 def _own_identity(state_dir: Path | None, claude_pid: int | None) -> str:
     """This server's identity: the leased token file, else what its lease is renewing, else the token file binding one of
-    its session ids, unless that file has run out (its identity may have been removed since)."""
+    its session ids, unless that file is so old the identity may have been removed (``board.SENDER_GRACE_S``)."""
     from nexus.identity.board import current_identity_for_session  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
     from nexus.identity.token_header import current  # noqa: PLC0415
 

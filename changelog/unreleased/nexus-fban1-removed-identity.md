@@ -4,5 +4,7 @@
   (a machine asleep for weeks, or an operator's purge). A session that woke to that kept acting as the removed identity:
   it logged a refused lease every minute, offered the removed id as the sender of its mail, and the replies were refused.
   It now drops the identity on the engine's first `unknown_identity` answer and binds a new one on the same heartbeat,
-  Claude sessions included. A Codex thread still gets an identity only from a nexus tool call, never from the prompt hook.
-  `mailbox_send` no longer takes its default sender from a token file that has run out. (nexus-fban1)
+  Claude sessions included. A Codex thread gets its first identity from a nexus tool call; the heartbeat replaces a
+  removed one; the prompt hook never creates one. An `nx tuple wait` parked on the old mailbox names the new identity and
+  asks to be run again. `mailbox_send` no longer takes its default sender from a token file that ran out more than 29
+  days ago. (nexus-fban1)

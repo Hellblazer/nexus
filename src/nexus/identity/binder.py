@@ -45,7 +45,7 @@ from nexus.identity.holder import (
     GONE, Processes, RegistryEntry, check_holder, holder_process, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, history_here, holder_is_local
-from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
+from nexus.identity.token_file import TokenFile, creating_locked, read_token_file, token_path, update_token_file
 
 REGISTRY_WAIT_S: float = 5.0
 REGISTRY_POLL_S: float = 0.1
@@ -74,6 +74,9 @@ class LaunchFacts:
     pane: str | None = None
     client_version: str | None = None
     seat: str | None = None  # NX_SEAT
+    #: A display name that only titles an ephemeral identity and never claims a seat, for a caller whose ``name`` is the
+    #: launch name alone (the registry's name is the current one, ``/rename`` included).
+    title: str | None = None
 
     @property
     def interactive(self) -> bool:
@@ -132,6 +135,7 @@ class SessionBinder:
         self._privileged = allow_privileged
         self._clock = clock
         self._sleep = sleep
+        self._seen: str | None = None      # the identity the process's token file named when this bind decided
 
     # ── entry ───────────────────────────────────────────────────────────────
 
@@ -176,6 +180,7 @@ class SessionBinder:
         if facts.started_at is None:
             return BindOutcome("pending", "no_registry_file")
         try:
+            self._seen = self._file_identity(facts)
             return self._apply(facts)
         except IdentityUnavailableError as exc:
             return BindOutcome("unbound", "engine_unavailable", notices=[f"identity: not bound, the engine is not answering ({exc})"])
@@ -401,11 +406,11 @@ class SessionBinder:
             seat_id, notice = self._seat_named(named, from_env=bool(facts.seat))
             if seat_id is not None:
                 return self._take(facts, self._client.show(seat_id), "start", row_prefix="startup_seat")
-            eph = self._ephemeral(facts, display_name=None if facts.seat else named, row="startup_unnamed_seat")
+            eph = self._ephemeral(facts, display_name=None if facts.seat else (facts.title or named), row="startup_unnamed_seat")
             if notice:
                 eph.notices.append(notice)
             return eph
-        return self._ephemeral(facts, display_name=None, row="startup_no_seat")
+        return self._ephemeral(facts, display_name=facts.title, row="startup_no_seat")
 
     def _rebind(self, facts: LaunchFacts) -> BindOutcome | None:
         """Row 1: the most recent binding on this host with this process's pid and start time, whatever the
@@ -491,9 +496,10 @@ class SessionBinder:
         if (view.get("kind") == "ephemeral" and holder.get("session_id") and holder.get("session_id") == facts.session_id
                 and isinstance(shown, str) and shown.strip()):
             return shown.strip()
-        if view.get("kind") == "seat" and facts.name == view.get("name"):
+        name = facts.title or facts.name
+        if view.get("kind") == "seat" and view.get("name") in (facts.name, name):
             return None
-        return facts.name
+        return name
 
     def _held_notice(self, view: Mapping[str, Any], facts: LaunchFacts) -> str:
         name = view.get("name") or view.get("id")
@@ -504,10 +510,30 @@ class SessionBinder:
             text += f" To take it over, run: nx identity claim {view['name']} --take-over"
         return text
 
+    def _file_identity(self, facts: LaunchFacts) -> str | None:
+        """The identity this process's token file names now, or None."""
+        record = read_token_file(token_path(self._idir, facts.claude_pid, facts.started_at or 0))
+        return record.identity if record is not None else None
+
     def _ephemeral(self, facts: LaunchFacts, *, display_name: str | None, row: str) -> BindOutcome:
-        view = self._client.create_ephemeral(display_name=display_name, created_by="session", evidence=self._evidence(facts))
-        out = self._finish(facts, view, "start", row=row, action="ephemeral")
-        return out
+        """Create an ephemeral identity and write its token file as one step among the binders of this Claude process (its
+        SessionStart hook and its MCP server). One that finds the file naming another identity than when it decided does
+        not create: it applies the table again, and so keeps what the other one bound. When the process has moved on to
+        another session meanwhile, what this bind knows is stale and the other one's binding is left as it is."""
+        path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+        with creating_locked(path):
+            record = read_token_file(path)
+            current = record.identity if record is not None else None
+            if current == self._seen:
+                view = self._client.create_ephemeral(display_name=display_name, created_by="session",
+                                                     evidence=self._evidence(facts))
+                return self._finish(facts, view, "start", row=row, action="ephemeral")
+        self._seen = current
+        entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
+        if record is not None and entry is not None and entry.session_id and entry.session_id != facts.session_id:
+            return BindOutcome("unchanged", "bound_by_another", identity=record.identity, generation=record.generation,
+                               token_file=path)
+        return self._apply(facts)
 
     # ── result ──────────────────────────────────────────────────────────────
 

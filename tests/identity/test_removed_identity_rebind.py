@@ -6,6 +6,7 @@ removed it, and no later call brings it back. Tenant-free: a fake engine, a fake
 journeys against the engine itself are rows of test_mcp_identity_lease.py."""
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -15,11 +16,14 @@ import pytest
 import structlog
 
 from nexus import tuple_directory
+from nexus.hooks import identity_bind
 from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
-from nexus.identity.binder import LaunchFacts, SessionBinder
+from nexus.identity.binder import BindOutcome, LaunchFacts, SessionBinder
+from nexus.identity.board import SENDER_GRACE_S
 from nexus.identity.token_file import (
-    TokenFile, delete_files_naming, identity_dir, read_token_file, token_files, token_path, write_token_file,
+    TokenFile, creating_locked, delete_files_naming, delete_token_file, identity_dir, read_token_file, token_files,
+    token_path, write_token_file,
 )
 from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
@@ -94,6 +98,17 @@ class Box:
 
     def renewals(self, identity: str) -> int:
         return sum(1 for args in self.engine.ids_called("renew") if args[0] == identity)
+
+
+@pytest.fixture(autouse=True)
+def own_launch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The rebind reads ``NX_SEAT``, ``TMUX_PANE`` and the Claude process's command line: none of them the runner's.
+    Set the list's one item to give the process another command line."""
+    monkeypatch.delenv("NX_SEAT", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    launched = ["claude"]
+    monkeypatch.setattr(identity_bind, "_claude_args", lambda pid: launched[0])
+    return launched
 
 
 @pytest.fixture
@@ -316,11 +331,11 @@ def _file(box: Box, started_at: int, identity: str, *, expires_at: float, sessio
         started_at=started_at, proc_start=T0, host=HOST, session_ids=held))
 
 
-def test_the_token_file_fallback_hands_out_no_identity_of_an_expired_file(box: Box, sender) -> None:
-    """The file that names this session now has run out. An older file of another identity that once held the session id
-    is no stand-in for it."""
+def test_the_token_file_fallback_hands_out_no_identity_of_a_file_past_the_grace(box: Box, sender) -> None:
+    """The file that names this session now is so old that retention may have removed its identity. An older file of
+    another identity that once held the session id is no stand-in for it."""
     _file(box, 1, "i7", expires_at=box.now[0] + 3600, session_id=SID_2, held=(SID_1, SID_2))
-    _file(box, 2, "i8", expires_at=box.now[0] - 1, session_id=SID_1, held=(SID_1,))
+    _file(box, 2, "i8", expires_at=box.now[0] - SENDER_GRACE_S - 1, session_id=SID_1, held=(SID_1,))
     assert sender() == SID_1
     _file(box, 2, "i8", expires_at=box.now[0] + 3600, session_id=SID_1, held=(SID_1,))
     assert sender() == "i8"
@@ -328,11 +343,11 @@ def test_the_token_file_fallback_hands_out_no_identity_of_an_expired_file(box: B
 
 def test_a_server_whose_lease_renews_the_identity_still_sends_as_it_after_its_token_ran_out(
         box: Box, sender, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A night's sleep in a cloud install: the token ran out and waits for the next SessionStart, the identity is renewed."""
-    box.now[0] -= 7200          # the hook bound, and the token was minted, two hours ago
+    """A month's sleep in a cloud install: the token ran out and waits for the next SessionStart, the identity is renewed."""
+    box.now[0] -= ASLEEP_S      # the hook bound, and the token was minted, 31 days ago
     first, lease = box.claude_session()
-    assert box.token_file().expires_at < time.time()
-    assert sender() == SID_1, "with no lease in this process the expired file names no sender"
+    assert box.token_file().expires_at + SENDER_GRACE_S < time.time()
+    assert sender() == SID_1, "with no lease in this process the old file names no sender"
     monkeypatch.setattr(identity_lease, "_LEASE", lease)
     assert sender() == first
     assert tuple_directory.check_from_address_is_own(first, state_dir=box.config, claude_pid=PID) == first
@@ -345,9 +360,258 @@ def test_only_this_processs_files_that_name_the_removed_identity_are_deleted(box
     other = token_path(identity_dir(box.config), PID + 1, 3)
     write_token_file(other, TokenFile(identity="i7", generation=1, token="t", expires_at=None, session_id=SID_2,
                                       pid=PID + 1, started_at=3, proc_start=T0, host=HOST))
+    with creating_locked(token_path(identity_dir(box.config), PID, 1)):
+        pass
     delete_files_naming(identity_dir(box.config), PID, "i7")
     kept = {p.name for p in token_files(identity_dir(box.config))}
     assert kept == {f"{PID}.2.token", f"{PID + 1}.3.token"}
+    left = {p.name for p in identity_dir(box.config).iterdir()}
+    assert f"{PID}.1.token.lock" not in left, "the deleted file's write lock goes with it"
+    assert f"{PID}.1.token.bind.lock" in left, "the running process may bind again under its creation lock"
+    delete_token_file(token_path(identity_dir(box.config), PID, 1))
+    assert not [p.name for p in identity_dir(box.config).iterdir() if p.name.startswith(f"{PID}.1.")]
+
+
+# ── the rebind claims a seat only as the pending bind does ──────────────────
+
+
+def _rename(box: Box, name: str) -> None:
+    """``/rename``: Claude rewrites the registry's ``name``; the launch command line stays."""
+    box.procs.write_registry(PID, STARTED, T0, session_id=SID_1, name=name)
+
+
+def _rebound(box: Box, first: str, lease: IdentityLease) -> dict:
+    box.engine.remove(first)
+    box.now[0] += 61
+    assert lease.tick().rebound
+    return box.engine.show(lease.identity)
+
+
+def test_a_renamed_session_never_claims_the_seat_its_display_name_names(box: Box) -> None:
+    first, lease = box.claude_session()
+    seat = box.engine.create_seat("board-keeper")["id"]
+    _rename(box, "board-keeper")
+    now = _rebound(box, first, lease)
+    assert now["kind"] == "ephemeral" and now["id"] != seat and now["display_name"] == "board-keeper"
+
+
+@pytest.mark.parametrize("how", ["launch name", "NX_SEAT"])
+def test_a_rebind_claims_the_seat_the_launch_names(box: Box, monkeypatch: pytest.MonkeyPatch, own_launch: list, how: str) -> None:
+    first, lease = box.claude_session()
+    seat = box.engine.create_seat("board-keeper")["id"]
+    if how == "NX_SEAT":
+        monkeypatch.setenv("NX_SEAT", "board-keeper")
+    else:
+        own_launch[0] = "claude -n board-keeper"
+    _rename(box, "something else")
+    assert _rebound(box, first, lease)["id"] == seat
+
+
+@pytest.mark.parametrize(("title", "shown"), [("board-keeper", None), ("my work", "my work")])
+def test_the_identity_beside_a_held_seat_is_titled_by_the_display_name_unless_that_is_the_seats(
+        box: Box, monkeypatch: pytest.MonkeyPatch, title: str, shown: str | None) -> None:
+    first, lease = box.claude_session()
+    seat = box.engine.stage(kind="seat", name="board-keeper", state="live", generation=1,
+                            holder={"host": HOST, "pid": 999, "started_at": 5, "proc_start": T0, "session_id": SID_2})
+    box.procs.start(999, T0, started_at=5, session_id=SID_2)
+    monkeypatch.setenv("NX_SEAT", "board-keeper")
+    _rename(box, title)
+    now = _rebound(box, first, lease)
+    assert now["id"] != seat and now["display_name"] == shown
+
+
+# ── one identity when the hook and the server bind at once ──────────────────
+
+
+def test_a_clear_hook_that_runs_between_the_rebinds_decision_and_its_create_keeps_its_identity(box: Box) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    lookup, hooked = box.engine.session, []
+
+    def lookup_while_the_hook_binds(session_id: str):
+        if session_id == SID_1 and not hooked:
+            hooked.append(box.hook("clear", SID_2))
+        return lookup(session_id)
+
+    box.engine.session = lookup_while_the_hook_binds
+    box.now[0] += 61
+    assert lease.tick().rebound
+    record = box.token_file()
+    assert lease.identity == hooked[0] and box.created() == 2, "the startup's and the hook's, none of the server's"
+    assert (record.identity, record.session_id) == (hooked[0], SID_2), "the stale bind wrote nothing over the hook's"
+
+
+def test_a_hook_that_binds_during_the_rebinds_create_waits_and_makes_no_second_identity(box: Box) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    create, hooked, waited = box.engine.create_ephemeral, [], []
+    hook = threading.Thread(target=lambda: hooked.append(box.hook("resume", SID_1)), daemon=True)
+
+    def create_while_the_hook_arrives(**kwargs):
+        if hook.ident is None:
+            hook.start()
+            hook.join(1.0)
+            waited.append(hook.is_alive())
+        return create(**kwargs)
+
+    box.engine.create_ephemeral = create_while_the_hook_arrives
+    box.now[0] += 61
+    assert lease.tick().rebound
+    hook.join(10.0)
+    assert waited == [True], "the hook did not wait for the create in flight"
+    assert hooked == [lease.identity] and box.created() == 2
+
+
+# ── refusals that are not a removal, and removals met elsewhere ─────────────
+
+
+def test_a_refusal_for_an_identity_the_lease_has_left_drops_nothing(box: Box, heard: list) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    renew, hooked = box.engine.renew, []
+
+    def the_server_adopts_the_hooks_identity_first(identity: str, generation: int, client_version: str | None = None):
+        if identity == first and not hooked:
+            hooked.append(box.hook("clear", SID_2))
+            assert lease.adopt_marker(identity=hooked[0], generation=1, token_file=str(lease.token_path()))
+        return renew(identity, generation, client_version)
+
+    box.engine.renew = the_server_adopts_the_hooks_identity_first
+    box.now[0] += 61
+    with structlog.testing.capture_logs() as logs:
+        report = lease.tick()
+    assert not report.removed and lease.identity == hooked[0] and box.token_file().identity == hooked[0]
+    assert heard[-1] == hooked[0] and not _events(logs, "identity_removed"), logs
+
+
+@pytest.mark.parametrize(("status", "removed"), [(404, True), (400, False)])
+def test_only_a_404_on_the_fork_row_is_a_removal(box: Box, status: int, removed: bool) -> None:
+    first, lease = box.claude_session()
+    bind = box.engine.bind
+
+    def fork_refused(identity: str, event: str, *args, **kwargs):
+        if event == "fork" and identity == first:
+            if removed:
+                box.engine.remove(first)
+            raise _refuse(status, "unknown_identity", "no")
+        return bind(identity, event, *args, **kwargs)
+
+    box.engine.bind = fork_refused
+    box.procs.set_session(PID, SID_2)          # an id the server has not seen: it gets one heartbeat of grace
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(2):
+            box.now[0] += 61
+            report = lease.tick()
+            assert report.error is None
+    assert bool(_events(logs, "identity_removed")) is removed, logs
+    assert (lease.identity != first) is removed
+    assert box.renewals(first) == (2 if removed else 3), "a fork refused otherwise never costs the renewal"
+
+
+def test_a_bind_that_leaves_no_token_file_is_a_failure_said_once(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    monkeypatch.setattr(SessionBinder, "bind", lambda self, facts, **_: BindOutcome("delegated", "delegated_child"))
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            box.now[0] += 61
+            assert not lease.tick().rebound
+    assert len(_events(logs, "identity_rebind_failed")) == 1 and not _events(logs, "identity_rebound"), logs
+
+
+def test_a_rebind_that_cannot_read_its_own_registry_file_says_so_once(box: Box) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    (box.procs.sessions_dir / f"{PID}.json").unlink()
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            box.now[0] += 61
+            assert not lease.tick().rebound
+    assert len(_events(logs, "identity_rebind_failed")) == 1 and box.created() == 1, logs
+
+
+def test_a_not_held_renewal_stops_the_server_naming_the_identity(box: Box, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, lease = box.claude_session()
+    monkeypatch.setattr(identity_lease, "_LEASE", lease)
+    assert identity_lease.renewed_identity() == first
+    box.engine.refuse["renew"] = _refuse(409, "not_held", "released")
+    box.now[0] += 61
+    lease.tick()
+    assert identity_lease.renewed_identity() == ""
+
+    holder = {"host": HOST, "pid": PID, "started_at": STARTED, "proc_start": T0, "session_id": SID_1}
+    second = box.engine.stage(kind="ephemeral", state="live", generation=1, holder=holder)
+    write_token_file(lease.token_path(), TokenFile(identity=second, generation=1, token="t", expires_at=box.now[0] + 3600,
+                                                   session_id=SID_1, pid=PID, started_at=STARTED, proc_start=T0, host=HOST))
+    # the next binding is named at once, before a renewal of it
+    assert lease.adopt_marker(identity=second, generation=1, token_file=str(lease.token_path()))
+    assert identity_lease.renewed_identity() == second
+
+    box.now[0] += 61
+    lease.tick()                               # refused again
+    assert identity_lease.renewed_identity() == ""
+    del box.engine.refuse["renew"]
+    box.now[0] += 61
+    assert lease.tick().renewed and identity_lease.renewed_identity() == second
+
+
+@pytest.mark.parametrize(("record", "outcome", "shows"), [
+    ("gone", identity_lease.RELEASED, "identity_removed"),
+    ("there", identity_lease.REFUSED, "identity_release_refused"),
+    ("unreachable", identity_lease.RETRY, None),
+])
+def test_a_release_answered_401_reads_the_record_to_tell_a_removal_from_a_refusal(
+        box: Box, record: str, outcome: str, shows: str | None) -> None:
+    lease = box.owned(resumable=True)
+    lease.tick()
+    held = lease.identity
+    show = box.engine.show
+
+    def unreachable(identity: str):
+        raise IdentityUnavailableError("the port is gone")
+
+    def answered_401(*args, **kwargs):
+        if record == "gone":
+            box.engine.remove(held)
+        box.engine.show = unreachable if record == "unreachable" else show
+        raise _refuse(401, "unauthorized", "unauthorized")
+
+    box.engine.bind_ephemeral_thread = answered_401
+    with structlog.testing.capture_logs() as logs:
+        assert lease.release_identity() == outcome
+    assert (lease.identity is None) is (record == "gone")
+    assert shows is None or _events(logs, shows), logs
+    if record == "there":
+        assert "does not say which" in _events(logs, shows)[0]["consequence"]
+
+
+def test_an_evicted_threads_lease_makes_no_identity_on_a_heartbeat_that_still_holds_it(box: Box) -> None:
+    """The registry heartbeat lists the leases, then ticks them: an eviction can fall between."""
+    lease = box.owned(resumable=True)
+    lease.tick()
+    box.engine.remove(lease.identity)
+    thread_identity._Release("019e0000-aaaa-7000-8000-000000000001", lease, lambda _: None)
+    box.now[0] += 61
+    lease.tick()
+    assert lease.identity is None and box.created() == 1
+
+
+# ── a sender from a token file that has run out ─────────────────────────────
+
+
+@pytest.mark.parametrize(("days_ago", "kept"), [(0.1, True), (28.0, True), (30.0, False)])
+def test_a_session_nothing_refreshes_sends_as_itself_until_retention_could_have_removed_it(
+        box: Box, sender, days_ago: float, kept: bool) -> None:
+    """``NX_IDENTITY_LEASE=0``: the hook bound, no lease runs in the server, and the token ran out *days_ago*."""
+    box.now[0] -= 3600 + days_ago * 86_400
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    first = box.hook("startup", SID_1)
+    assert sender() == (first if kept else SID_1)
+    if kept:
+        assert tuple_directory.check_from_address_is_own(first, state_dir=box.config, claude_pid=PID) == first
+    else:
+        with pytest.raises(tuple_directory.DirectoryResolutionError):
+            tuple_directory.check_from_address_is_own(first, state_dir=box.config, claude_pid=PID)
 
 
 def test_only_the_engines_unknown_identity_removes_an_identity(box: Box) -> None:

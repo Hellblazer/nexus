@@ -92,8 +92,10 @@ JOURNEYS = (
 
 
 @pytest.mark.t2_tenant
-def test_the_engine_backed_identity_journeys(world: World, record_property: Callable[[str, object], None]) -> None:
+def test_the_engine_backed_identity_journeys(world: World, record_property: Callable[[str, object], None],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
     """Every module's rows against one engine tenant; a failure names its module and row, and the rest still run."""
+    monkeypatch.delenv("NX_SEAT", raising=False)     # a SessionStart bind and a rebind read it: the rows' own only
     try:
         report = run_journeys(world, JOURNEYS)
     finally:

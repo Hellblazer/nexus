@@ -46,12 +46,19 @@ def identity_for_session(session_id: str, config_dir: Path | None = None) -> str
     return binding_for_session(session_id, config_dir)[0]
 
 
+#: How long past its token's expiry a token file still names a sender. The engine's retention removes a leased identity no
+#: sooner than 30 days after it lapses, and it lapses after its last renewal, which is no earlier than the file's token was
+#: minted (every bind that mints one stamps it; a token lives an hour). So up to here the engine has not removed it.
+SENDER_GRACE_S: float = 29 * 86_400.0
+
+
 def current_identity_for_session(session_id: str, config_dir: Path | None = None) -> str:
-    """:func:`identity_for_session` for a caller that will act as the identity (``mailbox_send``'s default ``from``): ``""``
-    when the file that names it has run out. Such a file says who the session was, and nothing says the engine still has
-    that identity (retention removes one 30 days after it lapses). No other file stands in for it."""
+    """:func:`identity_for_session` for a caller that will act as the identity (``mailbox_send``'s default ``from``). An
+    expired token file still names it (a session nothing refreshes, ``NX_IDENTITY_LEASE=0`` or Desktop, keeps sending as
+    itself), but ``""`` once the file is past :data:`SENDER_GRACE_S`: retention may have removed the identity by then. No
+    other file stands in for it."""
     record = _file_for_session(session_id, config_dir)
-    return "" if record is None or _ran_out(record) else str(record.identity)
+    return "" if record is None or _ran_out(record, grace_s=SENDER_GRACE_S) else str(record.identity)
 
 
 def binding_for_session(session_id: str, config_dir: Path | None = None) -> tuple[str, str]:
@@ -70,11 +77,12 @@ def binding_for_session(session_id: str, config_dir: Path | None = None) -> tupl
     return str(record.identity), (record.token if record.token and not _ran_out(record) else "")
 
 
-def _ran_out(record: Any) -> bool:
-    """Whether the token file's expiry has passed; a file with none (an engine that issues no tokens) never runs out."""
+def _ran_out(record: Any, *, grace_s: float = 0.0) -> bool:
+    """Whether the token file's expiry passed more than *grace_s* ago; a file with none (an engine that issues no tokens)
+    never runs out."""
     from nexus.identity import token_contract  # noqa: PLC0415 -- hook import cost
 
-    return record.expires_at is not None and record.expires_at <= time.time() + token_contract.EXPIRY_MARGIN_S
+    return record.expires_at is not None and record.expires_at + grace_s <= time.time() + token_contract.EXPIRY_MARGIN_S
 
 
 def _file_for_session(session_id: str, config_dir: Path | None) -> Any:
