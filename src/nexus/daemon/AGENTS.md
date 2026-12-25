@@ -98,3 +98,4 @@ monotonic. It is not the spawn lock and a holder of one never blocks the other.
 | `t1_handoff.py` | The T1 session-handoff marker (closes the aj564 split-brain; see root `docs/architecture.md`). |
 | `appliance_handoff.py` | The RDR-218 appliance handoff file: the endpoint a Windows client reads over UNC. |
 | `footprint.py` | What a long-lived nexus process costs: memory, CPU, threads. |
+| `pg_bundle_next.py` | Stages the pinned PostgreSQL 19 bundle beside the live 17 tree as `pg-bundle.next`, for the major-version migration: download to `service/pg19-pending/`, checks and a trial start, extraction marker last. It never swaps, stops or starts anything, and writes neither the 17 tree nor its recovery pair. |
