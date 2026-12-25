@@ -73,6 +73,19 @@ def _check_identity_notes_write(project: str) -> None:
         check_write(project)
 
 
+def _announce_board_write(project: str, title: str, content: str) -> None:
+    """A landed threads-board write may carry a blocking ask the user asked to be told about
+    (:mod:`nexus.hooks.ask_notify`; off unless ``ask_notify_url`` is set). Costs nothing for any other project."""
+    if project != "threads":
+        return
+    try:
+        from nexus.hooks.ask_notify import board_written  # noqa: PLC0415 — deferred: only a board write pays
+
+        board_written(project, title, content)
+    except Exception as exc:  # noqa: BLE001 — the write already landed; a notifier never turns it into a failure
+        _log.warning("ask_notify_hook_failed", entry=title, error=f"{type(exc).__name__}: {exc}")
+
+
 #: Stopwords shared with MemoryStore for Jaccard overlap computation.
 _STOPWORDS: frozenset[str] = frozenset({
     "the", "a", "an", "in", "of", "for", "to", "and", "or", "is", "are", "was",
@@ -293,7 +306,9 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["session"] = session
 
         resp = self._post("/v1/memory/put", payload)
-        return int(resp["id"])
+        row_id = int(resp["id"])
+        _announce_board_write(project, title, content)
+        return row_id
 
     def put_replacing(
         self,
@@ -356,6 +371,7 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         echo_content = resp.get("replaced_content")
         if echo_id is None or echo_title is None or echo_content is None:
             raise ReplacesEchoMissingError(project, title, replaces)
+        _announce_board_write(project, title, sent)
         return ReplacePutResult(
             id=int(resp["id"]),
             sent_content=sent,

@@ -24,7 +24,7 @@ claude --plugin-dir ./conexus
 The defaults suit most users. To turn on telemetry, to block an advice row, or to add your own text to what the plugin tells dispatched agents, write one of two JSON files:
 
 - `.nexus/project.json`, tracked in a repository. It can tighten the plugin or add text, and it cannot loosen a rule or turn telemetry on.
-- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
+- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`, `ask_notify_url`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
 
 ```json
 { "version": 1, "advice_block": ["whole_disk_scan"], "telemetry": true }

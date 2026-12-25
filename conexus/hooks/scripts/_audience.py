@@ -89,7 +89,7 @@ class Setting(NamedTuple):
     """One entry of ``SETTINGS``. ``limit`` is in bytes of UTF-8; ``failure`` is the value a bad value falls to."""
 
     key: str
-    kind: str  # int | enum | ids | lines | line | branch | bool
+    kind: str  # int | enum | ids | lines | line | branch | bool | url (a secret: never echoed)
     default: object
     project: bool
     user: bool
@@ -118,6 +118,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("t1_nudge", "bool", True, False, True, "user only", True),
         Setting("board_reminder", "bool", True, False, True, "user only", True),
         Setting("restart_continuation_check", "bool", False, False, True, "user only", False),
+        Setting("ask_notify_url", "url", None, False, True, "user only", None, 600),
     )
 }
 _STRICTNESS_KEYS = ("subagent_git", "advice_block")
@@ -464,6 +465,33 @@ def _rules_path_fault(text: str, root: "str | None") -> "str | None":
     return None
 
 
+def _url_fault(text: str, limit: int) -> "str | None":
+    """Why *text* cannot be a notification URL, or None. Plain http carries the message in the clear: this machine only."""
+    from urllib.parse import urlsplit  # noqa: PLC0415 -- only a file that sets the key pays
+
+    fault = _text_fault(text, limit)
+    if fault:
+        return fault
+    if any(c.isspace() for c in text):
+        return "holds a space"
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname
+    except ValueError:
+        return "cannot be parsed"
+    if host and (parts.scheme in ("ntfy", "https") or (parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"))):
+        return None
+    return "must start with ntfy:// or https:// and name a host"
+
+
+def redacted_url(value: object) -> object:
+    """A notification URL as a report shows it: the scheme and host, never the path or query."""
+    if not isinstance(value, str) or "://" not in value:
+        return value
+    scheme, rest = value.split("://", 1)
+    return scheme + "://" + clean_text(rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]) + "/..."
+
+
 def _validate(
     raw: dict, label: str, who: str, keys: "tuple[str, ...] | None" = None, root: "str | None" = None,
 ) -> "tuple[dict[str, object], list[Problem]]":
@@ -553,6 +581,14 @@ def _validate(
                 add(key, "the text " + fault, "absent")
             else:
                 values[key] = text
+        elif spec.kind == "url":
+            if isinstance(value, str) and not value.strip():
+                continue  # empty text is unset
+            fault = _url_fault(value.strip(), int(spec.limit or 0)) if isinstance(value, str) else "must be text"
+            if fault:
+                add(key, "the URL " + fault, "absent")  # never the value: it can hold a private topic
+            else:
+                values[key] = value.strip()
         elif spec.kind == "bool":
             if isinstance(value, bool):
                 values[key] = value
@@ -840,7 +876,8 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     s.values["brief_questions"] = list(s.project_questions) + list(s.user_questions)
     if s.values["brief_questions"]:
         s.sources["brief_questions"] = "+".join(n for n, q in (("project", s.project_questions), ("user", s.user_questions)) if q)
-    for key in ("telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check"):
+    for key in ("telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check",
+                "ask_notify_url"):
         if key in user.values:
             s.values[key], s.sources[key] = user.values[key], "user"
     s.user = {k: _default_of(sp) for k, sp in SETTINGS.items() if sp.user and k != "version"}
@@ -920,7 +957,8 @@ def user_settings() -> "dict[str, object]":
         return _user_values()
     except BaseException:  # noqa: BLE001
         return {"subagent_git": SEATBELT, "advice_block": [], "brief_questions": [], "telemetry": False,
-                "session_state_post": False, "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False}
+                "session_state_post": False, "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False,
+                "ask_notify_url": None}
 
 
 def advice_blocked(payload: object, head: bool = False) -> "frozenset[str]":
@@ -1064,6 +1102,16 @@ def restart_continuation_check_enabled() -> bool:
         return _user_values()["restart_continuation_check"] is True
     except BaseException:  # noqa: BLE001
         return False
+
+
+def ask_notify_url() -> "str | None":
+    """The user's ``ask_notify_url`` setting: where a blocking ask on the threads board is sent. None (nothing is sent) when
+    unset and on any error: it sends data."""
+    try:
+        value = _user_values()["ask_notify_url"]
+        return value if isinstance(value, str) and value else None
+    except BaseException:  # noqa: BLE001
+        return None
 
 
 def project_text(payload: object, key: str) -> "str | None":
@@ -1309,7 +1357,10 @@ def build_report(cwd: "str | None" = None, versions: "dict[str, str | None] | No
         for fr in s.files:
             if key in fr.values and fr.state in ("ok", "broken"):
                 per_file[fr.label] = fr.values[key]
-        rows.append({"key": key, "value": s.values[key], "source": s.sources[key], "files": per_file})
+        value = s.values[key]
+        if SETTINGS[key].kind == "url":
+            value, per_file = redacted_url(value), {k: redacted_url(v) for k, v in per_file.items()}
+        rows.append({"key": key, "value": value, "source": s.sources[key], "files": per_file})
     texts = []
     for key in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "subagent_rules"):
         if isinstance(s.values.get(key), str) and s.values[key]:

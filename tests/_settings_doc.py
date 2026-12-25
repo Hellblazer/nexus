@@ -56,6 +56,8 @@ def _type_cell(s: "aud.Setting") -> str:
         text = f"a branch name (no whitespace, no `..`, no leading `-`), at most {limit} bytes"
     elif s.kind == "bool":
         text = "boolean"
+    elif s.kind == "url":
+        text = f"an `ntfy://` or `https://` URL (`http://` for this machine only), no spaces, at most {limit} bytes"
     else:
         raise AssertionError("the renderer does not know the kind " + s.kind)
     return text + _NOTES.get(s.key, "")

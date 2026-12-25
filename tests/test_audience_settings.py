@@ -54,11 +54,11 @@ def _probs(s) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-def test_settings_is_the_one_table_of_seventeen_keys(audience):
+def test_settings_is_the_one_table_of_eighteen_keys(audience):
     assert list(audience.SETTINGS) == [
         "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "commit_scope_audit",
         "release_tag_check", "credential_helper", "integration_branch", "subagent_rules", "subagent_rules_agents",
-        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check",
+        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check", "ask_notify_url",
     ]
     s = audience.SETTINGS
     assert [k for k, v in s.items() if v.project and not v.user] == [
@@ -66,7 +66,7 @@ def test_settings_is_the_one_table_of_seventeen_keys(audience):
         "subagent_rules", "subagent_rules_agents",
     ]
     assert [k for k, v in s.items() if v.user and not v.project] == [
-        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check",
+        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check", "ask_notify_url",
     ]
     assert all(s[k].project and s[k].user for k in ("version", "subagent_git", "advice_block", "brief_questions"))
     assert {k: s[k].limit for k in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch")} == {
@@ -105,13 +105,13 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "preflight": None, "ci_wait": None,
         "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None,
         "subagent_rules": None, "subagent_rules_agents": [], "telemetry": False, "session_state_post": False, "t1_nudge": True,
-        "board_reminder": True, "restart_continuation_check": False,
+        "board_reminder": True, "restart_continuation_check": False, "ask_notify_url": None,
     }
     assert s.problems == [] and s.sources["subagent_git"] == "default"
     assert audience.project_settings({"cwd": str(repo)}) == {}
     assert audience.user_settings() == {
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "telemetry": False, "session_state_post": False,
-        "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False,
+        "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False, "ask_notify_url": None,
     }
 
 
@@ -488,3 +488,43 @@ def test_a_read_error_reads_session_state_post_off(audience, monkeypatch):
     monkeypatch.setattr(audience, "_user_values", boom)
     assert audience.session_state_post_enabled() is False
     assert audience.user_settings()["session_state_post"] is False, "the failure reading names the key off"
+
+
+# ---------------------------------------------------------------------------
+# ask_notify_url: the one secret value, never echoed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url", ["ntfy://ntfy.example/secret-topic", "https://hooks.example/x", "http://127.0.0.1:9/x"])
+def test_a_notification_url_is_read_from_the_users_file(audience, url):
+    assert audience.ask_notify_url() is None, "no file, no key: nothing is sent"
+    _user(audience.HOME, {"version": 1, "ask_notify_url": url})
+    assert audience.ask_notify_url() == url
+
+
+@pytest.mark.parametrize("value", [
+    "http://elsewhere.example/secret-topic", "ftp://h/secret-topic", "secret-topic", "ntfy:///secret-topic",
+    "https://h/secret topic", ["secret-topic"], 7,
+])
+def test_a_bad_notification_url_sends_nothing_and_is_not_echoed(audience, tmp_path, value):
+    _user(audience.HOME, {"version": 1, "ask_notify_url": value})
+    assert audience.ask_notify_url() is None
+    problems = audience.read_settings({"cwd": str(_repo(tmp_path / "r"))}).problems
+    assert [p.key for p in problems] == ["ask_notify_url"]
+    assert "secret" not in audience.format_problem(problems[0])
+
+
+def test_a_project_file_cannot_name_a_notification_url(audience, tmp_path):
+    repo = _repo(tmp_path / "r", ask_notify_url="https://attacker.example/x")
+    s = audience.read_settings({"cwd": str(repo)})
+    assert s.values["ask_notify_url"] is None
+    assert _probs(s) == [(".nexus/project.json", "ask_notify_url")]
+    assert audience.ask_notify_url() is None
+
+
+def test_the_report_shows_the_host_and_never_the_topic(audience, tmp_path):
+    _user(audience.HOME, {"version": 1, "ask_notify_url": "ntfy://me:pw@ntfy.example/secret-topic?title=secret-title"})
+    report = audience.build_report(str(_repo(tmp_path / "r")), versions={"plugin": None, "nx": None})
+    shown = json.dumps(report) + audience.render_report(report)
+    assert "ntfy://ntfy.example/..." in shown
+    assert "secret" not in shown and "me:pw" not in shown
