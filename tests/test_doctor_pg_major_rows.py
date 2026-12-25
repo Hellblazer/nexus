@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from nexus import health, pg_major_health
+from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db.pg_upgrade.state import Phase, begin_finalize
 from tests.db.test_pg_major_state import World
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     store = World(tmp_path / "local store")
     store.cluster(store.data, 17)
     store.bundle(store.tree, 17)
     (store.cfg / "pg_credentials").write_text(f"PG_DATA={store.data}\n")
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(store.cfg))
     monkeypatch.setattr(pg_major_health, "sys", SimpleNamespace(platform="linux"))
-    return store
+    with ServiceRegistry(dir=store.cfg, tier="storage_service").try_hold_spawn_lock():
+        yield store
 
 
 def _render() -> str:
