@@ -67,6 +67,8 @@ ERROR_BACKOFF_CAP_S: float = 60.0
 DELIVERED = "delivered"
 SUPERSEDED = "superseded"
 SESSION_CHANGED = "session_changed"
+#: The same session, bound to another identity now (the server replaced a removed one, or a take-over): wait again.
+IDENTITY_CHANGED = "identity_changed"
 CLAUDE_GONE = "claude_gone"
 PARKS_EXHAUSTED = "parks_exhausted"
 
@@ -82,6 +84,8 @@ class WaitOutcome:
     lines: list[str] = field(default_factory=list)
     #: Own rows the engine handed back and this waiter dropped.
     own_dropped: int = 0
+    #: For :data:`IDENTITY_CHANGED`, the identity the session is now.
+    identity: str = ""
 
 
 def subscriber_for(session_id: str) -> str:
@@ -198,7 +202,8 @@ def run_wait(
 
     Watches ``mailbox/<identity>`` (RDR-253 Phase 2) and the board topics. Between parks: stop when *alive* says the
     ``claude`` process is gone, or when *current_binding* names a different ``(session id, identity)`` than this
-    wait was started for (a ``/clear``, or a switch to another seat); ``None`` means "cannot tell" and never
+    wait was started for (another session id is a ``/clear`` or ``/resume``; the same one under another identity is
+    :data:`IDENTITY_CHANGED`); ``None`` means "cannot tell" and never
     stops the wait. The board
     topics are re-read through *board_entries* every park, so a topic subscribed
     while parked joins at the next one. *max_parks* bounds the loop for tests;
@@ -225,7 +230,10 @@ def run_wait(
             return outcome
         current = current_binding()
         if current is not None and current != (session_id, identity):
-            outcome.reason = SESSION_CHANGED
+            if current[0] == session_id:
+                outcome.reason, outcome.identity = IDENTITY_CHANGED, current[1]
+            else:
+                outcome.reason = SESSION_CHANGED
             return outcome
         specs = build_specs(session_id, board_entries(), identity=identity, waiter_token=waiter_token)
         parks += 1

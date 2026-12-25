@@ -29,6 +29,7 @@ from nexus.commands.tuple_cmd import EXIT_CHANNEL_ACTIVE, REARM_HINT, tuple_grou
 from nexus.mailbox_arm import arm_block, mailbox_arm_instruction
 from nexus.tuple_wait import (
     DELIVERED,
+    IDENTITY_CHANGED,
     PARKS_EXHAUSTED,
     SESSION_CHANGED,
     SUPERSEDED,
@@ -221,9 +222,11 @@ class TestStopConditions:
         assert store.calls == 0
 
     def test_a_switch_to_another_identity_stops(self) -> None:
-        """The mailbox watched is the identity's: a seat switch under the same session id ends the wait."""
+        """The mailbox watched is the identity's: another identity under the same session id ends the wait, and the
+        outcome names it."""
         store = _NeverStore()
-        assert self._run(store, current_binding=lambda: ("sess-a", "i8")).reason == SESSION_CHANGED
+        outcome = self._run(store, current_binding=lambda: ("sess-a", "i8"))
+        assert (outcome.reason, outcome.identity) == (IDENTITY_CHANGED, "i8")
         assert store.calls == 0
 
     def test_an_unchanged_or_unreadable_binding_does_not_stop(self) -> None:
@@ -631,6 +634,54 @@ class TestWaitCli:
         assert "Do not run it again" in result.output and "--force" in result.output
 
 
+@pytest.mark.parametrize("flag", [True, False], ids=["--session", "this process's token file"])
+def test_a_new_identity_for_the_same_session_asks_for_the_wait_again(monkeypatch, tmp_path, flag: bool) -> None:
+    """A server that bound a new identity in a removed one's place rewrites the token file; the session is the same. In
+    between, no file names an identity: that is not a change."""
+    from nexus.identity.token_file import TokenFile, identity_dir, token_path, write_token_file  # noqa: PLC0415 — test-local
+
+    session = str(uuid.uuid4())
+    path = token_path(identity_dir(tmp_path), 1, 1)
+
+    def bound(identity: str) -> None:
+        write_token_file(path, TokenFile(identity=identity, generation=1, token=None, expires_at=None, session_id=session,
+                                         pid=1, started_at=1, proc_start=None))
+
+    class Store:
+        parks = 0
+
+        def wait(self, specs, timeout_s):
+            self.parks += 1
+            if self.parks == 1:
+                path.unlink()
+            elif self.parks == 2:
+                bound("i8")
+            return []
+
+        def close(self) -> None:
+            pass
+
+    bound("i7")
+    monkeypatch.setattr("nexus.config.nexus_config_dir", lambda: tmp_path)
+    monkeypatch.setattr("nexus.identity.token_header.token_file_path", lambda: path)
+    monkeypatch.setattr(tuple_cmd, "_board_entries_reader", lambda _sid: (lambda: []))
+    store = Store()
+    monkeypatch.setattr(tuple_cmd, "_store", lambda: store)
+    named = ["--session", session] if flag else []
+    text = CliRunner().invoke(tuple_group, ["wait", "--force", "--max-parks", "5", *named])
+    assert text.exit_code == 0, text.output
+    assert store.parks == 2, "the unreadable binding did not stop the wait; the new identity did"
+    assert "this session's identity is now i8; run `nx tuple wait` again with run_in_background" in text.output
+    assert "replaced" not in text.output and "do not run it again" not in text.output.lower()
+
+    bound("i7")
+    store.parks = 0
+    js = CliRunner().invoke(tuple_group, ["wait", "--force", "--max-parks", "5", "--json", *named])
+    payload = json.loads(js.stdout)
+    assert (payload["reason"], payload["rerun"], payload["notices"]) == (IDENTITY_CHANGED, True, [])
+    assert "identity is now i8" in payload["hint"]
+
+
 def _cli_delivers_then_says_to_rearm(monkeypatch) -> None:
     monkeypatch.setattr("nexus.channel_launch._claude_ancestor_argv", lambda: "claude --resume x")
     monkeypatch.setattr(tuple_cmd, "_board_entries_reader", lambda _sid: (lambda: []))
@@ -647,7 +698,8 @@ def _cli_delivers_then_says_to_rearm(monkeypatch) -> None:
 
 def _cli_nothing_new_exits_zero_and_says_so(monkeypatch) -> None:
     monkeypatch.setattr(tuple_cmd, "_board_entries_reader", lambda _sid: (lambda: []))
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda sid, cd=None: _identity())
+    identity = _identity()
+    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda sid, cd=None: identity)
     result = CliRunner().invoke(
         tuple_group,
         ["wait", "--session", str(uuid.uuid4()), "--timeout-s", "1", "--max-parks", "1"],
