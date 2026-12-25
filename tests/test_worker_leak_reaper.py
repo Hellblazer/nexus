@@ -35,6 +35,7 @@ from pathlib import Path
 
 from tests import _bounded_ps
 from tests import conftest as cf
+from tests._module_seam import setattr_in
 from tests._start_reap import drain_stale_roots_at_start
 from tests.conftest import reap_leaked_aspect_workers
 
@@ -337,7 +338,7 @@ class TestStaleRootDiscovery:
         notice must not claim they are running, and no listing or reap is attempted. No stale root, no notice."""
         notices: list[str] = []
         monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
-        monkeypatch.setattr(sys, "platform", "win32")
+        setattr_in(monkeypatch, "tests._start_reap", "sys.platform", "win32")
 
         # Recorded, not raised: the drain swallows whatever its listing raises.
         probed: list[str] = []
@@ -364,7 +365,7 @@ class TestStaleRootDiscovery:
         notices: list[str] = []
         probed: list[str] = []
         monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
-        monkeypatch.setattr(sys, "platform", "win32")
+        setattr_in(monkeypatch, "tests._start_reap", "sys.platform", "win32")
         monkeypatch.setattr(cf, "_ps_all", lambda: probed.append("list") or [])
         monkeypatch.setattr(cf, "reap_leaked_test_daemons", lambda **k: probed.append("reap") or [])
 
