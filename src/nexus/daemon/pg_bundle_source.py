@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which PostgreSQL bundle asset an install takes from a release, and its download (nexus-lyfv5).
 
-The held tag intended to publish, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant,
-and later ordinary tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 and v1.0.1 failed qualification and are
-never published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
+One release, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary
+tags publish only the PostgreSQL 19 default (engine-service-v1.0.0 and v1.0.1 failed qualification and are never
+published). A bundle swap never changes the major version (:mod:`nexus.db.pg_bundle`), so once the asked tag is 1.0.0
 or later, an install whose data directory is PostgreSQL 17 takes that one release's variant, whatever the pin has moved
 to. So does one whose data directory is older: ``nx daemon service pg-upgrade`` takes it to the bundle's PostgreSQL 17.
 Every other install takes the asked tag's default.
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 _log = structlog.get_logger(__name__)
 
-#: The held tag intended to publish: the one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Fixed,
-#: never derived from the pin: ordinary tags after it build only the default.
+#: The one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Fixed, never derived from the pin:
+#: ordinary tags after it build only the default.
 PG17_SOURCE_TAG: str = "engine-service-v1.0.2"
 
 #: The pgvector of that release's PostgreSQL 17 variant (``scripts/pg_candidate_manifest.py`` names the assets).
@@ -68,7 +68,7 @@ def bundle_source(config_dir: Path, tag: str, platform_tag: str | None = None) -
 
 def sidecar_is_from(meta: dict, source: BundleSource) -> bool:
     """True when the sidecar *meta* records *source*'s tag and release asset. The tag alone does not say which: the
-    held release has two assets an install can hold under the one local name."""
+    PostgreSQL 17 source release has two assets an install can hold under the one local name."""
     recorded = str(meta.get("source_url") or meta.get("asset") or "").rsplit("/", 1)[-1]
     return meta.get("tag") == source.tag and recorded == source.asset
 

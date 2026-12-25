@@ -88,7 +88,7 @@ Then add the plugin with the two lines from route two.
 
 ## What you installed
 
-With Local, one service runs on your computer: Postgres 17 with pgvector, holding three stores. With Cloud, a managed service holds them. Scratch lasts one session. Memory holds project facts. Knowledge holds everything you index: code, documents, PDFs, and the decisions you record. With Local, the search model runs on your machine, so your data does not leave it.
+With Local, one service runs on your computer: Postgres 19 with pgvector, holding three stores. With Cloud, a managed service holds them. Scratch lasts one session. Memory holds project facts. Knowledge holds everything you index: code, documents, PDFs, and the decisions you record. With Local, the search model runs on your machine, so your data does not leave it.
 
 Once a day the MCP server sends one message with six values: a random install id, the conexus version, the install mode, operating system, CPU type, and Python version. No hostname, paths, collection names, or content. The service also keeps a keyed fingerprint of the network address the message came from, never the address itself; see the [privacy policy](docs/privacy-policy.md). `nx telemetry off` stops it; `nx telemetry status` shows the setting.
 

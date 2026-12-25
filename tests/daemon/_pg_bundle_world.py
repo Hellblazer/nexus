@@ -18,7 +18,7 @@ import pytest
 from click.testing import CliRunner
 
 import nexus.commands.upgrade as up
-from nexus import engine_version
+from nexus import engine_version, upgrade_finish
 from nexus.cli import main
 import nexus.bounded_subprocess as bs
 from nexus.daemon import binary_install as b
@@ -30,15 +30,39 @@ from nexus.upgrade_finish import PoisonProbe, converge_engine
 from nexus.upgrade_ladder.preconditions import PreconditionReport
 from nexus.upgrade_finish import RunningEngine as _RunningEngine
 
-_REQUIRED_STR = ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
-_PINNED_TAG = "engine-service-v" + _REQUIRED_STR
+_PINNED_TAG = "engine-service-v" + ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
 _EXE = ".exe" if sys.platform == "win32" else ""  # the names PgBinaries looks for on this host
 _FAILS = "raise SystemExit(127)\n"  # a pg_ctl that does not run
 _CONTROL = Path("bundle") / "share" / "postgresql" / "extension" / "pg_background.control"
+#: The one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Spelled here, not read from the product.
+_PG17_TAG = "engine-service-v1.0.2"
+#: One pin on each side of the default's move to PostgreSQL 19 at 1.0.0.
+_BOTH_PINS = [(0, 1, 217), (1, 0, 3)]
+
+
+def _pg17_variant() -> str:
+    return f"{b.pg_bundle_asset_name().removesuffix('.txz')}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
+
+
+def _pin(monkeypatch: pytest.MonkeyPatch, version: tuple[int, ...]) -> str:
+    """Move the engine pin to *version*; returns its tag."""
+    tag = "engine-service-v" + ".".join(str(p) for p in version)
+    monkeypatch.setattr(b, "PINNED_SERVICE_TAG", tag)
+    monkeypatch.setattr(engine_version, "REQUIRED_ENGINE_VERSION", version)
+    monkeypatch.setattr(upgrade_finish, "REQUIRED_ENGINE_VERSION", version)
+    return tag
+
+
+def _pg17_source() -> tuple[str, str]:
+    """``(release tag, asset)`` a PostgreSQL 17 install takes for the pin: the pinned tag's default before 1.0.0, from
+    then on the PostgreSQL 17 variant of ``_PG17_TAG``."""
+    if _pin_now() < (1, 0, 0):
+        return "engine-service-v" + _pin_str(), b.pg_bundle_asset_name()
+    return _PG17_TAG, _pg17_variant()
 
 
 def _older_version_str() -> str:
-    major, minor, patch = REQUIRED_ENGINE_VERSION
+    major, minor, patch = _pin_now()
     return f"{major}.{minor}.{patch - 1}" if patch > 0 else f"{major}.{max(minor - 1, 0)}.999"
 
 
@@ -148,7 +172,9 @@ class _World:
             raise self.download_error
         source = self.variants.get(name)
         if source is None:
-            if name != b.pg_bundle_asset_name():
+            # ship()'s bundle answers to the default name, and to the PostgreSQL 17 variant's in the one release that
+            # publishes it. A test that has to tell the two apart asserts `fetched`, or publishes both (ship_variant).
+            if name != b.pg_bundle_asset_name() and (tag, name) != (_PG17_TAG, _pg17_variant()):
                 raise b.BinaryVerificationError(f"the test release {tag} publishes no {name}")
             assert self.shipped is not None, "the test shipped no release bundle"
             source = self.shipped
@@ -174,6 +200,21 @@ class _World:
             (self.cfg / "postgres").mkdir(exist_ok=True)
             (self.cfg / "postgres" / "PG_VERSION").write_text(cluster + "\n", encoding="utf-8")
 
+    def install_current(self, **kw) -> None:
+        """A PostgreSQL 17 install the pin has nothing to replace. Before 1.0.0 that is any tree with pg_background.
+        From 1.0.0 it is an older tree that was refreshed to the asset the install takes, here by the product's own
+        download and extraction, whose record is then cleared."""
+        if _pin_now() < (1, 0, 0):
+            self.install_old(background=True, **kw)
+            return
+        self.install_old(background=False, vector="0.8.2")
+        self.ship(background=True, vector="0.8.7", **kw)
+        tag = "engine-service-v" + _pin_str()
+        pg_bundle_refresh.install_and_extract_pg_bundle(tag, self.cfg, installed_by="test", quiesce=None)
+        assert self.fetched == [_pg17_source()], self.fetched
+        for record in (self.downloads, self.fetched, self.identities, self.events):
+            record.clear()
+
     def ship(self, **kw) -> None:
         shutil.rmtree(self.release / "_stage_nexus-pg-release.txz", ignore_errors=True)  # a second release
         self.shipped = _txz(self.release, "nexus-pg-release.txz", **kw)
@@ -198,9 +239,13 @@ def _pin_now() -> tuple[int, ...]:
     return engine_version.REQUIRED_ENGINE_VERSION
 
 
+def _pin_str() -> str:
+    return ".".join(str(p) for p in _pin_now())
+
+
 def _converged(cfg: Path, *, version: str | None = None) -> dict:
     """A receipt backed by a real binary on disk: the box is converged."""
-    version = version or ".".join(str(p) for p in _pin_now())
+    version = version or _pin_str()
     binary = b.well_known_binary_path(cfg)  # nexus-service.exe on Windows
     binary.parent.mkdir(parents=True, exist_ok=True)
     payload = b"native-engine-image"
@@ -211,7 +256,7 @@ def _converged(cfg: Path, *, version: str | None = None) -> dict:
 def _converge(world: _World, *, engine: str = "converged", local: bool = True, **kw):
     """converge_engine with the engine facts stubbed; returns (actions, install_binary mock, run_bounded mock)."""
     prov = _converged(world.cfg) if engine == "converged" else {"version": _older_version_str()}
-    install = MagicMock(return_value=(world.cfg / "service" / "nexus-service", {"version": _REQUIRED_STR}))
+    install = MagicMock(return_value=(world.cfg / "service" / "nexus-service", {"version": _pin_str()}))
     cycle = MagicMock(return_value=MagicMock(returncode=0))
     with patch("nexus.config.is_local_mode", return_value=local), \
             patch("nexus.daemon.binary_lifecycle.read_installed_provenance", return_value=prov), \
@@ -240,7 +285,7 @@ def _nx_upgrade(world: _World, monkeypatch, *args: str, engine: str = "converged
     engine/bundle axis is stubbed; the precondition stage, ``converge_preconditions`` and ``converge_engine`` are real."""
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(world.cfg))
     prov = _converged(world.cfg) if engine == "converged" else {"version": _older_version_str()}
-    install = MagicMock(return_value=(world.cfg / "service" / "nexus-service", {"version": _REQUIRED_STR}))
+    install = MagicMock(return_value=(world.cfg / "service" / "nexus-service", {"version": _pin_str()}))
     cycle = MagicMock(return_value=MagicMock(returncode=0))
     with ExitStack() as stack:
         for target, kw in (

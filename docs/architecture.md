@@ -21,7 +21,7 @@ Three arrows cross downward from the Planning band into the third band: a dashed
 
 The third band (green, "Unified Execution Layer") contains, left to right: a cluster of four colored hexagons connected by lines representing the Execution Plan DAG; an Execution Engine subgroup containing a `plan_run` panel (with a miniature DAG glyph) and a Result Cache cylinder labeled T1, connected by a bidirectional arrow; and a Defined Operator Set box divided into three labeled columns — RETRIEVAL (Search, Query, Traverse, FindNode, Filter, GroupBy), SYNTHESIS (Extract, Summarize, Compare, Rank, Generate, Aggregate; plan steps the runner calls in process, not MCP tools), and STATE (`memory_*`, `store_*`, `plan_*`, `scratch_*`, `catalog_*`, `tuple_*`: MCP tools).
 
-The fourth band (purple, "Knowledge Representation Layer") flows left to right: a stack-of-documents icon labeled "Source Documents" feeds an Inner-document Content Extractor (classifier, chunker via tree-sitter across 31 languages, `code_indexer`, `prose_indexer`, `pdf_extractor` running MinerU with a per-page ladder that ends at the PyMuPDF text layer, `bib_enricher`). An arrow labeled "Scholarly Document Knowledge" continues into Problem/Method Taxonomy Construction (`HttpTaxonomyStore`, HDBSCAN plus c-TF-IDF). Below Taxonomy, a Progressive Update box (`auto_linker`, `taxonomy_assign_batch_hook`, `link_generator`: citation and RDR file-path links) connects bidirectionally upward and receives a dashed "new documents" arrow from Source Documents. A "construct" arrow leads right from Taxonomy to the Nexus Knowledge Graph — rendered as a node-link cluster of orange and white circles — representing the three-tier store (T1 session scratch, T2 Postgres via the native nexus-service, T3 Postgres 17 + pgvector behind the same nexus-service) with tumbler addresses and typed links (`cites`, `implements`, `supersedes`, `relates`).
+The fourth band (purple, "Knowledge Representation Layer") flows left to right: a stack-of-documents icon labeled "Source Documents" feeds an Inner-document Content Extractor (classifier, chunker via tree-sitter across 31 languages, `code_indexer`, `prose_indexer`, `pdf_extractor` running MinerU with a per-page ladder that ends at the PyMuPDF text layer, `bib_enricher`). An arrow labeled "Scholarly Document Knowledge" continues into Problem/Method Taxonomy Construction (`HttpTaxonomyStore`, HDBSCAN plus c-TF-IDF). Below Taxonomy, a Progressive Update box (`auto_linker`, `taxonomy_assign_batch_hook`, `link_generator`: citation and RDR file-path links) connects bidirectionally upward and receives a dashed "new documents" arrow from Source Documents. A "construct" arrow leads right from Taxonomy to the Nexus Knowledge Graph — rendered as a node-link cluster of orange and white circles — representing the three-tier store (T1 session scratch, T2 Postgres via the native nexus-service, T3 Postgres 19 + pgvector behind the same nexus-service) with tumbler addresses and typed links (`cites`, `implements`, `supersedes`, `relates`).
 </details>
 
 Source: [`architecture-diagram.svg`](architecture-diagram.svg) — edit the SVG directly, then re-render the PNG with `rsvg-convert -z 1.5 docs/architecture-diagram.svg -o docs/architecture-diagram.png`. The diagram is layered at the concept level; the collection registry and its identity rules (below) are not drawn.
@@ -97,7 +97,7 @@ CLI (cli.py)            MCP Server (mcp_server.py)
                 aspect_queue · document_highlights · tuples · chash_index
                 (chash_index's PG table RETIRED: dropped by RDR-187, v0.1.51;
                  the class remains a client-side shim)
-          T3: Postgres 17 + pgvector behind the native nexus-service ── nx daemon service start
+          T3: Postgres 19 + pgvector behind the native nexus-service ── nx daemon service start
               Same service in BOTH modes; embedding is server-side
               (managed-cloud mode: always Voyage. Local mode: bge-768 by
               default, or Voyage when NX_VOYAGE_API_KEY reaches the
@@ -117,7 +117,7 @@ CLI (cli.py)            MCP Server (mcp_server.py)
 ```
 
 **Service-mediated T3 storage ([RDR-155](rdr/rdr-155-pgvector-t3-consolidation.md)).** T3 serving routes through the
-native nexus-service (Postgres 17 + pgvector + server-side embedding) in
+native nexus-service (Postgres 19 + pgvector + server-side embedding) in
 BOTH local and managed-cloud modes. `make_t3()` returns an
 `HttpVectorClient` by default; the client reads `NX_SERVICE_URL` +
 `NX_SERVICE_TOKEN` with supervisor-lease discovery
@@ -1510,5 +1510,5 @@ after the agent has terminated.
 | **SeaGOAT** | Git frecency scoring, hybrid search, persistent server |
 | **Arcaneum** | PDF extraction + chunking pipelines, RDR process |
 
-The storage stack (Postgres 17 + pgvector behind the native nexus-service, with server-side bge-768 / Voyage embedding) and the indexing layers are Nexus's own.
+The storage stack (Postgres 19 + pgvector behind the native nexus-service, with server-side bge-768 / Voyage embedding) and the indexing layers are Nexus's own.
 

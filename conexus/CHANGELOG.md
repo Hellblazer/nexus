@@ -1,5 +1,15 @@
 # Changelog
 
+## [8.11.0] - 2026-12-24
+
+Plugin version aligned with conexus 8.11.0. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/hooks/hooks.json` and `conexus/hooks/scripts/compact_checkpoint.py`: a new `continuation-check` startup hook puts a verified restart continuation into the new session's context; the checkpoint leaves out the continuation command's new file-format block (nexus-7t5q1)
+- `conexus/commands/continuation.md`, `conexus/registry.yaml` and `conexus/README.md`: the handoff goes to `<nexus config>/continuations/<identity>/<nonce>.md` with its header and completion lines; the user-only setting `restart_continuation_check` is off by default (nexus-7t5q1)
+- `conexus/hooks/scripts/_session_facts.py`: the board fact check reads a bare engine version of any major and `engine tag vX.Y.Z` as the engine's tag (nexus-lyfv5)
+- `conexus/launch/nx_setup.py`: on Linux a setup run or build that has exited but was never collected counts as gone (nexus-lyfv5)
+- `codex/conexus` and `codex/conexus-prose-edit`: the generated Codex mirrors of the changes above, with regenerated reviewer write restrictions, skill hashes and identity-promotion guidance (nexus-5movx, nexus-fban1, nexus-7t5q1)
+
 ## [8.10.11] - 2026-12-22
 
 Plugin version aligned with conexus 8.10.11. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.

@@ -17,7 +17,7 @@ from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
     _pg_ctl_runs_its_script, _service_starts, world,
 )
 from tests.daemon.test_pg_bundle_source import (
-    _HELD, _VARIANT, _assert_on_17_with_pg_background, _installed_pair, _leave_an_unproven_tree, _leg,
+    _PINNED, _VARIANT, _assert_on_17_with_pg_background, _installed_pair, _leave_an_unproven_tree, _leg,
     _old_pg17, _old_tree_kept, _pair, _pin, _release, _run, _servers, _swap, _tree_variant,
 )
 
@@ -35,7 +35,7 @@ def _flag_cannot_be_removed(monkeypatch) -> None:
 
 @pytest.mark.parametrize("starts", [True, False], ids=["next-start-works", "next-start-fails"])
 def test_a_flag_that_cannot_be_removed_keeps_the_previous_bundle_and_pair(world, monkeypatch, starts):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -64,7 +64,7 @@ def test_a_flag_that_cannot_be_removed_keeps_the_previous_bundle_and_pair(world,
 
 def _unpaired_install(world, monkeypatch) -> str:
     """A PostgreSQL 17 install with an extracted tree and nothing under ``service/`` to protect."""
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
     assert not binary_install.pg_bundle_dest(world.cfg).exists()
@@ -138,7 +138,7 @@ def _downloads_under_service(world) -> set[bytes]:
 
 
 def test_putting_back_a_tree_made_from_the_same_bytes_leaves_its_archive_in_service(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world, vector="0.8.7")
     before = world.marker(), _pair(world)
     _release(world)
@@ -152,7 +152,7 @@ def test_putting_back_a_tree_made_from_the_same_bytes_leaves_its_archive_in_serv
 
 
 def test_putting_back_a_legacy_marker_tree_leaves_the_archive_in_service(world, monkeypatch):
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     before = _pair(world)
     _legacy_tree(world)
@@ -164,7 +164,7 @@ def test_putting_back_a_legacy_marker_tree_leaves_the_archive_in_service(world, 
 
 
 def test_a_third_archive_does_not_delete_the_only_copy_of_a_legacy_trees_archive(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     before = _pair(world)
     _legacy_tree(world)
@@ -209,7 +209,7 @@ def test_setting_a_pair_aside_does_not_delete_the_download_waiting(world, monkey
 @pytest.mark.parametrize("route", ["converged", "engine-change"])
 @pytest.mark.parametrize("how", ["swap", "settle"])
 def test_a_tree_that_stays_unproven_is_not_reported_as_done(world, monkeypatch, route, how):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     if how == "settle":
@@ -226,7 +226,7 @@ def test_a_tree_that_stays_unproven_is_not_reported_as_done(world, monkeypatch, 
 
 
 def test_a_failed_put_back_of_a_legacy_tree_does_not_deny_the_archive_in_service(world, monkeypatch):
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     before = _pair(world)
     _legacy_tree(world)
@@ -244,7 +244,7 @@ def test_a_failed_put_back_of_a_legacy_tree_does_not_deny_the_archive_in_service
 
 @pytest.mark.parametrize("major", ["17", "19"])
 def test_the_upgrade_ladder_names_an_unproven_swap(world, monkeypatch, major):
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     world.install_old(cluster=major, background=True, variant="old", pg_version=f"{major}.0")
     (world.root / pg_bundle._UNPROVEN_FLAG).write_text("", encoding="utf-8")
 
@@ -256,7 +256,7 @@ def test_the_upgrade_ladder_names_an_unproven_swap(world, monkeypatch, major):
 
 @pytest.mark.parametrize("route", ["converged", "engine-change"])
 def test_settling_an_interrupted_swap_does_not_claim_a_new_bundle_was_swapped_in(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
@@ -268,7 +268,7 @@ def test_settling_an_interrupted_swap_does_not_claim_a_new_bundle_was_swapped_in
 
 
 def test_a_failed_proof_is_not_tried_again_in_the_same_run(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _leave_an_unproven_tree(world, monkeypatch, tag, "refused")
@@ -301,7 +301,7 @@ def test_a_pair_whose_archive_does_not_match_its_receipt_is_not_kept_as_previous
 
 
 def test_with_no_previous_tree_the_one_in_place_is_not_moved(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")

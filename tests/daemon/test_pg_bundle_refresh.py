@@ -21,12 +21,15 @@ from nexus.db import pg_bundle
 from nexus.db.pg_provision import _bundle_lib_env
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - the fixtures are used by name
     _pg_ctl_runs_its_script,
+    _BOTH_PINS,
     _CONTROL,
     _EXE,
     _FAILS,
     _PINNED_TAG,
     _converge,
     _nx_upgrade,
+    _pg17_source,
+    _pin,
     _service_starts,
     _txz,
     world,
@@ -50,7 +53,9 @@ def test_the_real_pg_background_control_path_is_under_share_postgresql_extension
 # -- the gap: an old bundle gets replaced -----------------------------------------------
 
 
-def test_converged_engine_with_an_old_bundle_gets_the_new_bundle_extracted(world):
+@pytest.mark.parametrize("version", _BOTH_PINS)
+def test_converged_engine_with_an_old_bundle_gets_the_new_bundle_extracted(world, monkeypatch, version):
+    _pin(monkeypatch, version)
     world.install_old(background=False, variant="old")
     world.ship(background=True, variant="new")
     assert not world.has_background()
@@ -59,7 +64,7 @@ def test_converged_engine_with_an_old_bundle_gets_the_new_bundle_extracted(world
 
     install.assert_not_called()  # the engine is already the pinned one
     assert world.has_background()
-    assert world.downloads == [b.pg_bundle_asset_name()]
+    assert world.fetched == [_pg17_source()]
     assert any("PostgreSQL bundle" in a for a in actions), actions
     # one stop, one start, PostgreSQL first, done by the shared guard
     assert world.stops == ["stop_service", "stop_pg", "start_pg", "start_service"]
@@ -101,9 +106,13 @@ def test_an_unchanged_bundle_swaps_nothing_and_stops_nothing(world):
     assert _service_starts(cycle) == 1  # only the engine convergence cycle
 
 
-def test_a_converged_engine_with_pg_background_present_does_not_download(world):
-    world.install_old(background=True)
+@pytest.mark.parametrize("version", _BOTH_PINS)
+def test_a_converged_engine_with_a_current_bundle_does_not_download(world, monkeypatch, version):
+    _pin(monkeypatch, version)
+    world.install_current()
     world.ship(background=True, variant="would-differ")
+    # Without the placed archive a broken currency check has to download, so this case can fail on it.
+    b.pg_bundle_dest(world.cfg).unlink(missing_ok=True)
 
     actions, install, cycle = _converge(world, engine="converged")
 
@@ -527,10 +536,12 @@ def test_doctor_warns_while_the_extracted_bundle_lacks_pg_background(world):
     assert all("install-binary" not in f for f in row.fix_suggestions)
 
 
-def test_doctor_says_nothing_when_the_bundle_has_it_or_is_not_ours(world):
+@pytest.mark.parametrize("version", _BOTH_PINS)
+def test_doctor_says_nothing_when_the_bundle_is_current_or_not_ours(world, monkeypatch, version):
+    _pin(monkeypatch, version)
     with patch("nexus.config.is_local_mode", return_value=True):
         assert pg_bundle_refresh.check_pg_bundle(world.cfg) == []  # self-managed PostgreSQL: no extracted bundle
-        world.install_old(background=True)
+        world.install_current()
         assert pg_bundle_refresh.check_pg_bundle(world.cfg) == []
 
 

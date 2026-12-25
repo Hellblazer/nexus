@@ -7,15 +7,18 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import pytest
 from nexus import health
 from nexus.daemon import replace_quiesce as rq
 from nexus.daemon import pg_bundle_refresh
 from nexus.db import http_engine_status, pg_bundle, pg_provision, service_endpoint
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - the fixtures are used by name
     _pg_ctl_runs_its_script,
+    _BOTH_PINS,
     _PINNED_TAG,
     _converge,
     _nx_upgrade,
+    _pin,
     _service_starts,
     world,
 )
@@ -163,8 +166,10 @@ def test_the_engine_change_path_holds_the_bundle_back_when_unattended(world):
     assert any("held back" in a and "unattended" in a for a in actions), actions
 
 
-def test_an_unattended_engine_change_says_nothing_about_a_bundle_that_has_pg_background(world):
-    world.install_old(background=True, variant="old")
+@pytest.mark.parametrize("version", _BOTH_PINS)
+def test_an_unattended_engine_change_says_nothing_about_a_current_bundle(world, monkeypatch, version):
+    _pin(monkeypatch, version)
+    world.install_current(variant="old")
     world.ship(background=True, variant="new")
 
     actions, install, _cycle = _converge(world, engine="older", unattended=True)
