@@ -64,6 +64,9 @@ and is re-entrant for the thread that already holds the lock. Every PostgreSQL s
 waits) at the head of the swap, refresh, `install-binary` and `nx init` entries. A new PostgreSQL starter takes
 `pg_start`. A start that takes the lock itself and finds the record of a run that died before the swap abandons
 it first. The PostgreSQL restart tick does not wait for a holder (`SpawnLockBusyError`, retried next tick).
+From `admitted` to `finalized` PostgreSQL starts, but the extracted tree and the recovery pair do not change: a
+swap or placement takes `pg_bundle_change` (its early check is `refuse_bundle_change`), which refuses every archive
+but the admitted one with `PgBundleFrozenError`. An entry that changes either takes these, not `pg_start`.
 
 The primitive's **per-scope election flock** (`<tier>_elect.<scope>.lock`, taken briefly inside
 publish/heartbeat) is the other one: it serializes the generation read-increment-write so the fencing token is

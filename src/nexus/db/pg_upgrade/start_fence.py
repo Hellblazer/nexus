@@ -21,7 +21,7 @@ import os
 import shutil
 import signal
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import structlog
@@ -102,6 +102,29 @@ def _refusal(config_dir: Path, lock_path: Path, job_hold: SpawnLockHold | None) 
     except st.MigrationStateError:
         return why
     return None if record is not None and record.phase in st.PRE_SWAP_PHASES else why
+
+
+@contextlib.contextmanager
+def pg_bundle_change(config_dir: Path, *, archive: Path | None = None) -> Iterator[None]:
+    """:func:`pg_start` around one change of the extracted bundle or its recovery pair, which an admitted upgrade
+    also forbids until it is finalized (:func:`nexus.db.pg_upgrade.state.bundle_change_refusal`). This is the check
+    that counts: the job cannot move while the lock is held. Raises ``PgBundleFrozenError``."""
+    with pg_start(config_dir):
+        _refuse_frozen(config_dir, archive)
+        yield
+
+
+def refuse_bundle_change(config_dir: Path, archive: Path | None = None) -> None:
+    """:func:`refuse_if_fenced`, and the refusal :func:`pg_bundle_change` would give, before anything is downloaded,
+    staged or stopped."""
+    refuse_if_fenced(config_dir)
+    _refuse_frozen(config_dir, archive)
+
+
+def _refuse_frozen(config_dir: Path, archive: Path | None) -> None:
+    why = st.bundle_change_refusal(Path(config_dir).absolute(), archive)
+    if why is not None:
+        raise pg_bundle.PgBundleFrozenError(why)
 
 
 # -- what the job leaves for the next start -----------------------------------

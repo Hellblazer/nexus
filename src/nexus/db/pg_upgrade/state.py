@@ -28,7 +28,7 @@ import shlex
 import sys
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -166,6 +166,11 @@ class MigrationState:
     phase_times: Mapping[str, float] = field(default_factory=dict)
     renames: tuple[str, ...] = ()
     finalize_started_at: float | None = None
+    #: The pre-admission engine check (:func:`record_smoke`). ``smoke_omitted_groups`` are the embedding models it
+    #: covered by SQL evidence instead of a search; the live check after admission is handed them.
+    smoke_passed: bool = False
+    smoke_omitted_groups: tuple[str, ...] = ()
+    target_system_identifier: str | None = None
 
     @property
     def admitted_at(self) -> float | None:
@@ -277,6 +282,16 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         raise TypeError("target_archive_digest is not a str")
     if any(type(name) is not str for name in renames):
         raise TypeError("renames holds a non-str")
+    # Absent reads as "not passed", which refuses the swap.
+    passed = row.get("smoke_passed", False)
+    omitted = row.get("smoke_omitted_groups", [])
+    target_identifier = row.get("target_system_identifier")
+    if type(passed) is not bool:
+        raise TypeError("smoke_passed is not a bool")
+    if type(omitted) is not list or any(type(group) is not str for group in omitted):
+        raise TypeError("smoke_omitted_groups is not a list of str")
+    if target_identifier is not None and type(target_identifier) is not str:
+        raise TypeError("target_system_identifier is not a str")
     return MigrationState(
         phase=phase,
         system_identifier=_typed(row, "system_identifier", str),
@@ -290,6 +305,9 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         phase_times={key: _number(value, key) for key, value in _typed(row, "phase_times", dict).items()},
         renames=tuple(renames),
         finalize_started_at=None if finalize is None else _number(finalize, "finalize_started_at"),
+        smoke_passed=passed,
+        smoke_omitted_groups=tuple(omitted),
+        target_system_identifier=target_identifier,
     )
 
 
@@ -304,7 +322,9 @@ def _write(config_dir: Path, state: MigrationState) -> MigrationState:
         source_tree_digest=state.source_tree_digest, target_archive_digest=state.target_archive_digest,
         data_path=str(state.data_path), tree_path=str(state.tree_path), data_checksums=state.data_checksums,
         phase_times=dict(state.phase_times), renames=list(state.renames),
-        finalize_started_at=state.finalize_started_at,
+        finalize_started_at=state.finalize_started_at, smoke_passed=state.smoke_passed,
+        smoke_omitted_groups=list(state.smoke_omitted_groups),
+        target_system_identifier=state.target_system_identifier,
     )
     _parse(row, state.phase)  # never write what read_state would refuse: that record blocks every start
     descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{STATE_FILENAME}.", suffix=".tmp")
@@ -345,6 +365,12 @@ def begin(
         raise ValueError("data_path and tree_path must be absolute: a resume may run from another directory")
     if target_major <= source_major:
         raise ValueError(f"target major {target_major} is not newer than source major {source_major}")
+    for directory in (data_path, tree_path):
+        retained = directory.with_name(f"{directory.name}.pg{source_major}")
+        if _slot(retained, cluster=False).present:
+            raise IllegalTransition(
+                f"{retained} already exists, and the swap renames {directory.name} to that name: move it aside and retry"
+            )
     stamp = time.time() if now is None else now
     state = MigrationState(
         phase=Phase.PLANNED, system_identifier=system_identifier, source_major=source_major,
@@ -365,7 +391,7 @@ def advance(
 ) -> MigrationState:
     """Durably record *phase*. Raises :class:`IllegalTransition`, writing nothing, when it is not allowed.
 
-    The directories are checked for the writes that would be wrong to make on trust: ``admitted`` and
+    ``swapping`` is refused until :func:`record_smoke` has recorded the engine check. The directories are checked for the writes that would be wrong to make on trust: ``admitted`` and
     ``rolled_back`` (from ``rolling_back``) let PostgreSQL start again, and ``rolling_back`` stops it, so it is
     refused where there is nothing to go back to.
     """
@@ -373,6 +399,11 @@ def advance(
     if current is None or phase not in _TRANSITIONS.get(current.phase, frozenset()):
         was = "nothing" if current is None else current.phase.value
         raise IllegalTransition(f"cannot record {phase.value} after {was}")
+    if phase is Phase.SWAPPING and not current.smoke_passed:
+        raise IllegalTransition(
+            "cannot record swapping: no engine smoke check of the PostgreSQL "
+            f"{current.target_major} target is recorded as passed"
+        )
     if phase is Phase.ROLLING_BACK:
         if current.phase in (Phase.ADMITTED, Phase.RETAINED):
             if current.finalize_started_at is not None:
@@ -401,12 +432,36 @@ def advance(
     if phase is Phase.FENCED and current.phase is not Phase.PLANNED:
         kept = {earlier.value for earlier in PHASE_ORDER[:PHASE_ORDER.index(Phase.FENCED)]}
         times = {key: value for key, value in times.items() if key in kept}
-        changes = dict(target_archive_digest=None, renames=())
+        changes = dict(
+            target_archive_digest=None, renames=(),
+            smoke_passed=False, smoke_omitted_groups=(), target_system_identifier=None,
+        )
     times[phase.value] = time.time() if now is None else now
     if target_archive_digest is not None:
         changes["target_archive_digest"] = target_archive_digest
     _log.info("pg_major_phase", phase=phase.value, previous=current.phase.value)
     return _write(config_dir, replace(current, phase=phase, phase_times=times, **changes))
+
+
+def record_smoke(
+    config_dir: Path, *, omitted_groups: Sequence[str], target_system_identifier: str,
+) -> MigrationState:
+    """Record, in ``validated``, that the pinned engine passed its check against the staged target cluster: the
+    embedding models it did not search, and that cluster's system identifier. The phase does not change, and
+    :func:`advance` refuses ``swapping`` without this."""
+    current = read_state(config_dir)
+    if current is None or current.phase is not Phase.VALIDATED:
+        was = "nothing" if current is None else current.phase.value
+        raise IllegalTransition(f"the engine smoke check is recorded in validated, not {was}")
+    if isinstance(omitted_groups, str) or not all(type(group) is str and group for group in omitted_groups):
+        raise ValueError("omitted_groups must be a sequence of embedding model names")
+    if type(target_system_identifier) is not str or not target_system_identifier:
+        raise ValueError("target_system_identifier must name the staged cluster")
+    _log.info("pg_major_smoke_recorded", omitted=list(omitted_groups))
+    return _write(config_dir, replace(
+        current, smoke_passed=True, smoke_omitted_groups=tuple(omitted_groups),
+        target_system_identifier=target_system_identifier,
+    ))
 
 
 def record_rename(config_dir: Path, step: RenameStep) -> MigrationState:
@@ -602,6 +657,36 @@ def _pair_still_moving(config_dir: Path) -> bool:
 
     pending = config_dir / _STATE_SUBDIR / "pg19-pending"
     return any(os.path.lexists(pending / name) for name in (pg_bundle_dest(config_dir).name, _PG_SIDECAR_NAME))
+
+
+def bundle_change_refusal(config_dir: Path, archive: Path | None = None) -> str | None:
+    """Why the extracted bundle tree and the recovery pair of an admitted upgrade may not be changed now, or ``None``.
+
+    From ``admitted`` until ``finalized`` they are what finalize and ``--rollback`` work from. PostgreSQL starts in
+    these phases (:func:`start_refusal`); only a change is refused. *archive* is the bundle that would go in: the one
+    the job admitted, by its own bytes, changes nothing, and restores a lost tree. Says nothing about the phases
+    :func:`start_refusal` covers.
+    """
+    try:
+        state = read_state(config_dir)
+    except MigrationStateError as exc:
+        return str(exc)
+    if state is None or state.phase not in (Phase.ADMITTED, Phase.RETAINED):
+        return None
+    if archive is not None and state.target_archive_digest is not None:
+        from nexus.daemon.binary_install import compute_sha256  # noqa: PLC0415 - deferred: heavy, these phases only
+
+        with contextlib.suppress(OSError):
+            if compute_sha256(archive) == state.target_archive_digest:
+                return None
+    named = f"--config-dir {shlex.quote(str(config_dir))}"
+    remedy = f"Finalize it with `{_COMMAND} --finalize {named}` first."
+    if state.phase is Phase.ADMITTED:
+        remedy = f"Finish it with `{_COMMAND} --apply {named}`, then `{_COMMAND} --finalize {named}`."
+    return (
+        f"the PostgreSQL {state.source_major} to {state.target_major} upgrade is not finalized, so the PostgreSQL "
+        f"bundle was not changed. {remedy} Recorded phase: {state.phase.value}; record: {state_path(config_dir)}"
+    )
 
 
 def start_refusal(config_dir: Path) -> str | None:

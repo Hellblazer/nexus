@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -42,6 +43,9 @@ LEGAL: set[tuple[Phase, Phase]] = {
 }
 
 REFUSING = {*PRE_SWAP[1:], Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK}
+
+OMITTED = ("voyage-code-3", "voyage-context-3")
+TARGET_ID = "7499999999999999999"
 
 
 @dataclass
@@ -92,6 +96,9 @@ class World:
         assert not step.target.exists(), f"{step.name} would overwrite {step.target}"
         os.rename(step.source, step.target)
 
+    def smoke(self) -> st.MigrationState:
+        return st.record_smoke(self.cfg, omitted_groups=OMITTED, target_system_identifier=TARGET_ID)
+
     def pending(self) -> st.NextAction:
         return st.resume(self.cfg)[1]
 
@@ -117,6 +124,8 @@ class World:
             if step_to is Phase.SWAPPED:
                 for step in self.pending().renames:
                     self.rename(step)
+            if step_to is Phase.SWAPPING:
+                self.smoke()
             if step_to is Phase.FINALIZED:
                 st.begin_finalize(self.cfg, now=900.0)
             st.advance(self.cfg, step_to, now=100.0 + FORWARD.index(step_to))
@@ -285,6 +294,8 @@ def test_a_torn_or_foreign_file_refuses_and_is_never_overwritten(world: World, c
     dict(system_identifier=...), dict(source_major="17"), dict(target_major=True), dict(data_checksums=0),
     dict(data_path="postgres"), dict(tree_path=7), dict(phase_times=[]), dict(phase_times={"planned": "x"}),
     dict(renames="retire_data"), dict(target_archive_digest=5), dict(finalize_started_at="soon"),
+    dict(smoke_passed=1), dict(smoke_omitted_groups="bge-768"), dict(smoke_omitted_groups=[1]),
+    dict(target_system_identifier=7),
     dict(schema=...), dict(schema="1"),
 ], ids=lambda c: ",".join(f"{k}={'absent' if v is ... else v!r}" for k, v in c.items()))
 def test_a_wrong_or_missing_field_refuses(world: World, changes: dict) -> None:
@@ -367,6 +378,129 @@ def test_admitted_is_refused_until_the_recovery_pair_has_moved(world: World, lef
     assert refusal is not None and "--rollback --discard-writes-since-upgrade" in refusal
 
 
+# -- the engine smoke record ------------------------------------------------
+
+
+def test_the_smoke_record_round_trips_without_changing_phase(world: World) -> None:
+    world.at(Phase.VALIDATED)
+    before = world.read()
+    assert (before.smoke_passed, before.smoke_omitted_groups, before.target_system_identifier) == (False, (), None)
+
+    written = world.smoke()
+
+    assert written == world.read() == replace(
+        before, smoke_passed=True, smoke_omitted_groups=OMITTED, target_system_identifier=TARGET_ID,
+    )
+
+
+def test_a_smoke_that_omitted_nothing_is_still_a_pass(world: World) -> None:
+    world.at(Phase.VALIDATED)
+    st.record_smoke(world.cfg, omitted_groups=(), target_system_identifier=TARGET_ID)
+    assert (world.read().smoke_passed, world.read().smoke_omitted_groups) == (True, ())
+
+
+@pytest.mark.parametrize("phase", [p for p in Phase if p is not Phase.VALIDATED])
+def test_the_smoke_is_recorded_only_in_validated(world: World, phase: Phase) -> None:
+    world.at(phase)
+    before = world.file().read_bytes()
+    with pytest.raises(st.IllegalTransition, match="validated"):
+        world.smoke()
+    assert world.file().read_bytes() == before
+
+
+def test_the_smoke_is_not_recorded_without_a_state_file(world: World) -> None:
+    with pytest.raises(st.IllegalTransition, match="validated"):
+        world.smoke()
+    assert not world.file().exists()
+
+
+@pytest.mark.parametrize("groups,identifier", [
+    ("bge-768", TARGET_ID), ([""], TARGET_ID), ([1], TARGET_ID), ((), ""), ((), None),
+])
+def test_a_smoke_record_that_says_nothing_true_is_refused(world: World, groups: object, identifier: object) -> None:
+    world.at(Phase.VALIDATED)
+    before = world.file().read_bytes()
+    with pytest.raises(ValueError):
+        st.record_smoke(world.cfg, omitted_groups=groups, target_system_identifier=identifier)  # type: ignore[arg-type]
+    assert world.file().read_bytes() == before
+
+
+def test_the_swap_is_refused_until_the_smoke_has_passed(world: World) -> None:
+    world.at(Phase.VALIDATED)
+    before = world.file().read_bytes()
+    with pytest.raises(st.IllegalTransition, match="smoke"):
+        st.advance(world.cfg, Phase.SWAPPING)
+    assert world.file().read_bytes() == before
+
+    world.smoke()
+    assert st.advance(world.cfg, Phase.SWAPPING).phase is Phase.SWAPPING
+
+
+def test_a_restart_from_fenced_forgets_the_smoke(world: World) -> None:
+    """The new target was never checked."""
+    world.at(Phase.VALIDATED)
+    world.smoke()
+    st.advance(world.cfg, Phase.FENCED)
+    found = world.read()
+    assert (found.smoke_passed, found.smoke_omitted_groups, found.target_system_identifier) == (False, (), None)
+    for phase in (Phase.STAGED, Phase.COPIED, Phase.VALIDATED):
+        st.advance(world.cfg, phase)
+    with pytest.raises(st.IllegalTransition, match="smoke"):
+        st.advance(world.cfg, Phase.SWAPPING)
+
+
+def test_a_run_that_died_after_the_smoke_starts_again_without_it(world: World) -> None:
+    world.at(Phase.VALIDATED)
+    world.smoke()
+    assert world.pending().action is Action.RESTART
+    st.advance(world.cfg, Phase.ROLLED_BACK)
+    assert world.begin(now=700.0).smoke_passed is False
+
+
+@pytest.mark.parametrize("done", [0, 1, 2, 3, 4])
+def test_the_smoke_record_survives_a_swap_resumed_into_admitted(world: World, done: int) -> None:
+    """``smoke_live`` after the release reads the omitted groups, also when a crash came in between."""
+    world.at(Phase.SWAPPING, renames=done)
+    for step in world.pending().renames:
+        world.rename(step)
+    for phase in (Phase.SWAPPED, Phase.ADMITTED, Phase.RETAINED):
+        st.advance(world.cfg, phase)
+        found = world.read()
+        assert (found.smoke_passed, found.smoke_omitted_groups, found.target_system_identifier) == (
+            True, OMITTED, TARGET_ID,
+        )
+
+
+def test_a_record_without_the_smoke_fields_reads_as_not_passed(world: World) -> None:
+    world.at(Phase.VALIDATED)
+    row = json.loads(world.file().read_text())
+    for key in ("smoke_passed", "smoke_omitted_groups", "target_system_identifier"):
+        del row[key]
+    world.file().write_text(json.dumps(row))
+
+    found = world.read()
+
+    assert (found.smoke_passed, found.smoke_omitted_groups, found.target_system_identifier) == (False, (), None)
+
+
+@pytest.mark.parametrize("phase,wanted", [
+    (Phase.ADMITTED, ["--apply", "--finalize"]),
+    (Phase.RETAINED, ["--finalize"]),
+])
+def test_the_bundle_refusal_names_what_is_left_to_run(world: World, phase: Phase, wanted: list[str]) -> None:
+    world.at(phase)
+    refusal = st.bundle_change_refusal(world.cfg)
+    assert refusal is not None
+    named = f"--config-dir {shlex.quote(str(world.cfg))}"
+    assert [flag for flag in ("--apply", "--finalize") if f"pg-upgrade {flag} {named}" in refusal] == wanted
+
+
+@pytest.mark.parametrize("phase", [p for p in Phase if p not in (Phase.ADMITTED, Phase.RETAINED)])
+def test_the_bundle_refusal_is_for_an_unfinalized_admission_only(world: World, phase: Phase) -> None:
+    world.at(phase)
+    assert st.bundle_change_refusal(world.cfg) is None
+
+
 # -- transitions ------------------------------------------------------------
 
 
@@ -380,6 +514,8 @@ def test_only_the_listed_transitions_are_written(world: World, current: Phase, t
         assert world.file().read_bytes() == before
         return
     # Make the directories what the recorded phase claims before lifting or keeping the fence.
+    if target is Phase.SWAPPING:
+        world.smoke()
     if target is Phase.SWAPPED:
         for step in world.pending().renames:
             world.rename(step)
@@ -459,6 +595,9 @@ def test_begin_finalize_only_from_retained(world: World, phase: Phase) -> None:
 @pytest.mark.parametrize("phase", list(Phase))
 def test_begin_replaces_only_a_record_with_nothing_left_to_resume(world: World, phase: Phase) -> None:
     world.at(phase)
+    if phase is Phase.FINALIZED:  # finalize removes the retained copy before it records finalized
+        _remove(world.cfg / "postgres.pg17")
+        _remove(world.cfg / "pg-bundle.pg17")
     before = world.file().read_bytes()
     if phase in {*PRE_SWAP, Phase.ROLLED_BACK, Phase.FINALIZED}:
         assert world.begin(now=700.0).phase_times == {"planned": 700.0}
@@ -481,6 +620,30 @@ def test_begin_refuses_a_record_that_could_not_be_resumed(world: World, over: di
     with pytest.raises(ValueError):
         world.begin(**over)
     assert not world.file().exists()
+
+
+@pytest.mark.parametrize("name", ["postgres.pg17", "pg-bundle.pg17"])
+@pytest.mark.parametrize("kind", ["directory", "file", "dangling-link"])
+@pytest.mark.parametrize("earlier", [None, Phase.ROLLED_BACK], ids=["first-run", "after-rollback"])
+def test_begin_refuses_an_occupied_retained_name(world: World, name: str, kind: str, earlier: Phase | None) -> None:
+    """The swap renames onto these names: one that is taken would strand it half way (code review S4)."""
+    if earlier is not None:
+        world.at(earlier)
+    before = world.file().read_bytes() if world.file().exists() else None
+    taken = world.cfg / name
+    if kind == "directory":
+        taken.mkdir()
+    elif kind == "file":
+        taken.write_text("x")
+    elif sys.platform == "win32":
+        pytest.skip("a symlink needs a privilege on Windows")
+    else:
+        taken.symlink_to(world.cfg / "nowhere")
+
+    with pytest.raises(st.IllegalTransition, match=re.escape(str(taken))):
+        world.begin(now=700.0)
+
+    assert (world.file().read_bytes() if world.file().exists() else None) == before
 
 
 @pytest.mark.parametrize("over", [

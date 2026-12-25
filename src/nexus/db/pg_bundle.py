@@ -78,6 +78,10 @@ class PgBundleMajorChangeError(PgBundleSwapRefused):
     swap moves no data. A real major bump needs pg_upgrade or a dump and restore."""
 
 
+class PgBundleFrozenError(PgBundleSwapRefused):
+    """A major-version upgrade is admitted and not finalized: its tree and recovery pair stay as they are."""
+
+
 class PgBundleDowngradeError(PgBundleSwapRefused):
     """A bundle swap would drop pg_background from a bundle that has it."""
 
@@ -616,7 +620,8 @@ def extract_bundle(
     decides the retry; both are test seams.
 
     Refused while a major-version upgrade is unfinished (:func:`_start_fence`), and the
-    tree changes hands only under the fence.
+    tree changes hands only under the fence. An upgrade that is admitted and not finalized
+    takes only the archive it admitted (:class:`PgBundleFrozenError`).
     """
     _refuse_if_fenced(extract_root)  # before anything is touched, also when nothing would change
     bin_dir = bundle_bin_dir(extract_root)
@@ -647,6 +652,7 @@ def extract_bundle(
         # a legacy marker whose file has since been rewritten (same name, new mtime)
         # no longer proves anything; treat both as a mismatch and re-extract once
         # to adopt the new format.
+        _refuse_bundle_change(extract_root, archive)  # before anything is staged
         _log.warning(
             "pg_bundle_archive_changed_reextracting",
             extract_root=str(extract_root),
@@ -689,7 +695,7 @@ def extract_bundle(
         cluster = cluster_major(extract_root.parent) is not None
         try:
             # The fence is let go before the guard's exit starts the service, which needs the lock.
-            with guard as state, _start_fence(extract_root):
+            with guard as state, _start_fence(extract_root, archive):
                 (staging / _UNPROVEN_FLAG).write_text("", encoding="utf-8")  # travels with the rename
                 replace_with_retry(extract_root, aside, platform=platform)
                 try:
@@ -708,15 +714,16 @@ def extract_bundle(
             raise
     elif cluster_major(extract_root.parent) is not None:
         # A lost extraction cache does not make the cluster a fresh install.
+        _refuse_bundle_change(extract_root, archive)
         staging = _stage(archive, extract_root, identity)
-        with _start_fence(extract_root):
+        with _start_fence(extract_root, archive):
             if extract_root.exists():
                 shutil.rmtree(extract_root)
             replace_with_retry(staging, extract_root, platform=platform)
             in_place()
     else:
         # Nothing usable is present, so extracting in place risks nothing.
-        with _start_fence(extract_root):
+        with _start_fence(extract_root, archive):
             _extract_and_validate(archive, extract_root)
             _write_marker(extract_root, identity)
             in_place()
@@ -725,11 +732,18 @@ def extract_bundle(
     return bin_dir
 
 
-def _start_fence(extract_root: Path) -> AbstractContextManager[None]:
-    """The upgrade start fence of the config directory that holds *extract_root* (nexus-3rc7t.9)."""
-    from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred: it imports this module
+def _start_fence(extract_root: Path, archive: Path | None = None) -> AbstractContextManager[None]:
+    """The upgrade fence around a change of the tree at *extract_root*, to the one made from *archive*
+    (nexus-3rc7t.9)."""
+    from nexus.db.pg_upgrade.start_fence import pg_bundle_change  # noqa: PLC0415 - deferred: it imports this module
 
-    return pg_start(extract_root.parent)
+    return pg_bundle_change(extract_root.parent, archive=archive)
+
+
+def _refuse_bundle_change(extract_root: Path, archive: Path | None = None) -> None:
+    from nexus.db.pg_upgrade.start_fence import refuse_bundle_change  # noqa: PLC0415 - deferred, as above
+
+    refuse_bundle_change(extract_root.parent, archive)
 
 
 def _refuse_if_fenced(extract_root: Path) -> None:
@@ -769,7 +783,7 @@ def settle_unproven_swap(
 ) -> None:
     """Stop the stack and give an unproven tree (:func:`swap_is_unproven`) the proof its swap owed it: it is kept when
     PostgreSQL starts on it, and the displaced one is put back when it does not."""
-    _refuse_if_fenced(extract_root)  # before anything is stopped
+    _refuse_bundle_change(extract_root)  # before anything is stopped
     guard = quiesce if quiesce is not None else _bundle_quiesce(extract_root.parent, platform=platform)
     cluster = cluster_major(extract_root.parent) is not None
     _log.info("pg_bundle_unproven_swap_settling", extract_root=str(extract_root))

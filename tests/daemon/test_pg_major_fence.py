@@ -51,7 +51,9 @@ ABANDONABLE = (Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED)
 #: After it: no start abandons anything, only the job's commands finish or reverse.
 PAST_SWAP = (Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK, PARTIAL)
 FENCED = (*ABANDONABLE, *PAST_SWAP)
-OPEN = (None, Phase.PLANNED, Phase.ADMITTED, Phase.RETAINED, Phase.ROLLED_BACK)
+#: PostgreSQL starts here. In the FROZEN ones the bundle it starts from may not be changed (nexus-3rc7t.9).
+OPEN = (None, Phase.PLANNED, Phase.ADMITTED, Phase.RETAINED, Phase.FINALIZED, Phase.ROLLED_BACK)
+FROZEN = (Phase.ADMITTED, Phase.RETAINED)
 
 
 def _cluster(path: Path, major: int) -> None:
@@ -85,9 +87,13 @@ def record(cfg: Path, phase: Phase | str | None) -> None:
         if step is Phase.STAGED:
             _cluster(cfg / "postgres.next", 19)
             (cfg / "pg-bundle.next").mkdir()
+        if step is Phase.SWAPPING:
+            st.record_smoke(cfg, omitted_groups=(), target_system_identifier="7499999999999999999")
         if step is Phase.SWAPPED:
             for rename in st.forward_renames(st.read_state(cfg)):
                 os.rename(rename.source, rename.target)
+        if step is Phase.FINALIZED:
+            st.begin_finalize(cfg)
         st.advance(cfg, step)
     if phase is Phase.ROLLING_BACK:
         st.advance(cfg, Phase.ROLLING_BACK)
@@ -224,7 +230,7 @@ def place_archive(cfg: Path, mp: pytest.MonkeyPatch, acted: list) -> None:
 
 
 def install_binary_cmd(cfg: Path, mp: pytest.MonkeyPatch, acted: list) -> str | None:
-    from nexus.commands import daemon as daemon_cmd
+    from nexus.commands import daemon as daemon_cmd  # noqa: PLC0415 - CLI entry, this case only
 
     mp.setenv("NEXUS_CONFIG_DIR", str(cfg))
     mp.setattr(daemon_cmd, "_emit_chash_poison_gate", lambda *_a, **_kw: None)
@@ -238,7 +244,7 @@ def install_binary_cmd(cfg: Path, mp: pytest.MonkeyPatch, acted: list) -> str | 
 
 
 def init_provision(cfg: Path, mp: pytest.MonkeyPatch, acted: list) -> str | None:
-    from nexus.commands import init
+    from nexus.commands import init  # noqa: PLC0415 - CLI entry, this case only
 
     mp.setenv("NEXUS_CONFIG_DIR", str(cfg))
     mp.setattr(init, "_select_bundled_pg", lambda _cfg: acted.append("bundle"))
@@ -267,12 +273,17 @@ STARTERS: dict[str, Starter] = {
 }
 
 
+#: The entries that replace the extracted tree or the recovery pair. ``install-binary``, ``init`` and the engine
+#: change go on in the FROZEN phases: they reach the bundle only through these.
+BUNDLE_CHANGES = ("extract_first", "settle_unproven", "refresh_prepare", "refresh_outdated", "place_archive")
+
+
 def drive(starter: str, cfg: Path, mp: pytest.MonkeyPatch) -> tuple[list, str | None]:
     """Run one starter: what it did past the fence, and the refusal it raised or printed."""
     acted: list = []
     try:
         said = STARTERS[starter](cfg, mp, acted)
-    except (StartFencedError, ssd.StorageServiceStartError) as exc:
+    except (StartFencedError, ssd.StorageServiceStartError, pg_bundle.PgBundleFrozenError) as exc:
         said = str(exc)
     return acted, said
 
@@ -315,14 +326,31 @@ def test_a_dead_job_past_the_swap_stays_refused(
     assert st.state_path(cfg).read_bytes() == before
 
 
-@pytest.mark.parametrize("phase", OPEN, ids=str)
-@pytest.mark.parametrize("starter", list(STARTERS))
+@pytest.mark.parametrize("starter,phase", [
+    pytest.param(starter, phase, id=f"{starter}-{phase}")
+    for starter in STARTERS for phase in OPEN if not (starter in BUNDLE_CHANGES and phase in FROZEN)
+])
 def test_runs_when_nothing_is_fenced(cfg: Path, monkeypatch: pytest.MonkeyPatch, starter: str, phase) -> None:
     record(cfg, phase)
 
     acted, said = drive(starter, cfg, monkeypatch)
 
     assert acted, said
+
+
+@pytest.mark.parametrize("phase", FROZEN, ids=str)
+@pytest.mark.parametrize("starter", BUNDLE_CHANGES)
+def test_a_bundle_change_is_refused_until_finalize(
+    cfg: Path, monkeypatch: pytest.MonkeyPatch, starter: str, phase,
+) -> None:
+    record(cfg, phase)
+    before = st.state_path(cfg).read_bytes()
+
+    acted, said = drive(starter, cfg, monkeypatch)
+
+    assert acted == []
+    assert "upgrade is not finalized" in (said or "")
+    assert st.state_path(cfg).read_bytes() == before
 
 
 @pytest.mark.parametrize("starter", list(STARTERS))

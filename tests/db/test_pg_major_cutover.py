@@ -40,6 +40,7 @@ def site(tmp_path, monkeypatch):
                 data_checksums=True, source_tree_digest=digests[0])
     for phase in (Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED):
         state.advance(root, phase, target_archive_digest=digests[1])
+    state.record_smoke(root, omitted_groups=("voyage-code-3",), target_system_identifier="456")
     monkeypatch.setattr(job, "verify_source", lambda root, record: None)
     return root
 
@@ -100,6 +101,31 @@ def test_interrupted_rename(site, monkeypatch, number, after, direction):
         assert job.rollback(site).phase is Phase.ROLLED_BACK
         assert live(site) == original
         assert (site / "postgres.next/PG_VERSION").read_text() == "19"
+
+
+def test_no_swap_without_a_recorded_smoke(site):
+    for phase in (Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED):  # a restart forgets the smoke
+        state.advance(site, phase, target_archive_digest=hashlib.sha256(b"new").hexdigest())
+    before = live(site)
+
+    with pytest.raises(IllegalTransition, match="smoke"):
+        job.cutover(site, OK)
+
+    assert live(site) == before
+    assert state.read_state(site).phase is Phase.ROLLED_BACK
+
+
+@pytest.mark.parametrize("number", range(1, 5))
+def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, monkeypatch, number):
+    """``smoke_live`` runs after the lock is released and takes the omitted groups from the record."""
+    interrupt(site, monkeypatch, number, after=True)
+    job.cutover(site)
+    seen = []
+
+    job.start_and_verify(site, smoke=lambda _major: seen.append(state.read_state(site).smoke_omitted_groups))
+
+    assert seen == [("voyage-code-3",)]
+    assert state.read_state(site).target_system_identifier == "456"
 
 
 @pytest.mark.parametrize("phase", [Phase.SWAPPED, Phase.ADMITTED])

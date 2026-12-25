@@ -104,6 +104,8 @@ class Install:
             if step is Phase.SWAPPED:
                 for rename in st.forward_renames(st.read_state(self.cfg)):
                     os.rename(rename.source, rename.target)
+            if step is Phase.SWAPPING:
+                st.record_smoke(self.cfg, omitted_groups=(), target_system_identifier="2")
             st.advance(self.cfg, step)
 
 

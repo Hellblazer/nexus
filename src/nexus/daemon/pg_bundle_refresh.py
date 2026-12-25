@@ -471,23 +471,31 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
     Keep at most one refused download beside the active archive, outside the
     installer's search path. A later refresh must run the guard again.
 
-    Refused while a major-version upgrade is unfinished: admission moves this pair by its recorded digests.
+    Refused while a major-version upgrade is unfinished: admission moves this pair by its recorded digests. One that
+    is admitted and not finalized takes only the archive it admitted.
     """
-    with _start_fence(config_dir):
+    with _start_fence(config_dir, archive):
         return _place_archive(config_dir, archive, dest, provenance)
 
 
-def _start_fence(config_dir: Path) -> AbstractContextManager[None]:
-    """The upgrade start fence (nexus-3rc7t.9), deferred for CLI startup cost."""
-    from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred import
+def _start_fence(config_dir: Path, archive: Path) -> AbstractContextManager[None]:
+    """The upgrade fence around placing *archive* (nexus-3rc7t.9), deferred for CLI startup cost."""
+    from nexus.db.pg_upgrade.start_fence import pg_bundle_change  # noqa: PLC0415 - deferred import
 
-    return pg_start(config_dir)
+    return pg_bundle_change(config_dir, archive=archive)
 
 
 def _refuse_if_fenced(config_dir: Path) -> None:
     from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 - deferred import
 
     refuse_if_fenced(config_dir)
+
+
+def _frozen_reason(config_dir: Path) -> str | None:
+    """Why an admitted upgrade that is not finalized keeps the bundle as it is, or ``None``."""
+    from nexus.db.pg_upgrade.state import bundle_change_refusal  # noqa: PLC0415 - deferred import
+
+    return bundle_change_refusal(Path(config_dir).absolute())
 
 
 def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
@@ -580,6 +588,9 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
             prep.done = BundleRefresh()
             return prep
         _refuse_if_fenced(config_dir)  # before anything is downloaded or staged; caught below, never raises
+        if frozen := _frozen_reason(config_dir):  # said only when the tag has another bundle than the one in place
+            prep.done = BundleRefresh() if _pinned_bundle_in_place(config_dir, tag) else BundleRefresh(problem=frozen)
+            return prep
         key = (str(config_dir), tag)
         if key in _REFRESH_FAILURES:
             why, refused = _REFRESH_FAILURES[key]
