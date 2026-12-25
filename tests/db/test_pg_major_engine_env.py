@@ -301,7 +301,11 @@ def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
         smoke()
 
 
-@pytest.mark.parametrize("published", [(None, None), ("http://127.0.0.1:1", _LIVE_TOKEN)])
+@pytest.mark.parametrize("published", [
+    (None, None),
+    # Published for another port: the token selector refuses with its credential-origin error, on purpose.
+    pytest.param(("http://127.0.0.1:1", _LIVE_TOKEN), marks=pytest.mark.expects_unresolvable_endpoint),
+])
 def test_the_live_smoke_sends_no_token_issued_for_another_engine(
     engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch, published: tuple[str | None, str | None],
