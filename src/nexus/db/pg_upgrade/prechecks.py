@@ -514,10 +514,15 @@ def _recovery_pair(inputs: PrecheckInputs) -> Refusal | None:
     return None
 
 
+def copy_space_needed(data_bytes: int) -> int:
+    """Bytes the copy of *data_bytes* of data needs beside it: 1.1 times the data and the headroom."""
+    return (data_bytes * 11 + 9) // 10 + DATA_HEADROOM_BYTES
+
+
 def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
     """What is still to be written: the copy, and the 19 tree only while it is not staged."""
     data = inputs.tree_bytes(inputs.pgdata)
-    need = (data * 11 + 9) // 10 + DATA_HEADROOM_BYTES
+    need = copy_space_needed(data)
     parts = f"1.1 times the data ({_gib(data)}) and {_gib(DATA_HEADROOM_BYTES)}"
     if _marker_digest(inputs.next_tree) is None:
         tree = inputs.tree_bytes(pg_bundle.bundle_extract_root(inputs.config_dir))
@@ -576,10 +581,19 @@ _CHECKS: tuple[tuple[str, _Check, str, str], ...] = (
 )
 
 
-def run_prechecks(inputs: PrecheckInputs) -> tuple[Refusal, ...]:
-    """Every refusal *inputs* draws, in a fixed order; ``()`` when the migration may start."""
+#: Every check's name, in the order reported.
+CHECK_NAMES: tuple[str, ...] = tuple(name for name, *_ in _CHECKS)
+
+
+def run_prechecks(inputs: PrecheckInputs, *, only: str | None = None) -> tuple[Refusal, ...]:
+    """Every refusal *inputs* draws, in a fixed order; ``()`` when the migration may start. *only* runs one
+    check by name (the job's tablespace recheck after the drain)."""
+    if only is not None and only not in CHECK_NAMES:
+        raise ValueError(f"no precheck named {only!r}")
     refusals: list[Refusal] = []
     for name, check, subject, unreadable in _CHECKS:
+        if only is not None and name != only:
+            continue
         try:
             refusal = check(inputs)
         except Exception as exc:  # noqa: BLE001 - a check that cannot look refuses; it never passes

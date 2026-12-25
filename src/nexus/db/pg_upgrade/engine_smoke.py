@@ -10,7 +10,7 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 import structlog
@@ -144,10 +144,12 @@ def _require_major(data: Path, major: int) -> None:
 def smoke_private(
     bins: pp.PgBinaries, pgdata: Path, *, credentials: Mapping[str, str], config_dir: Path, expected_version: str,
     workdir: Path, validation: tuple[SourceManifest, ValidationVerdict], avoid_ports: Iterable[int] = (),
+    on_spawn: Callable[[int, Path], None] | None = None,
 ) -> SmokeResult:
     """Start the staged copy, check it through the pinned engine, stop both. Raises on any failure.
 
-    The engine is the one the supervisor would launch from *config_dir*, with its command line.
+    The engine is the one the supervisor would launch from *config_dir*, with its command line. *on_spawn* gets
+    its pid and working directory, for the job's record of what to stop after a crash.
     """
     source = Path(credentials["PG_DATA"])
     if not source.is_absolute() or pgdata != source.with_name(source.name + ".next"):
@@ -177,6 +179,8 @@ def smoke_private(
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 try:
+                    if on_spawn is not None:
+                        on_spawn(child.pid, scratch)
                     port = _wait_for_port(child, scratch / "port", Path(log.name))
                     result = check_engine(port, expected_version=expected_version, token=env[_TOKEN_ENV],
                                           sql_groups=sql_groups, populated=lambda: populated_groups(runner))

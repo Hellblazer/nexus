@@ -168,6 +168,9 @@ not moved or written until the final swap.
 
 | File | Purpose |
 |---|---|
+| `pg_upgrade/job.py` | The job: `plan`, `run` (also `--check` only, and resume), `rollback`, `finalize`, `status`, and `PgUpgradeRefused` with its codes. Holds the job lock and drives the modules below. |
+| `pg_upgrade/local_steps.py` | Everything the job does to programs and processes: the service, the servers, `initdb`, `pg_upgrade`, the private server, validation and the engine checks. Unit tests replace it. |
+| `pg_upgrade/runner.py` | Running a step's program (scrubbed environment, streamed log, its own process group), the interrupt handling shared with `pg_cluster_upgrade.py`, and the Unix socket `pg_upgrade --check` needs against a live server. |
 | `pg_upgrade/prechecks.py` | What is refused before anything is stopped. Every check runs and reports together; a check that cannot look refuses. |
 | `pg_upgrade/state.py` | The durable record `service/pg-major-migration.json`: phase, direction of the swap, digests, and `next_action` after an interruption. |
 | `pg_upgrade/start_fence.py` | The fence every PostgreSQL starter runs in (`pg_start`): refuses a start during an unfinished upgrade, and abandons a run that died before the swap. |
