@@ -184,13 +184,13 @@ def delete_files_naming(directory: Path, pid: int, identity: str) -> None:
     for path in token_files(directory):
         if parse_token_name(path)[0] != pid:
             continue
-        with contextlib.suppress(OSError), locked(path):
-            record = read_token_file(path)
-            if record is None or record.identity != identity:
-                continue
-            path.unlink()
-            with contextlib.suppress(OSError):     # Windows keeps a file that is open: the next sweep has it
-                path.with_name(path.name + ".lock").unlink()
+        with contextlib.suppress(OSError):
+            with locked(path):
+                record = read_token_file(path)
+                if record is None or record.identity != identity:
+                    continue
+                path.unlink()
+            path.with_name(path.name + ".lock").unlink()   # once it is closed: Windows deletes no open file
 
 
 def token_files(directory: Path) -> list[Path]:
