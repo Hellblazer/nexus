@@ -1172,11 +1172,13 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         self._announce_row_write(keep_id, merged_content)
 
     def _announce_row_write(self, row_id: int, content: str) -> None:
-        """For a merge, which names a row and not a title: read which entry it is, then announce *content*. Content with
-        no ``ask:`` line reads nothing."""
-        if "ask:" not in content.lower():
-            return
+        """For a merge, which names a row and not a title: read which entry it is, then announce *content*. Reads nothing
+        when ``ask_notify_url`` is unset or *content* has no ``ask:`` line."""
         try:
+            from nexus.hooks.ask_notify import may_announce  # noqa: PLC0415 — deferred: only a merge pays
+
+            if not may_announce(content):
+                return
             row = self.get(id=row_id)
         except Exception as exc:  # noqa: BLE001 — the merge already landed
             _log.warning("ask_notify_hook_failed", row_id=row_id, error=f"{type(exc).__name__}: {exc}")

@@ -317,6 +317,54 @@ def test_an_answered_ask_is_not_sent(engine, sink, inline, src_user_settings):
     assert sink.got == []
 
 
+def _answer(engine: _Engine, content: str) -> None:
+    """``nx ask answer`` on the one ask of *content*: a sent record under that wording's version."""
+    [ask] = ask_notify.blocking_asks(ENTRY, content)
+    engine.add("asks", f"i12/{ask.id}/{ask.version}", json.dumps({"status": "sent"}))
+
+
+@pytest.mark.parametrize("answered", ["after-the-rewording-is-read", "before-the-rewording-is-read"])
+def test_an_ask_reworded_then_answered_then_raised_again_is_sent_again(engine, sink, inline, src_user_settings, answered):
+    src_user_settings(ask_notify_url=sink.url)
+    _write(engine, _entry(_ask()))
+    reworded = _entry(_ask(context="the release is held since 01:49"))
+    if answered == "before-the-rewording-is-read":
+        _answer(engine, reworded)
+    _write(engine, reworded)
+    assert len(sink.got) == 1, "rewording is not a new push"
+    if answered == "after-the-rewording-is-read":
+        _answer(engine, reworded)
+    _write(engine, _entry("needs_sam: none"))
+    _write(engine, _entry(_ask(context="it broke again")))
+    assert len(sink.got) == 2
+
+
+def test_a_rewording_made_while_the_send_was_out_is_recorded_once_it_lands(engine, sink, clock):
+    title = _pending(engine, _entry(_ask()), lease_until=clock.now() + 100)
+    reworded = _entry(_ask(context="the release is held since 01:49"))
+    engine.add("threads", ENTRY, reworded)
+
+    def holder_finishes(seconds: float) -> None:
+        if seconds > ask_notify.SETTLE_S:
+            row = engine.rows[(ask_notify.NOTICE_PROJECT, title)]
+            row["content"] = json.dumps({**json.loads(row["content"]), "state": "sent"})
+
+    clock.on_sleep = holder_finishes
+    _deliver(engine, sink.url, clock)
+    [ask] = ask_notify.blocking_asks(ENTRY, reworded)
+    assert sink.got == [] and engine.notice()["version"] == ask.version
+
+
+# S1: no identity line
+
+def test_two_entries_without_an_identity_line_are_two_askers(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    content = "\n".join(["## the release", "state: waiting", _ask()])
+    _write(engine, content)
+    _write(engine, content, title="halcyon")
+    assert [g["body"]["entry"] for g in sink.got] == [ENTRY, "halcyon"]
+
+
 @pytest.mark.parametrize("content, ask_id", [
     (_entry(_ask(blocking="yes (holds the release)")), "engine-fix"),
     (_entry(_ask("Engine Fix")), "Engine Fix"),
@@ -406,6 +454,39 @@ def test_a_claim_its_holder_keeps_renewing_is_left_alone(engine, sink, clock):
     clock.on_sleep = renew
     _deliver(engine, sink.url, clock)
     assert sink.got == [] and engine.notice()["owner"] == "another-child"
+
+
+def test_the_holders_lease_outlasts_each_of_its_waits(engine, sink, clock):
+    engine.add("threads", ENTRY, _entry(_ask()))
+    sink.status = 500
+    left_at_waking: list[float] = []
+
+    def look(seconds: float) -> None:
+        if seconds in ask_notify.RETRY_DELAYS_S:
+            left_at_waking.append(engine.notice()["lease_until"] - clock.now())
+
+    clock.on_sleep = look
+    _deliver(engine, sink.url, clock)
+    assert len(left_at_waking) == len(ask_notify.RETRY_DELAYS_S) and min(left_at_waking) > 0, left_at_waking
+
+
+@pytest.mark.parametrize("when", ["during-a-send", "during-a-wait"])
+def test_a_claim_taken_over_is_left_to_its_new_holder(engine, sink, clock, when):
+    """A stalled holder, a suspended laptop say: it sends nothing more and writes nothing over the new claim."""
+    engine.add("threads", ENTRY, _entry(_ask()))
+    sink.status = 500
+
+    def take_over() -> None:
+        [title] = engine.notices()
+        row = engine.rows[(ask_notify.NOTICE_PROJECT, title)]
+        row["content"] = json.dumps({**json.loads(row["content"]), "owner": "another-child"})
+
+    if when == "during-a-send":
+        sink.on_request = take_over
+    else:
+        clock.on_sleep = lambda seconds: take_over() if seconds == ask_notify.RETRY_DELAYS_S[0] else None
+    _deliver(engine, sink.url, clock)
+    assert len(sink.got) == 1 and engine.notice()["owner"] == "another-child"
 
 
 def test_a_write_during_the_retry_window_does_not_stop_the_retry(engine, sink, clock):
@@ -548,6 +629,17 @@ def test_an_entry_the_child_cannot_read_at_first_is_read_again(engine, sink, clo
     assert len(sink.got) == 1
 
 
+def test_an_entry_the_child_never_manages_to_read_is_logged_as_a_failure(engine, sink, clock):
+    class Down:
+        def get(self, **_kw: Any) -> Any:
+            raise ConnectionError("engine down")
+
+    with capture_logs() as logs:
+        _deliver(engine, sink.url, clock, memory=Down())
+    [line] = [e for e in logs if e["event"] == "ask_notify_failed"]
+    assert line["log_level"] == "error" and line["entry"] == ENTRY and sink.got == []
+
+
 # ── the other writes that land on the board ────────────────────────────────
 
 
@@ -572,10 +664,19 @@ def test_a_consolidating_merge_announces_the_entry_it_kept(engine, sink, inline,
     assert inline == [ENTRY] and len(sink.got) == 1
 
 
-def test_a_merge_with_no_ask_reads_nothing_back(engine, sink, inline, src_user_settings):
+@pytest.mark.parametrize("content", ["a longer note", "Task: ship it", "the ask: was withdrawn"])
+def test_a_merge_with_no_ask_line_reads_nothing_back(engine, sink, inline, src_user_settings, content):
     src_user_settings(ask_notify_url=sink.url)
     keep = engine.add("nexus", "note", "a note")
-    engine.store().merge_memories(keep["id"], [999], "a longer note")
+    engine.store().merge_memories(keep["id"], [999], content)
+    assert engine.by_id_reads == 0 and inline == []
+
+
+def test_a_merge_reads_nothing_back_when_the_setting_is_unset(engine, inline):
+    keep = engine.add("threads", ENTRY, _entry("needs_sam: none"))
+    engine.store().merge_memories(keep["id"], [999], _entry(_ask()))
+    engine.merge_into = ENTRY
+    engine.store().put_or_merge("threads", "other", _entry(_ask()))
     assert engine.by_id_reads == 0 and inline == []
 
 

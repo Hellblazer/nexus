@@ -14,14 +14,16 @@ process logs ``ask_notify_unreadable`` for it.
 
 The child, once per push:
 
-* One push is one **asker, ask id and question**. Rewording anything else is the same push. An ask that was answered and
-  is written again under the same question is a new one.
+* One push is one **asker, ask id and question** (the asker is the entry's ``identity:``, or its title without one).
+  Rewording anything else is the same push, and moves the record to the new wording's version, so that an answer to it is
+  seen. An ask that was answered and is written again under the same question is a new one.
 * It waits :data:`SETTLE_S` before reading the entry, so writes made close together send their latest wording.
 * It claims the ask with a ``pending`` record in the T2 project ``ask-notices`` holding its own token and a lease, reads
   the record back after :data:`CONFIRM_S` (children that woke together all write; the last one holds it), sends, and only
   then marks the record ``sent``.
 * A send that fails is retried for about half an hour, reading the entry again each time: an ask that was removed,
-  answered or reworded is dropped. A claim whose holder died runs out; a child started by a later write takes it over.
+  answered or reworded is dropped. A redirect or a 4xx other than 429 is given up at once. A claim whose holder died
+  runs out; a child started by a later write takes it over. A holder whose claim was taken over sends nothing more.
 * It ends at :data:`DEADLINE_S`. A send given up removes the record, so the next write of the entry tries again, and logs
   ``ask_notify_failed`` to ``hook.log``. The URL is never logged: an ntfy topic is a secret.
 
@@ -33,6 +35,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import signal
 import sys
 import time
@@ -65,6 +68,8 @@ LEASE_MARGIN_S = 90.0
 DEADLINE_S = 2400.0
 SEND_TIMEOUT_S = 10.0
 _MAX_QUESTION = 400
+#: A line the board parser reads as ``ask:``.
+_ASK_LINE = re.compile(r"^[ \t]*ask[ \t]*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _log() -> Any:
@@ -103,10 +108,21 @@ def blocking_asks(title: str, content: str) -> "list[Any]":
 
 
 def record_title(ask: Any) -> str:
-    """The notice record of *ask*: ``<identity>/<ask id>/<hash of the question>``, without the identity when the entry
-    has no ``identity:`` line."""
+    """The notice record of *ask*: ``<asker>/<ask id>/<hash of the question>``; the asker is the entry's ``identity:``,
+    or the entry's title when it has none."""
     digest = hashlib.sha256(" ".join(ask.question.split()).encode()).hexdigest()[:16]
-    return "/".join(part for part in (ask.identity, ask.id, digest) if part)
+    return "/".join((ask.identity or ask.entry, ask.id, digest))
+
+
+def may_announce(content: str) -> bool:
+    """Whether a write that must first read its row back (the merges) is worth that read: *content* holds an ``ask:``
+    line and the setting is on."""
+    if _ASK_LINE.search(content) is None:
+        return False
+    try:
+        return ask_notify_url() is not None
+    except Exception:  # noqa: BLE001 -- a merge that landed never fails on a settings read
+        return False
 
 
 def board_written(project: str, title: str, content: str) -> bool:
@@ -208,6 +224,8 @@ class _Sender:
                 break
             self._sleep(delay)
             asks = self._waiting()
+        if asks is None:
+            _log().error("ask_notify_failed", entry=self._title, error="entry unreadable")
         if not asks:
             return
         mine, held = self._claim(asks)
@@ -264,14 +282,13 @@ class _Sender:
         wrote: "list[str]" = []
         for key, ask in asks.items():
             try:
-                if self._is_answered(ask):
-                    continue
+                answered = self._is_answered(ask)
                 record = self._record(key)
                 if record is not None and record.get("state") == "sent":
-                    # sent before; only an ask answered since, and written again, is news
-                    old = record.get("version")
-                    if not old or old == ask.version or not _answered(self._memory, dataclasses.replace(ask, version=old)):
+                    if not self._raised_again(key, ask, record) or answered:
                         continue
+                elif answered:
+                    continue
                 elif record is not None and record.get("state") == "pending" and _lease(record) > self._now():
                     held[key] = _lease(record)
                     continue
@@ -289,9 +306,20 @@ class _Sender:
                 record = None
             if record is None or record.get("owner") == self._owner:
                 mine.append(key)
-            elif record.get("state") == "pending":
-                held[key] = _lease(record)
+            else:
+                held[key] = _lease(record)  # held by another child, or already sent: looked at again after its lease
         return mine, held
+
+    def _raised_again(self, key: str, ask: Any, record: "dict[str, Any]") -> bool:
+        """For a ``sent`` record: True when the wording it holds was answered and *ask* is another one, which is news.
+        An unanswered wording that was only reworded moves to *ask*'s version, the one an answer will now be keyed on."""
+        old = record.get("version")
+        if not old or old == ask.version:
+            return False
+        if _answered(self._memory, dataclasses.replace(ask, version=old)):
+            return True
+        self._put(key, ask, "sent", 0.0)
+        return False
 
     def _send(self, mine: "list[str]", asks: "dict[str, Any]") -> None:
         """Send each claimed ask, retrying with backoff while it still waits on the user."""
@@ -304,8 +332,10 @@ class _Sender:
             if attempt:
                 if self._now() + delay >= self._stop_at:
                     break
+                self._drop_taken_over(left)  # before renewing: another child's claim is not written over
                 self._renew(left, known, delay)
                 self._sleep(delay)
+                self._drop_taken_over(left)  # and after: this one may have stalled past its lease
                 fresh = self._waiting()
                 asks = asks if fresh is None else fresh
             for key in list(left):
@@ -332,14 +362,19 @@ class _Sender:
         for key in left:
             self._give_up(key, known[key], why.get(key, "deadline"))
 
-    def _renew(self, left: "list[str]", known: "dict[str, Any]", delay: float) -> None:
+    def _drop_taken_over(self, left: "list[str]") -> None:
         for key in list(left):
             try:
                 record = self._record(key)
-                if record is not None and record.get("owner") != self._owner:
-                    left.remove(key)  # another child took it over while this one stalled
-                else:
-                    self._put(key, known[key], "pending", delay + LEASE_MARGIN_S)
+            except Exception:  # noqa: BLE001 -- unknown reads as still held: a second push is better than none
+                continue
+            if record is not None and record.get("owner") != self._owner:
+                left.remove(key)
+
+    def _renew(self, left: "list[str]", known: "dict[str, Any]", delay: float) -> None:
+        for key in left:
+            try:
+                self._put(key, known[key], "pending", delay + LEASE_MARGIN_S)
             except Exception as exc:  # noqa: BLE001 -- the lease then runs out early; a second push at worst
                 _log().warning("ask_notify_record_failed", error=type(exc).__name__, **self._fields(known[key]))
 
@@ -364,25 +399,15 @@ class _Sender:
             _log().warning("ask_notify_record_kept", entry=self._title, error=type(exc).__name__)
 
     def _take_over(self, held: "dict[str, float]") -> None:
-        """Another child holds these. If it dies its lease runs out, and no further write may come to start a new one."""
+        """Another child holds these. If it dies its lease runs out, and no further write may come to start a new one.
+        Claiming again settles each: still held is left, abandoned is sent, sent has its record follow the wording."""
         wait = max(0.0, max(held.values()) - self._now()) + 1.0
         if self._now() + wait >= self._stop_at:
             return
         self._sleep(wait)
         asks = self._waiting() or {}
-        orphans: "dict[str, Any]" = {}
-        for key, ask in asks.items():
-            if key not in held:
-                continue
-            try:
-                record = self._record(key)
-            except Exception:  # noqa: BLE001 -- unknown reads as abandoned: a second push is better than none
-                record = None
-            if record is None or (record.get("state") == "pending" and _lease(record) <= self._now()):
-                orphans[key] = ask
-        if orphans:
-            mine, _held = self._claim(orphans)
-            self._send(mine, asks)
+        mine, _held = self._claim({key: ask for key, ask in asks.items() if key in held})
+        self._send(mine, asks)
 
 
 def deliver(
