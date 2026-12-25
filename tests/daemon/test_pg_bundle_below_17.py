@@ -25,7 +25,7 @@ from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
     _converge, _pg_ctl_runs_its_script, _txz, world,
 )
 from tests.daemon.test_pg_bundle_source import (
-    _DEFAULT, _HELD, _SOURCE, _VARIANT, _leg, _pin, _release,
+    _DEFAULT, _PINNED, _SOURCE, _VARIANT, _leg, _pin, _release,
 )
 
 _BEFORE_PG19 = (0, 1, 217)  # a tag whose default bundle is still PostgreSQL 17
@@ -49,7 +49,7 @@ def _old_bin(world, version: str) -> Path:
 
 
 def _releases(world, version: tuple[int, int, int]) -> None:
-    """What the asked tag publishes: from 1.0.0 the held release's two assets, before it one PostgreSQL 17 default."""
+    """What the asked tag publishes: from 1.0.0 the source release's two assets, before it one PostgreSQL 17 default."""
     if version >= (1, 0, 0):
         _release(world)
     else:
@@ -74,7 +74,7 @@ def _install(route: str, world, tag: str) -> None:
 
 
 _ROUTES = ["install-binary", "download-then-init"]
-_PINS_AND_CLUSTERS = [(_HELD, "16"), (_HELD, "15"), (_BEFORE_PG19, "16")]
+_PINS_AND_CLUSTERS = [(_PINNED, "16"), (_PINNED, "15"), (_BEFORE_PG19, "16")]
 
 
 # ── Nothing extracted: the bundle extracts beside the old directory ──────────
@@ -156,7 +156,7 @@ def test_pg_upgrade_refuses_with_the_remedy_and_then_plans_with_that_bundle(
 @_needs_pg_upgrade
 def test_the_remedy_quotes_a_config_directory_with_a_space(world, monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_PG_BIN", "")
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     cfg = tmp_path / "nexus config"
     cfg.mkdir()
     (cfg / "pg_credentials").write_text("NX_DB_URL=postgresql://x/nexus\n", encoding="utf-8")
@@ -220,7 +220,7 @@ def _says_how(said: str) -> None:
 
 @pytest.mark.parametrize("background", [True, False], ids=["with-pg_background", "without"])
 def test_install_binary_keeps_the_tree_and_points_at_pg_upgrade(world, monkeypatch, background):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     before = _era_tree(world, background=background)
     _release(world)
 
@@ -233,7 +233,7 @@ def test_install_binary_keeps_the_tree_and_points_at_pg_upgrade(world, monkeypat
 @pytest.mark.parametrize("unattended", [False, True], ids=["attended", "unattended"])
 @pytest.mark.parametrize("background", [True, False], ids=["with-pg_background", "without"])
 def test_an_engine_change_keeps_the_tree_and_points_at_pg_upgrade(world, monkeypatch, background, unattended):
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     before = _era_tree(world, background=background)
     _release(world)
 
@@ -245,7 +245,7 @@ def test_an_engine_change_keeps_the_tree_and_points_at_pg_upgrade(world, monkeyp
 
 @pytest.mark.parametrize("background", [True, False], ids=["with-pg_background", "without"])
 def test_the_converged_leg_downloads_nothing_for_that_tree(world, monkeypatch, background):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     before = _era_tree(world, background=background)
     _release(world)
 
@@ -273,7 +273,7 @@ def test_a_corrupt_pg_version_does_not_make_the_bundle_behind_before_1_0_0(world
 
 def test_a_corrupt_pg_version_does_not_stop_the_engine_change(world, monkeypatch):
     """The bundle leg reports what it cannot read; the engine is installed all the same."""
-    _pin(monkeypatch, _HELD)
+    _pin(monkeypatch, _PINNED)
     before = _era_tree(world, background=True)
     (world.cfg / "postgres" / "PG_VERSION").write_text("not a version\n", encoding="utf-8")
     _release(world)

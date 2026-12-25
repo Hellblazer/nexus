@@ -150,7 +150,7 @@ def test_an_archive_of_another_tag_than_the_one_asked_for_is_a_harness_error(
 
 def test_a_pg17_old_install_is_checked_against_the_release_its_bundle_comes_from(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # nexus-lyfv5: past 1.0.0 a PostgreSQL 17 install takes the held tag engine-service-v1.0.2's bundle, not the pin's.
+    # nexus-lyfv5: past 1.0.0 a PostgreSQL 17 install takes engine-service-v1.0.2's bundle, not the pin's.
     monkeypatch.setattr(engine_version, "REQUIRED_ENGINE_VERSION", (1, 0, 3))
     (tmp_path / "postgres").mkdir()
     (tmp_path / "postgres" / "PG_VERSION").write_text("17\n", encoding="utf-8")

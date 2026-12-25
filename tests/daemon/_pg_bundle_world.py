@@ -37,7 +37,7 @@ _CONTROL = Path("bundle") / "share" / "postgresql" / "extension" / "pg_backgroun
 #: The one release with a PostgreSQL 17 bundle beside its PostgreSQL 19 default. Spelled here, not read from the product.
 _PG17_TAG = "engine-service-v1.0.2"
 #: One pin on each side of the default's move to PostgreSQL 19 at 1.0.0.
-_BOTH_PINS = [(0, 1, 217), (1, 0, 2)]
+_BOTH_PINS = [(0, 1, 217), (1, 0, 3)]
 
 
 def _pg17_variant() -> str:

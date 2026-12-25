@@ -8,7 +8,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [8.11.0] - 2026-12-24
 
-Pairs with engine-service-v1.0.2 (8.10.11 shipped on engine-service-v0.1.217 in the pin it replaces), which is the engine identity this release pins. The engine's known findings for this release:
+Pairs with engine-service-v1.0.3 (8.10.11 shipped on engine-service-v0.1.217 in the pin it replaces), which is the engine identity this release pins. The PostgreSQL 17 bundle still comes from engine-service-v1.0.2, the one release that publishes it. The engine's known findings for this release, recorded for engine-service-v1.0.2 (1.0.3 changes only the autovacuum handling of the two drop moves, under Fixed):
 
 - F1: PostgreSQL 17 with pgvector 0.8.7 under-returns sparse SQL when hnsw.iterative_scan is left at its default off; PostgreSQL 19 with pgvector 1.0.0 under-returns sparse only under an explicit off.
 - F2: a dangling-parent delete answers SQLSTATE 23001 on PostgreSQL 19 and 23503 on PostgreSQL 17; both are HTTP 409.
@@ -51,6 +51,7 @@ Pairs with engine-service-v1.0.2 (8.10.11 shipped on engine-service-v0.1.217 in 
 
 ### Fixed
 
+- **An engine upgrade no longer pages for an operator, or backs off for minutes, when autovacuum holds a table or chunk partition that a drop move needs.** The name-key drop and the RDR-229 P4.1 drop move lock the whole `nexus.chunks` tree, and a few other tables, with a 700 ms bound. An autovacuum of a partition the previous move had just rewritten made each attempt time out and counted as a strike: needs-an-operator at the third, then waits of up to 480 s between attempts, long enough to overrun an upgrade's time limit. A lock timeout behind autovacuum alone is now no strike for either move and is retried every 60 s, as the chunks swap and foreign-key adoption moves already are. A reader or writer holding one of those tables beside the autovacuum still counts, and time a move spends paused, or a drop spends waiting for an index build, no longer counts toward the 30-minute autovacuum limit. `nx doctor`'s advice for such a move now names a table the move locks. Engine change, new in engine-service-v1.0.3 (nexus-e2mid).
 - **The release's Step 8 check reads the installed `nx`.** Run under `uv run`, `scripts/stage0_checks.py` found the worktree's own
   editable `nx`, which already prints the new version, and reported a red that was not one. It now searches `PATH` without the
   project's virtualenv. (nexus-wdst1)

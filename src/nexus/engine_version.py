@@ -800,7 +800,10 @@ from __future__ import annotations
 #: 1.0.2 (conexus 8.11.0, paired cut with engine-service-v1.0.2, the qualified PostgreSQL 17 and 19 bundles):
 #: the verified-continuation restarts (nexus-7t5q1) ship in this client with this engine identity. The engine
 #: known findings for this release are listed in the 8.11.0 CHANGELOG section.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (1, 0, 2)
+#: 1.0.3 (conexus 8.11.0, paired cut with engine-service-v1.0.3, re-pinned before the client tag): the autovacuum
+#: fix (nexus-e2mid), no changeset. 1.0.2 is still the PostgreSQL 17 bundle source (``pg_bundle_source.PG17_SOURCE_TAG``),
+#: because 1.0.3 publishes only the PostgreSQL 19 default. Its bundle canary measured 3176 migration DDL statements.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (1, 0, 3)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

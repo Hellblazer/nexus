@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Which bundle a PostgreSQL 17 install takes once the pin reaches 1.0.0 or later (nexus-lyfv5).
 
-The held tag intended to publish, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags publish only the
-default. A bundle swap never changes the major, so a PostgreSQL 17 install must take the variant of that one release.
+One release, engine-service-v1.0.2, carries a PostgreSQL 19 default beside a PostgreSQL 17 variant, and later ordinary tags
+publish only the default. A bundle swap never changes the major, so a PostgreSQL 17 install must take the variant of that one release.
 Every PostgreSQL 17 install moves to it, the ones that already have pg_background included (T2 ``nexus``
 ``sam-ruling-pg17-latest-bundle-2026-12-23``)."""
 import dataclasses
@@ -29,12 +29,12 @@ _SOURCE = "engine-service-v1.0.2"
 _ARCH = pg_bundle.current_platform_tag()
 _DEFAULT = f"nexus-pg-{_ARCH}.txz"
 _VARIANT = f"nexus-pg-{_ARCH}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
-_HELD = (1, 0, 2)  # the pin of the held tag intended to publish
+_PINNED = (1, 0, 3)  # a pin past the source release, the shape the client ships
 _real_busy = pg_bundle_refresh.engine_busy_reason  # the world fixture stubs the module attribute; this is the real one
 
 
 def _release(world, *, variant_has_background: bool = True) -> None:
-    """The asset set of the held release: the PostgreSQL 19 default and the PostgreSQL 17 variant."""
+    """The asset set of the PostgreSQL 17 source release: the PostgreSQL 19 default and the PostgreSQL 17 variant."""
     world.ship(background=True, pg_version="19.0", vector="1.0.0", variant="default")
     world.ship_variant(_VARIANT, background=variant_has_background, pg_version="17.12", vector="0.8.7", variant="pg17")
 
@@ -62,8 +62,8 @@ def _assert_on_17_with_pg_background(world) -> None:
 
 
 @pytest.mark.parametrize("route", ["engine-change", "converged", "install-binary", "install-seam"])
-def test_a_pg17_install_pinned_to_the_held_tag_ends_with_pg_background_on_17(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+def test_a_pg17_install_at_the_pin_ends_with_pg_background_on_17(world, monkeypatch, route):
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
 
@@ -72,7 +72,7 @@ def test_a_pg17_install_pinned_to_the_held_tag_ends_with_pg_background_on_17(wor
     elif route == "converged":
         _leg(tag, world)
     elif route == "install-binary":
-        engine = {"asset": "engine", "version": "1.0.2", "sha256": "a" * 64, "source_url": "u"}
+        engine = {"asset": "engine", "version": tag.rsplit("v", 1)[1], "sha256": "a" * 64, "source_url": "u"}
         with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
             result = CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
         assert result.exit_code == 0, result.output
@@ -84,8 +84,8 @@ def test_a_pg17_install_pinned_to_the_held_tag_ends_with_pg_background_on_17(wor
     _assert_on_17_with_pg_background(world)
 
 
-@pytest.mark.parametrize("version", [(1, 0, 3), (1, 2, 0), (2, 0, 0)])
-def test_the_pg17_source_stays_at_the_held_tag_when_the_pin_moves_past_it(world, monkeypatch, version):
+@pytest.mark.parametrize("version", [(1, 0, 2), (1, 2, 0), (2, 0, 0)])
+def test_the_pg17_source_is_the_same_release_at_it_and_past_it(world, monkeypatch, version):
     tag = _pin(monkeypatch, version)
     _old_pg17(world)
     _release(world)
@@ -117,8 +117,8 @@ def test_every_other_install_takes_the_asked_tags_default(world, cluster, tag):
 
 
 def test_a_refused_pg19_download_of_the_same_tag_is_not_reused(world, monkeypatch):
-    """A client without this selection cached the held tag's PostgreSQL 19 default as refused: same tag, another asset."""
-    tag = _pin(monkeypatch, _HELD)
+    """A client without this selection cached the source release's PostgreSQL 19 default as refused: same tag, another asset."""
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
     refused = world.cfg / "service" / "pg-refused"
@@ -136,7 +136,7 @@ def test_a_refused_pg19_download_of_the_same_tag_is_not_reused(world, monkeypatc
 
 
 def test_a_placed_variant_is_used_again_without_a_download(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
 
@@ -148,7 +148,7 @@ def test_a_placed_variant_is_used_again_without_a_download(world, monkeypatch):
 
 
 def test_a_variant_without_pg_background_is_named_and_not_downloaded_again(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world, variant_has_background=False)
     pg_bundle_refresh.install_and_extract_pg_bundle(tag, world.cfg, installed_by="test", quiesce=None)
@@ -162,7 +162,7 @@ def test_a_variant_without_pg_background_is_named_and_not_downloaded_again(world
 
 @pytest.mark.parametrize("lost", ["tree", "tree-and-archive"])
 def test_a_lost_variant_tree_is_restored_from_the_same_asset(world, monkeypatch, lost):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
     _leg(tag, world)
@@ -180,7 +180,7 @@ _REPORTING_MODES = [{"dry_run": True}, {"acquire": False}, {"unattended": True}]
 
 @pytest.mark.parametrize("mode", _REPORTING_MODES, ids=["dry-run", "report-only", "unattended"])
 def test_the_reported_remedy_names_the_pg17_bundle(world, monkeypatch, mode):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
 
     (line,) = _leg(tag, world, **mode)
@@ -196,7 +196,7 @@ def test_the_reported_remedy_names_the_pg17_bundle(world, monkeypatch, mode):
     ({"vector": "0.7.4"}, ("pgvector 0.8.7", "0.7.4")),       # the variant's pgvector is another line
 ], ids=["major-mismatch", "vector-line"])
 def test_no_remedy_is_promised_that_would_be_refused(world, monkeypatch, kw, said):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world, **kw)
 
     lines = [line for mode in _REPORTING_MODES for line in _leg(tag, world, **mode)]
@@ -231,7 +231,7 @@ def _installed_pair(world, *, vector: str = "0.8.2") -> None:
 
 
 def _install_binary(world, tag: str):
-    engine = {"asset": "engine", "version": "1.0.2", "sha256": "a" * 64, "source_url": "u"}
+    engine = {"asset": "engine", "version": tag.rsplit("v", 1)[1], "sha256": "a" * 64, "source_url": "u"}
     with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
         return CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
 
@@ -278,7 +278,7 @@ def _cold_start(world, monkeypatch) -> None:
 
 @pytest.mark.parametrize("route", _ROUTES)
 def test_a_pg17_install_with_pg_background_moves_to_the_latest_17_bundle(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
 
@@ -293,14 +293,14 @@ def test_a_pg17_install_with_pg_background_moves_to_the_latest_17_bundle(world, 
 
 @pytest.mark.parametrize("route", _ROUTES)
 def test_an_install_on_the_latest_17_bundle_is_left_alone(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _leg(tag, world)
     before = world.marker(), _pair(world)
     world.fetched.clear()
     world.events.clear()
-    tag = _pin(monkeypatch, (1, 0, 3))  # a later release has no newer PostgreSQL 17 bundle
+    tag = _pin(monkeypatch, (1, 0, 4))  # a later release has no newer PostgreSQL 17 bundle
 
     said = _run(route, world, monkeypatch, tag)
 
@@ -311,7 +311,7 @@ def test_an_install_on_the_latest_17_bundle_is_left_alone(world, monkeypatch, ro
 
 @pytest.mark.parametrize("route", ["nx-upgrade", "converged"])
 def test_a_pg19_install_is_left_alone(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     world.install_old(background=True, variant="old", cluster="19", pg_version="19.0", vector="1.0.0")
     _release(world)
 
@@ -323,7 +323,7 @@ def test_a_pg19_install_is_left_alone(world, monkeypatch, route):
 @pytest.mark.parametrize("route", _ROUTES)
 def test_a_17_install_on_a_newer_pgvector_line_is_left_alone(world, monkeypatch, route):
     """RDR-272 takes a 17 install to pgvector 1.0.0 as its own step; the 0.8.7 variant is not newer than that."""
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world, vector="1.0.0")
     _release(world)
     before = world.marker(), _pair(world)
@@ -336,7 +336,7 @@ def test_a_17_install_on_a_newer_pgvector_line_is_left_alone(world, monkeypatch,
 
 
 def test_the_same_bytes_under_an_older_release_name_are_not_swapped(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _leg(tag, world)
@@ -353,7 +353,7 @@ def test_the_same_bytes_under_an_older_release_name_are_not_swapped(world, monke
 
 @pytest.mark.parametrize("failure", ["service-survives", "postgres-will-not-stop"])
 def test_a_failed_refresh_leaves_a_bootable_prior_package_and_its_receipt(world, monkeypatch, failure):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -381,7 +381,7 @@ def test_a_failed_refresh_leaves_a_bootable_prior_package_and_its_receipt(world,
 
 @pytest.mark.parametrize("route", ["converged", "install-binary"])
 def test_after_a_refresh_a_cold_start_restores_the_new_17_archive(world, monkeypatch, route):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _run(route, world, monkeypatch, tag)
@@ -397,7 +397,7 @@ def test_after_a_refresh_a_cold_start_restores_the_new_17_archive(world, monkeyp
 @pytest.mark.parametrize("variable", ["NEXUS_PG_BIN", "NEXUS_PG_BUNDLE"])
 @pytest.mark.parametrize("route", ["converged", "install-binary"])
 def test_a_conflicting_override_refuses_the_move(world, monkeypatch, route, variable):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -422,7 +422,7 @@ def test_a_conflicting_override_refuses_the_move(world, monkeypatch, route, vari
 @pytest.mark.parametrize("route", ["converged", "install-binary"])
 def test_an_override_naming_the_active_archive_holds_the_install(world, monkeypatch, route):
     """Replacing the tree under it would make the override conflict at the next start."""
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -508,7 +508,7 @@ _SWAP_ROUTES = [*_ROUTES, "install-seam"]
 @pytest.mark.parametrize("running", [True, False], ids=["postgres-running", "postgres-stopped"])
 @pytest.mark.parametrize("route", _SWAP_ROUTES)
 def test_the_old_tree_and_recovery_pair_stay_until_the_new_server_has_started(world, monkeypatch, route, running):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = _pair(world)
@@ -529,7 +529,7 @@ def test_the_old_tree_and_recovery_pair_stay_until_the_new_server_has_started(wo
 @pytest.mark.parametrize("running", [True, False], ids=["postgres-running", "postgres-stopped"])
 @pytest.mark.parametrize("route", _SWAP_ROUTES)
 def test_a_new_server_that_does_not_start_leaves_the_install_on_its_old_package(world, monkeypatch, route, running):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -555,7 +555,7 @@ def test_a_new_server_that_does_not_start_leaves_the_install_on_its_old_package(
 
 
 def test_an_engine_change_whose_new_server_does_not_start_still_restarts_the_service(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _servers(world, monkeypatch, refuses=("pg17",))
@@ -574,7 +574,7 @@ def test_an_engine_change_whose_new_server_does_not_start_still_restarts_the_ser
     ({"refuses": ("pg17",), "stop_fails_after_start": True}, "pg17"),  # cannot be put back under a running server
 ], ids=["neither-starts", "cannot-put-back"])
 def test_a_refresh_that_leaves_no_server_needs_a_human(world, monkeypatch, kw, tree):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = _pair(world)
@@ -589,7 +589,7 @@ def test_a_refresh_that_leaves_no_server_needs_a_human(world, monkeypatch, kw, t
 
 @pytest.mark.parametrize("missing", ["nexus-pg.meta.json", "archive"])
 def test_half_a_recovery_pair_is_not_overwritten_before_the_new_server_starts(world, monkeypatch, missing):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     service = world.cfg / "service"
@@ -614,7 +614,7 @@ def test_half_a_recovery_pair_is_not_overwritten_before_the_new_server_starts(wo
 
 
 def test_a_recovery_pair_that_cannot_be_saved_is_reported_and_saved_by_the_next_run(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = _pair(world)
@@ -643,7 +643,7 @@ def test_a_recovery_pair_that_cannot_be_saved_is_reported_and_saved_by_the_next_
 
 
 def test_install_binary_prints_no_path_that_is_gone_when_it_ends(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
 
@@ -659,7 +659,7 @@ def test_install_binary_prints_no_path_that_is_gone_when_it_ends(world, monkeypa
 @pytest.mark.parametrize("route", ["converged", "engine-change"])
 def test_a_running_data_move_holds_the_pg17_move(world, monkeypatch, route):
     """With the REAL busy rule: this install has pg_background, so a working move can be running on it."""
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -677,7 +677,7 @@ def test_a_running_data_move_holds_the_pg17_move(world, monkeypatch, route):
 
 
 def test_doctor_has_a_row_for_a_deferred_move_until_it_happens(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     world.busy = "the engine reports background work"
@@ -696,7 +696,7 @@ def test_doctor_has_a_row_for_a_deferred_move_until_it_happens(world, monkeypatc
 
 
 def test_a_corrupt_vector_control_is_a_refusal_not_a_crash(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     (world.root / _EXT / "vector.control").write_bytes(b"\xff\xfe\x00 not text")
@@ -713,7 +713,7 @@ def test_a_corrupt_vector_control_is_a_refusal_not_a_crash(world, monkeypatch):
 
 
 def test_an_installed_pgvector_version_that_cannot_be_read_is_logged(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     (world.root / _EXT / "vector.control").write_text("comment = 'no version'\n", encoding="utf-8")
@@ -726,7 +726,7 @@ def test_an_installed_pgvector_version_that_cannot_be_read_is_logged(world, monk
 
 
 def test_nx_upgrade_says_when_an_override_keeps_the_pg17_bundle(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     monkeypatch.setenv("NEXUS_PG_BUNDLE", str(binary_install.pg_bundle_dest(world.cfg)))
@@ -738,7 +738,7 @@ def test_nx_upgrade_says_when_an_override_keeps_the_pg17_bundle(world, monkeypat
 
 
 def test_only_the_pg17_variant_is_verified_against_its_own_release_identity(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _old_pg17(world)
     _release(world)
     _leg(tag, world)
@@ -758,7 +758,7 @@ def test_only_the_pg17_variant_is_verified_against_its_own_release_identity(worl
     assert world.identities == [None]
 
 
-def test_a_pin_at_the_1_0_0_threshold_takes_the_variant_from_the_held_tag(world, monkeypatch):
+def test_a_pin_at_the_1_0_0_threshold_takes_the_variant_from_the_source_release(world, monkeypatch):
     """1.0.0 is where the default moved to PostgreSQL 19; it was never published, so the variant is not asked of it."""
     tag = _pin(monkeypatch, (1, 0, 0))
     _old_pg17(world)
@@ -773,7 +773,7 @@ def test_a_pin_at_the_1_0_0_threshold_takes_the_variant_from_the_held_tag(world,
 def test_a_refresh_of_a_stopped_cluster_never_starts_it(world, monkeypatch):
     """The upgrade harness's shape: PostgreSQL already stopped, the service restart left to the caller. A start and stop
     of the install's own cluster here wrote a shutdown checkpoint into it (176 bytes of WAL, trial leg 3h B)."""
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     _servers(world, monkeypatch, running=False)
@@ -794,7 +794,7 @@ def test_a_refresh_of_a_stopped_cluster_never_starts_it(world, monkeypatch):
 
 @pytest.mark.parametrize("running", [True, False], ids=["during-the-start", "during-the-trial"])
 def test_an_interrupted_proof_puts_the_old_package_back(world, monkeypatch, running):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -831,7 +831,7 @@ def _leave_an_unproven_tree(world, monkeypatch, tag: str, how: str) -> None:
 @pytest.mark.parametrize("how", ["interrupted", "refused"])
 @pytest.mark.parametrize("route", ["converged", "engine-change", "install-binary"])
 def test_a_tree_left_unproven_is_proven_or_undone_by_the_next_run(world, monkeypatch, route, how, starts):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -856,7 +856,7 @@ def test_a_tree_left_unproven_is_proven_or_undone_by_the_next_run(world, monkeyp
 
 
 def test_another_archive_over_an_unproven_tree_falls_back_to_the_last_proven_one(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker()
@@ -876,7 +876,7 @@ def test_another_archive_over_an_unproven_tree_falls_back_to_the_last_proven_one
 @pytest.mark.parametrize("running", [True, False], ids=["postgres-running", "postgres-stopped"])
 @pytest.mark.parametrize("route", ["converged", "engine-change", "install-binary"])
 def test_the_displaced_archive_is_kept_and_restores_the_old_package(world, monkeypatch, route, running):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = world.marker(), _pair(world)
@@ -895,7 +895,7 @@ def test_the_displaced_archive_is_kept_and_restores_the_old_package(world, monke
 
 
 def test_a_half_saved_pair_does_not_overwrite_the_kept_archive(world, monkeypatch):
-    tag = _pin(monkeypatch, _HELD)
+    tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
     _release(world)
     before = _pair(world)
