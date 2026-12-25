@@ -79,9 +79,9 @@ def test_a_codex_thread_resumed_after_its_identity_was_removed_gets_a_new_one(tm
     assert resumed.identity not in (None, first)
 
 
-def test_a_claude_session_that_wakes_to_a_removed_identity_keeps_running_and_its_next_clear_binds_a_new_one(
+def test_a_claude_session_that_wakes_to_a_removed_identity_binds_a_new_one(
         tmp_path: Path) -> None:
-    """A Claude-owned lease binds through the SessionStart hook only: until then the heartbeat is refused and says so."""
+    """The server binds in the removed one's place on the refused heartbeat, as its pending bind does."""
     engine, now = FakeEngine(), [1_000_000.0]
     procs = FakeProcesses(tmp_path / "sessions")
     procs.start(100, T0, started_at=100_000, session_id="sid-1")
@@ -98,14 +98,12 @@ def test_a_claude_session_that_wakes_to_a_removed_identity_keeps_running_and_its
 
     engine.remove(first)
     now[0] += ASLEEP_S
-    records = set(engine.records)
     woke = lease.tick()
-    assert "unknown_identity" in (woke.error or "") and not woke.renewed and not lease.superseded
-    assert lease.identity == first and set(engine.records) == records, "a heartbeat of a Claude session mints nothing"
-
-    procs.set_session(100, "sid-2")
-    second = hook("clear", "sid-2")
+    second = lease.identity
+    assert woke.removed and woke.rebound and woke.error is None and not lease.superseded
     assert second not in (None, first)
+
+    assert engine.sessions["sid-1"][0] == second
     now[0] += 61
-    rebound = lease.tick()
-    assert rebound.error is None and rebound.renewed and lease.identity == second
+    after = lease.tick()
+    assert after.error is None and after.renewed and lease.identity == second

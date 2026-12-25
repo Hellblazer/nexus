@@ -483,7 +483,8 @@ cleanup of local token, pending and temp files (a start that defers its bind
 still cleans pending and temp files itself).
 Retention and `purge` read these recorded verdicts. The callers of `bind` are
 the SessionStart hook, the `nx identity` commands, the MCP server (renewal,
-refresh, `end`, the `/branch` fork row and the pending bind below) and the `nx` operator dispatcher (a delegated identity's
+refresh, `end`, the `/branch` fork row, the pending bind below and the bind in place of an identity the engine has
+removed) and the `nx` operator dispatcher (a delegated identity's
 `start`, renewal and `end`); the hook and the commands authenticate with the
 tenant credential the `nx` CLI already uses (in local mode; a cloud install's CLI holds the data credential, which the self-service rules above serve), the MCP server with the data
 credential it holds. The data credential may start, resume, fork, refresh and
@@ -770,9 +771,11 @@ has long expired and the engine answers 404 to it. A standalone MCP server binds
 a new identity on its first heartbeat after the wake, and so does a Codex one,
 except that a thread whose first use after the wake is the prompt-time mailbox
 look gets none until its next tool call. A closed Codex thread resumed after the
-removal gets a new one as well. A Claude session's heartbeat is refused
-`unknown_identity` until a SessionStart (`clear`, `resume` or a restart) binds a
-new one. A running Claude session that nothing renews (`NX_IDENTITY_LEASE=0`)
+removal gets a new one as well. A Claude session's server does the same: on the
+heartbeat refused `unknown_identity` it drops the identity and binds a new one
+with the data credential, by the row for a resume of a session no index has, as
+its pending bind does; while that bind fails it is retried on each heartbeat. A
+running Claude session that nothing renews (`NX_IDENTITY_LEASE=0`)
 lapses like any other, is removed the same way and binds a new one at its next
 SessionStart. A seat is never removed. The identity token, which lives one hour,
 is refreshed whenever it has under 50 minutes left, so it holds at least 50
