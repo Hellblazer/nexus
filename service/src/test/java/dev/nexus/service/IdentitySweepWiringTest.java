@@ -26,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_ALIASES;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -176,5 +177,53 @@ class IdentitySweepWiringTest {
         NexusService.TupleSweepRunResult clear = service.runScheduledTupleSweep(now);
         assertThat(clear.incompleteCause()).isEqualTo(NexusService.TupleSweepIncompleteCause.NONE);
         call("GET", "/" + due, null, 404);
+    }
+
+    /**
+     * The sweep reports the tenant as failed for a row the identity pass skips, and for a pass that gives up after three
+     * in a row. An alias, which only a seat has, holds a record by a foreign key that does not cascade.
+     */
+    @Test
+    void aRowTheIdentityArmCannotRemoveIsATenantErrorAndThreeInARowEndTheArm() throws Exception {
+        TenantScope scope = new TenantScope(ds);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            String id = (String) call("POST", "", Map.of("kind", "ephemeral", "created_by", "session",
+                "bind", bind("row-" + i, 40 + i)), 200).get("id");
+            call("POST", "/" + id + "/bind", Map.of("event", "end", "expected_generation", 1), 200);
+            scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_RECORDS).set(IDENTITY_RECORDS.ENDED_AT, now.minusDays(31))
+                .where(IDENTITY_RECORDS.TENANT_ID.eq(TENANT)).and(IDENTITY_RECORDS.ID.eq(id)).execute());
+            ids.add(id);
+        }
+        assertThat(ids).as("the pass takes them in this order").isSorted();
+        String good = ids.get(3);
+        for (String id : ids.subList(0, 3)) {
+            scope.withTenant(TENANT, ctx -> ctx.insertInto(IDENTITY_ALIASES)
+                .set(IDENTITY_ALIASES.TENANT_ID, TENANT).set(IDENTITY_ALIASES.NAME, "pin-" + id)
+                .set(IDENTITY_ALIASES.IDENTITY_ID, id).set(IDENTITY_ALIASES.STATE, "retired")
+                .set(IDENTITY_ALIASES.SINCE, now).execute());
+        }
+        try {
+            assertThat(service.runScheduledTupleSweep(now).incompleteCause()).as("three in a row")
+                .isEqualTo(NexusService.TupleSweepIncompleteCause.TENANT_ERROR);
+            call("GET", "/" + good, null, 200);
+
+            unpin(scope, ids.subList(1, 3));
+            assertThat(service.runScheduledTupleSweep(now).incompleteCause()).as("one bad row, skipped")
+                .isEqualTo(NexusService.TupleSweepIncompleteCause.TENANT_ERROR);
+            call("GET", "/" + good, null, 404);
+            call("GET", "/" + ids.get(1), null, 404);
+            call("GET", "/" + ids.get(0), null, 200);
+        } finally {
+            unpin(scope, ids.subList(0, 3));
+        }
+        assertThat(service.runScheduledTupleSweep(now).incompleteCause()).isEqualTo(NexusService.TupleSweepIncompleteCause.NONE);
+        call("GET", "/" + ids.get(0), null, 404);
+    }
+
+    private static void unpin(TenantScope scope, java.util.List<String> ids) {
+        scope.withTenant(TENANT, ctx -> ctx.deleteFrom(IDENTITY_ALIASES)
+            .where(IDENTITY_ALIASES.TENANT_ID.eq(TENANT)).and(IDENTITY_ALIASES.IDENTITY_ID.in(ids)).execute());
     }
 }

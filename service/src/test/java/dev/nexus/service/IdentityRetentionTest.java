@@ -22,6 +22,7 @@ import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_COUNTERS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_WORK;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * RDR-253 Step 1 (nexus-hczdo.1.1): retention, on a clock the test sets. Ephemeral and delegated identities are
@@ -207,50 +208,106 @@ class IdentityRetentionTest {
     }
 
     /**
-     * One identity whose lapse throws and one whose removal throws, both sorting before a good one: the pass skips them,
-     * removes the good one and still runs its prunes. Another transaction holds those two rows' locks for the whole pass,
-     * so each of their statements runs into the statement timeout.
+     * A row that cannot be removed: an alias, which only a seat has, holds the record by a foreign key that does not
+     * cascade. Three such rows here, never three in a row, so the pass skips each and goes on.
      */
     @Test
-    void aRowThatCannotBeLapsedOrRemovedIsSkippedAndThePassGoesOn() throws Exception {
+    void aRowThatCannotBeRemovedIsSkippedAndThePassGoesOn() {
         String t = IdentityTestEnv.freshTenant();
         env.clock.set(T0);
-        String noLapse = ephemeral(t, "f1", 12, Map.of());
-        String noDelete = ephemeral(t, "f2", 13, Map.of());
-        String fine = ephemeral(t, "f3", 14, Map.of());
-        assertThat(java.util.List.of(noLapse, noDelete, fine)).as("the pass takes them in this order").isSorted();
-        env.putTuple(t, "mailbox/" + noDelete);
-        env.clock.set(T0.plus(Duration.ofDays(200)));
-        // noDelete is lapsed before the lock is taken, so only its removal is left to fail.
-        assertThat(env.get(t, "/" + noDelete).str("state")).isEqualTo("lapsed");
-
-        var locked = new java.util.concurrent.CountDownLatch(1);
-        var release = new java.util.concurrent.CountDownLatch(1);
-        Thread holder = Thread.ofVirtual().start(() -> env.scope.withTenant(t, ctx -> {
-            ctx.selectFrom(IDENTITY_RECORDS)
-                .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.in(noLapse, noDelete)).forUpdate().fetch();
-            locked.countDown();
-            try {
-                release.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return null;
-        }));
-        try {
-            assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-            Map<String, Integer> pass = env.repo.runRetention(t, Duration.ofMillis(500));
-            assertThat(pass).containsEntry("failed", 2).containsEntry("tombstoned", 1);
-            assertThat(pass.get("bindings_pruned")).as("the prunes ran after the failures").isPositive();
-        } finally {
-            release.countDown();
-            holder.join();
+        String bad1 = ephemeral(t, "f1", 12, Map.of());
+        String bad2 = ephemeral(t, "f2", 13, Map.of());
+        String good1 = ephemeral(t, "f3", 14, Map.of());
+        String bad3 = ephemeral(t, "f4", 15, Map.of());
+        String good2 = ephemeral(t, "f5", 16, Map.of());
+        assertThat(java.util.List.of(bad1, bad2, good1, bad3, good2)).as("the pass takes them in this order").isSorted();
+        for (String id : java.util.List.of(bad1, bad2, bad3)) {
+            pin(t, id);
         }
-        assertThat(env.get(t, "/" + fine).status()).isEqualTo(404);
-        assertThat(env.get(t, "/" + noDelete).status()).as("rolled back whole").isEqualTo(200);
-        assertThat(env.tupleCount(t, "mailbox/" + noDelete)).isEqualTo(1);
-        assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
-        assertThat(env.repo.runRetention(t)).as("left for the next pass").containsEntry("failed", 0).containsEntry("tombstoned", 2);
+        env.putTuple(t, "mailbox/" + bad1);
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+
+        Map<String, Integer> pass = env.repo.runRetention(t);
+        assertThat(pass).containsEntry("failed", 3).containsEntry("tombstoned", 2);
+        assertThat(pass.get("bindings_pruned")).as("the prunes ran").isPositive();
+        assertThat(env.get(t, "/" + good2).status()).isEqualTo(404);
+        assertThat(env.get(t, "/" + bad1).status()).as("rolled back whole").isEqualTo(200);
+        assertThat(env.tupleCount(t, "mailbox/" + bad1)).isEqualTo(1);
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(2);
+
+        unpin(t);
+        assertThat(env.repo.runRetention(t)).as("left for the next pass").containsEntry("failed", 0).containsEntry("tombstoned", 3);
+    }
+
+    @Test
+    void threeRowsFailingInARowEndTheTenantsPass() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        java.util.List<String> bad = java.util.List.of(ephemeral(t, "h1", 17, Map.of()), ephemeral(t, "h2", 18, Map.of()),
+            ephemeral(t, "h3", 19, Map.of()));
+        String good = ephemeral(t, "h4", 20, Map.of());
+        assertThat(java.util.List.of(bad.get(0), bad.get(1), bad.get(2), good)).isSorted();
+        bad.forEach(id -> pin(t, id));
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+
+        assertThatThrownBy(() -> env.repo.runRetention(t)).hasStackTraceContaining("identity_aliases_identity_fk");
+        assertThat(env.get(t, "/" + good).status()).as("the pass ended before it").isEqualTo(200);
+        assertThat(env.audit(t, "identity_tombstone")).isEmpty();
+    }
+
+    /**
+     * Another transaction holds the row lock of the first identity, so its statement runs into the statement timeout: in
+     * the removal when its lapse is already written, in the lapse when it is not. Either ends the pass at once.
+     */
+    @Test
+    void aStatementTimeoutEndsTheTenantsPassAtOnce() throws Exception {
+        for (boolean lapsedBefore : new boolean[] {true, false}) {
+            String t = IdentityTestEnv.freshTenant();
+            env.clock.set(T0);
+            String held = ephemeral(t, "k1", 21, Map.of());
+            String good = ephemeral(t, "k2", 22, Map.of());
+            assertThat(java.util.List.of(held, good)).isSorted();
+            env.clock.set(T0.plus(Duration.ofDays(200)));
+            assertThat(env.get(t, "/" + good).str("state")).isEqualTo("lapsed");
+            if (lapsedBefore) {
+                assertThat(env.get(t, "/" + held).str("state")).isEqualTo("lapsed");
+            }
+
+            var locked = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            Thread holder = Thread.ofVirtual().start(() -> env.scope.withTenant(t, ctx -> {
+                ctx.selectFrom(IDENTITY_RECORDS)
+                    .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.eq(held)).forUpdate().fetch();
+                locked.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            }));
+            try {
+                assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThatThrownBy(() -> env.repo.runRetention(t, Duration.ofMillis(500)))
+                    .hasStackTraceContaining("statement timeout");
+            } finally {
+                release.countDown();
+                holder.join();
+            }
+            assertThat(env.get(t, "/" + good).status()).as("not reached, lapsed before: %s", lapsedBefore).isEqualTo(200);
+        }
+    }
+
+    private void pin(String tenant, String id) {
+        env.scope.withTenant(tenant, ctx -> ctx.insertInto(IDENTITY_ALIASES)
+            .set(IDENTITY_ALIASES.TENANT_ID, tenant).set(IDENTITY_ALIASES.NAME, "pin-" + id)
+            .set(IDENTITY_ALIASES.IDENTITY_ID, id).set(IDENTITY_ALIASES.STATE, "retired")
+            .set(IDENTITY_ALIASES.SINCE, java.time.OffsetDateTime.ofInstant(T0, java.time.ZoneOffset.UTC)).execute());
+    }
+
+    private void unpin(String tenant) {
+        env.scope.withTenant(tenant, ctx -> ctx.deleteFrom(IDENTITY_ALIASES)
+            .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).execute());
     }
 
     @Test
