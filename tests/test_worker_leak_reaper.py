@@ -376,6 +376,29 @@ class TestStaleRootDiscovery:
         assert "stale tmp-run drain was skipped" in notices[0] and str(tmp_path / "p") in notices[0]
         assert "unchecked" in notices[0]
 
+    def test_on_windows_the_session_end_reap_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """The END half of the session reaper fixture in tests/conftest.py, driven through the fixture itself:
+        elsewhere it reaps under the run's own basetemp, on Windows it only says the reap was skipped."""
+        notices: list[str] = []
+        reaped_under: list[Path] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        monkeypatch.setattr(cf, "_drain_stale_roots_at_start", lambda basetemp: [])
+        monkeypatch.setattr(cf, "reap_leaked_test_daemons", lambda **k: reaped_under.append(k["tmp_root"]) or [])
+        factory = type("Factory", (), {"getbasetemp": lambda self: tmp_path})()
+
+        def run_fixture(platform: str) -> None:
+            setattr_in(monkeypatch, "tests._start_reap", "sys.platform", platform)
+            assert list(cf._reap_leaked_test_daemons.__wrapped__(factory)) == [None]
+
+        run_fixture("linux")
+        assert reaped_under == [tmp_path] and notices == []
+        run_fixture("win32")
+        assert reaped_under == [tmp_path], "the win32 END pass must not reap"
+        assert len(notices) == 1, notices
+        assert "END reap was skipped" in notices[0] and "unchecked" in notices[0]
+
     def test_a_garbage_lock_skips_one_root_not_the_whole_scan(self, tmp_path: Path) -> None:
         """A lock naming a pid too large for kill() raises OverflowError, which
         must read as "not live" for that root rather than empty the scan."""

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The start-of-run drains: the reaper fixture's START pass and the crashed-run tmp tree drain
-(moved out of ``tests/conftest.py``, nexus-zzbtl).
+"""The reaper passes that need a process listing: the reaper fixture's START and END passes and the crashed-run
+tmp tree drain (moved out of ``tests/conftest.py``, nexus-zzbtl).
 
 ``tests/conftest.py`` keeps ``_drain_stale_roots_at_start`` and ``_drain_stale_tmp_run`` as thin names that
 pass in its own ``stale_pytest_roots``, ``_ps_all`` and ``reap_leaked_test_daemons``, so a test that patches
 those on the conftest module still steers the drain.
 
-Windows has no process listing to give either drain (no POSIX ``ps``, and the reap matches command lines,
-which ``tasklist`` does not print), so nothing is probed there and the summary says the roots are unchecked.
+Windows has no process listing to give any of them (no POSIX ``ps``, and the reap matches command lines,
+which ``tasklist`` does not print), so nothing is probed there and the summary says the daemons are unchecked.
 """
 from __future__ import annotations
 
@@ -24,6 +24,15 @@ def _note_skipped_on_windows(what: str) -> None:
         f"process listing is not available on Windows, so {what}; "
         f"whether any of their daemons is still running is unchecked"
     )
+
+
+def reap_own_root_at_end(basetemp: Path, *, reap: Callable[..., list[tuple[str, int]]]) -> list[tuple[str, int]]:
+    """The END pass: this run's own leaks under *basetemp*; returns ``(label, pid)`` per signal sent."""
+    if sys.platform == "win32":
+        # No path in the line: each xdist worker has its own basetemp, and identical lines print once with a count.
+        _note_skipped_on_windows("this run's END reap was skipped for its own pytest root")
+        return []
+    return reap(tmp_root=basetemp)
 
 
 def drain_stale_tmp_run(

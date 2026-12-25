@@ -18,7 +18,7 @@ from nexus.db.t3 import T3Database
 
 from tests import _bounded_ps, _storage_touch_guard
 from tests._manager_probe import diff_manager_state, snapshot_manager_state
-from tests._start_reap import drain_stale_roots_at_start, drain_stale_tmp_run
+from tests._start_reap import drain_stale_roots_at_start, drain_stale_tmp_run, reap_own_root_at_end
 from tests._pytest_args import is_full_suite as _is_full_suite
 from tests._real_config_live_state import EXEMPTION_HOMES, is_live_session_state
 
@@ -4834,7 +4834,7 @@ def _reap_leaked_test_daemons(tmp_path_factory):
 
     # END: this run's own leaks, on a clean exit. Cannot fire on a kill; that
     # is what the START pass above is for.
-    reaped = reap_leaked_test_daemons(tmp_root=basetemp)
+    reaped = reap_own_root_at_end(basetemp, reap=reap_leaked_test_daemons)
     if reaped:
         print(f"\n[nexus-1odsl] reaped {len(reaped)} leaked daemon(s): {reaped}")
         print(f"\n[nexus-1odsl] reaped {len(reaped)} leaked aspect-worker daemon(s): {reaped}")
