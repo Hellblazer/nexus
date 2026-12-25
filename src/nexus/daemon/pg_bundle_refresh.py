@@ -470,7 +470,27 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
 
     Keep at most one refused download beside the active archive, outside the
     installer's search path. A later refresh must run the guard again.
+
+    Refused while a major-version upgrade is unfinished: admission moves this pair by its recorded digests.
     """
+    with _start_fence(config_dir):
+        return _place_archive(config_dir, archive, dest, provenance)
+
+
+def _start_fence(config_dir: Path) -> AbstractContextManager[None]:
+    """The upgrade start fence (nexus-3rc7t.9), deferred for CLI startup cost."""
+    from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred import
+
+    return pg_start(config_dir)
+
+
+def _refuse_if_fenced(config_dir: Path) -> None:
+    from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 - deferred import
+
+    refuse_if_fenced(config_dir)
+
+
+def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred import
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred import
 
@@ -551,6 +571,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
     The return carries what :func:`apply_refresh` still has to do, or ``done`` when nothing is
     left. A bundle that lacks pg_background and was already made from this tag is not downloaded
     again: the release's own bundle is what is missing it."""
+    from nexus.daemon.service_registry import StartFencedError  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     prep = PreparedBundle(tag=tag)
@@ -558,6 +579,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         if not refresh_applicable(config_dir):
             prep.done = BundleRefresh()
             return prep
+        _refuse_if_fenced(config_dir)  # before anything is downloaded or staged; caught below, never raises
         key = (str(config_dir), tag)
         if key in _REFRESH_FAILURES:
             why, refused = _REFRESH_FAILURES[key]
@@ -578,7 +600,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
             lacks = bundle_lacks_pg_background(config_dir)
             prep.done = BundleRefresh(problem=replacement_outlook(config_dir, tag)[1]) if lacks else BundleRefresh()
             return prep
-    except pg_bundle.PgBundleSwapRefused as exc:
+    except (pg_bundle.PgBundleSwapRefused, StartFencedError) as exc:
         prep.done = BundleRefresh(problem=str(exc))
         return prep
     root = pg_bundle.bundle_extract_root(config_dir)
@@ -680,6 +702,7 @@ def refresh_bundle_alongside_engine(
     from nexus.daemon.replace_quiesce import RestartAfterReplaceError, SharedQuiesce  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
+    _refuse_if_fenced(config_dir)  # nexus-3rc7t.9: neither the engine nor the bundle is replaced
     pg_bundle.check_pg17_override(config_dir)
     hold = None if _awaits_pg_upgrade(config_dir) else _hold_reason(config_dir, unattended)  # nothing to hold back
     if hold is not None:

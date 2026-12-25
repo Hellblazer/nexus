@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus.daemon.binary_install import pg_bundle_dest
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Action, Phase, Rollback
 from tests._module_seam import setattr_in
@@ -40,7 +41,7 @@ LEGAL: set[tuple[Phase, Phase]] = {
     (Phase.ROLLING_BACK, Phase.ROLLED_BACK),
 }
 
-REFUSING = {Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK}
+REFUSING = {*PRE_SWAP[1:], Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK}
 
 
 @dataclass
@@ -323,7 +324,7 @@ def test_an_unreadable_file_refuses(world: World) -> None:
 
 
 @pytest.mark.parametrize("phase", list(Phase))
-def test_start_is_refused_only_while_the_swap_is_unadmitted(world: World, phase: Phase) -> None:
+def test_start_is_refused_from_the_fence_until_admission(world: World, phase: Phase) -> None:
     world.at(phase)
     assert world.read().phase is phase
     assert (st.start_refusal(world.cfg) is not None) is (phase in REFUSING)
@@ -354,6 +355,16 @@ def test_refusal_names_the_command_for_this_config_dir(tmp_path: Path, phase: Ph
     if phase is Phase.ROLLING_BACK:
         assert "--apply" not in refusal
     assert "PostgreSQL 17 to 19" in refusal
+
+
+@pytest.mark.parametrize("left", ["nexus-pg.meta.json", "the archive"])
+def test_admitted_is_refused_until_the_recovery_pair_has_moved(world: World, left: str) -> None:
+    world.at(Phase.ADMITTED)
+    pending = world.cfg / "service" / "pg19-pending"
+    pending.mkdir()
+    (pending / (pg_bundle_dest(world.cfg).name if left == "the archive" else left)).write_bytes(b"19")
+    refusal = st.start_refusal(world.cfg)
+    assert refusal is not None and "--rollback --discard-writes-since-upgrade" in refusal
 
 
 # -- transitions ------------------------------------------------------------

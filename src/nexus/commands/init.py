@@ -722,6 +722,15 @@ def _provision_postgres_step() -> None:
         raise SystemExit(1)
 
     config_dir = _config.nexus_config_dir()
+    from nexus.daemon.service_registry import StartFencedError  # noqa: PLC0415 — deferred local import, as above
+    from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 — deferred local import, as above
+
+    try:
+        refuse_if_fenced(config_dir)  # nexus-3rc7t.9: said here, not as a failed bundle extraction below
+    except StartFencedError as exc:
+        click.echo(f"\n{exc}", err=True)
+        raise SystemExit(1)
+
     click.echo("\nProvisioning local Postgres cluster for the service backend …")
 
     # nexus always provisions from its own signed PG bundle (GH #1381 /

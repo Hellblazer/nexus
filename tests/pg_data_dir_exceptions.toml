@@ -18,6 +18,7 @@
 "tests/daemon/test_service_status_clarity.py" = "calls pg_provision.provision(tmp_path / 'cfg') with discover_pg_binaries, check_pgvector_available and _init_cluster patched; the pre-flight raises before any cluster work"
 "tests/db/test_pg_provision_root_guard.py" = "provision(config_dir=tmp_path) is stopped by a faked root-user guard or a tripwire before bootstrap_superuser; no initdb or postmaster runs"
 "tests/test_smart_app_control.py" = "provision(config_dir=tmp_path) is refused by a faked Smart App Control probe before the bundle is touched; no initdb or postmaster runs"
+"tests/daemon/test_pg_major_fence.py" = "drives every PostgreSQL starter at the upgrade fence with _provision_impl patched; the data directories are hand-written PG_VERSION files and no initdb or postmaster runs"
 
 # Real clusters that stay on disk. Empty since nexus-0ajjm: the five provision()-driven files (test_pg_provision,
 # test_pg_provision_ca3_bundle, test_pg_bundle_relocation, test_pg_scram_auth and the storage-service pg_monitor

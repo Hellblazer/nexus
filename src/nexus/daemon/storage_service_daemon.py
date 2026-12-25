@@ -111,6 +111,8 @@ from nexus.daemon.service_registry import (
     ElectionBusyError,
     ServiceRegistry,
     ServiceSupervisor,
+    SpawnLockBusyError,
+    StartFencedError,
     clear_stop_marker,
     exit_if_process_unowned,
     fenced_exit_code,
@@ -2896,24 +2898,19 @@ class StorageServiceSupervisor:
         invisible for the rest of a potentially 20+ minute migration wait
         — see ``readiness.ReadinessStopRequestedError``.
         """
+        from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred, as the other db imports here
+
         self._config_dir.mkdir(parents=True, exist_ok=True)
-        lock_path = self._config_dir / _SPAWN_LOCK_FILE
-        lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
         self._stop_requested = stop_requested
         try:
-            _acquire_spawn_lock(
-                lock_fd, stop_requested, windows=self._is_windows(),
-            )
-            return self._start_locked(stop_requested=stop_requested)
-        finally:
-            try:
-                _locking.unlock_fd(lock_fd)
-            except OSError:
-                pass
-            try:
-                os.close(lock_fd)
-            except OSError:
-                pass
+            # The spawn lock, and the unfinished-upgrade refusal under it (nexus-3rc7t.9).
+            with pg_start(
+                self._config_dir,
+                lock=lambda fd: _acquire_spawn_lock(fd, stop_requested, windows=self._is_windows()),
+            ):
+                return self._start_locked(stop_requested=stop_requested)
+        except StartFencedError as exc:
+            raise StorageServiceStartError(str(exc)) from exc
 
     def _start_locked(
         self,
@@ -3049,6 +3046,20 @@ class StorageServiceSupervisor:
         return payload
 
     def _ensure_pg_running(self) -> None:
+        """:meth:`_confirm_or_start_pg` inside the start fence (nexus-3rc7t.9).
+
+        ``start()`` calls it under the spawn lock it holds. The heartbeat calls it with no lock: a holder that
+        refuses nothing raises :class:`SpawnLockBusyError` rather than stall the lease, and the next tick retries.
+        """
+        from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred, as above
+
+        try:
+            with pg_start(self._config_dir, wait=False):
+                self._confirm_or_start_pg()
+        except StartFencedError as exc:
+            raise StorageServiceStartError(str(exc)) from exc
+
+    def _confirm_or_start_pg(self) -> None:
         """Confirm Postgres is accepting connections; start it if not.
 
         Uses ``pg_provision._start_cluster``. A conflicting override or
@@ -4033,6 +4044,8 @@ def _supervise_until_stopped(
                     # stop, not a failure: the finally below stops the engine.
                     _log.info("storage_service_stop_during_pg_restart")
                     break
+                except SpawnLockBusyError as exc:
+                    _log.info("storage_service_pg_restart_deferred", reason=str(exc))
                 except StorageServiceStartError as exc:
                     _log.error(
                         "storage_service_pg_restart_failed",

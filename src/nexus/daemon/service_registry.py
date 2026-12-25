@@ -54,6 +54,7 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -287,12 +288,50 @@ def spawn_lock_filename(tier: str) -> str:
     return f"{tier}_spawn.lock"
 
 
+class StartFencedError(ServiceRegistryError):
+    """A start refused because an unfinished job still holds what the tier's files back (nexus-3rc7t.9). The
+    message says what to run."""
+
+
+#: The spawn locks this process holds, ``{real path: owning thread}``. A second ``flock`` of the same file from the
+#: same process waits on itself, so a start nested in a holder (``provision()`` inside a supervisor's ``start()``,
+#: a step of the job that holds the lock) is told apart from one that must wait.
+_SPAWN_LOCK_OWNERS: dict[str, int] = {}
+
+#: Pause between attempts while a start waits for the spawn lock.
+_SPAWN_LOCK_WAIT_POLL_S: float = 0.2
+
+
+def spawn_lock_held_here(path: Path) -> bool:
+    """True when the calling thread holds the spawn lock at *path*."""
+    return _SPAWN_LOCK_OWNERS.get(os.path.realpath(path)) == threading.get_ident()
+
+
+def _raise_if_refused(refusal: Callable[[], str | None]) -> None:
+    if why := refusal():
+        raise StartFencedError(why)
+
+
+def _wait_for_spawn_lock(fd: int, refusal: Callable[[], str | None]) -> None:
+    """Take the lock on *fd*, giving up as soon as *refusal* has a reason: a job that records its fence while a
+    start is queued behind it refuses that start."""
+    while True:
+        try:
+            _locking.lock_fd(fd, blocking=False)
+            return
+        except BlockingIOError:
+            _raise_if_refused(refusal)
+            time.sleep(_SPAWN_LOCK_WAIT_POLL_S)
+
+
 class SpawnLockHold:
     """A held spawn lock. :meth:`release` is idempotent; the kernel frees it too when the holder dies."""
 
     def __init__(self, fd: int, path: Path) -> None:
         self._fd: int | None = fd
         self.path = path
+        self._key = os.path.realpath(path)
+        _SPAWN_LOCK_OWNERS[self._key] = threading.get_ident()
 
     @property
     def held(self) -> bool:
@@ -302,6 +341,7 @@ class SpawnLockHold:
         fd, self._fd = self._fd, None
         if fd is None:
             return
+        _SPAWN_LOCK_OWNERS.pop(self._key, None)
         try:
             _locking.unlock_fd(fd)
         except OSError:
@@ -770,13 +810,8 @@ class ServiceRegistry:
         Raises :class:`SpawnLockBusyError` when someone else holds it, and :class:`ServiceRegistryError` for a tier
         outside :data:`SPAWN_LOCK_TIERS` (its supervisor takes no spawn lock, so a hold would exclude nothing).
         """
-        if self._tier not in SPAWN_LOCK_TIERS:
-            raise ServiceRegistryError(
-                f"the {self._tier} tier has no spawn lock to hold (only {', '.join(sorted(SPAWN_LOCK_TIERS))} do)"
-            )
-        self._ensure_dir()
         path = self.spawn_lock_path()
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT, 0o600)
+        fd = self._open_spawn_lock()
         try:
             _locking.lock_fd(fd, blocking=False)
         except BlockingIOError:
@@ -789,6 +824,63 @@ class ServiceRegistry:
             os.close(fd)
             raise
         return SpawnLockHold(fd, path)
+
+    def _open_spawn_lock(self) -> int:
+        if self._tier not in SPAWN_LOCK_TIERS:
+            raise ServiceRegistryError(
+                f"the {self._tier} tier has no spawn lock to hold (only {', '.join(sorted(SPAWN_LOCK_TIERS))} do)"
+            )
+        self._ensure_dir()
+        return os.open(str(self.spawn_lock_path()), os.O_WRONLY | os.O_CREAT, 0o600)
+
+    @contextlib.contextmanager
+    def fenced_start(
+        self,
+        refusal: Callable[[], str | None],
+        *,
+        recover: Callable[[], None] | None = None,
+        wait: bool = True,
+        lock: Callable[[int], None] | None = None,
+    ) -> Iterator[None]:
+        """Run one start of what the tier's files back, under the tier's spawn lock (nexus-3rc7t.9).
+
+        *refusal* says why nothing may start now; it is read from disk, so it outlives the process that wrote it.
+        A start that takes the lock itself knows no live job holds anything back: *recover* may then abandon a
+        dead one's unfinished work before *refusal* is asked. While another process holds the lock a refused start
+        raises :class:`StartFencedError` at once, and an unrefused one waits (with *lock*, the caller's own
+        blocking acquire of the descriptor) or, under ``wait=False``, raises :class:`SpawnLockBusyError`. A start
+        nested in a holder of the lock only asks *refusal*.
+        """
+        if spawn_lock_held_here(self.spawn_lock_path()):
+            _raise_if_refused(refusal)
+            yield
+            return
+        with self._hold_for_start(refusal, wait, lock):
+            if recover is not None:
+                recover()
+            _raise_if_refused(refusal)
+            yield
+
+    def _hold_for_start(
+        self, refusal: Callable[[], str | None], wait: bool, lock: Callable[[int], None] | None,
+    ) -> SpawnLockHold:
+        try:
+            return self.try_hold_spawn_lock()
+        except SpawnLockBusyError:
+            _raise_if_refused(refusal)
+            if not wait:
+                raise
+        _log.info("spawn_lock_waiting", tier=self._tier, path=str(self.spawn_lock_path()))
+        fd = self._open_spawn_lock()
+        try:
+            if lock is not None:
+                lock(fd)
+            else:
+                _wait_for_spawn_lock(fd, refusal)
+        except BaseException:
+            os.close(fd)
+            raise
+        return SpawnLockHold(fd, self.spawn_lock_path())
 
     def election(self, scope_key: str) -> contextlib.AbstractContextManager[None]:
         """PUBLIC spawn-guard election for *scope_key* (nexus-1qdb9).
@@ -1861,8 +1953,13 @@ def pid_alive(
     *,
     platform: str | None = None,
     win_api: WinProcessApi | None = None,
+    own_user_only: bool = False,
 ) -> bool:
     """True when *pid* names a process that has not exited.
+
+    *own_user_only* (POSIX) answers False for a process this user may not
+    signal: it is another user's, so nothing this user started is that
+    process (a recorded pid recycled after a reboot, nexus-3rc7t.9).
 
     THE single implementation (nexus-oyo2g review finding 3): this used to
     be duplicated in ``storage_service_daemon._pid_is_alive`` with a
@@ -1895,7 +1992,7 @@ def pid_alive(
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return not own_user_only
     except OSError as exc:
         return exc.errno != errno.ESRCH
     return True

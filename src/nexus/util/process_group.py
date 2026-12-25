@@ -170,6 +170,18 @@ def safe_killpg(
     return _signal_group(pgid, sig)
 
 
+def leads_own_group(pid: int) -> bool:
+    """True when *pid* is alive and leads a process group that is not the caller's, so signalling that group
+    reaches it and what it started and nothing of ours. False where there are no process groups (Windows)."""
+    getpgid = getattr(os, "getpgid", None)
+    if getpgid is None or pid <= 1:
+        return False
+    try:
+        return getpgid(pid) == pid and getpgid(0) != pid
+    except OSError:
+        return False
+
+
 def safe_killpg_group(pgid: Any, sig: int = KILL_SIGNAL) -> bool:
     """Signal process group *pgid* directly, safely (nexus-5ny9r).
 

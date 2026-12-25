@@ -3,7 +3,8 @@
 
 ``<config_dir>/service/pg-major-migration.json`` says how far the job got and which way it was going. It is
 not the observation file of :mod:`nexus.db.pg_upgrade.status`, and nothing may read it to select a cluster or a
-bundle. It is read to resume the job and to keep PostgreSQL stopped while the directory swap is unfinished.
+bundle. It is read to resume the job and to keep PostgreSQL stopped from the drain until admission is whole
+(:mod:`nexus.db.pg_upgrade.start_fence`).
 
 The swap is four renames, in this order::
 
@@ -60,14 +61,17 @@ class Phase(StrEnum):
     ROLLED_BACK = "rolled_back"
 
 
-#: The forward chain. A phase added before ``SWAPPING`` is restartable and leaves the engine startable.
+#: The forward chain. A phase added before ``SWAPPING`` is restartable: a start that finds its job dead
+#: abandons the run and serves the source cluster again.
 PHASE_ORDER: tuple[Phase, ...] = (
     Phase.PLANNED, Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED,
     Phase.SWAPPING, Phase.SWAPPED, Phase.ADMITTED, Phase.RETAINED, Phase.FINALIZED,
 )
 PRE_SWAP_PHASES: tuple[Phase, ...] = PHASE_ORDER[:PHASE_ORDER.index(Phase.SWAPPING)]
-#: While one of these is recorded, no PostgreSQL may be started.
-_REFUSING: frozenset[Phase] = frozenset({Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK})
+#: While one of these is recorded, no PostgreSQL may be started. ``planned`` has fenced nothing yet.
+_REFUSING: frozenset[Phase] = frozenset({
+    *PRE_SWAP_PHASES[PRE_SWAP_PHASES.index(Phase.FENCED):], Phase.SWAPPING, Phase.SWAPPED, Phase.ROLLING_BACK,
+})
 
 
 def _transitions() -> dict[Phase, frozenset[Phase]]:
@@ -591,22 +595,38 @@ def resume(config_dir: Path) -> tuple[MigrationState | None, NextAction]:
 # -- the start fence --------------------------------------------------------
 
 
+def _pair_still_moving(config_dir: Path) -> bool:
+    """Whether admission recorded ``admitted`` but has not finished moving the staged recovery pair into place
+    (``recovery_pair.move_pair``): until both staged files are gone, the archive beside the engine is not 19's."""
+    from nexus.daemon.binary_install import _PG_SIDECAR_NAME, pg_bundle_dest  # noqa: PLC0415 - deferred: heavy, and admission only
+
+    pending = config_dir / _STATE_SUBDIR / "pg19-pending"
+    return any(os.path.lexists(pending / name) for name in (pg_bundle_dest(config_dir).name, _PG_SIDECAR_NAME))
+
+
 def start_refusal(config_dir: Path) -> str | None:
     """Why no PostgreSQL may be started for *config_dir* now, or ``None``.
 
-    Refuses from ``swapping`` until ``admitted`` is recorded, throughout ``rolling_back``, and for a record that
-    cannot be read. The command comes first: the supervisor's last-error line is cut at 600 characters.
+    Refuses from ``fenced`` until ``admitted`` is recorded and the recovery pair has moved, throughout
+    ``rolling_back``, and for a record that cannot be read. The command comes first: the supervisor's last-error
+    line is cut at 600 characters.
     """
     try:
         state = read_state(config_dir)
     except MigrationStateError as exc:
         return str(exc)
-    if state is None or state.phase not in _REFUSING:
+    if state is None:
+        return None
+    partial = state.phase is Phase.ADMITTED and _pair_still_moving(config_dir)
+    if state.phase not in _REFUSING and not partial:
         return None
     named = f"--config-dir {shlex.quote(str(config_dir))}"
     back = f"`{_COMMAND} --rollback {named}`"
     if state.phase is Phase.ROLLING_BACK:
         remedy = f"Finish the rollback with {back}."
+    elif partial:
+        forced = f"`{_COMMAND} --rollback --discard-writes-since-upgrade {named}`"
+        remedy = f"Finish it with `{_COMMAND} --apply {named}`, or go back to {state.source_major} with {forced}."
     else:
         remedy = f"Finish it with `{_COMMAND} --apply {named}`, or go back to {state.source_major} with {back}."
     return (

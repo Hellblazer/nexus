@@ -1313,6 +1313,15 @@ def service_install_binary_cmd(
     config_dir = Path(config_dir_str) if config_dir_str else _config.nexus_config_dir()
     installed_by = f"conexus {_nx_version}"
 
+    from nexus.daemon.service_registry import StartFencedError  # noqa: PLC0415 — deferred, as above
+    from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 — deferred, as above
+
+    try:
+        refuse_if_fenced(config_dir)  # nexus-3rc7t.9: before anything is downloaded, stopped or replaced
+    except StartFencedError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
+
     # nexus-pnwu0 / GH #1414 upgrade gate: refuse to install a new engine onto a
     # store whose pgvector target holds width-non-conformant chash rows. The
     # rows are not expected after the engine's boot migrations (they delete

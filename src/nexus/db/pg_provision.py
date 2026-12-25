@@ -3098,9 +3098,13 @@ def provision(
 
     See :func:`_provision_impl` for the full contract. This wrapper only gives
     the run its own superuser-password scope (nexus-ja4pq), so the password a run
-    mints or reads never outlives it in the calling thread's context.
+    mints or reads never outlives it in the calling thread's context. It runs inside the upgrade start fence
+    (nexus-3rc7t.9): with ``postgres/`` renamed away mid-swap, initdb would make a new empty cluster.
     """
-    with superuser_auth(None):
+    from nexus.db.pg_upgrade.start_fence import pg_start  # noqa: PLC0415 - deferred, heavy
+
+    refuse_root()  # before the fence writes its lock file into the config directory
+    with pg_start(config_dir), superuser_auth(None):
         return _provision_impl(config_dir, force_new_port=force_new_port)
 
 

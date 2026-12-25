@@ -49,13 +49,21 @@ longer one of this module's tiers.
 
 ## The two flocks (do NOT conflate)
 
-The **spawn lock** (`<tier>_spawn.lock`) serialises supervisor starts. Today only the storage-service
-supervisor's `start()` takes it (`SPAWN_LOCK_TIERS` in `service_registry.py`); the RDR-128 SQLite-era
-spawn locks of T2/T3 are gone (T3 at RDR-155 P4b, T2 at nexus-i711w Stage 2 sub-stage B). A supervisor holds it
+The **spawn lock** (`<tier>_spawn.lock`) serialises supervisor starts and, since nexus-3rc7t.9, every
+PostgreSQL start (`SPAWN_LOCK_TIERS` in `service_registry.py`: `storage_service` only). A supervisor holds it
 only while `_start_locked` runs, so a running service holds nothing. `ServiceRegistry.try_hold_spawn_lock()`
 hands the same file to a caller that must keep every start out for a while (`nx daemon service pg-upgrade`);
 it refuses a tier outside `SPAWN_LOCK_TIERS`, because holding a lock no supervisor takes excludes nothing.
 Heartbeats, publishes and `stop` never take it.
+
+**The start fence** (nexus-3rc7t.9). `ServiceRegistry.fenced_start(refusal, recover=...)` is the one way a start
+takes the lock: it raises `StartFencedError` while the persisted refusal stands, waits for an unrefused holder,
+and is re-entrant for the thread that already holds the lock. Every PostgreSQL starter reaches it through
+`nexus.db.pg_upgrade.start_fence`: `pg_start` around the supervisor's `start()` and its PostgreSQL restart,
+`provision()`, the quiesce's restart, and each bundle swap or recovery-archive placement; `refuse_if_fenced` (never
+waits) at the head of the swap, refresh, `install-binary` and `nx init` entries. A new PostgreSQL starter takes
+`pg_start`. A start that takes the lock itself and finds the record of a run that died before the swap abandons
+it first. The PostgreSQL restart tick does not wait for a holder (`SpawnLockBusyError`, retried next tick).
 
 The primitive's **per-scope election flock** (`<tier>_elect.<scope>.lock`, taken briefly inside
 publish/heartbeat) is the other one: it serializes the generation read-increment-write so the fencing token is
