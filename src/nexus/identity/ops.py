@@ -307,8 +307,9 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
         raise IdentityCommandError(
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "
             f"'nx identity alive', run on the holder's host, records the verdict (in cloud mode from inside a live session "
-            f"there, once the holder's 10-minute reservation has passed). Purge itself needs the tenant credential; "
-            f"retention removes the identity 30 days after the gone.")
+            f"there, once the holder's 10-minute reservation has passed). Purge itself needs the tenant credential. "
+            f"Without one, retention removes an ephemeral or delegated identity 30 days after it lapsed (a gone recorded "
+            f"later starts an ephemeral's 30 days again) and never removes a seat.")
     answer = _call(env.client.purge, view["id"])
     return [f"purged {view['id']}: {answer}", *_leftover_notes(env, str(view["id"]), str(view.get("kind") or ""))]
 
