@@ -202,9 +202,9 @@ def test_exact_queries_order_by_an_expression_no_index_can_serve() -> None:
     seen: list[str] = []
     original = c.rows
 
-    def spy(database: str, sql: str, settings: dict | None = None) -> list[dict]:
+    def spy(database: str, sql: str, settings: dict | None = None, **kwargs: Any) -> list[dict]:
         seen.append(sql)
-        return original(database, sql, settings)
+        return original(database, sql, settings, **kwargs)
 
     c.rows = spy
     v.take_manifest(c)
@@ -773,3 +773,42 @@ def test_a_statement_without_an_index_is_rolled_back() -> None:
     assert _runner(run).rows("nexus", "SELECT 1 AS one", without_indexes=("nexus.a", "nexus.b")) == [{"one": 1}]
     assert scripts[0].index("BEGIN;") < scripts[0].index("DROP INDEX nexus.a;\nDROP INDEX nexus.b;")
     assert scripts[0].rstrip().endswith("ROLLBACK;")
+
+
+def _recalling(percent: int) -> Cluster:
+    """:func:`healthy` with an HNSW index whose ten queries find *percent* of their hundred true neighbours."""
+    c = healthy()
+    c.set("hnsw_sample", [{"k": "[0]", "v": "[1,0]"}] * 10, subject=HNSW)
+    each, extra = divmod(100 - percent, 10)
+    misses = iter([each + (i < extra) for i in range(10)])
+
+    def search(_: Cluster) -> list[dict]:
+        rows = copy.deepcopy(RANKED[:11])
+        for row in rows[1:1 + next(misses)]:
+            row["d"] = 0.9
+        return rows
+
+    c.set("hnsw_ann", search, subject=HNSW)
+    return c
+
+
+@pytest.mark.parametrize(("before", "after", "passes"), [
+    (90, 89, True), (90, 88, True), (90, 87, False),
+    (100, 95, True), (100, 94, False),  # a good index is held to the threshold, not to what it was
+    (None, 95, True), (None, 94, False),  # nothing measured on the source
+])
+def test_an_index_is_held_to_the_lower_of_the_threshold_and_its_own_recall_on_the_source(
+    before: int | None, after: int, passes: bool,
+) -> None:
+    source = _recalling(100 if before is None else before)
+    if before is None:
+        source.set("hnsw_explain", _plan(BTREE), subject=HNSW)
+    manifest = v.SourceManifest.from_dict(json.loads(json.dumps(v.take_manifest(source).to_dict())))
+    assert manifest.databases[DB].recall == ({} if before is None else {HNSW: pytest.approx(before / 100)})
+
+    verdict = v.validate(_recalling(after), manifest)
+
+    assert _failed(verdict) == (set() if passes else {("hnsw_recall", HNSW)})
+    [probe] = verdict.probes
+    assert probe.recall == pytest.approx(after / 100)
+    assert probe.baseline == (None if before is None else pytest.approx(before / 100))

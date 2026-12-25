@@ -11,10 +11,12 @@ and checks, in every database that accepts connections:
 * every table holds the source's row count, also per tenant and collection, and no valid index is missing;
 * exact nearest-neighbour search returns the source's results for query vectors drawn from stored embeddings, in the
   largest (tenant, collection) groups and in the default tenant's largest group of every embedding model;
-* each HNSW index, the per-collection ones included, recalls at least :data:`HNSW_RECALL_THRESHOLD` of the exact
-  top :data:`RECALL_K`, and ``EXPLAIN`` shows the search going through that index. One the planner passes over is
-  measured with the table's other HNSW indexes dropped inside a rolled-back transaction; one the search still does
-  not use fails as unmeasured.
+* each HNSW index, the per-collection ones included, recalls enough of the exact top :data:`RECALL_K`, and
+  ``EXPLAIN`` shows the search going through that index. One the planner passes over is measured with the table's
+  other HNSW indexes dropped inside a rolled-back transaction; one the search still does not use fails as
+  unmeasured. Enough is :data:`HNSW_RECALL_THRESHOLD`, or :data:`HNSW_RECALL_ALLOWANCE` under what the same index
+  recalled on the source for the same queries, whichever is lower: :func:`take_manifest` measures that the same way,
+  and an index it could not measure is held to the threshold.
 
 The verdict names every failure; the checks go on past the first. A check that had nothing to examine is a failure.
 Tables, vector columns and indexes are read from the catalog, not named here, so an engine layout change needs no
@@ -26,7 +28,7 @@ from __future__ import annotations
 import math
 import subprocess
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +50,10 @@ _log = structlog.get_logger(__name__)
 
 # ── what is accepted, fixed before anything was measured (nexus-3rc7t.11 notes) ──────────────────────────────────
 
-#: Mean recall@10 one HNSW index must reach against exact search on the same rows.
+#: Mean recall@10 against exact search on the same rows that is enough for one HNSW index, whatever it did before.
 HNSW_RECALL_THRESHOLD: float = 0.95
+#: How far under its own recall on the source an index may land, when that is under the threshold.
+HNSW_RECALL_ALLOWANCE: float = 0.02
 #: ``hnsw.ef_search`` the recall is measured at: the engine's serving floor (``PgSession.DEFAULT_EF_SEARCH_FLOOR``).
 HNSW_EF_SEARCH: int = 600
 RECALL_K: int = 10
@@ -113,6 +117,8 @@ class DatabaseManifest:
     groups: dict[str, list[tuple[str | None, str | None, int]]]
     indexes: list[tuple[str, str, str]]
     queries: list[QueryCase]
+    #: HNSW index name to the recall it had on the source; an index that could not be measured there is absent.
+    recall: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -132,6 +138,7 @@ class SourceManifest:
                 groups={t: [(a, b, n) for a, b, n in rows] for t, rows in db["groups"].items()},
                 indexes=[(a, b, c) for a, b, c in db["indexes"]],
                 queries=[QueryCase(**{**q, "top": [(k, d) for k, d in q["top"]]}) for q in db["queries"]],
+                recall=dict(db.get("recall", {})),
             )
         return cls(databases)
 
@@ -162,6 +169,7 @@ class Probe:
     rows: int
     queries: int
     recall: float
+    baseline: float | None = None
 
 
 @dataclass
@@ -365,7 +373,9 @@ def _exact_top(
 
 def take_manifest(runner: QueryRunner) -> SourceManifest:
     """Record the source cluster. Its server is up and nothing writes to it (the engine is stopped). *runner* must
-    connect as a role row security does not apply to; raises :class:`ManifestError` when it does not."""
+    connect as a role row security does not apply to; raises :class:`ManifestError` when it does not. Measuring an
+    HNSW index the planner passes over drops its siblings in a transaction that is rolled back, so the source is
+    left as it was."""
     if not _require_unfiltered_role(runner):
         raise ManifestError("the source must be read as a superuser: row security hides rows from any other role")
     databases: dict[str, DatabaseManifest] = {}
@@ -377,6 +387,7 @@ def take_manifest(runner: QueryRunner) -> SourceManifest:
             groups={t: _groups(runner, database, t, column) for t, column in grouped.items()},
             indexes=_indexes(runner, database),
             queries=_query_cases(runner, database),
+            recall=_baseline_recall(runner, database),
         )
     _log.info(
         "pg_validate_manifest_taken", databases=len(databases),
@@ -648,7 +659,16 @@ def _check_exact_search(runner: QueryRunner, database: str, source: DatabaseMani
             report.fail("exact_search", database, subject, difference)
 
 
-def _check_hnsw(runner: QueryRunner, database: str, source: DatabaseManifest, report: _Report) -> None:
+class _Unmeasured(Exception):
+    """No recall could be taken for one HNSW index. *check* is the verdict's check that this fails on the target."""
+
+    def __init__(self, check: str, detail: str) -> None:
+        super().__init__(detail)
+        self.check = check
+
+
+def _hnsw_indexes(runner: QueryRunner, database: str) -> list[tuple[dict[str, Any], dict[str, str]]]:
+    """Every HNSW index with the other HNSW indexes of its table, itself included, as bare name to qualified."""
     indexes = runner.rows(database, (
         f"{_tag('hnsw_indexes')} SELECT {_RELATION} AS name, format('%I.%I', tn.nspname, t.relname) AS table_name,"
         " format('%I', a.attname) AS column_name, oc.opcname AS opclass, format('%I', ons.nspname) AS type_schema,"
@@ -658,13 +678,56 @@ def _check_hnsw(runner: QueryRunner, database: str, source: DatabaseManifest, re
         " LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]"
         " WHERE am.amname = 'hnsw' AND c.relkind = 'i' AND i.indisvalid AND c.relpersistence <> 't' ORDER BY 1"
     ))
-    probed = 0
-    for index in indexes:
-        siblings = {_relname(i["name"]): i["name"] for i in indexes if i["table_name"] == index["table_name"]}
+    return [
+        (index, {_relname(i["name"]): i["name"] for i in indexes if i["table_name"] == index["table_name"]})
+        for index in indexes
+    ]
+
+
+def _baseline_recall(runner: QueryRunner, database: str) -> dict[str, float]:
+    """What each HNSW index of the source recalls. One that cannot be measured is left out, and the target's copy of
+    it is then held to :data:`HNSW_RECALL_THRESHOLD`, which no baseline raises."""
+    recall: dict[str, float] = {}
+    for index, siblings in _hnsw_indexes(runner, database):
         try:
-            probed += _probe(runner, database, index, siblings, report)
+            probe = _measure(runner, database, index, siblings, notes=[])
+        except (SqlError, _Unmeasured) as exc:
+            _log.warning("pg_validate_no_baseline", database=database, index=index["name"], detail=str(exc))
+            continue
+        if probe:
+            recall[index["name"]] = probe.recall
+    return recall
+
+
+def _check_hnsw(runner: QueryRunner, database: str, source: DatabaseManifest, report: _Report) -> None:
+    probed = 0
+    for index, siblings in _hnsw_indexes(runner, database):
+        name = index["name"]
+        try:
+            probe = _measure(runner, database, index, siblings, notes=report.notes)
         except SqlError as exc:
-            report.fail("hnsw_recall", database, index["name"], str(exc))
+            report.fail("hnsw_recall", database, name, str(exc))
+            continue
+        except _Unmeasured as exc:
+            report.fail(exc.check, database, name, str(exc))
+            continue
+        if probe is None:
+            report.examined["hnsw_empty"] += 1
+            continue
+        probed += 1
+        baseline = source.recall.get(name)
+        report.examined["hnsw_probed"] += 1
+        report.probes.append(replace(probe, baseline=baseline))
+        required = HNSW_RECALL_THRESHOLD
+        if baseline is not None:
+            required = min(required, baseline - HNSW_RECALL_ALLOWANCE)
+        if probe.recall < required - 1e-9:
+            before = "not measured" if baseline is None else f"{baseline:.4f}"
+            report.fail(
+                "hnsw_recall", database, name,
+                f"recall@{RECALL_K} {probe.recall:.4f} over {probe.queries} queries, below {required:.4f}"
+                f" (on the source: {before})",
+            )
     if source.queries and not probed:
         report.fail("hnsw_recall", database, "non-vacuity", "there are vectors and no HNSW index was examined")
 
@@ -685,24 +748,23 @@ def _drop_targets(runner: QueryRunner, database: str, indexes: Iterable[str]) ->
     return tuple(dict.fromkeys(targets))
 
 
-def _probe(
-    runner: QueryRunner, database: str, index: Mapping[str, Any], siblings: Mapping[str, str], report: _Report,
-) -> int:
-    """Recall and plan of one HNSW index, searched on its own table. Returns 1 when it was examined."""
+def _measure(
+    runner: QueryRunner, database: str, index: Mapping[str, Any], siblings: Mapping[str, str], *, notes: list[str],
+) -> Probe | None:
+    """Recall and plan of one HNSW index, searched on its own table; ``None`` when it indexes no row. The queries are
+    the same on any cluster that holds the same rows."""
     name, table, column, opclass, schema, predicate = (
         index[k] for k in ("name", "table_name", "column_name", "opclass", "type_schema", "predicate")
     )
     if column is None or opclass not in _OPERATORS:
-        report.fail("hnsw_recall", database, name, f"cannot be probed (column {column}, operator class {opclass})")
-        return 0
+        raise _Unmeasured("hnsw_recall", f"cannot be probed (column {column}, operator class {opclass})")
     partial = f"({predicate})" if predicate else "TRUE"
     searchable = _nonzero(schema, column) if opclass == _COSINE else f"{column} IS NOT NULL"
     where = f"{searchable} AND {partial}"
     total = runner.rows(database, f"{_tag('hnsw_rows', name)} SELECT count(*) AS n FROM ONLY {table} WHERE {where}")
     total = total[0]["n"]
     if not total:
-        report.examined["hnsw_empty"] += 1
-        return 0
+        return None
     key = _key_expression(runner, database, table, column)
     samples = runner.rows(database, (
         f"{_tag('hnsw_sample', name)} SELECT {key} AS k, {column}::text AS v FROM ONLY {table} WHERE {where}"
@@ -722,8 +784,7 @@ def _probe(
             plan = runner.explain(database, f"{_tag('hnsw_explain', name)} {search}", _PROBE_SETTINGS)
             taken = _hnsw_index_in(plan, siblings)
             if taken is None:
-                report.fail("explain", database, name, "the search plan uses no HNSW index; this one is unmeasured")
-                return 0
+                raise _Unmeasured("explain", "the search plan uses no HNSW index; this one is unmeasured")
             if taken != name:
                 dropped = _drop_targets(runner, database, (i for i in siblings.values() if i != name))
                 ann = "hnsw_isolated_ann"
@@ -732,13 +793,12 @@ def _probe(
                     without_indexes=dropped,
                 )
                 if _hnsw_index_in(alone, {_relname(name): name}) is None:
-                    report.fail(
-                        "hnsw_recall", database, name,
+                    raise _Unmeasured(
+                        "hnsw_recall",
                         f"unmeasured: the plan takes {taken}, and does not use this index with {', '.join(dropped)}"
                         " dropped either",
                     )
-                    return 0
-                report.notes.append(
+                notes.append(
                     f"{database}: {name} measured with {', '.join(dropped)} dropped in a rolled-back transaction;"
                     f" the planner takes {taken} otherwise"
                 )
@@ -755,21 +815,13 @@ def _probe(
             # By distance, not by key: a row tied with the tenth is as good an answer as the tenth.
             recalls.append(sum(d <= bound for _, d in found[:RECALL_K]) / len(truth))
     if not recalls:
-        report.fail("hnsw_recall", database, name, f"no query could be measured over {total} rows")
-        return 0
+        raise _Unmeasured("hnsw_recall", f"no query could be measured over {total} rows")
     recall = sum(recalls) / len(recalls)
-    report.examined["hnsw_probed"] += 1
-    report.probes.append(Probe(database, name, name, total, len(recalls), recall))
     _log.info(
         "pg_validate_hnsw_probe", database=database, index=name, dropped=list(dropped), rows=total,
         queries=len(recalls), recall=round(recall, 4),
     )
-    if recall < HNSW_RECALL_THRESHOLD - 1e-9:
-        report.fail(
-            "hnsw_recall", database, name,
-            f"recall@{RECALL_K} {recall:.4f} over {len(recalls)} queries, below {HNSW_RECALL_THRESHOLD}",
-        )
-    return 1
+    return Probe(database, name, name, total, len(recalls), recall)
 
 
 def _hnsw_index_in(plan: Any, names: Mapping[str, str]) -> str | None:

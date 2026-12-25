@@ -200,6 +200,8 @@ def test_the_manifest_holds_what_the_source_holds(source: Source) -> None:
     assert all(len(q.top) == v.EXACT_K + v.EXACT_MARGIN and abs(q.top[0][1]) < 1e-6 for q in db.queries)
     assert db.extensions["vector"] and "pg_background" in db.extensions
     assert {m for _, _, m in db.indexes} == {"btree", "gin", "hnsw"}
+    assert set(db.recall) == {name for name, _, method in db.indexes if method == "hnsw" and "_t" in name}
+    assert len(db.recall) == 3 and all(r >= v.HNSW_RECALL_THRESHOLD for r in db.recall.values())
 
 
 def test_a_faithful_copy_passes_every_check(source: Source, tmp_path: Path) -> None:
@@ -220,6 +222,7 @@ def test_a_faithful_copy_passes_every_check(source: Source, tmp_path: Path) -> N
     assert probes[PCI].used_index == PCI and probes[PCI].rows == ROWS_PER_COLLECTION
     assert all(p.recall >= v.HNSW_RECALL_THRESHOLD and p.used_index for p in verdict.probes)
     assert {p.rows for p in verdict.probes} == {LEAF_ROWS, ROWS_PER_COLLECTION}
+    assert {p.index: p.baseline for p in verdict.probes} == source.manifest.databases["nexus"].recall
     assert Path(verdict.server_log).is_file()
     assert source.ask(target, tmp_path / "ask", "SELECT extname FROM pg_extension WHERE extname = 'amcheck'") == []
 
@@ -316,6 +319,7 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
         "ANALYZE nexus.chunks;",
     )
     manifest = source.manifest_of(target, tmp_path / "manifest")
+    assert {PCI, twin} <= manifest.databases["nexus"].recall.keys(), "the source measures a passed-over index too"
 
     verdict = v.validate_target(
         source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
