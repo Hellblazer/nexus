@@ -127,15 +127,17 @@ def test_live_starts_only_matching_generation(case, monkeypatch):
 
     def start(config_dir):
         seen.append(config_dir)
-        return SimpleNamespace(endpoint=dict(host="127.0.0.1", port=55555))
+        return SimpleNamespace(endpoint=dict(host="127.0.0.1", port=55555, token="published"))
 
     monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", start)
-    monkeypatch.setattr("nexus.db.service_endpoint.discover_lease", lambda: ("http://127.0.0.1:55555", "published"))
+    programs = SimpleNamespace(bin_dir=root / "bin", psql=case["bins"].psql)
+    monkeypatch.setattr(smoke.pp, "discover_pg_binaries", lambda _directory: programs)
+    monkeypatch.setattr(smoke.pg_bundle, "bundle_major", lambda _bin_dir: 17)
     monkeypatch.setattr(smoke, "check_engine", lambda port, **kw: seen.append((port, kw)))
     with pytest.raises(RuntimeError):
-        smoke.smoke_live(19, bins=case["bins"], config_dir=root, expected_version="1.0.3")
+        smoke.smoke_live(19, config_dir=root, expected_version="1.0.3")
     assert seen == []
-    smoke.smoke_live(17, bins=case["bins"], config_dir=root, expected_version="1.0.3")
+    smoke.smoke_live(17, config_dir=root, expected_version="1.0.3")
     assert seen[0] == root
     port, asked = seen[1]
     assert callable(asked.pop("populated"))

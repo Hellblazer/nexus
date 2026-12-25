@@ -19,8 +19,10 @@ from nexus._winsec import make_user_dir
 from nexus.config import get_credential, local_embed_profile
 from nexus.daemon.local_engine_env import LOCAL_ENGINE_OPERATOR_ENVS, apply_local_engine_env
 from nexus.daemon.storage_service_daemon import local_engine_launcher
+from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
 from nexus.db.onnx_model_root import ENV_MODEL_DIR, ENV_ORT_NATIVE_DIR, service_onnx_models_root
+from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.engine_requests import SmokeResult, check_engine
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, QueryRunner
 from nexus.db.pg_upgrade.validate import SERVING_COLLECTION_SQL, SourceManifest, ValidationVerdict
@@ -185,22 +187,30 @@ def smoke_private(
                     _stop(child)
 
 
-def smoke_live(
-    major: int, *, bins: pp.PgBinaries, config_dir: Path, expected_version: str,
-    sql_groups: frozenset[str] = frozenset(),
-) -> SmokeResult:
-    """For cutover.start_and_verify, after releasing the spawn lock."""
+def smoke_live(major: int, *, config_dir: Path, expected_version: str) -> SmokeResult:
+    """For cutover.start_and_verify, after releasing the spawn lock:
+    ``partial(smoke_live, config_dir=..., expected_version=...)`` is the whole contract.
+
+    The model groups the private check proved by SQL come from the upgrade record, the programs are the bundle under
+    *config_dir* (which must report *major*) and the bearer is the one in that directory's service lease.
+    """
     from nexus.commands.daemon import ensure_storage_supervisor  # noqa: PLC0415 - CLI imports the migration job
 
     creds = pp._read_credentials(config_dir / pp.CREDENTIALS_FILENAME)
     if major not in (17, 19) or not expected_version:
         raise RuntimeError("missing or invalid engine or PostgreSQL version")
     _require_major(Path(creds["PG_DATA"]), major)
+    bins = pp.discover_pg_binaries(config_dir)
+    if pg_bundle.bundle_major(bins.bin_dir) != major:
+        raise RuntimeError(f"the PostgreSQL programs at {bins.bin_dir} are not PostgreSQL {major}")
+    record = state.read_state(config_dir)
+    sql_groups = frozenset(record.smoke_omitted_groups) if record is not None else frozenset()
     endpoint = ensure_storage_supervisor(config_dir).endpoint
     if endpoint.get("host") != "127.0.0.1":
         raise RuntimeError("the local engine did not publish a loopback endpoint")
-    # The bearer every client would use for this origin: it reads the lease of the process's config directory.
-    picked = select_service_token(host_port_url(endpoint["host"], endpoint["port"]), allow_mint=False)
+    url = host_port_url(endpoint["host"], endpoint["port"])
+    # The bearer every client would use for this origin, with the lease of this install and not of the process's own.
+    picked = select_service_token(url, lease=lambda: (url, endpoint.get("token") or None), allow_mint=False)
     if picked is None:
         raise RuntimeError("no credential for the local engine: its lease carries no token")
     creds = pp._read_credentials(config_dir / pp.CREDENTIALS_FILENAME)  # the start may have moved the cluster's port

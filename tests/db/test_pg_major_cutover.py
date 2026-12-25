@@ -4,14 +4,24 @@ import hashlib
 import json
 import sys
 import threading
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
+from nexus.commands import daemon
 from nexus.daemon.binary_install import pg_bundle_asset_name
-from nexus.daemon.service_registry import SpawnLockBusyError, spawn_lock_filename, spawn_lock_held_here
+from nexus.daemon.service_registry import (
+    ServiceRegistry,
+    SpawnLockBusyError,
+    service_identity,
+    spawn_lock_filename,
+    spawn_lock_held_here,
+)
+from nexus.db import pg_bundle
+from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import cutover as job
-from nexus.db.pg_upgrade import source_check, state
+from nexus.db.pg_upgrade import engine_smoke, source_check, state
 from nexus.db.pg_upgrade.state import IllegalTransition, Phase
 from tests.db._pg_major_fakes import child, job_lock
 
@@ -164,6 +174,51 @@ def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, monkeypatch
 
     assert seen == [("voyage-code-3",)]
     assert state.read_state(site).target_system_identifier == "456"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+def test_the_real_live_smoke_is_complete_as_the_job_passes_it(site, held, monkeypatch):
+    """``partial(smoke_live, config_dir=..., expected_version=...)`` and nothing else: the omitted groups come from
+    the record, the programs from this install's bundle and the token from this install's lease. Only the engine's
+    answers are faked."""
+    job.cutover(site, OK)
+    held.release()
+    bin_dir = pg_bundle.bundle_bin_dir(site / "pg-bundle")
+    bin_dir.mkdir(parents=True)
+    for name in ("initdb", "pg_ctl", "psql", "createdb"):
+        (bin_dir / name).write_text('#!/bin/sh\necho "pg_ctl (PostgreSQL) 19.0"\n')
+        (bin_dir / name).chmod(0o700)
+    (site / "pg-bundle/.nx_bundle_extracted").write_text("size=1\n")
+    (site / "pg_credentials").write_text(
+        f"PG_DATA={site / 'postgres'}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n")
+    for name in ("NEXUS_PG_BIN", "NEXUS_SERVICE_BIN", "NEXUS_SERVICE_JAR", "NX_SERVICE_TOKEN", "NX_SERVICE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    # Another install's lease in the process's own config directory: not the one to take a token from.
+    ambient = site / "ambient"
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(ambient))
+    for directory, token in ((ambient, "of-another-install"), (site, "of-this-install")):
+        ServiceRegistry(dir=directory, tier="storage_service", ttl=600).publish(
+            service_identity(), endpoint={"host": "127.0.0.1", "port": 55555, "token": token},
+            version="1.0.3", owner_token=token)
+
+    def never(*args, **kwargs):
+        raise AssertionError("a live lease is published: nothing may be started")
+
+    monkeypatch.setattr(daemon, "_start_via_autostart_unit", never)
+    monkeypatch.setattr(daemon, "_supervisor_argv", never)
+    asked = []
+
+    def check_engine(port, *, expected_version, populated, token=None, sql_groups=frozenset()):
+        asked.append((port, expected_version, token))
+        if "voyage-code-3" not in sql_groups:
+            raise RuntimeError("private engine cannot search model group voyage-code-3 and has no validated SQL evidence")
+
+    monkeypatch.setattr(engine_smoke, "check_engine", check_engine)
+    smoke = partial(engine_smoke.smoke_live, config_dir=site, expected_version="1.0.3")
+
+    assert job.start_and_verify(site, smoke=smoke).phase is Phase.RETAINED
+
+    assert asked == [(55555, "1.0.3", "of-this-install")]
 
 
 @pytest.mark.parametrize("phase", [Phase.SWAPPED, Phase.ADMITTED])

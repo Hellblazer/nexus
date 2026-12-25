@@ -15,6 +15,7 @@ import pytest
 
 from nexus.daemon import storage_service_daemon as ssd
 from nexus.daemon.local_engine_env import SEARCH_PCI_ENVS, apply_local_engine_env
+from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke
 from nexus.db.pg_upgrade import validate as v
@@ -293,6 +294,30 @@ def test_the_private_smoke_requires_a_validation() -> None:
         )
 
 
+def _bundle(monkeypatch: pytest.MonkeyPatch, config_dir: Path, *, major: int = 19) -> None:
+    """The install's PostgreSQL programs: found under *config_dir*, of *major*. Nothing runs them here."""
+    bin_dir = config_dir / "pg-bundle/bundle/bin"
+
+    def discover(directory: Path | None = None) -> SimpleNamespace:
+        assert directory == config_dir
+        return SimpleNamespace(bin_dir=bin_dir, psql=bin_dir / "psql")
+
+    monkeypatch.setattr(pp, "discover_pg_binaries", discover)
+    monkeypatch.setattr(pg_bundle, "bundle_major", lambda found: major if found == bin_dir else None)
+
+
+def _live_install(monkeypatch: pytest.MonkeyPatch, config_dir: Path, tmp_path: Path, endpoint: dict) -> None:
+    pgdata = tmp_path / "postgres"
+    pgdata.mkdir()
+    (pgdata / "PG_VERSION").write_text("19\n")
+    (config_dir / pp.CREDENTIALS_FILENAME).write_text(
+        f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
+    )
+    _bundle(monkeypatch, config_dir)
+    supervisor = SimpleNamespace(endpoint=endpoint)
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
+
+
 @pytest.mark.parametrize("populated", [False, True])
 def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
     engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
@@ -300,22 +325,11 @@ def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
 ) -> None:
     engine.ready()
     engine.reply(_STATS, [])
-    pgdata = tmp_path / "postgres"
-    pgdata.mkdir()
-    (pgdata / "PG_VERSION").write_text("19\n")
-    (config_dir / pp.CREDENTIALS_FILENAME).write_text(
-        f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
-    )
-    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port})
-    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
-    monkeypatch.setattr(
-        "nexus.db.service_endpoint.discover_lease", lambda: (f"http://127.0.0.1:{engine.port}", _LIVE_TOKEN),
-    )
+    _live_install(monkeypatch, config_dir, tmp_path,
+                  {"host": "127.0.0.1", "port": engine.port, "token": _LIVE_TOKEN})
 
     def smoke() -> Any:
-        return engine_smoke.smoke_live(
-            19, bins=SimpleNamespace(psql=Path("/b/psql")), config_dir=config_dir, expected_version="1.0.3",
-        )
+        return engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
 
     if not populated:
         assert smoke().searched == ()
@@ -327,29 +341,32 @@ def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
         smoke()
 
 
-@pytest.mark.parametrize("published", [
-    (None, None),
-    # Published for another port: the token selector refuses with its credential-origin error, on purpose.
-    pytest.param(("http://127.0.0.1:1", _LIVE_TOKEN), marks=pytest.mark.expects_unresolvable_endpoint),
-])
-def test_the_live_smoke_sends_no_token_issued_for_another_engine(
+def test_the_live_smoke_refuses_a_lease_that_carries_no_token(
     engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch, published: tuple[str | None, str | None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No lease, or one published for another port: the smoke refuses, and nothing is asked of the engine."""
-    pgdata = tmp_path / "postgres"
-    pgdata.mkdir()
-    (pgdata / "PG_VERSION").write_text("19\n")
-    (config_dir / pp.CREDENTIALS_FILENAME).write_text(
-        f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
+    """A token the process's own lease publishes is another install's: nothing is asked of the engine with it."""
+    _live_install(monkeypatch, config_dir, tmp_path, {"host": "127.0.0.1", "port": engine.port})
+    monkeypatch.setattr(
+        "nexus.db.service_endpoint.discover_lease", lambda: (f"http://127.0.0.1:{engine.port}", "of-another-install"),
     )
-    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port})
-    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
-    monkeypatch.setattr("nexus.db.service_endpoint.discover_lease", lambda: published)
 
     with pytest.raises(RuntimeError, match="credential|token"):
-        engine_smoke.smoke_live(
-            19, bins=SimpleNamespace(psql=Path("/b/psql")), config_dir=config_dir, expected_version="1.0.3",
-        )
+        engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
 
     assert not engine.calls
+
+
+@pytest.mark.parametrize("found", [17, None])
+def test_the_live_smoke_refuses_programs_of_another_major_before_it_starts_anything(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: int | None,
+) -> None:
+    _live_install(monkeypatch, config_dir, tmp_path, {})
+    _bundle(monkeypatch, config_dir, major=found)
+    started: list[Path] = []
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", started.append)
+
+    with pytest.raises(RuntimeError, match="are not PostgreSQL 19"):
+        engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
+
+    assert started == []
