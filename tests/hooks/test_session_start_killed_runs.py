@@ -27,6 +27,7 @@ from nexus.hooks import session_start_runs as runs_mod
 from nexus.identity.holder import os_start_time
 from nexus.hooks.session_start_verb import run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
+from tests._module_seam import patch_in
 
 REPO = Path(__file__).resolve().parents[2]
 GUIDANCE = "Nexus ready (session: s1)."
@@ -507,7 +508,7 @@ def test_a_run_that_finished_but_could_not_remove_its_marker_is_never_reported(
             raise PermissionError("held")
         real(path, *args, **kwargs)
 
-    with patch("os.unlink", held):
+    with patch_in(runs_mod, "os.unlink", held):
         assert not _lost_lines(_start())
         assert check_unfinished_session_starts()[0].ok
     assert _live(config) == [marker, done], "the flag stays beside the marker however old"
