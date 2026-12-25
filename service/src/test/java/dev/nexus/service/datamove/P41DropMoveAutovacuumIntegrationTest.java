@@ -148,7 +148,7 @@ class P41DropMoveAutovacuumIntegrationTest {
                 var locked = AutovacuumTestSupport.lockedExclusively(su);
                 assertThat(locked).as("non-vacuity: the drop holds its locks").contains("chunks", "topic_assignments");
                 assertThat(locked.stream().filter(r -> !r.equals("chunks") && !r.startsWith("chunks_")))
-                    .isSubsetOf(AutovacuumBlockers.exclusiveRelations(move));
+                    .containsExactlyInAnyOrderElementsOf(AutovacuumBlockers.exclusiveRelations(move));
                 su.rollback();
                 su.setAutoCommit(true);
             } finally {

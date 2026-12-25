@@ -226,11 +226,11 @@ final class AutovacuumTestSupport {
     }
 
     /**
-     * {@code reader} reads {@code relation} {@code into} the wait, once {@code poll} has seen a session waiting for ACCESS EXCLUSIVE: its transaction
-     * starts after the drop has asked for its locks, its read queues behind that request and is granted when the drop gives up. The future ends when
-     * the read returns.
+     * Runs {@code lock} (a client's first statement: a read or a write) {@code into} the wait, once {@code poll} has seen a session waiting for ACCESS
+     * EXCLUSIVE: its transaction starts after the drop has asked for its locks, its lock queues behind that request and is granted when the drop gives
+     * up. The future ends when the statement returns.
      */
-    static java.util.concurrent.CompletableFuture<Void> readOnceADropWaits(Connection poll, Connection reader, String relation, Duration into) {
+    static java.util.concurrent.CompletableFuture<Void> onceADropWaits(Connection poll, Duration into, Runnable lock) {
         return java.util.concurrent.CompletableFuture.runAsync(() -> {
             var waiting = DSL.field(DSL.name("granted"), Boolean.class).isFalse()
                 .and(DSL.field(DSL.name("mode"), String.class).eq("AccessExclusiveLock"));
@@ -250,7 +250,7 @@ final class AutovacuumTestSupport {
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
             }
-            read(reader, relation);
+            lock.run();
         });
     }
 
