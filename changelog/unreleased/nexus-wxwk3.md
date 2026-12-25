@@ -1,7 +1,9 @@
 ### Added
 
 - **Each session restart is now scored against its handoff.** `scripts/score_continuations.py` compares the handoff's
-  next steps and open threads with the new session's first hour and writes one T2 record per restart (project
-  `continuations`, title `<seat>-<nonce>`): a verdict per thread (picked_up, held, dropped, redone or re_asked) and the
-  time to the first useful action. `claude-restart-sessions --score-pending` runs it, and a roll starts it in the
-  background. It takes one `claude -p` call per restart; a failed call records a partial score (nexus-wxwk3).
+  next steps and open work with the new session's first hour and writes one T2 record per restart (project
+  `continuations`, title `<seat>-<nonce>`). Each item is classed from the handoff alone as startup, work, wait or
+  constraint, then given a verdict, and the summary counts work apart from the rest, with the time to the first useful
+  work. `claude-restart-sessions --score-pending` runs it, `--rescore` redoes records of an older scorer version, and
+  a roll starts it in the background. It takes two `claude -p` calls per restart; a failed call records a partial
+  score that a later run retries (nexus-wxwk3).

@@ -208,6 +208,7 @@ Usage:
   claude-restart-sessions --force         # restart all although the ready round says not yet
   claude-restart-sessions --dry-run       # list what it would do
   claude-restart-sessions --score-pending # score earlier restarts not yet scored; restarts nothing
+  claude-restart-sessions --score-pending --rescore   # also redo records of an older scorer version
   claude-restart-sessions --nx 7.88.0 --fresh   # upgrade, then handoff + fresh restart
   claude-restart-sessions --only nexus_911 --only labrun_092
   claude-restart-sessions --skip conexus-b8 --no-update --wait 900
@@ -3661,6 +3662,8 @@ def main() -> int:
     ap.add_argument("--score-pending", action="store_true",
                     help="score each earlier restart that is over an hour old and not yet scored (what the fresh "
                          "session did with its handoff), and restart nothing; a roll starts this itself")
+    ap.add_argument("--rescore", action="store_true",
+                    help="with --score-pending: also score again each restart an older scorer version recorded")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--detached", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--caller-pane", default="", help=argparse.SUPPRESS)
@@ -3678,8 +3681,14 @@ def main() -> int:
         # `--group "$GROUP"` with the variable unset: an empty name must never read as no --group, a round of everyone.
         print("--group needs a group name and the one given is blank; nothing asked")
         return EXIT_REFUSED
+    if a.rescore and not a.score_pending:
+        ap.error("--rescore goes with --score-pending")
     if a.score_pending:
-        return _scorer().main(_scorer_args() + (["--dry-run"] if a.dry_run else []), emit=log)
+        if a.nx or a.fresh or a.resume or a.only or a.skip or a.ask_ready or a.status or a.revive or a.from_plan:
+            ap.error("--score-pending restarts nothing and scores every due restart; it takes --dry-run and "
+                     "--rescore only")
+        extra = [flag for flag, on in (("--dry-run", a.dry_run), ("--rescore", a.rescore)) if on]
+        return _scorer().main(_scorer_args() + extra, emit=log)
     if a.from_plan:
         return revive_plan(a)
     if a.revive:
