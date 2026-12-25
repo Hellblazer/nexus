@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""``nx daemon service pg-upgrade``: upgrade a local cluster made by PostgreSQL below 17 (nexus-j738q).
+"""``nx daemon service pg-upgrade``: upgrade a managed local cluster (nexus-j738q).
 
 The guided form of the runbook section "A local cluster older than PostgreSQL 17". The logic lives in
 :mod:`nexus.db.pg_cluster_upgrade`; this module is the Click surface and the one place that talks to the service.
@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from importlib import import_module
+from types import ModuleType
 from pathlib import Path
 
 import click
@@ -31,6 +34,73 @@ def _nx_service(verb: str, config_dir: Path) -> int:
     return run_bounded(argv, timeout=_SERVICE_VERB_TIMEOUT_S, env=env, stdout=None, stderr=None).returncode
 
 
+class _Unavailable(click.ClickException):
+    """A build without the major job still supports legacy observations."""
+
+
+def _job() -> ModuleType:
+    """Load the major job only when the selected mode needs it."""
+    try:
+        return import_module("nexus.db.pg_upgrade.job")
+    except ModuleNotFoundError as exc:
+        if exc.name != "nexus.db.pg_upgrade.job":
+            raise
+        raise _Unavailable("PostgreSQL 19 migration job unavailable in this build") from None
+
+
+def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback: bool,
+           discard: bool, finalize: bool, backup: Path | None) -> None:
+    from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415 — defer until invocation
+    from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415 — defer until invocation
+
+    if sys.platform == "win32" and not status:
+        raise click.ClickException("This migration does not run on Windows yet. "
+                                   "Until Windows support arrives, keep using the PostgreSQL 17 cluster.")
+    try:
+        job = _job()
+    except _Unavailable:
+        if not status:
+            raise
+        click.echo(json.dumps({**read_status(root), "job": {"phase": "unknown", "reason": "job unavailable"}}))
+        return
+    try:
+        if status:
+            snapshot = job.status(root)
+            fields = ("phase", "started_at", "updated_at", "job_alive", "retained_until", "finalize_ready", "reason")
+            click.echo(json.dumps({**read_status(root), "job": {k: getattr(snapshot, k) for k in fields}}, default=str))
+            return
+        if rollback:
+            result = job.rollback(root, discard_writes=discard)
+        elif finalize:
+            result = job.finalize(root, backup=backup)
+        elif apply or check_only:
+            result = job.run(root, check_only=check_only, progress=click.echo)
+        else:
+            plan = job.plan(root)
+            sizes = plan.sizes
+            click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
+            click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}")
+            # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
+            scale = sizes.data_bytes / 918_000_000
+            click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")
+            for name, ok, detail in plan.prechecks:
+                click.echo(f"{name} {'OK' if ok else 'FAILED'}: {detail}")
+            click.echo(f"Next action: {plan.next_action}")
+            if any(not ok for _, ok, _ in plan.prechecks):
+                raise click.ClickException("Prechecks failed")
+            cmd = pg_upgrade_command(17, root)
+            click.echo(f"{cmd} --check-only")
+            click.echo(f"{cmd} --apply")
+            return
+    except job.PgUpgradeRefused as exc:
+        raise click.ClickException(f"{exc.code}: {exc.message}") from None
+    if result.smoke_omitted_groups:
+        click.echo("Smoke checks omitted: " + ", ".join(result.smoke_omitted_groups))
+    if not result.ok:
+        raise click.ClickException(f"{result.phase}: {result.message}")
+    click.echo(f"{result.phase}: {result.message}")
+
+
 @click.command(
     "pg-upgrade",
     epilog=link_epilog("Upgrading a local cluster older than PostgreSQL 17", "runbooks/local-cluster-older-than-pg17.md"),
@@ -43,50 +113,52 @@ def _nx_service(verb: str, config_dir: Path) -> int:
     help="The bin/ directory of the PostgreSQL that created the cluster (its pg_ctl --version must match the "
     "cluster's PG_VERSION). If that PostgreSQL is gone, install the same major version first.",
 )
-@click.option(
-    "--check-only",
-    "check_only",
-    is_flag=True,
-    default=False,
-    help="Run initdb into a temporary directory and pg_upgrade --check against it, then remove it. "
-    "Never creates or moves the real data directory. The old server must not be running. Holds the same lock "
-    "as --apply; on failure or interrupt it stops the old server only if pg_upgrade --check started it.",
-)
-@click.option(
-    "--apply",
-    "do_apply",
-    is_flag=True,
-    default=False,
-    help="Do the upgrade: move the data directory to <data>.old, "
-    "initdb, pg_upgrade --check, pg_upgrade, start the service, then update_extensions.sql and "
-    "vacuumdb --all --analyze-in-stages. Before service startup, rollback preserves logs and normally "
-    "moves the original back. After upgrade, <data>.old is kept. Refuses while the storage service or the old PostgreSQL "
-    "server is running and stops neither: run `nx daemon service stop` first (the message names the commands). "
-    "This command was run once against a real pre-17 cluster on Linux, not yet with the service start; copy the data directory first. "
-    "Holds the storage service's spawn lock for the whole run (freed just before the service is started "
-    "again), so a concurrent `nx daemon service start` waits instead of starting on the half-built cluster; "
-    "it does not keep a PostgreSQL server that brew services or systemd restarts from coming back.",
-)
-@click.option("--status", is_flag=True, help="Read the last local apply observation as JSON, without starting the service.")
+@click.option("--check-only", is_flag=True, help="Check readiness without cutover. Below 17, run pg_upgrade --check.")
+@click.option("--apply", "do_apply", is_flag=True, help="Start or resume the upgrade. Below 17, stop the service first.")
+@click.option("--status", is_flag=True, help="Read local upgrade status as JSON.")
+@click.option("--rollback", is_flag=True, help="Restore the retained PostgreSQL 17 cluster.")
+@click.option("--discard-writes-since-upgrade", "discard", is_flag=True,
+              help="Allow rollback to discard writes made after PostgreSQL 19 admission.")
+@click.option("--finalize", is_flag=True, help="Verify a backup and remove the retained PostgreSQL 17 copy.")
+@click.option("--backup", type=click.Path(path_type=Path, dir_okay=False), help="Archive to verify with --finalize.")
 @click.option("--config-dir", "config_dir_str", default=None, help="Config directory override.")
-def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_apply: bool, config_dir_str: str | None) -> None:
-    """Upgrade a local cluster made by PostgreSQL below 17 to the bundle's PostgreSQL 17.
+def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_apply: bool, config_dir_str: str | None,
+                   rollback: bool, discard: bool, finalize: bool, backup: Path | None) -> None:
+    """Upgrade PostgreSQL 17 to 19 on Linux or macOS. By default print a dry run.
 
-    With neither flag this is a dry run: it validates the cluster and --old-bin, prints the steps, and
-    changes nothing. Linux and macOS only. Not yet run against a real pre-17 cluster; copy the data
-    directory first.
+    Below 17, supply --old-bin for the separate upgrade to 17. That path
+    holds the storage service's spawn lock until service startup. It refuses
+    while the storage service or the old PostgreSQL server is running and
+    stops neither. Run once against a real pre-17 cluster on Linux, not yet
+    with the service start; copy the data directory first.
     """
-    if status:
-        if do_apply or check_only or old_bin is not None:
-            raise click.UsageError("--status takes only --config-dir")
-        from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415
+    if sum((status, check_only, do_apply, rollback, finalize)) > 1:
+        raise click.UsageError("--status, --check-only, --apply, --rollback and --finalize are separate modes: give one")
+    if discard and not rollback:
+        raise click.UsageError("--discard-writes-since-upgrade requires --rollback")
+    if backup is not None and not finalize:
+        raise click.UsageError("--backup requires --finalize")
+    if old_bin is not None and (status or rollback or finalize):
+        raise click.UsageError("--old-bin is only for a pre-17 dry run, --check-only or --apply")
 
-        click.echo(json.dumps(read_status(Path(config_dir_str) if config_dir_str else _config.nexus_config_dir())))
-        return
+    from nexus.db.pg_bundle import PgBundleSwapRefused, cluster_major  # noqa: PLC0415 — defer until invocation
+    from nexus.db.pg_upgrade.state import state_path  # noqa: PLC0415 — defer until invocation
+
+    config_dir = Path(config_dir_str) if config_dir_str else _config.nexus_config_dir()
+    recorded = os.path.lexists(state_path(config_dir))
     if old_bin is None:
-        raise click.UsageError("Missing option '--old-bin'.")
-    if check_only and do_apply:
-        raise click.UsageError("--check-only and --apply are separate modes: give one")
+        if not (recorded or rollback or finalize or status):
+            try:
+                major = cluster_major(config_dir)
+            except PgBundleSwapRefused as exc:
+                raise click.ClickException(str(exc)) from None
+            if major is None or major < 17:
+                raise click.UsageError("Missing option '--old-bin'.")
+        _major(config_dir, status=status, check_only=check_only, apply=do_apply, rollback=rollback,
+               discard=discard, finalize=finalize, backup=backup)
+        return
+    if recorded:
+        raise click.ClickException("A major upgrade record exists. Inspect --status before using --old-bin.")
     from nexus.db.pg_cluster_upgrade import (  # noqa: PLC0415 — deferred: CLI startup cost, this command only
         ClusterUpgrade,
         PgUpgradeFailed,
@@ -94,7 +166,6 @@ def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_appl
         build_plan,
     )
 
-    config_dir = Path(config_dir_str) if config_dir_str else _config.nexus_config_dir()
     try:
         plan = build_plan(config_dir, old_bin, require_no_old_dir=not check_only)
         upgrade = ClusterUpgrade(plan, say=click.echo, service=_nx_service)

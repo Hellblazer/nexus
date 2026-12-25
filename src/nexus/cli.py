@@ -103,8 +103,11 @@ class _StorageBackendGuardGroup(click.Group):
         # Capture Click's actual invocation before the root callback runs, including embedded callers.
         # Each nested group can consume its own option terminator.
         route = [arg for arg in rest if arg != "--"] if name == "daemon" else []
-        ctx.meta["offline_pg_status"] = (
-            route[:2] == ["service", "pg-upgrade"] and "--status" in route[2:]
+        # A dry run must stay read-only. Recovery must reach the job before any
+        # version-transition hook can try to start the fenced service.
+        legacy = any(arg.partition("=")[0] == "--old-bin" for arg in route[2:])
+        ctx.meta["offline_pg_upgrade"] = (
+            route[:2] == ["service", "pg-upgrade"] and ("--status" in route[2:] or not legacy)
         )
         return name, command, rest
 
@@ -241,7 +244,7 @@ def main(ctx: click.Context, verbose: bool) -> None:
 
     # The operator may be inspecting a half-copied cluster. Even the first
     # invocation after a client update must leave the service alone.
-    if ctx.meta.get("offline_pg_status"):
+    if ctx.meta.get("offline_pg_upgrade"):
         return
 
     # nexus-75w5d: an UNATTENDED run is one nobody is watching: `nx upgrade --auto`, or any `nx` run with

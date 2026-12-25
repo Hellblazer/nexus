@@ -98,11 +98,15 @@ def pg_upgrade_command(major: int | str, config_dir: Path | None) -> str:
     """The dry-run command for the data directory under *config_dir*, of PostgreSQL *major*. ``None`` names no
     directory, so the command takes its default."""
     named = "" if config_dir is None else f" --config-dir {shlex.quote(str(config_dir))}"
+    if str(major) == "17":
+        return f"nx daemon service pg-upgrade{named}"
     return f"nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}>{named}"
 
 
 def pg_upgrade_text(major: int, config_dir: Path) -> str:
-    """What moves the data directory under *config_dir*, of PostgreSQL *major* below 17, off it."""
+    """Describe the supported next upgrade for this cluster."""
+    if major == 17:
+        return f"PostgreSQL 17 to 19: run `{pg_upgrade_command(major, config_dir)}` for a dry run, then add --apply."
     return (
         f"the data directory is PostgreSQL {major}, which the engine does not run on: "
         f"`{pg_upgrade_command(major, config_dir)}` (a dry run; --apply upgrades) moves it to PostgreSQL 17"

@@ -41,6 +41,7 @@ from nexus.install_holders_row import (  # noqa: F401 — moved out at the size 
     _tree_bytes,
     check_generation_holders as _check_generation_holders,
 )
+from nexus.pg_major_health import check_pg_major as _check_pg_major
 from nexus.redact import redact_credentials  # noqa: F401 — re-exported; callers import it from here
 from nexus.tuple_templates import resolve_tuple_template
 from nexus.util.nx_argv import which_off_cwd
@@ -13005,12 +13006,12 @@ def run_health_checks(
         _log.warning("doctor_catalog_reader_unavailable", error=str(exc))
         _cat = None
     results.extend(_step("_check_catalog", lambda: _check_catalog(_cat, _cat_path)))
-
     # RDR-152 / bead nexus-gmiaf.33: storage-service checks, each gated on pg_credentials (one soft-warn skip without service/PG mode), so always safe to run.
     results.extend(_step("_check_storage_service_health", lambda: _check_storage_service_health()))
     results.extend(_step("_check_engine_convergence", lambda: _check_engine_convergence()))
     results.extend(_step("_check_ownerless_writes", lambda: _check_ownerless_writes(engine_status)))  # nexus-20onx
     results.extend(_step("_check_data_moves", lambda: _check_data_moves(engine_status)))  # nexus-f3yqd.2.17 (RDR-246)
+    results.extend(_step("_check_pg_major", _check_pg_major) if _local else [])
     results.extend(_step("_check_pg_bundle", _check_pg_bundle))  # nexus-f3yqd.2.23: a bundle without pg_background
     results.extend(_step("_check_rdr229_completion", lambda: _check_rdr229_completion(engine_status)))  # nexus-p2m1x.17 (RDR-229 P3.1)
     results.extend(_step("_check_collection_ids", lambda: _check_collection_ids(engine_status)))  # nexus-p2m1x.32 (RDR-229 P3.12)
