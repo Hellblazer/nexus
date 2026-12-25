@@ -43,6 +43,8 @@ _IDENTITY_RE = re.compile(r"sha256=[0-9a-f]{64}\n?")
 #: Needed in the 19 tree besides the four every cluster needs (:class:`PgBinaries`).
 _UPGRADE_TOOLS: tuple[str, ...] = ("pg_upgrade", "vacuumdb", "pg_controldata")
 _QUERY_TIMEOUT_S: float = 60.0
+_MOUNTINFO = Path("/proc/self/mountinfo")
+_MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 _PREPARED_SQL = "SELECT gid || ' (database ' || database || ')' FROM pg_catalog.pg_prepared_xacts ORDER BY 1"
 _SLOTS_SQL = "SELECT slot_name FROM pg_catalog.pg_replication_slots ORDER BY 1"
@@ -79,6 +81,24 @@ def tree_bytes(root: Path) -> int:
                 continue
             total += max(info.st_size, getattr(info, "st_blocks", 0) * 512)
     return total
+
+
+def read_mountinfo() -> str:
+    """This process's mount table (Linux)."""
+    return os.fsdecode(_MOUNTINFO.read_bytes())
+
+
+def mount_targets(mountinfo: str) -> frozenset[str]:
+    """The mount points of a ``/proc/<pid>/mountinfo`` text: the fifth field, with its octal escapes (space,
+    tab, newline, backslash) decoded. A text that lists none was not read."""
+    targets = frozenset(
+        _MOUNTINFO_ESCAPE.sub(lambda match: chr(int(match[1], 8)), line.split(" ")[4])
+        for line in mountinfo.split("\n")
+        if line
+    )
+    if not targets:
+        raise ValueError("the mount table lists no mounts")
+    return targets
 
 
 def psql_query(
@@ -135,6 +155,7 @@ class PrecheckInputs:
     free_bytes: Callable[[Path], int] = free_bytes
     tree_bytes: Callable[[Path], int] = tree_bytes
     stat_path: Callable[..., os.stat_result] = os.stat
+    mountinfo: Callable[[], str] = read_mountinfo
 
 
 def _gib(count: int) -> str:
@@ -210,7 +231,11 @@ def _cluster_version(inputs: PrecheckInputs) -> Refusal | None:
 
 def _movable(inputs: PrecheckInputs, check: str, what: str, path: Path) -> Refusal | None:
     """The swap renames *path* aside and renames a new directory to its name, which works only for a plain
-    directory on its parent's filesystem. An absent one is left to the checks that read it."""
+    directory that is not a mount point. An absent one is left to the checks that read it.
+
+    On Linux a mount point is one the mount table lists, a bind mount from the same filesystem included.
+    Elsewhere it is a directory whose device differs from its parent's, so a same-filesystem bind mount there
+    is not detected."""
     try:
         info = inputs.stat_path(path, follow_symlinks=False)
     except FileNotFoundError:
@@ -225,7 +250,11 @@ def _movable(inputs: PrecheckInputs, check: str, what: str, path: Path) -> Refus
             f"directory would be written on the filesystem of {path.parent}",
             f"{stop}, remove the link {path}, move {real} to {path}, {again}",
         )
-    if info.st_dev != inputs.stat_path(path.parent).st_dev:
+    if inputs.platform.startswith("linux"):
+        mounted = real in mount_targets(inputs.mountinfo())
+    else:
+        mounted = info.st_dev != inputs.stat_path(path.parent).st_dev
+    if mounted:
         return Refusal(
             check,
             f"{what} {real} is a mount point, and the upgrade renames it, which a mount point does not allow",

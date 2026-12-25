@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -30,6 +30,18 @@ pytestmark = pytest.mark.skipif(
 GIB = 1024**3
 _SHA = "sha256=" + "a" * 64 + "\n"
 _UPGRADE_TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
+
+
+_ROOT_MOUNT = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
+
+
+def _mount_table(*targets: Path) -> str:
+    """``/proc/self/mountinfo`` text: the root, then each of *targets* bind-mounted from the root's own
+    filesystem (same ``8:1``), spaces escaped as the kernel writes them."""
+    return _ROOT_MOUNT + "".join(
+        f"{40 + n} 22 8:1 /srv/x {str(target.resolve()).replace(' ', chr(92) + '040')} rw shared:1 - ext4 /dev/sda1 rw\n"
+        for n, target in enumerate(targets)
+    )
 
 
 def _tree(root: Path, extensions: dict[str, str], *, more_tools: tuple[str, ...] = ()) -> Path:
@@ -71,6 +83,7 @@ def world(tmp_path: Path) -> pc.PrecheckInputs:
         pinned_tag="engine-service-v1.0.3",
         platform="linux",
         busy_reason=lambda: None,
+        mountinfo=lambda: _ROOT_MOUNT,
         tree_outdated=lambda config, tag: False,
         bin_major=lambda bin_dir: 19 if "pg-bundle.next" in bin_dir.parts else 17,
         free_bytes=lambda path: 100 * GIB,
@@ -317,9 +330,52 @@ def test_a_mount_point_the_swap_renames_is_refused(world: pc.PrecheckInputs, che
         fields[2] += 1  # st_dev: another filesystem than its parent's
         return os.stat_result(fields)
 
-    refusal = _refused(_with(world, stat_path=stat_path), check)
+    refusal = _refused(_with(world, platform="darwin", stat_path=stat_path), check)
     assert "mount point" in refusal.reason
     assert str(mounted.resolve()) in refusal.remedy
+
+
+@pytest.mark.parametrize(("check", "name"), _RENAMED.items())
+def test_a_linux_mount_target_on_the_same_filesystem_is_refused(
+    world: pc.PrecheckInputs, tmp_path: Path, check: str, name: str,
+) -> None:
+    """A bind mount has its parent's device id, so only the mount table shows it."""
+    config = tmp_path / "my nexus config"
+    world.config_dir.rename(config)
+    inputs = _with(world, config_dir=config, pgdata=config / "postgres", next_tree=config / "pg-bundle.next")
+    table = _mount_table(config / name)
+    assert "my\\040nexus\\040config" in table
+    refusal = _refused(_with(inputs, mountinfo=lambda: table), check)
+    assert "mount point" in refusal.reason
+    assert str((config / name).resolve()) in refusal.remedy
+
+
+def test_a_mount_above_below_or_beside_a_renamed_directory_is_not_refused(world: pc.PrecheckInputs) -> None:
+    config = world.config_dir
+    table = _mount_table(config, config / "postgres" / "pg_tblspc", config / "pg-bundle.next", config / "work")
+    assert pc.run_prechecks(_with(world, mountinfo=lambda: table)) == ()
+
+
+def _no_mount_table() -> str:
+    raise PermissionError("/proc/self/mountinfo")
+
+
+@pytest.mark.parametrize("mountinfo", [_no_mount_table, lambda: "", lambda: "22 1 8:1\n"])
+def test_a_mount_table_that_cannot_be_read_is_a_refusal(
+    world: pc.PrecheckInputs, mountinfo: Callable[[], str],
+) -> None:
+    refusals = pc.run_prechecks(_with(world, mountinfo=mountinfo))
+    assert [r.check for r in refusals] == list(_RENAMED)
+    assert all(r.reason.startswith("could not check") for r in refusals)
+
+
+def test_off_linux_the_mount_table_is_not_read(world: pc.PrecheckInputs) -> None:
+    assert pc.run_prechecks(_with(world, platform="darwin", mountinfo=_no_mount_table)) == ()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/mountinfo is Linux's")
+def test_the_real_mount_table_lists_the_root() -> None:
+    assert "/" in pc.mount_targets(pc.read_mountinfo())
 
 
 def test_a_symlinked_config_directory_is_not_refused(world: pc.PrecheckInputs, tmp_path: Path) -> None:
