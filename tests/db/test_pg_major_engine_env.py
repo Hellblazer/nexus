@@ -27,6 +27,7 @@ _LIVE_TOKEN = "live-root-token"
 _UNSET = (
     "NEXUS_SERVICE_JAR", "NX_SERVICE_MAX_HEAP", "VOYAGE_API_KEY", "NX_VOYAGE_API_KEY", "NX_SERVICE_TOKEN", "NX_DATA_MOVE_SLEEP_MS", "NX_DATA_MOVE_THREADS",
     "NX_OWNERLESS_WRITE_MODE", "NX_CHUNK_KEY_CHECK_MODE", "NX_ENGINE_LOCAL", "DJL_CACHE_DIR", "ENGINE_CACHE_DIR",
+    "NX_HTTPS_PROXY", "HTTPS_PROXY",
     *SEARCH_PCI_ENVS,
 )
 
@@ -183,6 +184,16 @@ def test_an_operators_index_settings_reach_the_private_engine(private, bge, monk
     smoke()
 
     assert {name: launch.env.get(name) for name in settings} == settings
+
+
+@pytest.mark.parametrize("name", ["NX_HTTPS_PROXY", "HTTPS_PROXY"])
+def test_the_private_engine_gets_the_operators_egress_proxy(private, bge, monkeypatch, name: str) -> None:
+    """``EgressProxy`` reads these two names; without them a Voyage install behind a proxy fails the pre-swap check."""
+    launch, smoke = private
+    monkeypatch.setenv(name, "proxy.invalid:3128")
+    smoke()
+
+    assert launch.env.get(name) == "proxy.invalid:3128"
 
 
 @pytest.mark.parametrize("opted_in", [False, True])

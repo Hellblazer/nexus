@@ -37,6 +37,9 @@ _VOYAGE_KEY_ENV: str = "NX_VOYAGE_API_KEY"
 _TOKEN_ENV: str = "NX_SERVICE_TOKEN"
 #: The two files the engine's boot probes for before it builds the local embedder (``LocalModelProbe``).
 _BGE_FILES: tuple[str, str] = ("bge-base-en-v1.5/onnx/model.onnx", "bge-base-en-v1.5/onnx/tokenizer.json")
+#: The two names the engine's ``EgressProxy`` reads. The supervisor passes its whole environment on; without them a
+#: Voyage install behind a proxy cannot embed in the private boot.
+_PROXY_ENVS: tuple[str, str] = ("NX_HTTPS_PROXY", "HTTPS_PROXY")
 
 #: The default tenant's embedding models that hold a live chunk in a live collection, read by the superuser from the
 #: engine's own liveness view. ``superseded_by`` is read through ``to_jsonb`` because the name column is dropped by
@@ -111,7 +114,7 @@ def _embedder_env() -> dict[str, str]:
 def _engine_env(
     credentials: Mapping[str, str], pgdata: Path, db_port: int, scratch: Path, embedder: Mapping[str, str],
 ) -> dict[str, str]:
-    inherited = ("PATH", "JAVA_HOME", "LANG", "HOME", "LC_ALL", *LOCAL_ENGINE_OPERATOR_ENVS)
+    inherited = ("PATH", "JAVA_HOME", "LANG", "HOME", "LC_ALL", *_PROXY_ENVS, *LOCAL_ENGINE_OPERATOR_ENVS)
     env = {k: os.environ[k] for k in inherited if k in os.environ}
     env.update({k: credentials[k] for k in _REQUIRED})
     # The live token, not a one-off: the engine stores its hash as the cluster's root token row and rotates the row
