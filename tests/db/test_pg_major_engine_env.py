@@ -18,6 +18,7 @@ from nexus.daemon.local_engine_env import apply_local_engine_env
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke
 from nexus.db.pg_upgrade import validate as v
+from tests._child_process import java_executable
 from tests._module_seam import setattr_in
 from tests.db.test_pg_major_engine_requests import _STATS, _Engine, engine  # noqa: F401 - engine is a fixture
 
@@ -177,7 +178,7 @@ def test_the_private_engine_is_launched_as_the_supervisor_would_launch_it(
     jar = tmp_path / "service.jar"
     jar.write_bytes(b"jar")
     monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
-    java = tmp_path / "jdk" / "bin" / "java"
+    java = java_executable()
     java.parent.mkdir(parents=True)
     java.write_text("#!/bin/sh\n")
     java.chmod(0o700)
