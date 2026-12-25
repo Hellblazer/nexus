@@ -50,6 +50,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_audience.py` — nexus-0bcjx, the user setting ask_notify_url (phone push for blocking asks), unset by default.
 - `codex/conexus/hooks/scripts/_audience.py` — nexus-0bcjx, the generated Codex mirror of that helper.
 - `codex/conexus/hooks/scripts-manifest.json` — nexus-0bcjx, regenerated for that helper.
+- `conexus/hooks/scripts/_lost_start.py` — nexus-fban1, reads the CLI's session-start markers and builds the notice for a start that did not finish.
+- `conexus/hooks/scripts/settings_notice.py` — nexus-fban1, at any prompt, tells the user once that a session start of this Claude process did not finish.
 
 ## Deferred to the next client release
 
