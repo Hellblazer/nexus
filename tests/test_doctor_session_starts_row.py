@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The ``Killed session starts`` row of ``nx doctor`` (nexus-fban1)."""
+"""The ``Killed session starts`` row of ``nx doctor`` (nexus-fban1). Its place in the health sweep is held by
+``test_doctor_setup_row.py``'s one real sweep."""
 from __future__ import annotations
 
 import time
@@ -67,13 +68,3 @@ def test_a_full_history_says_at_least(config: Path) -> None:
     for i in range(runs_mod.HISTORY_LIMIT + 3):
         _reported(config, age=3600 - i, pid=i + 1)
     assert _row().detail.startswith(f"at least {runs_mod.HISTORY_LIMIT} in the last 7 days; ")
-
-
-def test_the_row_is_in_the_health_sweep(config: Path, tmp_path: Path, monkeypatch) -> None:
-    from nexus.health import run_health_checks  # noqa: PLC0415
-
-    monkeypatch.chdir(tmp_path)
-    _reported(config, age=60)
-    results, _local = run_health_checks()
-    (row,) = [r for r in results if r.label == LABEL]
-    assert row.warn and row.detail.startswith("1 in the last 7 days; ")
