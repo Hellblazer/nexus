@@ -394,23 +394,28 @@ def kept_text(config_dir: Path, bins: Path) -> str:
 
     kept = f"Keeping PostgreSQL 17 at {bins} and its recovery files."
     major = pg_bundle.cluster_major(config_dir)
-    return f"{kept}\nNOTE: {pg_upgrade_text(major)}." if major is not None and major < 17 else kept
+    return f"{kept}\nNOTE: {pg_upgrade_text(major, config_dir)}." if major is not None and major < 17 else kept
 
 
 def _awaits_pg_upgrade(config_dir: Path) -> BundleRefresh | None:
     """The result for a 17 tree kept beside an older data directory, else ``None``: nothing a later run does by itself
-    moves that data, and the engine does not run on it. An unreadable data directory is ``None`` too:
+    moves that data, and the engine does not run on it. An unproven tree is ``None``: it is settled first, and that
+    restarts the stack, so it is held like any swap. An unreadable data directory is ``None`` too:
     :func:`prepare_refresh` reports it, and the engine change goes on."""
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     try:
-        if not refresh_applicable(config_dir) or pg_bundle.upgrade_source_pg17(config_dir) is None:
+        if not refresh_applicable(config_dir) or swap_unproven(config_dir):
+            return None
+        if pg_bundle.upgrade_source_pg17(config_dir) is None:
             return None
         major = pg_bundle.cluster_major(config_dir)
     except pg_bundle.PgBundleSwapRefused:
         return None
     assert major is not None  # upgrade_source_pg17 answers for a data directory only
-    return BundleRefresh(needs_human=f"{pg_upgrade_text(major)}. The PostgreSQL bundle was left as it is for that.")
+    return BundleRefresh(
+        needs_human=f"{pg_upgrade_text(major, config_dir)}. The PostgreSQL bundle was left as it is for that."
+    )
 
 
 def bundle_outdated(config_dir: Path, tag: str) -> bool:

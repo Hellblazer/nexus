@@ -343,11 +343,20 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
     if new_major != PG_VERSION_FLOOR:
         found = "reports no PostgreSQL version" if new_major is None else f"is PostgreSQL {new_major}"
         override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        if override:
+            raise PgUpgradeRefused(
+                f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
+                f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
+            )
+        from nexus.daemon.binary_install import resolve_service_tag  # noqa: PLC0415 — deferred, heavy; this refusal only
+        from nexus.db.pg_bundle import bundle_extract_root  # noqa: PLC0415 — deferred; this refusal only
+
+        # With no override these are the extracted tree's binaries, and no bundle swap replaces a tree of another major.
         raise PgUpgradeRefused(
-            f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
-            f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
-            if override else
-            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}"
+            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}.\n"
+            f"Move {shlex.quote(str(bundle_extract_root(config_dir)))} aside (rename it), download and extract the "
+            f"PostgreSQL {PG_VERSION_FLOOR} bundle with `nx daemon service install-binary {resolve_service_tag()} "
+            f"--config-dir {shlex.quote(str(config_dir))}`, then run this again."
         )
     for name in ("pg_upgrade", "vacuumdb"):
         if not (new_bins.bin_dir / name).is_file():

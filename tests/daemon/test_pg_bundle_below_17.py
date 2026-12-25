@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from nexus.commands.daemon import service_install_binary_cmd
 from nexus.commands.init import _select_bundled_pg
 from nexus.daemon import binary_install, pg_bundle_refresh
+from nexus.daemon.pg_bundle_source import replacement_outlook
 from nexus.db import pg_bundle
 from nexus.db.pg_cluster_upgrade import PgUpgradeRefused, build_plan
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
@@ -213,9 +214,15 @@ def test_only_an_absent_tree_lets_a_17_bundle_in_beside_a_below_17_cluster(world
     assert world.marker() == before and not pg_bundle.staging_dir(world.root).exists()
 
 
-def _says_how(said: str) -> None:
+def _command(said: str, verb: str) -> list[str]:
+    """The arguments of the ``nx daemon service <verb>`` command *said* quotes, split as a shell splits them."""
+    return shlex.split(said.split(f"`nx daemon service {verb} ", 1)[1].split("`", 1)[0])
+
+
+def _says_how(said: str, cfg: Path) -> None:
     assert "nx daemon service pg-upgrade" in said and "PostgreSQL 16" in said, said
     assert "keeps running" not in said and "not swapped" not in said, said
+    assert _command(said, "pg-upgrade")[-2:] == ["--config-dir", str(cfg)], said  # not the default directory
 
 
 @pytest.mark.parametrize("background", [True, False], ids=["with-pg_background", "without"])
@@ -227,7 +234,7 @@ def test_install_binary_keeps_the_tree_and_points_at_pg_upgrade(world, monkeypat
     result = _install_binary(world, tag)
 
     assert world.fetched == [] and world.marker() == before
-    _says_how(result.output)
+    _says_how(result.output, world.cfg)
 
 
 @pytest.mark.parametrize("unattended", [False, True], ids=["attended", "unattended"])
@@ -240,7 +247,7 @@ def test_an_engine_change_keeps_the_tree_and_points_at_pg_upgrade(world, monkeyp
     actions, _install_engine, _cycle = _converge(world, engine="older", unattended=unattended)
 
     assert world.fetched == [] and world.marker() == before
-    _says_how("\n".join(actions))
+    _says_how("\n".join(actions), world.cfg)
 
 
 @pytest.mark.parametrize("background", [True, False], ids=["with-pg_background", "without"])
@@ -255,7 +262,81 @@ def test_the_converged_leg_downloads_nothing_for_that_tree(world, monkeypatch, b
     if background:
         assert said == ""  # the tree is what pg-upgrade needs: nothing is behind
     else:
-        _says_how(said)
+        _says_how(said, world.cfg)
+
+
+def test_no_swap_is_promised_below_17_and_the_command_names_this_config_directory(monkeypatch, tmp_path):
+    tag = _pin(monkeypatch, _HELD)
+    cfg = tmp_path / "nexus config"
+    cfg.mkdir()
+    _cluster(cfg, "16")
+
+    swaps, words = replacement_outlook(cfg, tag)
+
+    assert not swaps
+    assert _command(words, "pg-upgrade")[-2:] == ["--config-dir", str(cfg)], words
+
+
+@pytest.mark.parametrize("why", ["unattended", "busy"])
+def test_an_unproven_tree_beside_a_below_17_cluster_is_held_like_any_other(world, monkeypatch, why):
+    """Settling an unproven tree stops and starts the stack, so it waits for an attended run on an idle engine."""
+    _pin(monkeypatch, _HELD)
+    _era_tree(world, background=True)
+    (world.root / pg_bundle._UNPROVEN_FLAG).write_text("", encoding="utf-8")
+    _release(world)
+    world.busy = "an index build is running" if why == "busy" else None
+
+    actions, install_engine, _cycle = _converge(world, engine="older", unattended=why == "unattended")
+
+    assert install_engine.call_count == 1, actions
+    assert pg_bundle.swap_is_unproven(world.root) and world.stops == [], world.events
+    assert "held back" in "\n".join(actions), actions
+
+
+# ── A tree of another major beside the old data directory ────────────────────
+
+
+def _newer_tree(world, version: str) -> str:
+    """A tree of PostgreSQL *version* extracted beside a PostgreSQL 16 data directory."""
+    world.install_old(background=True, variant="newer", pg_version=version, vector="1.0.0", cluster="16")
+    return world.marker()
+
+
+@pytest.mark.parametrize("version", ["18.0", "19.0"])
+def test_a_tree_of_another_major_is_not_kept_for_pg_upgrade(world, monkeypatch, version):
+    tag = _pin(monkeypatch, _HELD)
+    before = _newer_tree(world, version)
+    _release(world)
+    engine = {"asset": "engine", "version": "1.0.2", "sha256": "a" * 64, "source_url": "u"}
+
+    with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
+        result = CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
+
+    assert result.exit_code == 2, result.output
+    assert "Keeping PostgreSQL 17" not in result.output, result.output
+    assert world.marker() == before
+
+
+@_needs_pg_upgrade
+@pytest.mark.parametrize("version", ["18.0", "19.0"])
+def test_pg_upgrade_refuses_a_newer_tree_and_the_remedy_it_names_works(world, monkeypatch, version):
+    """A bundle swap is refused between those majors, so the tree has to be moved aside first."""
+    monkeypatch.setenv("NEXUS_PG_BIN", "")
+    tag = _pin(monkeypatch, _HELD)
+    _newer_tree(world, version)
+    _release(world)
+    old = _old_bin(world, "16")
+
+    said = _refusal(world.cfg, old)
+
+    assert f"PostgreSQL {version.split('.')[0]}" in said, said
+    assert f"Move {shlex.quote(str(world.root))} aside" in said, said
+    assert _command(said, "install-binary") == [tag, "--config-dir", str(world.cfg)], said
+
+    world.root.rename(world.root.with_name("pg-bundle.aside"))
+    _install_binary(world, tag)
+
+    assert build_plan(world.cfg, old).new_bins.bin_dir == pg_bundle.bundle_bin_dir(world.root)
 
 
 # ── A data directory whose version cannot be read ────────────────────────────
