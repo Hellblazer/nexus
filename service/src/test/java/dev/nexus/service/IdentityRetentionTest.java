@@ -193,18 +193,177 @@ class IdentityRetentionTest {
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
     }
 
+    private void release(String t, String id, String sid, int pid) {
+        assertThat(env.bind(t, id, "release", 1, ev(sid, pid, 10_000L + pid)).status()).isEqualTo(200);
+    }
+
+    /** Sam, 2026-12-25 (nexus-fban1): a released ephemeral goes 30 days after its release, not after its creation. */
     @Test
-    void anUnheldEphemeralIsNeverRemovedByRetentionOrPurge() {
+    void aReleasedEphemeralIsTombstonedThirtyDaysAfterItsRelease() {
         String t = IdentityTestEnv.freshTenant();
         env.clock.set(T0);
         String id = ephemeral(t, "n1", 10, Map.of());
-        assertThat(env.bind(t, id, "release", 1, ev("n1", 10, 10_010L)).status()).isEqualTo(200);
+        String desktop = ephemeral(t, "n2", 35, Map.of("lease", "unleased"));
+        env.putTuple(t, "mailbox/" + id);
+        Instant released = T0.plusSeconds(200);
+        env.clock.set(released);
+        release(t, id, "n1", 10);
+
+        env.clock.set(released.plus(Duration.ofDays(29)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        env.clock.set(released.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        assertThat(env.get(t, "/" + id).str("state")).isEqualTo("unheld");
+        Resp refused = env.post(t, "/" + id + "/purge", Map.of("operator", true));
+        assertThat(refused.status()).as("purge still refuses it").isEqualTo(409);
+        assertThat(refused.error()).isEqualTo("identity_unheld");
+
+        env.clock.set(released.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+        assertThat(env.get(t, "/" + id).status()).isEqualTo(404);
+        assertThat(env.get(t, "/sessions/n1").status()).as("its session index row").isEqualTo(404);
+        assertThat(env.tupleCount(t, "mailbox/" + id)).as("mailbox").isZero();
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
+        assertThat(env.audit(t, "identity_tombstone").get(0).get(0)).isEqualTo("engine");
+        assertThat(env.audit(t, "identity_tombstone").get(0).get(1)).contains(id).contains("\"state\":\"unheld\"")
+            .contains("\"released_at\":\"" + released + "\"");
+
+        // An unleased Claude Desktop ephemeral never lapses and is never released, so no rule reaches it.
         env.clock.set(T0.plus(Duration.ofDays(400)));
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
-        Resp refused = env.post(t, "/" + id + "/purge", Map.of("operator", true));
-        assertThat(refused.status()).isEqualTo(409);
-        assertThat(refused.error()).isEqualTo("identity_unheld");
-        assertThat(env.get(t, "/" + id).str("state")).isEqualTo("unheld");
+        assertThat(env.get(t, "/" + desktop).str("state")).isEqualTo("live");
+    }
+
+    @Test
+    void aReleasedEphemeralTakenUpAgainForgetsTheEarlierRelease() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String again = ephemeral(t, "y1", 36, Map.of());
+        String stays = ephemeral(t, "y2", 37, Map.of());
+        release(t, again, "y1", 36);
+        release(t, stays, "y2", 37);
+        env.clock.set(T0.plus(Duration.ofDays(29)));
+        assertThat(env.bind(t, again, "resume", 1, ev("y1b", 38, 10_038L)).status()).isEqualTo(200);
+        assertThat(env.bind(t, stays, "resume", 1, with(ev("y2b", 39, 10_039L), "lease", "unleased")).status()).isEqualTo(200);
+        env.clock.set(T0.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+
+        Instant released = T0.plus(Duration.ofDays(39));
+        env.clock.set(released);
+        assertThat(env.bind(t, again, "release", 2, ev("y1b", 38, 10_038L)).status()).isEqualTo(200);
+        env.clock.set(released.plus(Duration.ofDays(1)));
+        assertThat(env.repo.runRetention(t)).as("the release of day 0 no longer counts").containsEntry("tombstoned", 0);
+        env.clock.set(released.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
+        env.clock.set(released.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+        assertThat(env.get(t, "/" + again).status()).isEqualTo(404);
+        env.clock.set(T0.plus(Duration.ofDays(400)));
+        assertThat(env.repo.runRetention(t)).as("taken up unleased, held for good").containsEntry("tombstoned", 0);
+        assertThat(env.get(t, "/" + stays).str("state")).isEqualTo("live");
+    }
+
+    /** The record and its newest binding row must both say released: a row that only one of them calls so is kept. */
+    @Test
+    void anIdentityOnlyTheRecordOrOnlyTheLogCallsReleasedIsKept() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String held = ephemeral(t, "z1", 40, Map.of("lease", "unleased"));
+        String unlogged = ephemeral(t, "z2", 41, Map.of("lease", "unleased"));
+        release(t, held, "z1", 40);
+        setState(t, held, "live");
+        setState(t, unlogged, "unheld");
+        env.clock.set(T0.plus(Duration.ofDays(400)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0).containsEntry("failed", 0);
+        assertThat(storedState(t, held)).isEqualTo("live");
+        assertThat(storedState(t, unlogged)).isEqualTo("unheld");
+    }
+
+    private void setState(String tenant, String id, String state) {
+        env.scope.withTenant(tenant, ctx -> ctx.update(IDENTITY_RECORDS).set(IDENTITY_RECORDS.STATE, state)
+            .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id)).execute());
+    }
+
+    @Test
+    void aReleasedSeatIsNeverRemoved() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String seat = env.createSeat(t, "freedseat");
+        assertThat(env.bind(t, seat, "start", 0, ev("m1", 42, 10_042L)).status()).isEqualTo(200);
+        release(t, seat, "m1", 42);
+        env.clock.set(T0.plus(Duration.ofDays(400)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0).containsEntry("failed", 0);
+        assertThat(env.get(t, "/" + seat).str("state")).isEqualTo("unheld");
+    }
+
+    /**
+     * The pass listed the identity as released; a transaction holding its row takes it up before the pass can lock it.
+     * The second case releases it again in that same transaction, so the record still says unheld but its newest row is
+     * one the listing's snapshot never saw.
+     */
+    @Test
+    void anIdentityTakenUpWhileThePassWaitsForItsRowIsKept() throws Exception {
+        for (boolean releasedAgain : new boolean[] {false, true}) {
+            String t = IdentityTestEnv.freshTenant();
+            env.clock.set(T0);
+            String id = ephemeral(t, "p1", 43, Map.of());
+            release(t, id, "p1", 43);
+            Instant now = T0.plus(Duration.ofDays(31));
+            env.clock.set(now);
+            var taken = new java.util.concurrent.CountDownLatch(1);
+            var commit = new java.util.concurrent.CountDownLatch(1);
+            Thread taker = Thread.ofVirtual().start(() -> env.scope.withTenant(t, ctx -> {
+                int seq = ctx.selectFrom(IDENTITY_RECORDS)
+                    .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.eq(id)).forUpdate()
+                    .fetchSingle().getLastBindingSeq();
+                appendRow(ctx, t, id, ++seq, "resume", now);
+                if (releasedAgain) {
+                    appendRow(ctx, t, id, ++seq, "release", now);
+                }
+                ctx.update(IDENTITY_RECORDS).set(IDENTITY_RECORDS.STATE, releasedAgain ? "unheld" : "live")
+                    .set(IDENTITY_RECORDS.LAST_BINDING_SEQ, seq)
+                    .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.eq(id)).execute();
+                taken.countDown();
+                try {
+                    commit.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            }));
+            assertThat(taken.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var pass = java.util.concurrent.CompletableFuture.supplyAsync(() -> env.repo.runRetention(t));
+            assertThat(PgActivityProbe.waitsOnALock(env.pg, "%identity_records%for update%"))
+                .as("the pass is waiting for the row").isTrue();
+            commit.countDown();
+            taker.join();
+            assertThat(pass.get(30, java.util.concurrent.TimeUnit.SECONDS))
+                .as("released again: %s", releasedAgain).containsEntry("tombstoned", 0).containsEntry("failed", 0);
+            assertThat(storedState(t, id)).isEqualTo(releasedAgain ? "unheld" : "live");
+        }
+    }
+
+    private static void appendRow(org.jooq.DSLContext ctx, String tenant, String id, int seq, String event, Instant at) {
+        ctx.insertInto(IDENTITY_BINDINGS)
+            .set(IDENTITY_BINDINGS.TENANT_ID, tenant).set(IDENTITY_BINDINGS.IDENTITY_ID, id)
+            .set(IDENTITY_BINDINGS.SEQ, seq).set(IDENTITY_BINDINGS.EVENT, event)
+            .set(IDENTITY_BINDINGS.GENERATION, 1)
+            .set(IDENTITY_BINDINGS.AT, java.time.OffsetDateTime.ofInstant(at, java.time.ZoneOffset.UTC)).execute();
+    }
+
+    /** 200 is {@code IdentityRetention.PASS_LIMIT}: the released rows share the tombstone step's cap. */
+    @Test
+    void aPassRemovesAtMostTwoHundredReleasedEphemerals() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        for (int i = 0; i < 201; i++) {
+            release(t, ephemeral(t, "cap" + i, 1000 + i, Map.of()), "cap" + i, 1000 + i);
+        }
+        env.clock.set(T0.plus(Duration.ofDays(30)));
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 200);
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(200);
+        assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(201);
     }
 
     /**

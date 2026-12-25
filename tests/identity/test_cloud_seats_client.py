@@ -649,6 +649,15 @@ def test_purge_of_a_lapsed_identity_with_no_gone_names_the_cloud_route_to_one(en
     assert not [r for r in engine.requests if r.url.path.endswith("/purge")], "refused before any purge call"
 
 
+def test_purge_of_an_unheld_identity_says_retention_removes_a_released_ephemeral(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    engine.answers[("GET", "/v1/identity/i9")] = (200, {**_view(), "state": "unheld", "holder": None})
+    with pytest.raises(IdentityCommandError) as err:
+        ops.purge(env, "i9")
+    assert "removes a released ephemeral identity 30 days after its release, and never a seat" in str(err.value)
+    assert not [r for r in engine.requests if r.url.path.endswith("/purge")], "refused before any purge call"
+
+
 def _sweep_env(engine: Engine, tmp_path: Path, answers: dict[str, tuple[int, dict[str, Any]]]) -> IdentityEnv:
     """A data-credential env whose host has crashed holders (their registry files are gone), the engine answering each
     ``gone`` as *answers* says by identity."""

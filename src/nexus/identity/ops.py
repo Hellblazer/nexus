@@ -300,9 +300,11 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
     view = find(env, ref)
     state = view.get("state")
     if state in ("live", "unheld"):
+        released = (". Retention removes a released ephemeral identity 30 days after its release, and never a seat."
+                    if state == "unheld" else "")
         raise IdentityCommandError(
             f"{view['id']} is {state}: purge removes the state of an ended identity, or of a lapsed one whose holder is "
-            f"recorded gone ('nx identity alive' records it)")
+            f"recorded gone ('nx identity alive' records it){released}")
     if state == "lapsed" and not view.get("gone_at"):
         raise IdentityCommandError(
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "

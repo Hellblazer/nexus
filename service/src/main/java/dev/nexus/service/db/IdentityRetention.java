@@ -34,11 +34,13 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  * unleased-dead-gone option 1). A leased ephemeral that lapsed with no verdict is tombstoned 30 days after its
  * {@code lapsed_at} (Sam 2026-12-24, nexus-fban1): a holder that slept longer finds no identity and binds a new one.
  * A delegated one has no registry file for a holder check to find, so for it 30 days lapsed is enough, verdict or
- * not. A tombstone deletes the identity row, which cascades to its binding and
+ * not. A released ephemeral ({@code unheld}: its holder let it go and no process took it up) is tombstoned 30 days
+ * after the release (Sam 2026-12-25, nexus-fban1). The release time is the {@code at} of its {@code release} binding
+ * row, the identity's newest, which the pruning below never deletes. Taking the identity up again makes it held, and
+ * a later release starts the 30 days again. A tombstone deletes the identity row, which cascades to its binding and
  * session-index rows, deletes its board entry, its memberships, its work rows and its mailbox, and writes one
  * {@code gc_audit} row. The counter keeps the numbers: an id is never issued twice. Binding rows older than 180
- * days go, never an identity's newest, and session-index rows whose binding rows went go with them. An
- * {@code unheld} identity (never bound, or released) is neither ended nor lapsed, so no pass removes it.
+ * days go, never an identity's newest, and session-index rows whose binding rows went go with them.
  * A pass takes each identity in its own transaction: one that fails is logged, counted as {@code failed} and
  * left for the next pass, and the rest of the pass runs; the scheduled sweep then leaves the tenant unstamped.
  * A pass has two steps over identities, the lapses and then the removals. {@link #MAX_FAILURES_IN_A_ROW} failures
@@ -126,17 +128,28 @@ final class IdentityRetention {
         return new Removed(removed, entries);
     }
 
+    /**
+     * When an {@code unheld} identity was released: the time of its newest binding row. Null in any other state. Read
+     * before {@link #removeOwned}, which takes the binding rows with the record.
+     */
+    private static OffsetDateTime releasedAt(DSLContext ctx, String tenant, IdentityRecordsRecord rec) {
+        return !"unheld".equals(rec.getState()) ? null : ctx.select(IDENTITY_BINDINGS.AT).from(IDENTITY_BINDINGS)
+            .where(IDENTITY_BINDINGS.TENANT_ID.eq(tenant)).and(IDENTITY_BINDINGS.IDENTITY_ID.eq(rec.getId()))
+            .and(IDENTITY_BINDINGS.SEQ.eq(rec.getLastBindingSeq())).fetchOne(IDENTITY_BINDINGS.AT);
+    }
+
     private static void audit(DSLContext ctx, String tenant, String operation, String actor, IdentityRecordsRecord rec,
-                              Map<String, Object> removed) {
+                              OffsetDateTime releasedAt, Map<String, Object> removed) {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("identity", rec.getId());
         details.put("kind", rec.getKind());
         details.put("state", rec.getState());
         // The times the rules read (eligible): ended_at for an ended identity; for a lapsed one gone_at, or lapsed_at when
-        // there is no verdict or the identity is delegated.
+        // there is no verdict or the identity is delegated; released_at for a released one.
         details.put("ended_at", IdentityRows.str(rec.getEndedAt()));
         details.put("lapsed_at", IdentityRows.str(rec.getLapsedAt()));
         details.put("gone_at", IdentityRows.str(rec.getGoneAt()));
+        details.put("released_at", IdentityRows.str(releasedAt));
         details.put("removed", removed);
         CatalogRepository.insertGcAuditRow(ctx, tenant, operation, "", actor, false, List.of(), details);
     }
@@ -158,7 +171,9 @@ final class IdentityRetention {
             if ("unheld".equals(rec.getState())) {
                 throw new IdentityException(409, "identity_unheld",
                     id + " is unheld: it was never bound or was released, and purge removes the state of an identity that ended"
-                    + " or lapsed with its holder gone", Map.of("state", "unheld", "generation", rec.getGeneration()));
+                    + " or lapsed with its holder gone. Retention removes a released ephemeral identity " + TOMBSTONE_DAYS
+                    + " days after its release, and never a seat",
+                    Map.of("state", "unheld", "generation", rec.getGeneration()));
             }
             if ("lapsed".equals(rec.getState()) && rec.getGoneAt() == null) {
                 throw new IdentityException(409, "holder_not_gone",
@@ -168,7 +183,7 @@ final class IdentityRetention {
             boolean tombstone = !"seat".equals(rec.getKind());
             Removed owned = removeOwned(ctx, tenant, id, tombstone);
             Map<String, Object> removed = owned.counts();
-            audit(ctx, tenant, "identity_purge", actor, rec, removed);
+            audit(ctx, tenant, "identity_purge", actor, rec, null, removed);   // never unheld: refused above
             wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: the transaction's last statements, after the audit row
             log.info("event=identity_purged tenant={} id={} kind={} actor={} removed={}", tenant, id, rec.getKind(),
                 actor, removed);
@@ -243,15 +258,18 @@ final class IdentityRetention {
             try {
                 tombstoned += scope.withTenant(tenant, ctx -> {
                     SweepBounds.applyStatementTimeout(ctx, statementTimeout);
-                    // Re-read under the lock: a renewal or a rebind since the listing keeps the identity.
+                    // Re-read under the lock: a renewal or a rebind since the listing keeps the identity. A released one is
+                    // also kept when it was taken up and released again while this waited for the row: the binding row the
+                    // new last_binding_seq names is not in this statement's snapshot.
                     IdentityRecordsRecord rec = ctx.selectFrom(IDENTITY_RECORDS)
                         .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
                         .and(eligible(cutoff)).forUpdate().fetchOne();
                     if (rec == null) {
                         return 0;
                     }
+                    OffsetDateTime releasedAt = releasedAt(ctx, tenant, rec);
                     Removed owned = removeOwned(ctx, tenant, id, true);
-                    audit(ctx, tenant, "identity_tombstone", "engine", rec, owned.counts());
+                    audit(ctx, tenant, "identity_tombstone", "engine", rec, releasedAt, owned.counts());
                     wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: after the audit row
                     return 1;
                 });
@@ -463,10 +481,11 @@ final class IdentityRetention {
 
     /**
      * Ephemeral or delegated, and, 30 days ago or more: ended; or lapsed and recorded gone; or lapsed, for a delegated
-     * identity or one with no {@code gone} verdict at all. A verdict recorded after the lapse restarts an ephemeral's
-     * window at the verdict, whether it came inside the 30 days or after them but before a pass removed the row. Only a
-     * {@code leased} binding lapses without a verdict ({@link IdentityRows#lapseIfDue}), so a live holder is never
-     * eligible, and an unleased one only after it ended or was recorded gone. An {@code unheld} row is never eligible.
+     * identity or one with no {@code gone} verdict at all; or released ({@link #releasedBy}). A verdict recorded after
+     * the lapse restarts an ephemeral's window at the verdict, whether it came inside the 30 days or after them but
+     * before a pass removed the row. Only a {@code leased} binding lapses without a verdict
+     * ({@link IdentityRows#lapseIfDue}), so a live holder is never eligible, and an unleased one only after it ended,
+     * was recorded gone or was released.
      */
     private static org.jooq.Condition eligible(OffsetDateTime cutoff) {
         return IDENTITY_RECORDS.KIND.ne("seat").and(
@@ -474,6 +493,21 @@ final class IdentityRetention {
                 .or(IDENTITY_RECORDS.STATE.eq("lapsed").and(
                     IDENTITY_RECORDS.GONE_AT.le(cutoff)
                         .or(IDENTITY_RECORDS.LAPSED_AT.le(cutoff)
-                            .and(IDENTITY_RECORDS.KIND.eq("delegated").or(IDENTITY_RECORDS.GONE_AT.isNull()))))));
+                            .and(IDENTITY_RECORDS.KIND.eq("delegated").or(IDENTITY_RECORDS.GONE_AT.isNull())))))
+                .or(releasedBy(cutoff)));
+    }
+
+    /**
+     * An ephemeral nobody holds whose newest binding row is a {@code release} no later than {@code cutoff}. Both the
+     * record and the row must say so: a held record is never matched, whatever its rows say.
+     */
+    private static org.jooq.Condition releasedBy(OffsetDateTime cutoff) {
+        return IDENTITY_RECORDS.KIND.eq("ephemeral").and(IDENTITY_RECORDS.STATE.eq("unheld"))
+            .and(DSL.exists(DSL.selectOne().from(IDENTITY_BINDINGS)
+                .where(IDENTITY_BINDINGS.TENANT_ID.eq(IDENTITY_RECORDS.TENANT_ID))
+                .and(IDENTITY_BINDINGS.IDENTITY_ID.eq(IDENTITY_RECORDS.ID))
+                .and(IDENTITY_BINDINGS.SEQ.eq(IDENTITY_RECORDS.LAST_BINDING_SEQ))
+                .and(IDENTITY_BINDINGS.EVENT.eq("release"))
+                .and(IDENTITY_BINDINGS.AT.le(cutoff))));
     }
 }
