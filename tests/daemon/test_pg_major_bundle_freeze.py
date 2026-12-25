@@ -138,7 +138,7 @@ def test_a_lost_tree_is_restored_from_the_admitted_archive_only(install: Install
     assert not install.tree.exists()
 
     pg_bundle.extract_bundle(install.old, install.tree)
-    assert (install.tree / "bundle" / "share" / "VARIANT").read_text() == "admitted\n"
+    assert (install.tree / "bundle" / "share" / "VARIANT").read_text(encoding="utf-8") == "admitted\n"
 
 
 def test_an_upgrade_that_finishes_while_a_swap_waits_still_refuses_it(install: Install) -> None:
@@ -256,4 +256,4 @@ def test_after_finalize_a_swap_runs_again(install: Install, tmp_path: Path) -> N
     pg_bundle.extract_bundle(install.new, install.tree, quiesce=quiesce)
 
     assert quiesce.entered == 1
-    assert (install.tree / "bundle" / "share" / "VARIANT").read_text() == "newer\n"
+    assert (install.tree / "bundle" / "share" / "VARIANT").read_text(encoding="utf-8") == "newer\n"
