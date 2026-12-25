@@ -1011,7 +1011,9 @@ public final class DataMoveWorker implements AutoCloseable {
                 states.failed(move, result.reason());
             }
             case BLOCKED -> {
-                if (!BuildWait.isDeferral(result)) {   // a deferral logs its own one line (BuildWait.defer)
+                if (BuildWait.isDeferral(result)) {   // a deferral logs its own one line (BuildWait.defer)
+                    failures.deferred(move.label());
+                } else {
                     MoveEvents.blocked(move.label(), "FINISH", null, move.transientRetries(), null, result.reason());
                 }
                 states.blocked(move, result.reason(), keptPage(move));

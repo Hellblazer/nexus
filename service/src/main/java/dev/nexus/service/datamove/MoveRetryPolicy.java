@@ -271,7 +271,8 @@ final class MoveRetryPolicy {
          * handler's injected clock). Such a failure counts nothing: it neither extends the run of bounds nor zeroes it (two real strikes
          * then autovacuum still stand at two), and it keeps the latch as it was. The first of an unbroken chain of them starts the ceiling's
          * clock; once {@link #AUTOVACUUM_CEILING} has passed since it, the move latches (same state as three bounds) and {@link Step#ceiling}
-         * says why. Any other chained failure ends the chain, so a later autovacuum starts the clock afresh.
+         * says why. Any other chained failure ends the chain, and so does a deferral ({@link #endAutovacuumChain}), so a later autovacuum
+         * starts the clock afresh.
          *
          * <p>The chain is held here in memory only, like the run: a restart of the engine starts the clock again, so a move that has
          * waited behind autovacuum for 29 minutes when the engine restarts gets another 30.
@@ -300,6 +301,14 @@ final class MoveRetryPolicy {
 
         Step record(String label, int retries, boolean bound) {
             return record(label, retries, bound, false);
+        }
+
+        /**
+         * A not-now with nothing counted (a deferral behind an index build): the time it lasts is no evidence that autovacuum blocked the move,
+         * so the ceiling's chain ends. The run of bounds and the latch are as they were.
+         */
+        void endAutovacuumChain(String label) {
+            byLabel.computeIfPresent(label, (k, run) -> new Run(run.retries(), run.count(), run.latched(), null, run.ceilingLatched()));
         }
 
         /** The move completed or is gone: nothing more is kept for it. */
