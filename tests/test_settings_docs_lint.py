@@ -111,5 +111,5 @@ def test_a_changed_advice_id_fails(page) -> None:
 
 def test_the_renderer_covers_every_kind_settings_uses() -> None:
     """A new kind in SETTINGS must reach the renderer, not slip through as text the lint never compares."""
-    assert {s.kind for s in aud.SETTINGS.values()} <= {"int", "enum", "ids", "lines", "line", "branch", "bool"}
+    assert {s.kind for s in aud.SETTINGS.values()} <= {"int", "enum", "ids", "lines", "line", "branch", "bool", "url"}
     assert len(sd.render_rows()) == len(aud.SETTINGS)
