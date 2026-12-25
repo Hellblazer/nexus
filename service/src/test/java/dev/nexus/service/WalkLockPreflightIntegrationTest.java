@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.build.PgContainerRecipe;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.db.SchemaMigrator;
 import dev.nexus.service.db.WalkLockPreflight;
@@ -64,7 +65,7 @@ class WalkLockPreflightIntegrationTest {
 
     @Test
     void pg19ReadsTheServerVersionAndBoundsSharedEntriesDuringTheWalk() throws Exception {
-        var image = DockerImageName.parse("pgvector/pgvector:1.0.0-pg19");
+        var image = DockerImageName.parse(PgContainerRecipe.imageFor("1.0.0-pg19"));
         try (var pg = PgContainerHelper.newContainer(image)) {
             var command = new java.util.ArrayList<>(List.of(pg.getCommandParts()));
             command.addAll(List.of("-c", "max_connections=20", "-c", "autovacuum_worker_slots=16",
