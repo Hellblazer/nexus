@@ -87,11 +87,17 @@ def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
 
 
 def live_target_identifier(record: MigrationState) -> str:
-    """Read the promoted cluster with its own bundle, under the same C locale as rollback."""
+    """The system identifier of the promoted cluster, at the data and bundle paths."""
+    return target_identifier(record.tree_path, record.data_path)
+
+
+def target_identifier(tree: Path, data: Path) -> str:
+    """The system identifier of the PostgreSQL 19 cluster at *data*, read with the bundle extracted at *tree*, under
+    the same C locale as rollback. Raises :class:`IllegalTransition` when the control data cannot be trusted."""
     failure = "could not read trustworthy PostgreSQL 19 control data"
-    tool = pg_bundle.bundle_bin_dir(record.tree_path) / "pg_controldata"
+    tool = pg_bundle.bundle_bin_dir(tree) / "pg_controldata"
     try:
-        result = _run([str(tool), str(record.data_path)], failure=failure)
+        result = _run([str(tool), str(data)], failure=failure)
     except (SourceVerificationError, UnicodeError):
         raise IllegalTransition(failure) from None
     # A bad CRC can still produce plausible fields. Reject warnings and ambiguous output.

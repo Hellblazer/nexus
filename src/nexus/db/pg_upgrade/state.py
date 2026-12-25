@@ -472,6 +472,10 @@ def record_smoke(
         raise ValueError("omitted_groups must be a sequence of embedding model names")
     if type(target_system_identifier) is not str or not target_system_identifier:
         raise ValueError("target_system_identifier must name the staged cluster")
+    if target_system_identifier == current.system_identifier:
+        raise IllegalTransition(
+            "the engine smoke check names the source cluster's system identifier, not the staged target's"
+        )
     _log.info("pg_major_smoke_recorded", omitted=list(omitted_groups))
     return _write(config_dir, replace(
         current, smoke_passed=True, smoke_omitted_groups=tuple(omitted_groups),

@@ -18,7 +18,7 @@ from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials
 from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.recovery_pair import move_pair, preflight_pair, require_promoted_pair
-from nexus.db.pg_upgrade.source_check import live_target_identifier, verify_source
+from nexus.db.pg_upgrade.source_check import live_target_identifier, target_identifier, verify_source
 from nexus.db.pg_upgrade.state import Action, IllegalTransition, MigrationState, NextAction, Phase
 
 
@@ -111,6 +111,11 @@ def cutover(config_dir: Path, verdict: Verdict | None = None) -> MigrationState:
             if verdict is None or verdict.ok is not True:
                 raise IllegalTransition("PostgreSQL 19 validation failed")
             preflight_pair(root, record)
+            # Without a recorded smoke there is nothing to compare: advance refuses that case itself.
+            if record.smoke_passed and (
+                target_identifier(record.tree_next_path, record.data_next_path) != record.target_system_identifier
+            ):
+                raise IllegalTransition("the staged PostgreSQL 19 cluster is not the one the engine check passed on")
             state.advance(root, Phase.SWAPPING)
             record, plan = _current(root)
         if plan.action is Action.SWAP:

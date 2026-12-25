@@ -607,6 +607,17 @@ def test_begin_replaces_only_a_record_with_nothing_left_to_resume(world: World, 
     assert world.file().read_bytes() == before
 
 
+def test_the_smoke_is_not_recorded_against_the_source_cluster(world: World) -> None:
+    """An identifier equal to the source's means the check did not look at the target."""
+    world.at(Phase.VALIDATED)
+    before = world.file().read_bytes()
+
+    with pytest.raises(st.IllegalTransition, match="source cluster"):
+        st.record_smoke(world.cfg, omitted_groups=(), target_system_identifier="7412345678901234567")
+
+    assert world.file().read_bytes() == before
+
+
 def test_advance_without_a_state_file_is_refused(world: World) -> None:
     with pytest.raises(st.IllegalTransition):
         st.advance(world.cfg, Phase.FENCED)

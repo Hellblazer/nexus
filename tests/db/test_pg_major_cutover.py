@@ -43,7 +43,9 @@ def site(tmp_path, monkeypatch):
     state.record_smoke(root, omitted_groups=("voyage-code-3",), target_system_identifier="456")
     monkeypatch.setattr(job, "verify_source", lambda root, record: None)
     def probe(argv, *, env, timeout, kill_on_interrupt):
-        assert argv == [str(root / "pg-bundle/bundle/bin/pg_controldata"), str(root / "postgres")]
+        # The staged target before the swap, the promoted one after it, each with its own tree.
+        assert argv in [[str(root / tree / "bundle/bin/pg_controldata"), str(root / data)]
+                        for tree, data in (("pg-bundle", "postgres"), ("pg-bundle.next", "postgres.next"))]
         assert env["LC_ALL"] == "C" and 0 < timeout <= 60
         return SimpleNamespace(returncode=0, stderr="", stdout=control("456"))
 
@@ -119,6 +121,25 @@ def test_no_swap_without_a_recorded_smoke(site):
 
     assert live(site) == before
     assert state.read_state(site).phase is Phase.ROLLED_BACK
+
+
+def test_no_swap_of_a_staged_cluster_the_smoke_did_not_pass_on(site, monkeypatch):
+    original = live(site)
+    read = []
+
+    def other(argv, **kwargs):
+        read.append(argv)
+        return SimpleNamespace(returncode=0, stderr="", stdout=control("789"))
+
+    monkeypatch.setattr(source_check, "run_bounded", other)
+    with pytest.raises(IllegalTransition, match="not the one the engine check passed on"):
+        job.cutover(site, OK)
+
+    assert read == [[str(site / "pg-bundle.next/bundle/bin/pg_controldata"), str(site / "postgres.next")]]
+    assert live(site) == original
+    assert (site / "postgres.next/PG_VERSION").read_text() == "19"
+    assert state.read_state(site).phase is Phase.ROLLED_BACK
+    assert state.read_state(site).renames == ()
 
 
 @pytest.mark.parametrize("number", range(1, 5))
