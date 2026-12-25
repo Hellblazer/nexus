@@ -100,7 +100,7 @@ class IdentityRetentionTest {
         var audit = env.audit(t, "identity_tombstone");
         assertThat(audit).hasSize(1);
         assertThat(audit.get(0).get(0)).isEqualTo("engine");
-        assertThat(audit.get(0).get(1)).contains(id).contains("board_entries");
+        assertThat(audit.get(0).get(1)).contains(id).contains("board_entries").contains("\"ended_at\":\"" + T0 + "\"");
         // A second pass finds nothing more.
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
         assertThat(count(t, IDENTITY_COUNTERS, IDENTITY_COUNTERS.TENANT_ID)).as("the counter stays").isEqualTo(1);
@@ -240,7 +240,7 @@ class IdentityRetentionTest {
     }
 
     @Test
-    void threeRowsFailingInARowEndTheTenantsPass() {
+    void threeRowsFailingInARowStopTheRemovalsAndTheNextPassStartsAfterThem() {
         String t = IdentityTestEnv.freshTenant();
         env.clock.set(T0);
         java.util.List<String> bad = java.util.List.of(ephemeral(t, "h1", 17, Map.of()), ephemeral(t, "h2", 18, Map.of()),
@@ -251,16 +251,25 @@ class IdentityRetentionTest {
         env.clock.set(T0.plus(Duration.ofDays(200)));
 
         assertThatThrownBy(() -> env.repo.runRetention(t)).hasStackTraceContaining("identity_aliases_identity_fk");
-        assertThat(env.get(t, "/" + good).status()).as("the pass ended before it").isEqualTo(200);
+        assertThat(env.get(t, "/" + good).status()).as("the removals stopped before it").isEqualTo(200);
         assertThat(env.audit(t, "identity_tombstone")).isEmpty();
+
+        // The three still fail: the next pass takes the one after them first, then gives up on them again.
+        assertThatThrownBy(() -> env.repo.runRetention(t)).hasStackTraceContaining("identity_aliases_identity_fk");
+        assertThat(env.get(t, "/" + good).status()).isEqualTo(404);
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
+
+        unpin(t);
+        assertThat(env.repo.runRetention(t)).containsEntry("failed", 0).containsEntry("tombstoned", 3);
     }
 
     /**
      * Another transaction holds the row lock of the first identity, so its statement runs into the statement timeout: in
-     * the removal when its lapse is already written, in the lapse when it is not. Either ends the pass at once.
+     * the removal when its lapse is already written, in the lapse when it is not. Either stops that step at once, and the
+     * next pass starts after that identity.
      */
     @Test
-    void aStatementTimeoutEndsTheTenantsPassAtOnce() throws Exception {
+    void aStatementTimeoutStopsTheStepAtOnceAndTheNextPassStartsAfterThatIdentity() throws Exception {
         for (boolean lapsedBefore : new boolean[] {true, false}) {
             String t = IdentityTestEnv.freshTenant();
             env.clock.set(T0);
@@ -268,33 +277,119 @@ class IdentityRetentionTest {
             String good = ephemeral(t, "k2", 22, Map.of());
             assertThat(java.util.List.of(held, good)).isSorted();
             env.clock.set(T0.plus(Duration.ofDays(200)));
-            assertThat(env.get(t, "/" + good).str("state")).isEqualTo("lapsed");
-            if (lapsedBefore) {
+            if (lapsedBefore) {   // a read writes the lapse that is due
                 assertThat(env.get(t, "/" + held).str("state")).isEqualTo("lapsed");
+                assertThat(env.get(t, "/" + good).str("state")).isEqualTo("lapsed");
             }
-
-            var locked = new java.util.concurrent.CountDownLatch(1);
-            var release = new java.util.concurrent.CountDownLatch(1);
-            Thread holder = Thread.ofVirtual().start(() -> env.scope.withTenant(t, ctx -> {
-                ctx.selectFrom(IDENTITY_RECORDS)
-                    .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.eq(held)).forUpdate().fetch();
-                locked.countDown();
-                try {
-                    release.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                return null;
-            }));
-            try {
-                assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            String before = storedState(t, good);
+            try (var lock = holdRow(t, held)) {
                 assertThatThrownBy(() -> env.repo.runRetention(t, Duration.ofMillis(500)))
                     .hasStackTraceContaining("statement timeout");
-            } finally {
-                release.countDown();
-                holder.join();
+                assertThat(storedState(t, good)).as("not reached, lapsed before: %s", lapsedBefore).isEqualTo(before);
+
+                assertThatThrownBy(() -> env.repo.runRetention(t, Duration.ofMillis(500)))
+                    .hasStackTraceContaining("statement timeout");
+                assertThat(storedState(t, good)).as("reached first, lapsed before: %s", lapsedBefore).isNull();
             }
-            assertThat(env.get(t, "/" + good).status()).as("not reached, lapsed before: %s", lapsedBefore).isEqualTo(200);
+            assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
+            assertThat(storedState(t, held)).isNull();
+        }
+    }
+
+    @Test
+    void aLapseStepThatGivesUpStillLetsTheRemovalsRun() throws Exception {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String held = ephemeral(t, "q1", 23, Map.of());
+        String due = ephemeral(t, "q2", 24, Map.of());
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+        assertThat(env.get(t, "/" + due).str("state")).isEqualTo("lapsed");
+        try (var lock = holdRow(t, held)) {
+            assertThatThrownBy(() -> env.repo.runRetention(t, Duration.ofMillis(500)))
+                .hasStackTraceContaining("statement timeout");
+            assertThat(storedState(t, due)).isNull();
+        }
+    }
+
+    /** A binding row already sits at the number the lapse would write, so the lapse fails on the log's primary key. */
+    @Test
+    void aRowWhoseLapseCannotBeWrittenIsSkippedAndThePassGoesOn() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String bad = ephemeral(t, "b1", 25, Map.of());
+        String good = ephemeral(t, "b2", 26, Map.of());
+        assertThat(java.util.List.of(bad, good)).isSorted();
+        takeNextBindingNumber(t, bad);
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+
+        assertThat(env.repo.runRetention(t)).containsEntry("failed", 1).containsEntry("tombstoned", 1);
+        assertThat(storedState(t, good)).isNull();
+        assertThat(storedState(t, bad)).as("rolled back whole").isEqualTo("live");
+    }
+
+    /** Two lapses that fail and then one removal that fails: three in a row only if the steps shared a count. */
+    @Test
+    void eachStepCountsItsOwnFailuresInARow() {
+        String t = IdentityTestEnv.freshTenant();
+        env.clock.set(T0);
+        String lapse1 = ephemeral(t, "c1", 27, Map.of());
+        String lapse2 = ephemeral(t, "c2", 28, Map.of());
+        String pinned = ephemeral(t, "c3", 29, Map.of());
+        String good = ephemeral(t, "c4", 30, Map.of());
+        assertThat(java.util.List.of(lapse1, lapse2, pinned, good)).isSorted();
+        takeNextBindingNumber(t, lapse1);
+        takeNextBindingNumber(t, lapse2);
+        pin(t, pinned);
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+
+        assertThat(env.repo.runRetention(t)).containsEntry("failed", 3).containsEntry("tombstoned", 1);
+        assertThat(storedState(t, good)).isNull();
+    }
+
+    private void takeNextBindingNumber(String tenant, String id) {
+        env.scope.withTenant(tenant, ctx -> {
+            int last = ctx.select(IDENTITY_RECORDS.LAST_BINDING_SEQ).from(IDENTITY_RECORDS)
+                .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
+                .fetchSingle(IDENTITY_RECORDS.LAST_BINDING_SEQ);
+            return ctx.insertInto(IDENTITY_BINDINGS)
+                .set(IDENTITY_BINDINGS.TENANT_ID, tenant).set(IDENTITY_BINDINGS.IDENTITY_ID, id)
+                .set(IDENTITY_BINDINGS.SEQ, last + 1).set(IDENTITY_BINDINGS.EVENT, "start")
+                .set(IDENTITY_BINDINGS.GENERATION, 1)
+                .set(IDENTITY_BINDINGS.AT, java.time.OffsetDateTime.ofInstant(T0, java.time.ZoneOffset.UTC)).execute();
+        });
+    }
+
+    /** The record's state as stored (a read through the API would write a lapse that is due); null when removed. */
+    private String storedState(String tenant, String id) {
+        return env.scope.withTenant(tenant, ctx -> ctx.select(IDENTITY_RECORDS.STATE).from(IDENTITY_RECORDS)
+            .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
+            .fetchOne(IDENTITY_RECORDS.STATE));
+    }
+
+    private RowHeld holdRow(String tenant, String id) throws InterruptedException {
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> env.scope.withTenant(tenant, ctx -> {
+            ctx.selectFrom(IDENTITY_RECORDS)
+                .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id)).forUpdate().fetch();
+            locked.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        }));
+        assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        return new RowHeld(holder, release);
+    }
+
+    /** Another transaction holding one identity's row lock until closed. */
+    private record RowHeld(Thread thread, java.util.concurrent.CountDownLatch release) implements AutoCloseable {
+        @Override
+        public void close() throws InterruptedException {
+            release.countDown();
+            thread.join();
         }
     }
 

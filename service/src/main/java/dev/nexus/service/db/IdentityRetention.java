@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_BINDINGS;
@@ -40,8 +41,11 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  * {@code unheld} identity (never bound, or released) is neither ended nor lapsed, so no pass removes it.
  * A pass takes each identity in its own transaction: one that fails is logged, counted as {@code failed} and
  * left for the next pass, and the rest of the pass runs; the scheduled sweep then leaves the tenant unstamped.
- * {@link #MAX_FAILURES_IN_A_ROW} failures in a row, or one statement timeout, end the pass by throwing, before
- * the prunes: a stalled table then costs one timeout and not one for every row listed.
+ * A pass has two steps over identities, the lapses and then the removals. {@link #MAX_FAILURES_IN_A_ROW} failures
+ * in a row within a step, or one statement timeout, stop that step, so a stalled table costs one timeout a step and
+ * not one for every row listed. The other step and the prunes still run, then the pass throws. The next pass starts
+ * that step after the identity it stopped at, so identities that always fail cannot keep the others from being
+ * reached. That position is held in memory, for each tenant; a restarted engine begins at the first id again.
  *
  * <p>The purge is the same deletion on request, for a seat as well, but a seat keeps its record, aliases and
  * binding rows (permanent history). It answers an identity that {@code ended} or is {@code lapsed} with its holder
@@ -81,6 +85,10 @@ final class IdentityRetention {
     private final int pruneBatch;
     private final int pruneMaxBatches;
     private final MemoryNotices notices;
+
+    /** For each tenant, the identity a step last gave up on: the next pass lists the ids after it first. */
+    private final Map<String, String> lapseResumeAfter = new ConcurrentHashMap<>();
+    private final Map<String, String> removalResumeAfter = new ConcurrentHashMap<>();
 
     IdentityRetention(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
         this.notices = notices;
@@ -124,7 +132,9 @@ final class IdentityRetention {
         details.put("identity", rec.getId());
         details.put("kind", rec.getKind());
         details.put("state", rec.getState());
-        // What the removal was timed from: a gone verdict, or a lapse with none (gone_at null).
+        // The times the rules read (eligible): ended_at for an ended identity; for a lapsed one gone_at, or lapsed_at when
+        // there is no verdict or the identity is delegated.
+        details.put("ended_at", IdentityRows.str(rec.getEndedAt()));
         details.put("lapsed_at", IdentityRows.str(rec.getLapsedAt()));
         details.put("gone_at", IdentityRows.str(rec.getGoneAt()));
         details.put("removed", removed);
@@ -181,19 +191,51 @@ final class IdentityRetention {
 
     /**
      * One retention pass over one tenant. Returns {@code tombstoned}, {@code failed} (identities whose lapse or removal
-     * threw, left for the next pass), {@code bindings_pruned}, {@code sessions_pruned}. Throws what the last row threw
-     * when the pass gives the tenant up ({@link RowFailures}).
+     * threw, left for a later pass), {@code bindings_pruned}, {@code sessions_pruned}. When a step gave up
+     * ({@link RowFailures}), throws what its last identity threw, after the prunes.
      */
     Map<String, Integer> run(String tenant, java.time.Duration statementTimeout) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         OffsetDateTime cutoff = now.minusDays(TOMBSTONE_DAYS);
-        RowFailures failures = new RowFailures(tenant);
-        applyDueLapses(tenant, now, statementTimeout, failures);
+        RowFailures lapses = new RowFailures(tenant, "lapse", lapseResumeAfter);
+        int lapsed = applyDueLapses(tenant, now, statementTimeout, lapses);
+        RowFailures removals = new RowFailures(tenant, "tombstone", removalResumeAfter);
+        int tombstoned = removeDue(tenant, cutoff, statementTimeout, removals);
+        int failed = lapses.total + removals.total;
+        for (RowFailures step : List.of(lapses, removals)) {
+            if (step.gaveUp != null) {
+                log.warn("event=identity_retention_gave_up tenant={} step={} cause={} lapsed={} tombstoned={} failed={}",
+                    tenant, step.step, step.cause, lapsed, tombstoned, failed);
+            }
+        }
+        int[] pruned = {pruneBindings(tenant, now.minusDays(BINDING_RETENTION_DAYS), statementTimeout),
+            pruneSessions(tenant, statementTimeout)};
+        pruneOrphanScratch(tenant, statementTimeout);
+        if (tombstoned > 0 || failed > 0 || pruned[0] > 0 || pruned[1] > 0) {
+            log.info("event=identity_retention tenant={} tombstoned={} failed={} bindings_pruned={} sessions_pruned={}",
+                tenant, tombstoned, failed, pruned[0], pruned[1]);
+        }
+        if (lapses.gaveUp != null) {
+            throw lapses.gaveUp;
+        }
+        if (removals.gaveUp != null) {
+            throw removals.gaveUp;
+        }
+        Map<String, Integer> out = new LinkedHashMap<>();
+        out.put("tombstoned", tombstoned);
+        out.put("failed", failed);
+        out.put("bindings_pruned", pruned[0]);
+        out.put("sessions_pruned", pruned[1]);
+        return out;
+    }
+
+    /** Removes the identities due for a tombstone, each in its own transaction; returns how many went. */
+    private int removeDue(String tenant, OffsetDateTime cutoff, java.time.Duration statementTimeout, RowFailures failures) {
         List<String> due = scope.withTenant(tenant, ctx -> {
             SweepBounds.applyStatementTimeout(ctx, statementTimeout);
             return ctx.select(IDENTITY_RECORDS.ID).from(IDENTITY_RECORDS)
                 .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(eligible(cutoff))
-                .orderBy(IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
+                .orderBy(failures.afterTheLastGiveUp(), IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
         });
         int tombstoned = 0;
         AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
@@ -217,49 +259,52 @@ final class IdentityRetention {
                 failures.succeeded();
             } catch (RuntimeException e) {
                 wake.set(Set.of());   // rolled back: nothing to wake anyone for
-                failures.failed(id, "tombstone", e);
+                if (failures.failed(id, e)) {
+                    break;
+                }
             }
         }
-        int[] pruned = {pruneBindings(tenant, now.minusDays(BINDING_RETENTION_DAYS), statementTimeout),
-            pruneSessions(tenant, statementTimeout)};
-        pruneOrphanScratch(tenant, statementTimeout);
-        Map<String, Integer> out = new LinkedHashMap<>();
-        out.put("tombstoned", tombstoned);
-        out.put("failed", failures.total);
-        out.put("bindings_pruned", pruned[0]);
-        out.put("sessions_pruned", pruned[1]);
-        if (tombstoned > 0 || failures.total > 0 || pruned[0] > 0 || pruned[1] > 0) {
-            log.info("event=identity_retention tenant={} tombstoned={} failed={} bindings_pruned={} sessions_pruned={}",
-                tenant, tombstoned, failures.total, pruned[0], pruned[1]);
-        }
-        return out;
+        return tombstoned;
     }
 
-    /** The identities of one pass that threw, and when that ends the pass. */
+    /** The identities of one step of one pass that threw, and when that stops the step. */
     private static final class RowFailures {
         private final String tenant;
+        private final String step;
+        private final Map<String, String> resumeAfter;
         private int total;
         private int inARow;
+        private String cause;
+        private RuntimeException gaveUp;
 
-        private RowFailures(String tenant) {
+        private RowFailures(String tenant, String step, Map<String, String> resumeAfter) {
             this.tenant = tenant;
+            this.step = step;
+            this.resumeAfter = resumeAfter;
+        }
+
+        /** Sorts the ids after the one this step last gave up on ahead of the rest; all of them when there is none. */
+        private org.jooq.Field<Integer> afterTheLastGiveUp() {
+            return DSL.when(IDENTITY_RECORDS.ID.gt(resumeAfter.getOrDefault(tenant, "")), 0).otherwise(1);
         }
 
         private void succeeded() {
             inARow = 0;
         }
 
-        /** Counts and logs one; rethrows it when it is a statement timeout or the last of too many in a row. */
-        private void failed(String id, String step, RuntimeException e) {
+        /** Counts and logs one. True when it stops the step: a statement timeout, or the last of too many in a row. */
+        private boolean failed(String id, RuntimeException e) {
             total++;
             inARow++;
             log.warn("event=identity_retention_row_failed tenant={} id={} step={}", tenant, id, step, e);
             boolean timedOut = STATEMENT_TIMEOUT_STATE.equals(sqlState(e));
-            if (timedOut || inARow >= MAX_FAILURES_IN_A_ROW) {
-                log.warn("event=identity_retention_gave_up tenant={} failed={} cause={}", tenant, total,
-                    timedOut ? "statement_timeout" : "failures_in_a_row");
-                throw e;
+            if (!timedOut && inARow < MAX_FAILURES_IN_A_ROW) {
+                return false;
             }
+            cause = timedOut ? "statement_timeout" : "failures_in_a_row";
+            gaveUp = e;
+            resumeAfter.put(tenant, id);
+            return true;
         }
     }
 
@@ -380,8 +425,9 @@ final class IdentityRetention {
      * Lapse is written lazily, when the engine reads a binding, so an identity that died and was never read has no
      * {@code lapsed} state for the 30-day rule to see. A delegated identity whose dispatcher died, or an ephemeral on a
      * host nothing lists, is exactly that, so the pass applies the lapses that are due on non-seat identities first.
+     * Returns how many it wrote.
      */
-    private void applyDueLapses(String tenant, OffsetDateTime now, java.time.Duration statementTimeout,
+    private int applyDueLapses(String tenant, OffsetDateTime now, java.time.Duration statementTimeout,
                                 RowFailures failures) {
         List<String> ids = scope.withTenant(tenant, ctx -> {
             SweepBounds.applyStatementTimeout(ctx, statementTimeout);
@@ -389,23 +435,25 @@ final class IdentityRetention {
                 .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.KIND.ne("seat"))
                 .and(IDENTITY_RECORDS.STATE.eq("live")).and(IDENTITY_RECORDS.LEASE.eq(IdentityEvidence.LEASED))
                 .and(IDENTITY_RECORDS.LAST_RENEWAL.lt(now.minusSeconds(IdentityRows.LAPSE_SECONDS)))
-                .orderBy(IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
+                .orderBy(failures.afterTheLastGiveUp(), IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
         });
+        int lapsed = 0;
         for (String id : ids) {
             try {
-                scope.withTenant(tenant, ctx -> {
+                lapsed += scope.withTenant(tenant, ctx -> {
                     SweepBounds.applyStatementTimeout(ctx, statementTimeout);
                     IdentityRecordsRecord rec = IdentityRows.lockIfPresent(ctx, tenant, id);
-                    if (rec != null) {   // null: purged since the listing
-                        IdentityRows.lapseIfDue(ctx, rec, now);
-                    }
-                    return null;
+                    // null: purged since the listing
+                    return rec != null && IdentityRows.lapseIfDue(ctx, rec, now) ? 1 : 0;
                 });
                 failures.succeeded();
             } catch (RuntimeException e) {
-                failures.failed(id, "lapse", e);
+                if (failures.failed(id, e)) {
+                    break;
+                }
             }
         }
+        return lapsed;
     }
 
     /**

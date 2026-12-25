@@ -181,7 +181,7 @@ class IdentitySweepWiringTest {
 
     /**
      * The sweep reports the tenant as failed for a row the identity pass skips, and for a pass that gives up after three
-     * in a row. An alias, which only a seat has, holds a record by a foreign key that does not cascade.
+     * in a row. The pass after a give-up starts after the row it stopped at. An alias, which only a seat has, holds a record by a foreign key that does not cascade.
      */
     @Test
     void aRowTheIdentityArmCannotRemoveIsATenantErrorAndThreeInARowEndTheArm() throws Exception {
@@ -208,11 +208,13 @@ class IdentitySweepWiringTest {
             assertThat(service.runScheduledTupleSweep(now).incompleteCause()).as("three in a row")
                 .isEqualTo(NexusService.TupleSweepIncompleteCause.TENANT_ERROR);
             call("GET", "/" + good, null, 200);
+            assertThat(service.runScheduledTupleSweep(now).incompleteCause()).as("reaches the good one, then gives up")
+                .isEqualTo(NexusService.TupleSweepIncompleteCause.TENANT_ERROR);
+            call("GET", "/" + good, null, 404);
 
             unpin(scope, ids.subList(1, 3));
             assertThat(service.runScheduledTupleSweep(now).incompleteCause()).as("one bad row, skipped")
                 .isEqualTo(NexusService.TupleSweepIncompleteCause.TENANT_ERROR);
-            call("GET", "/" + good, null, 404);
             call("GET", "/" + ids.get(1), null, 404);
             call("GET", "/" + ids.get(0), null, 200);
         } finally {
