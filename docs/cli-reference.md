@@ -5300,6 +5300,44 @@ still running.
 
 ### nx daemon service pg-upgrade
 
+#### From PostgreSQL 17 to 19
+
+On Linux and macOS, use the managed binaries. Omit `--old-bin`. Pass the
+same `--config-dir DIR` on every invocation if you use a custom directory.
+
+```
+nx daemon service pg-upgrade
+nx daemon service pg-upgrade --check-only
+nx daemon service pg-upgrade --apply
+nx daemon service pg-upgrade --status
+nx daemon service pg-upgrade --rollback
+nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
+nx daemon service pg-upgrade --finalize [--backup PATH]
+```
+
+The default dry run reports prechecks, data size, free space, peak space
+and an approximate copy time based on a lab run. Allow additional time for
+validation and startup. `--check-only` runs prechecks and verifies staging
+without fencing writers. `--apply` starts or resumes the migration.
+
+`--status` prints JSON without starting the service. Check the `job` object
+for the phase, timestamps, liveness, retention deadline and readiness to
+finalize. The top-level observation describes the last reported operation
+and can be stale.
+
+Before admission use `--rollback` to restore PostgreSQL 17. After admission,
+rollback requires `--discard-writes-since-upgrade` and **loses subsequent
+writes to PostgreSQL 19**. To keep PostgreSQL 19, run `nx backup` after
+admission. Finalization verifies the specified archive or the newest
+eligible backup of this cluster before removing the retained PostgreSQL 17
+copy. That removal ends the rollback option.
+
+Exit code 0 means the requested operation completed, 1 indicates a refusal
+or failure, and 2 indicates invalid command usage. A successful status read
+can report an unknown or failed job.
+
+#### From a version below PostgreSQL 17
+
 ```
 nx daemon service pg-upgrade --old-bin <bin dir>                 # dry run: prints the plan
 nx daemon service pg-upgrade --old-bin <bin dir> --check-only

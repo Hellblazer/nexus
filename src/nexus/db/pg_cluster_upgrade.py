@@ -228,6 +228,11 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
     cluster_major = _major(version_text)
     if cluster_major is None:
         raise PgUpgradeRefused(f"{pgdata / 'PG_VERSION'} holds {version_text!r}, which is not a PostgreSQL version")
+    if cluster_major == 17:
+        raise PgUpgradeRefused(
+            "already PostgreSQL 17: nothing to upgrade with --old-bin. "
+            "Omit --old-bin to plan the PostgreSQL 19 migration."
+        )
     if cluster_major >= PG_VERSION_FLOOR:
         raise PgUpgradeRefused(
             f"the cluster at {pgdata} is already PostgreSQL {version_text} (the engine needs "
