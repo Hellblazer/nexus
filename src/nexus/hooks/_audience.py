@@ -479,9 +479,13 @@ def _url_fault(text: str, limit: int) -> "str | None":
         host = parts.hostname
     except ValueError:
         return "cannot be parsed"
-    if host and (parts.scheme in ("ntfy", "https") or (parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"))):
-        return None
-    return "must start with ntfy:// or https:// and name a host"
+    if not (host and (parts.scheme in ("ntfy", "https") or (parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")))):
+        return "must start with ntfy:// or https:// and name a host"
+    if "@" in parts.netloc:
+        return "holds a user name or password, which is not supported"
+    if parts.scheme == "ntfy" and not parts.path.strip("/"):
+        return "must be ntfy://<server>/<topic>"  # without the server, the topic reads as the host and would be shown
+    return None
 
 
 def redacted_url(value: object) -> object:
@@ -489,7 +493,7 @@ def redacted_url(value: object) -> object:
     if not isinstance(value, str) or "://" not in value:
         return value
     scheme, rest = value.split("://", 1)
-    return scheme + "://" + clean_text(rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]) + "/..."
+    return scheme + "://" + clean_text(rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]) + "/..."
 
 
 def _validate(

@@ -505,6 +505,10 @@ def test_a_notification_url_is_read_from_the_users_file(audience, url):
 @pytest.mark.parametrize("value", [
     "http://elsewhere.example/secret-topic", "ftp://h/secret-topic", "secret-topic", "ntfy:///secret-topic",
     "https://h/secret topic", ["secret-topic"], 7,
+    # an ntfy URL with no server, or a server and no topic: the topic would be read as the host and shown
+    "ntfy://secret-topic", "ntfy://secret-topic/", "ntfy://secret-topic?title=x",
+    # a user name or password cannot be opened by the sender
+    "ntfy://me:secret@ntfy.example/secret-topic", "https://secret@hooks.example/x",
 ])
 def test_a_bad_notification_url_sends_nothing_and_is_not_echoed(audience, tmp_path, value):
     _user(audience.HOME, {"version": 1, "ask_notify_url": value})
@@ -522,9 +526,18 @@ def test_a_project_file_cannot_name_a_notification_url(audience, tmp_path):
     assert audience.ask_notify_url() is None
 
 
+@pytest.mark.parametrize("url, shown", [
+    ("ntfy://ntfy.example/secret-topic?title=secret-title", "ntfy://ntfy.example/..."),
+    ("https://hooks.example#secret-fragment", "https://hooks.example/..."),
+    ("https://me:secret@hooks.example/x", "https://hooks.example/..."),
+])
+def test_a_redacted_url_is_the_scheme_and_host(audience, url, shown):
+    assert audience.redacted_url(url) == shown
+
+
 def test_the_report_shows_the_host_and_never_the_topic(audience, tmp_path):
-    _user(audience.HOME, {"version": 1, "ask_notify_url": "ntfy://me:pw@ntfy.example/secret-topic?title=secret-title"})
+    _user(audience.HOME, {"version": 1, "ask_notify_url": "ntfy://ntfy.example/secret-topic?title=secret-title"})
     report = audience.build_report(str(_repo(tmp_path / "r")), versions={"plugin": None, "nx": None})
     shown = json.dumps(report) + audience.render_report(report)
     assert "ntfy://ntfy.example/..." in shown
-    assert "secret" not in shown and "me:pw" not in shown
+    assert "secret" not in shown
