@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 
 from nexus.daemon import replace_guard
+from nexus.daemon.service_registry import pid_alive
 from nexus.hooks import session_start_runs as runs_mod
 from nexus.hooks.session_start_verb import run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
@@ -512,10 +513,16 @@ def test_a_really_killed_hook_process_is_reported(config: Path, monkeypatch) -> 
         child.stdin.write(json.dumps({"session_id": SESSION, "source": "clear"}))
         child.stdin.close()
         assert any("IN-THE-SLOW-PART" in line for line in child.stderr), "the child never reached the slow part"
-        assert len(_live(config)) == 1
+        (name,) = _live(config)
+        hook_pid = _body(config, name)["hook_pid"]
         assert not _lost_lines(_start()), "while it runs it is not a lost start"
         child.terminate()  # SIGTERM, what Claude Code sends; TerminateProcess on Windows
         child.wait(timeout=60)
+        # On Windows a venv's python.exe is a launcher: the interpreter the marker names ends a moment after it.
+        deadline = time.monotonic() + 30
+        while pid_alive(hook_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not pid_alive(hook_pid), "the killed hook process is still running"
     finally:
         watchdog.cancel()
         child.kill()
