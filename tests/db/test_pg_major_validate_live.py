@@ -17,6 +17,7 @@ variant that :data:`~nexus.daemon.pg_bundle_source.PG17_SOURCE_TAG` publishes.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
 import sys
@@ -184,25 +185,28 @@ def _bins(bin_dir: Path, release: str) -> pp.PgBinaries:
     return bins
 
 
-def _new_cluster(bins: pp.PgBinaries, root: Path, user: str) -> Path:
-    pgdata, pwfile = root / "source", root / "pwfile"
-    pwfile.write_text(PASSWORD + "\n", encoding="utf-8")
-    argv = pp._initdb_argv(bins, pgdata, user, auth="scram-sha-256", pwfile=str(pwfile))
-    done = run_bounded(argv, env=pp._bundle_lib_env(argv, None), timeout=180)
-    assert done.returncode == 0, done.stderr
-    with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
-        conf.write("\n" + integration_pg_conf(str(pgdata)))
-    return pgdata
+@contextlib.contextmanager
+def _new_cluster(bins: pp.PgBinaries, user: str, prefix: str) -> Iterator[tuple[Path, Path]]:
+    """A fresh, stopped cluster of *bins*: the directory it lives in, removed on exit, and its data directory."""
+    root = Path(pg_data_tempdir(prefix))
+    try:
+        pgdata, pwfile = root / "source", root / "pwfile"
+        pwfile.write_text(PASSWORD + "\n", encoding="utf-8")
+        argv = pp._initdb_argv(bins, pgdata, user, auth="scram-sha-256", pwfile=str(pwfile))
+        done = run_bounded(argv, env=pp._bundle_lib_env(argv, None), timeout=180)
+        assert done.returncode == 0, done.stderr
+        with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
+            conf.write("\n" + integration_pg_conf(str(pgdata)))
+        yield root, pgdata
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
     bins = _bins(_pg19_bin_dir(), "19.")
-    root = Path(pg_data_tempdir("nexus_pg_validate_"))
-    try:
-        user = pp.bootstrap_superuser()
-        pgdata = _new_cluster(bins, root, user)
-
+    user = pp.bootstrap_superuser()
+    with _new_cluster(bins, user, "nexus_pg_validate_") as (root, pgdata):
         with PrivateServer(bins, pgdata, tmp_path_factory.mktemp("source-server")) as server:
             runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
             runner.execute("postgres", "CREATE DATABASE nexus")
@@ -210,8 +214,6 @@ def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
             manifest = v.take_manifest(runner)
         # What the migration does with it: written to disk and read back.
         yield Source(bins, root, pgdata, user, v.SourceManifest.from_dict(manifest.to_dict()))
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
 
 def _checks(verdict: v.ValidationVerdict) -> set[str]:
@@ -375,16 +377,15 @@ _NEXT_XID = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS xid"
 
 def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(tmp_path: Path) -> None:
     bins = _bins(_pg17_bin_dir(), "17.12")
-    root = Path(pg_data_tempdir("nexus_pg17_manifest_"))
-    try:
-        user = pp.bootstrap_superuser()
-        pgdata = _new_cluster(bins, root, user)
+    user = pp.bootstrap_superuser()
+    with _new_cluster(bins, user, "nexus_pg17_manifest_") as (_, pgdata):
         with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
             conf.write("autovacuum = off\n")  # its ANALYZE takes transaction ids of its own
         with PrivateServer(bins, pgdata, tmp_path / "server") as server:
             runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
             runner.execute("postgres", "CREATE DATABASE nexus")
             runner.execute("nexus", _SCHEMA)
+
             def next_xid() -> str:
                 return runner.rows("nexus", _NEXT_XID)[0]["xid"]
 
@@ -396,8 +397,6 @@ def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(tmp
             # The check can see one: a drop that is rolled back takes an id.
             runner.rows("nexus", "SELECT 1 AS one", without_indexes=(PCI,))
             assert next_xid() != before
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
 
     db = manifest.databases["nexus"]
     assert db.tables["nexus.chunks_t1"] == db.tables["nexus.chunks_t2"] == LEAF_ROWS
