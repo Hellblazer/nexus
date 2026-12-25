@@ -75,7 +75,8 @@ def _check_identity_notes_write(project: str) -> None:
 
 def _announce_board_write(project: str, title: str, content: str) -> None:
     """A landed threads-board write may carry a blocking ask the user asked to be told about
-    (:mod:`nexus.hooks.ask_notify`; off unless ``ask_notify_url`` is set). Costs nothing for any other project."""
+    (:mod:`nexus.hooks.ask_notify`; off unless ``ask_notify_url`` is set). Costs nothing for any other project. Called by
+    ``put``, ``put_replacing``, ``put_or_merge`` and ``merge_memories``; imports and restores are not announced."""
     if project != "threads":
         return
     try:
@@ -1168,6 +1169,20 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
                     f"keep_id {keep_id} not found — aborted merge to prevent data loss"
                 ) from exc
             raise
+        self._announce_row_write(keep_id, merged_content)
+
+    def _announce_row_write(self, row_id: int, content: str) -> None:
+        """For a merge, which names a row and not a title: read which entry it is, then announce *content*. Content with
+        no ``ask:`` line reads nothing."""
+        if "ask:" not in content.lower():
+            return
+        try:
+            row = self.get(id=row_id)
+        except Exception as exc:  # noqa: BLE001 — the merge already landed
+            _log.warning("ask_notify_hook_failed", row_id=row_id, error=f"{type(exc).__name__}: {exc}")
+            return
+        if row:
+            _announce_board_write(str(row.get("project", "")), str(row.get("title", "")), content)
 
     def put_or_merge(
         self,
@@ -1207,7 +1222,13 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         # (MemoryRepository.putOrMerge) — a lost-response retry appends the
         # same content TWICE. Single attempt; callers see the raise.
         resp = self._post("/v1/memory/put_or_merge", payload, idempotent=False)
-        return int(resp["id"]), str(resp["action"])
+        row_id, action = int(resp["id"]), str(resp["action"])
+        if project == "threads":
+            if action == "merged":  # the row merged into may have another title
+                self._announce_row_write(row_id, content)
+            else:
+                _announce_board_write(project, title, content)
+        return row_id, action
 
     def flag_stale_memories(
         self,

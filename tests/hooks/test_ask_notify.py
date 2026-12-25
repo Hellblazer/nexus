@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A blocking ask written to the threads board is sent to the user's ``ask_notify_url`` once per ask id and version.
+"""A blocking ask written to the threads board is sent to the user's ``ask_notify_url`` once per asker, ask id and question.
 
-Real HTTP on both sides: the real ``HttpMemoryStore`` talks to a local stand-in for the engine's three memory routes, and
-the notification is received by a local server standing in for the user's sink. Only the process spawn is replaced (run
-in-process, or in a child through ``audience_harness``), because a child cannot reach the account-home seam.
+Real HTTP on both sides: the real ``HttpMemoryStore`` talks to a local stand-in for the engine's memory routes, and the
+notification is received by a local server standing in for the user's sink. Only the process spawn is replaced (run
+in-process, or in a child through ``audience_harness``), because a child cannot reach the account-home seam. The child's
+waits run on an injected clock.
 """
 from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -21,14 +24,18 @@ from structlog.testing import capture_logs
 
 from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.hooks import ask_notify, work_reap_child
+from tests._module_seam import setattr_in
 from tests.hooks.audience_harness import SRC_SEAM_PRELUDE, src_seam_env, write_user_settings
 
 ENTRY = "conductor"
 
 
-def _ask(ask_id: str = "engine-fix", *, blocking: str = "yes", after: str = "", question: str = "Ship the engine fix?") -> str:
+def _ask(
+    ask_id: str = "engine-fix", *, blocking: str = "yes", after: str = "", question: str = "Ship the engine fix?",
+    context: str = "the release is held",
+) -> str:
     lines = [
-        f"ask: {ask_id}", "asked: 2026-12-24T20:00", f"question: {question}", "context: the release is held",
+        f"ask: {ask_id}", "asked: 2026-12-24T20:00", f"question: {question}", f"context: {context}",
         "option: yes", "option: no", "reversible: yes", f"blocking: {blocking}",
     ]
     if after:
@@ -36,8 +43,8 @@ def _ask(ask_id: str = "engine-fix", *, blocking: str = "yes", after: str = "", 
     return "\n".join(lines)
 
 
-def _entry(*asks: str, state: str = "waiting") -> str:
-    return "\n".join(["identity: i12", "## the release", f"state: {state}", *asks])
+def _entry(*asks: str, state: str = "waiting", identity: str = "i12") -> str:
+    return "\n".join([f"identity: {identity}", "## the release", f"state: {state}", *asks])
 
 
 class _Server:
@@ -78,20 +85,48 @@ class _Server:
 
 
 class _Engine:
-    """The three memory routes the store and the notifier use, over a dict."""
+    """The memory routes the store and the notifier use, over a dict."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ids = 0
+        self.merge_into = ""  #: the title ``put_or_merge`` appends to; empty inserts
+        self.by_id_reads = 0
         self.server = _Server(self._handle)
+
+    def add(self, project: str, title: str, content: str, **fields: Any) -> dict[str, Any]:
+        self.ids += 1
+        row = {**fields, "id": self.ids, "project": project, "title": title, "content": content}
+        self.rows[(project, title)] = row
+        return row
+
+    def _by_id(self, row_id: int) -> "dict[str, Any] | None":
+        return next((r for r in list(self.rows.values()) if r["id"] == row_id), None)
 
     def _handle(self, method: str, path: str, query: dict, body: dict) -> tuple[int, Any]:
         if path == "/v1/memory/put":
-            row = {"id": len(self.rows) + 1, **body}
-            self.rows[(body["project"], body["title"])] = row
+            row = self.add(**{k: v for k, v in body.items()})
             return 200, {"id": row["id"]}
+        if path == "/v1/memory/put_or_merge":
+            target = self.rows.get((body["project"], self.merge_into))
+            if target is None:
+                row = self.add(body["project"], body["title"], body["content"])
+                return 200, {"id": row["id"], "action": "inserted"}
+            target["content"] += "\n" + body["content"]
+            return 200, {"id": target["id"], "action": "merged"}
+        if path == "/v1/memory/merge":
+            keep = self._by_id(body["keep_id"])
+            assert keep is not None
+            keep["content"] = body["merged_content"]
+            return 200, {}
         key = (query.get("project", ""), query.get("title", ""))
         if path == "/v1/memory/get":
-            return (200, self.rows[key]) if key in self.rows else (404, {"error": "not_found"})
+            if "id" in query:
+                self.by_id_reads += 1
+                found = self._by_id(int(query["id"]))
+            else:
+                found = self.rows.get(key)
+            return (200, found) if found is not None else (404, {"error": "not_found"})
         if path == "/v1/memory/delete":
             return 200, {"deleted": self.rows.pop(key, None) is not None}
         return 404, {"error": "no route"}
@@ -100,22 +135,54 @@ class _Engine:
         return HttpMemoryStore(base_url=self.server.url, _token="stub-token")
 
     def notices(self) -> list[str]:
-        return sorted(t for p, t in self.rows if p == ask_notify.NOTICE_PROJECT)
+        return sorted(t for p, t in list(self.rows) if p == ask_notify.NOTICE_PROJECT)
+
+    def notice(self) -> dict[str, Any]:
+        [title] = self.notices()
+        return json.loads(self.rows[(ask_notify.NOTICE_PROJECT, title)]["content"])
 
 
 class _Sink:
     def __init__(self) -> None:
         self.got: list[dict[str, Any]] = []
         self.status = 200
+        self.fail_first = 0  #: this many requests answer 500 before ``status`` applies
+        self.on_request: Any = None
         self.server = _Server(self._handle)
 
     def _handle(self, method: str, path: str, query: dict, body: dict) -> tuple[int, Any]:
         self.got.append({"method": method, "path": path, "body": body})
+        if self.on_request is not None:
+            self.on_request()
+        if len(self.got) <= self.fail_first:
+            return 500, {}
         return self.status, {}
 
     @property
     def url(self) -> str:
         return self.server.url + "/hook"
+
+
+class _Clock:
+    """The child's waits, on a clock that moves only when the child sleeps."""
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.t = start
+        self.slept: list[float] = []
+        self.on_sleep: Any = None
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.t += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(seconds)
+
+
+def _deliver(engine: _Engine, url: str, clock: _Clock, *, title: str = ENTRY, memory: Any = None) -> None:
+    ask_notify.deliver(title, url=url, memory=memory or engine.store(), sleep=clock.sleep, now=clock.now)
 
 
 @pytest.fixture
@@ -133,7 +200,12 @@ def sink():
 
 
 @pytest.fixture
-def inline(monkeypatch, engine):
+def clock():
+    return _Clock()
+
+
+@pytest.fixture
+def inline(monkeypatch, engine, clock):
     """Run what the detached child would do, in this process, at the moment the parent would spawn it."""
     spawned: list[str] = []
 
@@ -141,7 +213,7 @@ def inline(monkeypatch, engine):
         spawned.append(title)
         url = ask_notify.ask_notify_url()
         assert url is not None
-        ask_notify.deliver(title, url=url, memory=engine.store(), sleep=lambda _s: None)
+        _deliver(engine, url, clock, title=title)
         return True
 
     monkeypatch.setattr(ask_notify, "_spawn", spawn)
@@ -172,11 +244,38 @@ def test_a_blocking_ask_is_sent_once_however_often_the_entry_is_rewritten(engine
     assert "Ship the engine fix?" in body["message"]
 
 
-def test_a_changed_ask_is_a_new_version_and_is_sent_again(engine, sink, inline, src_user_settings):
+def test_one_decision_rewritten_with_new_wording_around_the_question_is_one_push(engine, sink, inline, src_user_settings):
+    """The incident: one ask written three times in four minutes, three versions, the question unchanged."""
+    src_user_settings(ask_notify_url=sink.url)
+    for context in ("the release is held", "the release is held since 01:49", "still held"):
+        _write(engine, _entry(_ask(context=context)))
+    assert len(sink.got) == 1 and len(engine.notices()) == 1
+
+
+def test_a_changed_question_is_sent_again(engine, sink, inline, src_user_settings):
     src_user_settings(ask_notify_url=sink.url)
     _write(engine, _entry(_ask()))
     _write(engine, _entry(_ask(question="Ship the engine fix tonight?")))
     assert len(sink.got) == 2 and len(engine.notices()) == 2
+
+
+def test_two_askers_with_the_same_id_and_question_are_both_sent(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    _write(engine, _entry(_ask()))
+    _write(engine, _entry(_ask(), identity="i13"), title="halcyon")
+    assert [g["body"]["entry"] for g in sink.got] == [ENTRY, "halcyon"]
+
+
+def test_an_answered_ask_raised_again_with_the_same_question_is_sent_again(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    first = _entry(_ask())
+    _write(engine, first)
+    [ask] = ask_notify.blocking_asks(ENTRY, first)
+    engine.add("asks", f"i12/{ask.id}/{ask.version}", json.dumps({"status": "sent"}))
+    _write(engine, first)
+    assert len(sink.got) == 1, "the answered ask still on the entry is not news"
+    _write(engine, _entry(_ask(context="it broke again")))
+    assert len(sink.got) == 2
 
 
 def test_a_second_ask_added_later_is_the_only_one_sent(engine, sink, inline, src_user_settings):
@@ -222,7 +321,9 @@ def test_an_answered_ask_is_not_sent(engine, sink, inline, src_user_settings):
     (_entry(_ask(blocking="yes (holds the release)")), "engine-fix"),
     (_entry(_ask("Engine Fix")), "Engine Fix"),
     (_entry("ask: engine-fix\nstate: held\nquestion: Ship it?\nblocking: yes"), "engine-fix"),
-], ids=["blocking-neither-yes-nor-no", "bad-id", "split-by-a-thread-field"])
+    (_entry(_ask(blocking="perhaps\nblocking: yes")), "engine-fix"),
+    (_entry(_ask().replace("\nblocking: yes", "")), "engine-fix"),
+], ids=["blocking-neither-yes-nor-no", "bad-id", "split-by-a-thread-field", "repeated-with-a-bad-first", "no-blocking-line"])
 def test_an_ask_the_board_cannot_read_as_written_is_logged_not_sent(engine, sink, inline, src_user_settings, content, ask_id):
     src_user_settings(ask_notify_url=sink.url)
     with capture_logs() as logs:
@@ -235,19 +336,247 @@ def test_an_ask_the_board_cannot_read_as_written_is_logged_not_sent(engine, sink
 # ── failure never reaches the board write ──────────────────────────────────
 
 
+def test_the_backoff_runs_about_half_an_hour():
+    assert 25 * 60 <= sum(ask_notify.RETRY_DELAYS_S) <= 35 * 60
+    assert ask_notify.DEADLINE_S > sum(ask_notify.RETRY_DELAYS_S) + ask_notify.SETTLE_S
+
+
+def test_a_sink_that_fails_for_a_while_gets_the_ask_without_another_write(engine, sink, inline, clock, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    sink.fail_first = 5
+    _write(engine, _entry(_ask()))
+    assert len(sink.got) == 6 and engine.notice()["state"] == "sent"
+    assert clock.now() - 1000.0 >= sum(ask_notify.RETRY_DELAYS_S[:5])
+
+
 def test_a_sink_that_refuses_is_logged_and_the_next_rewrite_tries_again(engine, sink, inline, src_user_settings):
     src_user_settings(ask_notify_url=sink.url)
     sink.status = 500
     with capture_logs() as logs:
         row_id = _write(engine, _entry(_ask()))
     assert row_id > 0 and engine.rows[("threads", ENTRY)]
-    assert len(sink.got) == 3, "a 5xx is tried three times"
+    assert len(sink.got) == 1 + len(ask_notify.RETRY_DELAYS_S)
     assert engine.notices() == [], "an unsent ask keeps no record, so a later write can send it"
     failed = [e for e in logs if e["event"] == "ask_notify_failed"]
-    assert failed and failed[0]["log_level"] == "error" and sink.url not in json.dumps(failed, default=str)
+    assert len(failed) == 1 and failed[0]["log_level"] == "error" and sink.url not in json.dumps(logs, default=str)
+    attempts = len(sink.got)
     sink.status = 200
     _write(engine, _entry(_ask()))
-    assert len(sink.got) == 4 and len(engine.notices()) == 1
+    assert len(sink.got) == attempts + 1 and engine.notice()["state"] == "sent"
+
+
+def test_the_record_is_pending_while_the_send_is_out_and_sent_after_it(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    seen: list[str] = []
+    sink.on_request = lambda: seen.append(engine.notice()["state"])
+    _write(engine, _entry(_ask()))
+    assert seen == ["pending"] and engine.notice()["state"] == "sent"
+
+
+def _pending(engine: _Engine, content: str, *, lease_until: float) -> str:
+    """A claim another child left on the entry's one ask."""
+    engine.add("threads", ENTRY, content)
+    [ask] = ask_notify.blocking_asks(ENTRY, content)
+    title = ask_notify.record_title(ask)
+    record = {"state": "pending", "owner": "another-child", "lease_until": lease_until, "version": ask.version}
+    engine.add(ask_notify.NOTICE_PROJECT, title, json.dumps(record))
+    return title
+
+
+def test_a_claim_whose_lease_ran_out_is_taken_over(engine, sink, clock):
+    _pending(engine, _entry(_ask()), lease_until=clock.now() - 1)
+    _deliver(engine, sink.url, clock)
+    assert len(sink.got) == 1 and engine.notice()["state"] == "sent"
+
+
+def test_a_child_that_dies_holding_a_claim_is_covered_by_the_child_of_a_later_write(engine, sink, clock):
+    _pending(engine, _entry(_ask()), lease_until=clock.now() + 100)
+    _deliver(engine, sink.url, clock)
+    assert len(sink.got) == 1 and engine.notice()["state"] == "sent"
+    assert clock.now() > 1100, "it sent only after the dead child's lease had passed"
+
+
+def test_a_claim_its_holder_keeps_renewing_is_left_alone(engine, sink, clock):
+    title = _pending(engine, _entry(_ask()), lease_until=clock.now() + 100)
+
+    def renew(seconds: float) -> None:
+        row = engine.rows[(ask_notify.NOTICE_PROJECT, title)]
+        row["content"] = json.dumps({**json.loads(row["content"]), "lease_until": clock.now() + 100})
+
+    clock.on_sleep = renew
+    _deliver(engine, sink.url, clock)
+    assert sink.got == [] and engine.notice()["owner"] == "another-child"
+
+
+def test_a_write_during_the_retry_window_does_not_stop_the_retry(engine, sink, clock):
+    engine.add("threads", ENTRY, _entry(_ask()))
+    sink.fail_first = 1
+    later: list[_Clock] = []
+
+    def write_again(seconds: float) -> None:
+        if seconds == ask_notify.RETRY_DELAYS_S[0] and not later:
+            child = _Clock(clock.now() - seconds)  # its own waits, which the holder's lease outlasts
+            later.append(child)
+            child.on_sleep = lambda _s: setattr(child, "t", clock.now() - seconds)
+            _deliver(engine, sink.url, child)
+
+    clock.on_sleep = write_again
+    _deliver(engine, sink.url, clock)
+    assert later and len(sink.got) == 2 and engine.notice()["state"] == "sent"
+
+
+@pytest.mark.parametrize("change", ["removed", "answered", "blocking-no"])
+def test_retries_stop_when_the_ask_no_longer_waits_on_the_user(engine, sink, clock, change):
+    content = _entry(_ask())
+    engine.add("threads", ENTRY, content)
+    sink.status = 500
+
+    def settle_it(seconds: float) -> None:
+        if seconds != ask_notify.RETRY_DELAYS_S[0]:
+            return
+        if change == "answered":
+            [ask] = ask_notify.blocking_asks(ENTRY, content)
+            engine.add("asks", f"i12/{ask.id}/{ask.version}", json.dumps({"status": "sent"}))
+        else:
+            engine.add("threads", ENTRY, _entry("needs_sam: none") if change == "removed" else _entry(_ask(blocking="no")))
+
+    clock.on_sleep = settle_it
+    with capture_logs() as logs:
+        _deliver(engine, sink.url, clock)
+    assert len(sink.got) == 1 and engine.notices() == []
+    assert not [e for e in logs if e["event"] == "ask_notify_failed"]
+
+
+def test_the_retries_end_at_the_childs_deadline(engine, sink, clock, monkeypatch):
+    monkeypatch.setattr(ask_notify, "DEADLINE_S", 100.0)
+    engine.add("threads", ENTRY, _entry(_ask()))
+    sink.status = 500
+    _deliver(engine, sink.url, clock)
+    assert 1 < len(sink.got) < 1 + len(ask_notify.RETRY_DELAYS_S)
+    assert clock.now() - 1000.0 < 100.0 and engine.notices() == []
+
+
+@pytest.mark.skipif(not hasattr(signal, "alarm"), reason="Windows has no alarm: the loop's deadline and socket timeouts bound it")
+def test_the_child_sets_an_alarm_for_its_whole_life(monkeypatch):
+    armed: list[int] = []
+    setattr_in(monkeypatch, ask_notify, "signal.alarm", armed.append)
+    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
+    assert ask_notify.main([ENTRY]) == 0
+    assert armed == [int(ask_notify.DEADLINE_S)]
+
+
+# ── close writes ───────────────────────────────────────────────────────────
+
+
+def test_the_child_waits_before_it_reads_so_it_sends_the_latest_wording(engine, sink, clock):
+    engine.add("threads", ENTRY, _entry(_ask(question="Shp the engine fix?")))
+
+    def fix_the_typo(seconds: float) -> None:
+        if seconds == ask_notify.SETTLE_S:
+            engine.add("threads", ENTRY, _entry(_ask()))
+
+    clock.on_sleep = fix_the_typo
+    _deliver(engine, sink.url, clock)
+    assert clock.slept[0] == ask_notify.SETTLE_S
+    assert [g["body"]["message"].splitlines()[0] for g in sink.got] == ["Ship the engine fix?"]
+
+
+def test_five_children_that_wake_together_send_one(engine, sink):
+    engine.add("threads", ENTRY, _entry(_ask()))
+    all_read, all_claimed, sent = threading.Barrier(5), threading.Barrier(5), threading.Event()
+
+    class Memory:
+        """Every child reads "no record" before any child writes one: the worst case for the claim."""
+
+        def __init__(self) -> None:
+            self.store, self.read = engine.store(), False
+
+        def get(self, **kw: Any) -> Any:
+            row = self.store.get(**kw)
+            if kw["project"] == ask_notify.NOTICE_PROJECT and not self.read:
+                self.read = True
+                all_read.wait(timeout=20)
+            return row
+
+        def put(self, **kw: Any) -> Any:
+            row_id = self.store.put(**kw)
+            if '"sent"' in kw["content"]:
+                sent.set()
+            return row_id
+
+        def delete(self, **kw: Any) -> Any:
+            return self.store.delete(**kw)
+
+    def sleep(seconds: float) -> None:
+        if seconds == ask_notify.CONFIRM_S:
+            all_claimed.wait(timeout=20)
+        elif seconds > ask_notify.SETTLE_S:
+            assert sent.wait(timeout=20)
+
+    failures: list[BaseException] = []
+
+    def child() -> None:
+        try:
+            ask_notify.deliver(ENTRY, url=sink.url, memory=Memory(), sleep=sleep, now=time.time)
+        except BaseException as exc:  # noqa: BLE001 -- reported by the assert below
+            failures.append(exc)
+
+    threads = [threading.Thread(target=child) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not failures and not any(t.is_alive() for t in threads)
+    assert len(sink.got) == 1 and engine.notice()["state"] == "sent"
+
+
+def test_an_entry_the_child_cannot_read_at_first_is_read_again(engine, sink, clock):
+    engine.add("threads", ENTRY, _entry(_ask()))
+    store = engine.store()
+    calls: list[int] = []
+
+    class Flaky:
+        def get(self, **kw: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise ConnectionError("engine restarting")
+            return store.get(**kw)
+
+        put, delete = store.put, store.delete
+
+    _deliver(engine, sink.url, clock, memory=Flaky())
+    assert len(sink.got) == 1
+
+
+# ── the other writes that land on the board ────────────────────────────────
+
+
+def test_a_merging_write_into_another_title_announces_that_entry(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    engine.add("threads", "conductor-old", _entry("needs_sam: none"))
+    engine.merge_into = "conductor-old"
+    row_id, action = engine.store().put_or_merge("threads", ENTRY, _entry(_ask()))
+    assert action == "merged" and row_id > 0 and inline == ["conductor-old"] and len(sink.got) == 1
+
+
+def test_a_merging_write_that_inserts_announces_its_own_title(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    _, action = engine.store().put_or_merge("threads", ENTRY, _entry(_ask()))
+    assert action == "inserted" and inline == [ENTRY] and len(sink.got) == 1
+
+
+def test_a_consolidating_merge_announces_the_entry_it_kept(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    keep = engine.add("threads", ENTRY, _entry("needs_sam: none"))
+    engine.store().merge_memories(keep["id"], [999], _entry(_ask()))
+    assert inline == [ENTRY] and len(sink.got) == 1
+
+
+def test_a_merge_with_no_ask_reads_nothing_back(engine, sink, inline, src_user_settings):
+    src_user_settings(ask_notify_url=sink.url)
+    keep = engine.add("nexus", "note", "a note")
+    engine.store().merge_memories(keep["id"], [999], "a longer note")
+    assert engine.by_id_reads == 0 and inline == []
 
 
 @pytest.mark.parametrize("status", [403, 302], ids=["refused", "redirected"])
@@ -294,6 +623,21 @@ def test_an_ntfy_url_publishes_text_over_https_with_headers():
     assert req.data is not None and "Ship the engine fix?" in req.data.decode()
 
 
+def test_plain_http_to_this_machine_never_goes_through_a_proxy(sink, monkeypatch):
+    seen: list[str] = []
+    proxy = _Server(lambda method, path, _q, _b: (seen.append(path) or (200, {})))
+    try:
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, proxy.url)
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        [ask] = ask_notify.blocking_asks(ENTRY, _entry(_ask()))
+        assert ask_notify._post(ask_notify.build_request(sink.url, ENTRY, ask)) is None
+    finally:
+        proxy.close()
+    assert seen == [] and len(sink.got) == 1
+
+
 # ── the real spawn and the real child ──────────────────────────────────────
 
 
@@ -305,16 +649,34 @@ def test_the_parent_starts_the_child_module_with_the_entry_title_only(engine, sr
     assert calls == [("nexus.hooks.ask_notify", ENTRY)], "the URL is never on a command line"
 
 
-def test_the_child_process_reads_the_entry_and_the_setting_and_sends(engine, sink, tmp_path):
-    engine.store().put(project="nexus", title="unused", content="x")
-    engine.rows[("threads", ENTRY)] = {"id": 7, "project": "threads", "title": ENTRY, "content": _entry(_ask())}
+def _child(engine: _Engine, sink: _Sink, tmp_path) -> "tuple[subprocess.CompletedProcess[str], str]":
+    """``python -m nexus.hooks.ask_notify <entry>`` as the parent starts it, its waits cut to nothing."""
+    engine.add("threads", ENTRY, _entry(_ask()))
     home = write_user_settings(tmp_path / "home", ask_notify_url=sink.url)
-    driver = SRC_SEAM_PRELUDE + "import sys\nfrom nexus.hooks.ask_notify import main\nsys.exit(main(sys.argv[1:]))\n"
+    driver = SRC_SEAM_PRELUDE + (
+        "import runpy, time\ntime.sleep = lambda _s: None\n"
+        "runpy.run_module('nexus.hooks.ask_notify', run_name='__main__', alter_sys=True)\n"
+    )
     env = {**os.environ, **src_seam_env(home), "NX_SERVICE_URL": engine.server.url, "NX_SERVICE_TOKEN": "stub-token",
+           "NEXUS_CONFIG_DIR": str(tmp_path / "config"),
            "NX_ALLOW_PROD_WRITE": "a stand-in engine inside this test"}
     done = subprocess.run(
-        [sys.executable, "-c", driver, ENTRY], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+        [sys.executable, "-c", driver, ENTRY], env=env, capture_output=True, text=True, encoding="utf-8", timeout=90,
     )
+    log = tmp_path / "config" / "logs" / "hook.log"
+    return done, log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+
+
+def test_the_child_process_reads_the_entry_and_the_setting_and_sends(engine, sink, tmp_path):
+    done, _log = _child(engine, sink, tmp_path)
     assert done.returncode == 0, done.stderr
     assert [g["body"]["ask"] for g in sink.got] == ["engine-fix"], done.stderr
-    assert len(engine.notices()) == 1
+    assert engine.notice()["state"] == "sent"
+
+
+def test_the_child_logs_a_failure_to_hook_log_without_the_url(engine, sink, tmp_path):
+    sink.status = 403
+    done, log = _child(engine, sink, tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "ask_notify_failed" in log and "HTTP 403" in log, (log, done.stderr)
+    assert sink.url not in log and "/hook" not in log.replace("hook.log", "")
