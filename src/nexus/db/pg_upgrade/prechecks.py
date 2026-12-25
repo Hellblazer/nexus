@@ -48,8 +48,11 @@ LOG_SPACE_BYTES: int = 256 * 1024**2
 _OVERRIDE_VARS: tuple[str, ...] = ("NEXUS_PG_BIN", pg_bundle.BUNDLE_ENV)
 _TAG_RE = re.compile(r"engine-service-v(\d+)\.(\d+)\.(\d+)")
 _IDENTITY_RE = re.compile(r"sha256=[0-9a-f]{64}\n?")
-#: Needed in the 19 tree besides the four every cluster needs (:class:`PgBinaries`).
-_UPGRADE_TOOLS: tuple[str, ...] = ("pg_upgrade", "vacuumdb", "pg_controldata")
+#: Needed in the 19 tree besides the four every cluster needs (:class:`PgBinaries`): pg_upgrade itself and the
+#: rest of what it checks its new binary directory for (``check_bin_dir`` in PostgreSQL 19's ``exec.c``).
+_UPGRADE_TOOLS: tuple[str, ...] = (
+    "pg_upgrade", "postgres", "pg_controldata", "pg_resetwal", "pg_dump", "pg_dumpall", "pg_restore", "vacuumdb",
+)
 #: The same for the 17 tree: what pg_upgrade checks its old binary directory for besides ``pg_ctl``, which the
 #: rollback's source check also runs (``postgres``, ``pg_controldata``). pg_upgrade and vacuumdb run from the 19 tree.
 _SOURCE_TOOLS: tuple[str, ...] = ("postgres", "pg_controldata", "pg_resetwal")

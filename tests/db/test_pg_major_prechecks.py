@@ -31,7 +31,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 GIB = 1024**3
-_UPGRADE_TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
+#: pg_upgrade itself and what it checks its new binary directory for besides initdb, pg_ctl and psql
+#: (``check_bin_dir`` in PostgreSQL 19's ``exec.c``).
+_UPGRADE_TOOLS = (
+    "pg_upgrade", "postgres", "pg_controldata", "pg_resetwal", "pg_dump", "pg_dumpall", "pg_restore", "vacuumdb",
+)
 #: What pg_upgrade and the source check run out of the 17 tree beyond the four every bundle has.
 _SOURCE_TOOLS = ("postgres", "pg_controldata", "pg_resetwal")
 _ARCHIVE_17 = b"recovery archive 17"
