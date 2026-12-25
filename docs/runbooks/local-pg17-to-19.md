@@ -1,0 +1,170 @@
+# Upgrade a local PostgreSQL 17 cluster to 19
+
+Use this procedure for a Nexus-managed local cluster on Linux or macOS.
+**Schedule downtime for the copy and validation.** Search and indexing stop
+during the migration. You can postpone it and keep working on PostgreSQL 17.
+
+On Windows, keep the current cluster until the Windows migration ships.
+For an older source, follow [A local cluster older than PostgreSQL 17](local-cluster-older-than-pg17.md).
+Managed service operators use a separate deployment procedure.
+
+## Plan the outage
+
+Run as the account that owns the installation. Start with the local service
+running and idle. Pause indexing jobs and other writers.
+
+```bash
+nx doctor
+nx daemon service pg-upgrade
+nx daemon service pg-upgrade --check-only
+```
+
+The command without flags shows the plan, including sizes, free space and
+estimated duration. The check runs `pg_upgrade --check` against a temporary
+target without switching clusters. Leave out `--old-bin` for a 17 source.
+
+* **Disk.** Both data directories and both binary trees stay on disk until
+  you finalize. Budget roughly twice the current data size in total, plus
+  the bundles. The free-space check on the data volume requires 1.1 times
+  the current data size plus the extracted 19 bundle and 1 GiB. Allow
+  256 MiB for working logs. Separately reserve room for a backup and a
+  temporary restore of the Nexus database.
+* **Time.** Use the estimate for this machine. A 918 MB lab cluster took
+  about 3 to 4 seconds for the copy alone. Reading the source, collecting
+  statistics, checking indexes and comparing searches add downtime. A
+  store with many indexes can spend longer checking them than copying data.
+* **Refusals.** Resolve each reported issue before retrying. Use refreshed
+  bundled 17 binaries and clear `NEXUS_PG_BIN` and `NEXUS_PG_BUNDLE` overrides.
+  The data and bundle directories must be movable. Symlinks, mount points,
+  external tablespaces, prepared transactions or replication slots need
+  attention. Consult the database owner before changing transactions or replication.
+* **Configuration.** Save any local tuning. The job reports custom lines
+  from `postgresql.conf` and `postgresql.auto.conf` that it leaves behind.
+  Review them for 19 before reapplying them. The managed setting for
+  `max_locks_per_transaction` on 19 is 256.
+
+You can run [`nx backup`](../operations/backup-restore.md) before starting.
+The job never makes a backup for you. Finalization requires a separate
+backup taken after the switch.
+
+## Make the copy and verify it
+
+On an attended `nx upgrade`, review the offer and answer **y** to proceed.
+The default **N** postpones the move. Unattended runs, `--auto` and
+`--dry-run` leave it pending. To run the job directly instead, use
+
+```bash
+nx daemon service pg-upgrade --apply
+```
+
+The job stops the engine, records the source data and search results, then
+stops PostgreSQL. It checks compatibility again and runs `pg_upgrade --copy`
+in one hop. It upgrades pgvector to 1.0.0 on the private 19 copy and refreshes
+statistics. The original cluster keeps its extension version.
+
+Before switching, the job compares row counts and searches and checks index
+integrity. An index that fails an integrity check can be rebuilt with
+`REINDEX` on the private copy and checked again. HNSW searches are compared
+with exact results. There is no routine rebuild of all vector indexes.
+
+The pinned engine then starts privately on 19. It checks readiness, version,
+catalog access and searches by embedding model. A group omitted from HTTP
+search needs a successful catalog read and a passing SQL vector comparison.
+A failed check stops the switch.
+
+The job moves the old data and binaries aside, promotes the new pair and
+records **admission** before starting the public service on 19. Admission
+is the point after which rollback can lose writes. The data path in
+`pg_credentials` stays the same.
+
+```bash
+nx daemon service pg-upgrade --status
+nx doctor
+```
+
+Look for `retained`, confirm the service is healthy and try a familiar
+search. Keep the old copy until you are satisfied with the result.
+
+## Recover after an interruption
+
+Run `nx daemon service pg-upgrade --status` first. Read the recorded phase
+in the JSON output. A heartbeat alone cannot tell you which cluster is safe
+to start. Wait for a running job to finish before issuing another command.
+
+| Recorded phase | What to do once the job has stopped |
+|---|---|
+| `planned`, `fenced`, `staged`, `copied`, `validated` | Keep the logs, correct the cause and rerun `--apply`. The job can discard the incomplete copy and start again from 17. |
+| `swapping`, `swapped` | Normal startup is blocked. Use `--apply` to finish the switch or `--rollback` to return to 17. |
+| `admitted` | Use `--apply` to finish starting and checking 19. Assume writes are possible even if the previous start reported an error. |
+| `retained` | Keep running 19 while you verify it. If finalization already started, resume with `--finalize`. |
+| `rolling_back` | Resume with `--rollback`. |
+| `rolled_back` | Verify 17 with `nx doctor` before trying again. |
+| `finalized` | The migration is complete. The retained 17 copy is gone. |
+
+If the record is unreadable or conflicts with the directories, stop.
+Preserve `service/pg-major-migration.json`, the logs and all copies for
+diagnosis. Do not rename directories by hand or bypass the startup guard.
+For manual recovery from a dump, follow [Restore into a scratch cluster](pg-dump-restore.md)
+and verify the restored data before replacing anything.
+
+## Return to 17
+
+Before admission, run `nx daemon service pg-upgrade --rollback` to reverse
+the switch. The job checks the restored binaries, cluster identity and
+authentication before reopening 17.
+
+**After admission, returning to 17 loses every write made on 19.** Prefer
+repairing 19. Stop writers and preserve any data you need first. Only if
+you accept that loss and finalization has not started, run
+
+```bash
+nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
+```
+
+Verify the service with `nx doctor` and a search. The discarded 19 copy
+may remain at `postgres.next` until the next attempt. Do not rely on it
+as a backup.
+
+## Verify a backup and reclaim space
+
+**Starting finalization ends the rollback window.** First run the service
+successfully on 19. Make a fresh backup outside the migration directories
+and keep its `.manifest.json` file with it.
+
+```bash
+nx backup
+nx daemon service pg-upgrade --finalize
+nx daemon service pg-upgrade --status
+```
+
+By default, the job selects the newest backup whose manifest identifies
+the live 19 cluster and dates from after admission. If there is no match,
+run `nx backup` first. To select a specific archive, use
+`nx daemon service pg-upgrade --finalize --backup PATH`, replacing
+`PATH` with the dump file. The same identity and time checks apply.
+
+The verifier checks the archive digest, restores the Nexus database into
+a temporary cluster and compares per-table row counts with the manifest.
+If verification fails, keep the retained copy, fix the reported problem and
+retry. Once verification passes, finalization removes `postgres.pg17`,
+`pg-bundle.pg17` and `service/pg17-retained/`. Check for `finalized`.
+
+## Checksums and future releases
+
+The target matches the source checksum setting. If checksums were off,
+they stay off. Enabling them later with PostgreSQL 19's
+`pg_checksums --enable` is a separate offline operation. Plan another
+outage, take a backup and confirm a clean shutdown before doing it.
+
+* **Release N** ships the migration and offers it through `nx upgrade`.
+* **N+1**, after field testing, is planned to ask on every attended run
+  while 17 remains and stop routine downloads of new 17 bundles.
+* **N+2** is planned to retire routine 17 bundle support and route older
+  clusters directly to 19. Published recovery assets remain available for
+  an installation that lost its 17 binaries.
+
+The engine's minimum PostgreSQL version stays at 17 while the managed
+service runs 17. The local retirement schedule does not change that floor.
+
+See [RDR-272](../rdr/rdr-272-postgresql-19-and-pgvector-1.md) and the
+migration plan (T2 `nexus/pg19-migration-plan-2026-12-25`, record 66449).
