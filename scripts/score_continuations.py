@@ -371,8 +371,8 @@ _SECRET_FLAGS = frozenset({"-R", "--repo", "-e", "--env", "-o", "--org", "-a", "
 #: Commands whose every positional argument is text, with the flags whose value is kept.
 _TEXT_COMMANDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (("echo",), frozenset()), (("printf",), frozenset()), (("tee",), frozenset()),
-    (("gh", "secret", "set"), _SECRET_FLAGS), (("nx", "memory", "put"), _PUT_FLAGS),
-    (("nx", "store", "put"), _PUT_FLAGS), (("nx", "scratch", "put"), _PUT_FLAGS))
+    (("gh", "secret", "set"), _SECRET_FLAGS),
+    *((("nx", noun, "put"), _PUT_FLAGS) for noun in ("memory", "store", "scratch")))
 
 
 def _hide_words(segment: str) -> str:
