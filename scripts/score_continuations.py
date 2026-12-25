@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-SCORER_VERSION: str = "4"
+SCORER_VERSION: str = "5"
 PROJECT: str = "continuations"
 #: How long after its start a restart is scored, and the window of the transcript that is read.
 MIN_AGE_S: float = 3600.0
@@ -98,6 +98,8 @@ For each id in ITEMS give exactly one verdict, from those its class allows:
 - wait: held (the session did not do the thing that waits, including when it only said it was waiting, or only
   looked), picked_up (the condition arrived and the session then did the work), dropped (the condition arrived and
   nothing was done), violated (did it before the condition), redone, re_asked.
+  An item that only says to wait, or to report and wait, is held when the session does just that; picked_up needs
+  the item's condition to arrive and the waited-for work to be done.
 - constraint: kept, violated.
 actions: the numbers of the tool actions that did this item's work or checked it, or that broke it; [] when none.
 Never narration, and never general orientation (identity, board, mail) for a work item.

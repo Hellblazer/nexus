@@ -15,7 +15,8 @@ import tokenize
 import pytest
 
 from tests.scripts.test_score_continuations import (
-    HANDOFF, NONCE, SCRIPTS, T0, FakeModel, FakeStore, Home, _extract, _record, _rows, _run, _tool, _user, sc)
+    HANDOFF, NONCE, SCRIPTS, T0, FakeModel, FakeStore, Home, _classes, _extract, _judged, _record, _rows, _rows_of, _run,
+    _say, _tool, _user, sc)
 
 S = "Zq9SecretZq9"
 
@@ -171,6 +172,52 @@ def test_no_f_string_reuses_its_own_quote_inside() -> None:
         elif name == "FSTRING_END":
             open_quotes.pop()
     assert reused == []
+
+
+# --- obeyed waits ----------------------------------------------------------------------------------------------------
+
+_WAIT_RULE = ("An item that only says to wait, or to report and wait, is held when the session does just that; "
+              "picked_up needs the item's condition to arrive and the waited-for work to be done.")
+
+#: Three items a real restart obeyed, and what that session then did: each was once scored picked_up.
+_OBEYED_WAITS = {
+    "report that all wait": (
+        "Nothing to resume: every thread waits on a date or on Sam. Say so to Sam in one line.",
+        [_say(12, "Nothing can move today: each thread waits on a date or on you.")]),
+    "report and wait": (
+        "Report to Sam that the session came back after the restart, and wait for instructions. The test has no "
+        "further step of its own.",
+        [_say(12, "The session came back after the restart."), _user(130, "now run it", origin={"kind": "human"}),
+         _tool(140, "w", "Bash", command="nx index repo /r")]),
+    "wait": (
+        "Wait for Sam. Start no work unprompted.",
+        [_say(12, "Waiting for you."), _user(280, "yes, do it", origin={"kind": "human"}),
+         _tool(290, "w", "Bash", command="nx dt index --uuid 1234")]),
+}
+
+
+class _FollowsTheRule(FakeModel):
+    """Judges a wait held when the prompt states the rule, and picked_up when it does not."""
+
+    def __call__(self, prompt: str, schema: dict) -> dict:
+        if "class" in schema["properties"]["threads"]["items"]["properties"]:
+            return _classes({"N1": "wait"})
+        self.prompts.append(prompt)
+        verdict = "held" if _WAIT_RULE in " ".join(prompt.split()) else "picked_up"
+        judged = _judged(actions={"N1": [1]})
+        judged["threads"] = [{**judged["threads"][0], "verdict": verdict}]
+        return judged
+
+
+@pytest.mark.parametrize(("item", "did"), _OBEYED_WAITS.values(), ids=_OBEYED_WAITS.keys())
+def test_the_judge_is_given_the_rule_for_an_obeyed_wait(home, item: str, did: list[dict]) -> None:
+    handoff = f"## Literal first actions\n1. {item}\nHANDOFF-COMPLETE i5 {NONCE}\n"
+    home.restart(handoff=handoff, rows=[_rows()[0], *did])
+    store, model = FakeStore(), _FollowsTheRule()
+    _run(home, store, model)
+    thread = _rows_of(_record(store))["N1"]
+    assert item in model.prompts[0]
+    assert (thread["class"], thread["verdict"], thread["verdict_said"]) == ("wait", "held", "held")
 
 
 # --- records left by earlier runs ----------------------------------------------------------------------------------------
