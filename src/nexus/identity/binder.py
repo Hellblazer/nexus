@@ -151,13 +151,20 @@ class SessionBinder:
         a crashed earlier owner of the pid) is waited past, as if absent. True when the file was found."""
         deadline = self._clock() + REGISTRY_WAIT_S
         while True:
-            entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
-            if entry is not None and entry.started_at is not None and self._is_this_process(facts, entry):
-                facts.with_registry(entry)
+            if self.read_registry(facts):
                 return True
             if self._clock() >= deadline:
                 return False
             self._sleep(REGISTRY_POLL_S)
+
+    def read_registry(self, facts: LaunchFacts) -> bool:
+        """Fill *facts* from the process's registry file as it stands, with no wait. False when there is none, or it is
+        not this process's."""
+        entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
+        if entry is None or entry.started_at is None or not self._is_this_process(facts, entry):
+            return False
+        facts.with_registry(entry)
+        return True
 
     def bind(self, facts: LaunchFacts, *, env: Mapping[str, str] | None = None) -> BindOutcome:
         """Apply the policy table for *facts*. Raises nothing for an engine that cannot be used: the outcome says

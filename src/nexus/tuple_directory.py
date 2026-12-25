@@ -35,6 +35,7 @@ already be stale.
 from __future__ import annotations
 
 import os
+import sys
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -370,9 +371,16 @@ def _own_session_ids(state_dir: Path | None, claude_pid: int | None) -> list[str
     return own
 
 
+def _leased_identity() -> str:
+    """The identity this process's Claude lease is renewing, or ``""``. A process with no lease (a CLI) never loads one."""
+    lease_module = sys.modules.get("nexus.mcp.identity_lease")
+    return lease_module.renewed_identity() if lease_module is not None else ""
+
+
 def _own_identity(state_dir: Path | None, claude_pid: int | None) -> str:
-    """This server's identity: the leased token file, else the token file binding one of its session ids."""
-    from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
+    """This server's identity: the leased token file, else what its lease is renewing, else the token file binding one of
+    its session ids, unless that file has run out (its identity may have been removed since)."""
+    from nexus.identity.board import current_identity_for_session  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
     from nexus.identity.token_header import current  # noqa: PLC0415
 
     try:
@@ -383,12 +391,14 @@ def _own_identity(state_dir: Path | None, claude_pid: int | None) -> str:
         return str(record.identity)
     if os.environ.get("NX_MCP_HOST", "").strip():
         return ""
+    if leased := _leased_identity():
+        return leased
     try:
         own = _own_session_ids(state_dir, claude_pid)
     except DirectoryResolutionError:
         own = []
     for sid in own:
-        if found := identity_for_session(sid, state_dir):
+        if found := current_identity_for_session(sid, state_dir):
             return found
     return ""
 

@@ -168,6 +168,18 @@ def delete_token_file(path: Path) -> None:
             victim.unlink()
 
 
+def delete_files_naming(directory: Path, pid: int, identity: str) -> None:
+    """Delete the token files of process *pid* that name *identity*, which the engine has no record of. Each is read and
+    deleted under its lock, so a file a hook has just rewritten for another identity is left. Best effort."""
+    for path in token_files(directory):
+        if parse_token_name(path)[0] != pid:
+            continue
+        with contextlib.suppress(OSError), locked(path):
+            record = read_token_file(path)
+            if record is not None and record.identity == identity:
+                path.unlink()
+
+
 def token_files(directory: Path) -> list[Path]:
     """Every per-process token file in *directory* (the delegated ones live in a subdirectory and are not listed)."""
     try:

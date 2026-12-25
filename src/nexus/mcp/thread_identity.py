@@ -256,7 +256,8 @@ class _Release:
         with self._cv:
             if self._cancelled:
                 return
-        self.lease.tick()
+        with identity_lease.resume_only():   # a lease on its way out never makes an identity, one removed included
+            self.lease.tick()
 
     def _wait(self, delay: float) -> None:
         """Wait *delay* seconds, ticking the lease whenever its heartbeat is due; ends early on :meth:`cancel`."""

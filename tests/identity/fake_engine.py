@@ -173,6 +173,7 @@ class FakeEngine:
 
     def create_ephemeral(self, *, display_name: str | None, created_by: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
         self.calls.append(("create_ephemeral", (display_name, created_by, dict(evidence))))
+        self._maybe_refuse("create_ephemeral")
         holder = {k: evidence.get(k) for k in ("host", "pid", "started_at", "proc_start", "session_id", "pane")}
         identity = self.stage(kind="ephemeral", state="live", generation=1, holder=holder, display_name=display_name)
         out = self._view(self.records[identity])

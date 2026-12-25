@@ -4,7 +4,7 @@ the server's own credential (a ``data`` token: it may start, resume, fork, refre
 fixed (``world.now``); the engine's lapse is staged by backdating its last renewal. The tests that need the Step 2
 engine (tokens and fences) are in test_identity_token_engine.py and skip until it lands.
 
-The four rows are independent journeys; each runs on its own scoped world inside the ONE tenant of
+The rows are independent journeys; each runs on its own scoped world inside the ONE tenant of
 tests/identity/test_identity_engine_journeys.py (see tests/identity/conftest.py). This module holds no test and mints no
 tenant."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ import pytest
 
 from nexus.identity.bind_client import IdentityApiError, evidence_body
 from nexus.identity.token_file import read_token_file, token_path
-from nexus.mcp.identity_lease import HEARTBEAT_S, IdentityLease
+from nexus.mcp.identity_lease import HEARTBEAT_S, IdentityLease, ProcessSession, resume_only
 from tests.identity.conftest import T0, VERSION, World
 
 T1 = "2026-11-17T09:00:00Z"
@@ -152,7 +152,66 @@ def row_a_superseded_server_stops_writing_and_says_so_and_end_is_sent_only_when_
     assert not token_path(world.identity_dir, 101, 101_000).exists()
 
 
+def _remove(world: World, identity: str, generation: int = 1) -> None:
+    """What retention does 30 days after a lapse: no record and no session index. An operator's end and purge reach the
+    same state now."""
+    world.client.bind(identity, "end", generation)
+    world.client.purge(identity)
+    with pytest.raises(IdentityApiError) as gone:
+        world.client.show(identity)
+    assert (gone.value.status, gone.value.code) == (404, "unknown_identity")
+
+
+def row_a_server_whose_identity_was_removed_binds_a_new_one_on_its_next_heartbeat(world: World) -> None:
+    world.process(100)
+    first = world.hook(100, "startup", "sid-1").identity
+    lease = _lease(world, 100)
+    assert lease.tick().renewed and lease.identity == first
+
+    _remove(world, first)
+    world.now += HEARTBEAT_S
+    woke = lease.tick()
+    second = lease.identity
+    assert woke.removed and woke.rebound and woke.error is None and second not in (None, first), woke
+    assert world.identity(second)["kind"] == "ephemeral" and world.identity(second)["holder"]["pid"] == 100
+    record = read_token_file(token_path(world.identity_dir, 100, 100_000))
+    assert record is not None and record.identity == second and record.token
+    assert world.indexed("sid-1")["identity"] == second
+    world.now += HEARTBEAT_S
+    assert lease.tick().renewed
+
+
+def row_a_process_owned_lease_whose_identity_was_removed_binds_a_new_one_and_a_codex_look_does_not(world: World) -> None:
+    for pid, resumable in ((4001, False), (4002, True)):
+        world.procs.start(pid, T0, registry=False)
+        facts = ProcessSession(session_id=world.q(f"thread-{pid}"), name=world.q("example"), host=world.host, pid=pid,
+                               started_at=pid * 1000, proc_start=T0, resumable=resumable)
+        lease = IdentityLease(client_factory=lambda: world.data_client, config_dir=world.config_dir, process_session=facts,
+                              procs=world.procs, clock=lambda: world.now, client_version=VERSION)
+        lease.tick()
+        first = lease.identity
+        assert first is not None, resumable
+
+        _remove(world, first)
+        world.now += HEARTBEAT_S
+        if resumable:
+            with resume_only():
+                looked = lease.tick()
+            assert looked.removed and lease.identity is None and lease.nothing_to_take_up, looked
+            lease.ensure_live()
+        else:
+            woke = lease.tick()
+            assert woke.removed and woke.rebound and woke.error is None, woke
+        second = lease.identity
+        assert second not in (None, first), resumable
+        assert world.identity(second)["holder"]["pid"] == pid and world.client.session(facts.session_id)["identity"] == second
+        world.now += HEARTBEAT_S
+        assert lease.tick().renewed
+
+
 ROWS = (
+    row_a_server_whose_identity_was_removed_binds_a_new_one_on_its_next_heartbeat,
+    row_a_process_owned_lease_whose_identity_was_removed_binds_a_new_one_and_a_codex_look_does_not,
     row_a_fresh_server_reads_its_token_file_renews_each_minute_and_a_sleep_lapses_and_revives_without_a_generation_change,
     row_the_heartbeat_reread_follows_a_cross_seat_switch_when_the_marker_is_lost,
     row_a_branch_appends_a_fork_row_after_one_renewal_of_grace_and_a_marker_is_adopted_only_from_its_own_token_file,

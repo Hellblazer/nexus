@@ -46,9 +46,17 @@ def identity_for_session(session_id: str, config_dir: Path | None = None) -> str
     return binding_for_session(session_id, config_dir)[0]
 
 
+def current_identity_for_session(session_id: str, config_dir: Path | None = None) -> str:
+    """:func:`identity_for_session` for a caller that will act as the identity (``mailbox_send``'s default ``from``): ``""``
+    when the file that names it has run out. Such a file says who the session was, and nothing says the engine still has
+    that identity (retention removes one 30 days after it lapses). No other file stands in for it."""
+    record = _file_for_session(session_id, config_dir)
+    return "" if record is None or _ran_out(record) else str(record.identity)
+
+
 def binding_for_session(session_id: str, config_dir: Path | None = None) -> tuple[str, str]:
     """``(identity, token)`` a token file binds *session_id* to, or ``("", "")``; *token* is ``""`` when the file
-    holds none (an engine that issues no identity tokens).
+    holds none (an engine that issues no identity tokens) or an expired one.
 
     A hook knows only its payload's session id. The token files under ``<config>/identity/`` name each one's session
     id and every session id the identity has held (``session_ids``), so a session id from before ``/clear`` still
@@ -56,9 +64,23 @@ def binding_for_session(session_id: str, config_dir: Path | None = None) -> tupl
     lists it (after ``/clear`` plus a ``/resume`` under another seat, the old seat's file still lists the id the new
     seat now holds), then the newest by mtime wins.
     """
-    if not session_id:
+    record = _file_for_session(session_id, config_dir)
+    if record is None:
         return "", ""
+    return str(record.identity), (record.token if record.token and not _ran_out(record) else "")
+
+
+def _ran_out(record: Any) -> bool:
+    """Whether the token file's expiry has passed; a file with none (an engine that issues no tokens) never runs out."""
     from nexus.identity import token_contract  # noqa: PLC0415 -- hook import cost
+
+    return record.expires_at is not None and record.expires_at <= time.time() + token_contract.EXPIRY_MARGIN_S
+
+
+def _file_for_session(session_id: str, config_dir: Path | None) -> Any:
+    """The token file that binds *session_id*, or None (:func:`binding_for_session` says which wins)."""
+    if not session_id:
+        return None
     from nexus.identity.token_file import identity_dir, read_token_file, token_files  # noqa: PLC0415 -- hook import cost
 
     if config_dir is None:
@@ -66,7 +88,7 @@ def binding_for_session(session_id: str, config_dir: Path | None = None) -> tupl
 
         config_dir = _nx_config.nexus_config_dir()
     want = session_id.lower()
-    best: tuple[int, float, str, str] | None = None
+    best: tuple[int, float, Any] | None = None
     for path in token_files(identity_dir(config_dir)):
         record = read_token_file(path)
         if record is None or not is_identity_id(str(record.identity or "")):
@@ -80,11 +102,8 @@ def binding_for_session(session_id: str, config_dir: Path | None = None) -> tupl
             continue
         is_current = int(bool(record.session_id) and record.session_id.lower() == want)
         if best is None or (is_current, stamp) > best[:2]:
-            fresh = record.token if record.token and not (
-                record.expires_at is not None and record.expires_at <= time.time() + token_contract.EXPIRY_MARGIN_S
-            ) else ""  # never an expired token
-            best = (is_current, stamp, str(record.identity), fresh or "")
-    return (best[2], best[3]) if best else ("", "")
+            best = (is_current, stamp, record)
+    return best[2] if best else None
 
 
 #: The title word of an ephemeral identity launched with no display name (RDR-253 Step 5, nexus-hczdo.1.8). The RDR
