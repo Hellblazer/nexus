@@ -16,6 +16,7 @@ import dev.nexus.service.jooq.binding.Vector;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
 import liquibase.Liquibase;
+import liquibase.change.core.RawSQLChange;
 import liquibase.changelog.ChangeSet;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
@@ -27,6 +28,7 @@ import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 import java.sql.Connection;
 import java.util.List;
@@ -58,6 +60,70 @@ class WalkLockPreflightIntegrationTest {
 
     private static long estimate(long leaves) {
         return 100 + 80 * 4 + 19 * leaves;
+    }
+
+    @Test
+    void pg19ReadsTheServerVersionAndBoundsSharedEntriesDuringTheWalk() throws Exception {
+        var image = DockerImageName.parse("pgvector/pgvector:1.0.0-pg19");
+        try (var pg = PgContainerHelper.newContainer(image)) {
+            var command = new java.util.ArrayList<>(List.of(pg.getCommandParts()));
+            command.addAll(List.of("-c", "max_connections=20", "-c", "autovacuum_worker_slots=16",
+                "-c", "max_worker_processes=8", "-c", "max_wal_senders=10",
+                "-c", "max_prepared_transactions=0", "-c", "max_locks_per_transaction=32"));
+            pg.setCommand(command.toArray(new String[0]));
+            pg.start();
+            Hygiene001NotNullMigrationRlsTest.bootstrapAdminRole(pg, ADMIN, ADMIN_PASS);
+            try (HikariDataSource ds = pool(pg)) {
+                migrateUpTo(ds, WALK);
+                // Nine tokens plus default. The estimate exceeds 32 x 56, but this isolated walk fits.
+                seedTokenTenants(pg, 9);
+                long expected = estimate(leaves(9));
+                assertThatThrownBy(() -> SchemaMigrator.migrate(ds))
+                    .isInstanceOf(MigrationException.class)
+                    .hasMessageContaining("about " + expected + " relation locks")
+                    .hasMessageContaining("1792 (max_locks_per_transaction 32 x 56 backend and prepared-transaction slots)");
+                assertThat(walkApplied(pg)).isFalse();
+                measureSharedEntriesBeforeCommit(ds, expected);
+            }
+        }
+    }
+
+    /** Execute the pending walk's unchanged forward SQL in one transaction. Liquibase normally commits
+     * before returning, which would release the very locks we want to count. */
+    private static void measureSharedEntriesBeforeCommit(HikariDataSource ds, long expected) throws Exception {
+        try (Connection conn = ds.getConnection()) {
+            Database database = DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(conn));
+            try (Liquibase lb = new Liquibase(MASTER, new ClassLoaderResourceAccessor(), database)) {
+                ChangeSet walk = lb.listUnrunChangeSets(new Contexts(), new LabelExpression()).stream()
+                    .filter(change -> WALK.equals(change.getId())).findFirst().orElseThrow();
+                conn.setAutoCommit(false);
+                try (var sql = conn.createStatement()) {
+                    for (var change : walk.getChanges()) {
+                        sql.execute(((RawSQLChange) change).getSql());
+                    }
+                    // A single lock tag can have several modes. Count the tag once, including object
+                    // locks and the backend's transaction locks, without charging fast-path rows.
+                    try (var rows = sql.executeQuery("""
+                            SELECT count(*), count(*) FILTER (WHERE locktype = 'relation'),
+                                   count(*) FILTER (WHERE locktype = 'object')
+                            FROM (SELECT DISTINCT locktype, database, relation, page, tuple, virtualxid,
+                                                  transactionid, classid, objid, objsubid
+                                    FROM pg_catalog.pg_locks
+                                   WHERE pid = pg_backend_pid() AND granted AND NOT fastpath) AS tags
+                            """)) {
+                        assertThat(rows.next()).isTrue();
+                        long entries = rows.getLong(1);
+                        assertThat(rows.getLong(2)).as("walk relation entries").isGreaterThan(leaves(9));
+                        assertThat(rows.getLong(3)).as("walk object entries").isPositive();
+                        PartitionScratch.evidence("PG19_WALK entries=" + entries + " relations=" + rows.getLong(2)
+                            + " objects=" + rows.getLong(3) + " estimate=" + expected);
+                        assertThat(entries).isLessThanOrEqualTo(expected);
+                    }
+                } finally {
+                    conn.rollback();
+                }
+            }
+        }
     }
 
     @Test

@@ -42,6 +42,12 @@ import java.util.List;
  * is where the per-model term comes from. Row counts do not move the figure. The earlier per-leaf figures of 27
  * and 30.6 divided the whole count, fixed part included, by the leaves.
  *
+ * <p>The notice counts relation rows in {@code pg_locks}. Several modes on one relation produce several
+ * rows but share one lock-table entry. Fast-path rows use no shared entry. The notice omits object locks
+ * (including constraints, policies and types) and transaction locks. In the measured walks the excess
+ * relation rows more than cover these other entries. The PG19 integration test counts distinct non-fast-path
+ * lock tags for the walking backend before commit to check that the estimate covers actual use.
+ *
  * <p><strong>When it runs:</strong> only while {@code vectors-030-1} is not yet in {@code
  * public.databasechangelog}, and only on a store that has a {@code nexus.chunks} table to walk (a fresh install
  * creates its leaves for {@code 'default'} alone). It reads the lock-table size with {@code current_setting},
@@ -56,14 +62,19 @@ import java.util.List;
  * {@code catalog-036-2} seeds, so that count stands in.
  *
  * <p><strong>Capacity.</strong> A lower bound on the table Postgres guarantees: {@code max_locks_per_transaction}
- * times the backend and prepared-transaction slots counted by {@link #lockSlots}. The autovacuum term uses
- * {@code autovacuum_worker_slots} where available and otherwise {@code autovacuum_max_workers}. A
- * setting the server does not have counts as 0; an unreadable {@code max_locks_per_transaction} or
- * {@code max_connections} skips the check. The estimate is admitted up to the whole table: room for other
- * sessions' locks is the shared-memory slack past it, which Postgres does not promise. Measured once, on one host
- * (laptop colima, {@code max_locks_per_transaction} 64, {@code max_connections} 20, default shared_buffers;
- * computed table 2,688): the walk passed holding 6,278 locks at 40 tenants and failed with SQLSTATE 53200 by 44
- * (T2 {@code nexus_rdr/225-xzit5-walk-lock-failure-boundary-2026-10-22}). How that slack scales with other
+ * times the sum of MaxBackends and {@code max_prepared_transactions}. MaxBackends includes
+ * {@code max_connections}, autovacuum slots ({@code autovacuum_worker_slots} where available, otherwise
+ * {@code autovacuum_max_workers}), special workers, {@code max_worker_processes} and {@code max_wal_senders}.
+ * PostgreSQL 17.5, 17.12 and 18 also count two special workers. The existing +1 in {@link #lockSlots}
+ * undercounts those versions by one slot, on the safe side. A missing setting counts as zero. An unreadable
+ * {@code max_locks_per_transaction} or {@code max_connections} skips the check.
+ *
+ * <p>PostgreSQL 19 has a fixed-size shared lock table. At the admission limit the only headroom for other
+ * sessions is the difference between the estimate and the walk's actual use. Earlier measurements of extra
+ * capacity do not apply to 19. On one older server (laptop colima, {@code max_locks_per_transaction} 64,
+ * {@code max_connections} 20, default shared_buffers, computed table 2,688) the walk passed holding 6,278
+ * relation rows at 40 tenants and failed with SQLSTATE 53200 by 44 (T2
+ * {@code nexus_rdr/225-xzit5-walk-lock-failure-boundary-2026-10-22}). How that slack scales with other
  * settings was not measured. {@code WalkLockPreflightIntegrationTest} walks the largest tenant count admitted at
  * a lowered setting.
  */
@@ -142,7 +153,7 @@ public final class WalkLockPreflight {
                 setting(ctx, "max_prepared_transactions"));
             long capacity = perTransaction * slots;
             if (estimated > capacity) {
-                // Rounded up to a multiple of 64 (the default), which also leaves headroom for other sessions.
+                // Round advice up in steps of 64. The PostgreSQL 19 default is 128.
                 long needed = ((estimated + slots - 1) / slots + 63) / 64 * 64;
                 String how = raiseAdvice(System.getenv(LocalDiskPreflight.DATA_DIR_ENV));
                 log.error("event=walk_lock_preflight_refused estimated_locks={} lock_table_capacity={} leaves={} "
