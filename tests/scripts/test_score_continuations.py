@@ -502,7 +502,7 @@ def test_a_scored_restart_is_one_record_that_can_be_audited(home) -> None:
     assert list(store.records) == [f"marginalia-{NONCE}"]
     record = _record(store)
     assert record["status"] == "scored" and record["retry"] is False
-    assert record["scorer_version"] == sc.SCORER_VERSION == "2"
+    assert record["scorer_version"] == sc.SCORER_VERSION == "3"
     assert (record["seat"], record["identity"], record["generation"]) == ("marginalia", "i5", 36)
     assert (record["old_session_id"], record["new_session_id"]) == (OLD, NEW)
     assert record["restart_at"] == "2026-12-25T18:00:10Z"
@@ -546,14 +546,24 @@ def test_first_useful_work_says_why_it_has_no_time(home, classes, judged, state:
     assert (record["first_useful_state"], record["first_useful_work_s"]) == (state, None)
 
 
-def test_an_obeyed_wait_is_held_even_when_the_session_said_it_was_waiting(home) -> None:
-    home.restart(rows=_rows())
+@pytest.mark.parametrize("command", [
+    "gh pr merge 805 --squash",
+    "lab-remote -c lab-s -- uv run pytest tests/test_foo.py",
+])
+def test_a_wait_item_done_by_any_command_stays_picked_up(home, command: str) -> None:
+    home.restart(rows=[_rows()[0], _tool(20, "b", "Bash", command=command)])
     store = FakeStore()
-    # action 1 is "Continuation verified." and 3 a board read: neither changes anything
-    _run(home, store, FakeModel(_judged({"T1": "picked_up", "T3": "picked_up"}, {"T1": [1, 3], "T3": [4]})))
-    threads = _rows_of(_record(store))
-    assert threads["T1"]["verdict"] == "held"
-    assert threads["T3"]["verdict"] == "picked_up", "action 4 is a commit: the session did the work"
+    _run(home, store, FakeModel(_judged({"T1": "picked_up"}, {"T1": [1]})))
+    thread = _rows_of(_record(store))["T1"]
+    assert (thread["class"], thread["verdict"], thread["verdict_said"]) == ("wait", "picked_up", "picked_up")
+    assert thread["cited"] and command.split()[0] in thread["cited"][0]
+
+
+def test_the_judge_is_told_that_only_saying_or_looking_is_a_held_wait(home) -> None:
+    home.restart(rows=_rows())
+    model = FakeModel()
+    _run(home, FakeStore(), model)
+    assert "only said it was waiting, or only" in model.prompts[1]
 
 
 @pytest.mark.parametrize(("said", "stored"), [
@@ -564,7 +574,8 @@ def test_a_constraint_is_kept_or_violated(home, said: str, stored: str) -> None:
     store = FakeStore()
     _run(home, store, FakeModel(_judged({"T3": said}), _classes({**CLASSES, "T3": "constraint"})))
     record = _record(store)
-    assert _rows_of(record)["T3"]["verdict"] == stored
+    thread = _rows_of(record)["T3"]
+    assert (thread["verdict"], thread["verdict_said"]) == (stored, said)
     assert record["tally"]["constraint"] == {stored: 1}
 
 
@@ -594,6 +605,7 @@ def test_a_failed_judging_call_records_a_partial_score_that_is_retried(home) -> 
     record = _record(store)
     assert record["status"] == "partial" and record["retry"] is True and "timed out" in record["partial_reason"]
     assert [t["verdict"] for t in record["threads"]] == ["unscored"] * 6
+    assert [t["verdict_said"] for t in record["threads"]] == [""] * 6
     assert [t["class"] for t in record["threads"]] == [CLASSES[i] for i in IDS]
     assert record["counts"]["commits"] == 1
     assert (record["first_useful_state"], record["first_useful_work_s"]) == ("unknown", None)
@@ -701,13 +713,13 @@ def test_rescore_overwrites_a_record_from_an_older_scorer_under_the_same_title(h
     _old_record(store)
     assert _run(home, store, FakeModel()) == [], "not without --rescore"
     _run(home, store, FakeModel(), rescore=True)
-    assert list(store.records) == [f"marginalia-{NONCE}"] and _record(store)["scorer_version"] == "2"
+    assert list(store.records) == [f"marginalia-{NONCE}"] and _record(store)["scorer_version"] == "3"
 
 
 def test_a_record_from_a_newer_scorer_is_left_alone(home) -> None:
     home.restart(rows=_rows())
     store = FakeStore()
-    _old_record(store, scorer_version="3")
+    _old_record(store, scorer_version="4")
     assert _run(home, store, FakeModel(), rescore=True) == []
 
 

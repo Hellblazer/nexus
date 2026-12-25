@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-SCORER_VERSION: str = "2"
+SCORER_VERSION: str = "3"
 PROJECT: str = "continuations"
 #: How long after its start a restart is scored, and the window of the transcript that is read.
 MIN_AGE_S: float = 3600.0
@@ -717,18 +717,20 @@ def _classes(reply: object, threads: list[dict]) -> dict[str, dict]:
 
 
 def _verdict(klass: str, row: dict, actions: list[Action]) -> dict:
-    """One judged row made to fit its class: ``{verdict, evidence, numbers}``."""
+    """One judged row made to fit its class: ``{verdict, verdict_said, evidence, numbers}``, where ``verdict_said``
+    is the model's own word. Only the vocabulary is made to fit; whether a waiting item's work was done is the
+    model's call, since no list of commands says what counts as doing it."""
     numbers = [n for n in (row.get("actions") or []) if type(n) is int and 1 <= n <= len(actions)]
     numbers = sorted({n for n in numbers if actions[n - 1].kind == "tool"})
-    verdict = row.get("verdict")
+    said = verdict = row.get("verdict")
     if klass == "constraint" and verdict in ("held", "picked_up"):
         verdict = "kept"
-    elif klass == "wait" and (verdict == "kept"
-                              or verdict == "picked_up" and not any(actions[n - 1].change for n in numbers)):
-        verdict = "held"  # nothing was changed: the wait was obeyed, whatever the session said or read
+    elif klass == "wait" and verdict == "kept":
+        verdict = "held"
     if verdict not in ALLOWED.get(klass, ()):
         verdict = UNSCORED
-    return {"verdict": verdict, "evidence": _short(row.get("evidence") or "", 300), "numbers": numbers}
+    return {"verdict": verdict, "verdict_said": _short(said or "", 40),
+            "evidence": _short(row.get("evidence") or "", 300), "numbers": numbers}
 
 
 def _blocked_by(tid: str, after: dict[str, list[str]], verdicts: dict[str, str]) -> str | None:
@@ -808,7 +810,7 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
         tid = thread["id"]
         klass = classes.get(tid, {}).get("class", UNKNOWN_CLASS)
         said = (_verdict(klass, judged[tid], actions) if tid in judged
-                else {"verdict": UNSCORED, "evidence": "", "numbers": []})
+                else {"verdict": UNSCORED, "verdict_said": "", "evidence": "", "numbers": []})
         tokens = _mention_tokens(thread["text"])
         rows.append({"id": tid, "kind": thread["kind"], "class": klass, "text": thread["text"],
                      "after": classes.get(tid, {}).get("after", []),
