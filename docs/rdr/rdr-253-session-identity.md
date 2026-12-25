@@ -766,10 +766,15 @@ process revives its own within a minute, with no generation change; a stray
 launch on the same laptop finds the holder running and gets an ephemeral
 identity, however long the sleep. The one limit is a leased ephemeral identity,
 which retention removes 30 days after its lapse (Retention, below). Its token
-has long expired and the engine answers 404 to it. A standalone or Codex MCP
-server binds a new identity on its first heartbeat after the wake; a Claude
-session's heartbeat is refused `unknown_identity` until a SessionStart (`clear`,
-`resume` or a restart) binds a new one. A seat is never removed. The identity token, which lives one hour,
+has long expired and the engine answers 404 to it. A standalone MCP server binds
+a new identity on its first heartbeat after the wake, and so does a Codex one,
+except that a thread whose first use after the wake is the prompt-time mailbox
+look gets none until its next tool call. A closed Codex thread resumed after the
+removal gets a new one as well. A Claude session's heartbeat is refused
+`unknown_identity` until a SessionStart (`clear`, `resume` or a restart) binds a
+new one. A running Claude session that nothing renews (`NX_IDENTITY_LEASE=0`)
+lapses like any other, is removed the same way and binds a new one at its next
+SessionStart. A seat is never removed. The identity token, which lives one hour,
 is refreshed whenever it has under 50 minutes left, so it holds at least 50
 minutes when a sleep begins and a sleep under about 50 minutes never lapses it;
 a sleep longer than about 50 minutes may. The server refreshes a token that is
@@ -943,7 +948,11 @@ recorded. A leased ephemeral that lapsed with no `gone` recorded is tombstoned
 30 days after its `lapsed_at` (Sam 2026-12-24, nexus-fban1; before that it was
 kept for good, for a host that might wake), so a host asleep longer than that
 finds no identity and binds a new one. A `gone` recorded during those 30 days
-starts the window again at the verdict. A delegated identity has no registry file for a holder check to
+starts the window again at the verdict, as does one recorded after the 30 days
+but before a pass has removed the row. Retention never removes an ephemeral
+released to `unheld`, and `purge` refuses it (`409 identity_unheld`): it stays
+until something binds it again. An `unleased` identity never lapses, so one whose
+session did not end is removed only after a `gone` verdict. A delegated identity has no registry file for a holder check to
 find, so 30 days lapsed is enough for it; the `gone` row the sweep records for a
 dead dispatcher is not needed for that, and lets `purge` act on it sooner
 (purge needs a recorded `gone` for any lapsed identity). Their identity, binding, session-index, membership,
@@ -1802,4 +1811,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): it works only with a live identity token for that seat, from the session holding it or `--token-file`; the same fence as promote (token names the seat at its current generation, seat held; no token 403 `identity_token_required`, another identity's 403 `not_owner`, a delegated identity's own token 409 `not_a_seat`); renaming any other or an unheld seat still needs the tenant credential; the fence guards against a confused session, not a hostile data-credential holder, and adds no power that holder lacks; a rename cannot be undone (the retired name is never reissued) and has no per-seat cap; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.
 - 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the SessionStart sweep runs in a detached child (`nexus.hooks.identity_sweep_child`), not in the hook; it has a 120 s verdict budget, a random starting row, no request for a row already recorded gone or still reserved, a stop at the first unanswered `gone`, and one child at a time (`sweep.lock`); a compaction start uses the session's own token file and a data credential without one starts none; `NX_IDENTITY_SWEEP_DISABLED=1` turns it off; SessionStart also deletes T1 handoff markers older than 24 h whose MCP server has exited.
 - 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, and a lookup by `pid` is unchanged, so a sweep no longer reads holders already reported; `nx identity show --all` and the Phase 2 gate ask with `include_gone=1` and mark those rows "recorded gone". Status stays closed. No verdict, retention or fencing rule changes.
-- 2026-12-24: Design change under nexus-fban1, Sam's ruling of 2026-12-24 (board ask ephemeral-retention: "yes, at 30"; T2 `nexus/sam-ruling-ephemeral-retention-2026-12-24`): retention removes a leased ephemeral identity 30 days after its `lapsed_at` when no `gone` was recorded, the window a `gone` row already had. It supersedes keeping such rows for a host that might wake; a holder asleep longer binds a new identity. Gone, ended, delegated, seat, live and unleased rows are unchanged, and so is `purge`. Status stays closed.
+- 2026-12-24: Design change under nexus-fban1, Sam's ruling of 2026-12-24 (board ask ephemeral-retention: "yes, at 30"; T2 `nexus/sam-ruling-ephemeral-retention-2026-12-24`): retention removes a leased ephemeral identity 30 days after its `lapsed_at` when no `gone` was recorded, the window a `gone` row already had (a `gone` recorded before the row is removed times it from the verdict). An `unheld` identity is still never removed, and an `unleased` one that did not end only after a `gone` verdict. It supersedes keeping such rows for a host that might wake; a holder asleep longer binds a new identity. Gone, ended, delegated, seat, live and unleased rows are unchanged, and so is `purge`. Status stays closed.
