@@ -12,6 +12,9 @@ has no notice record (and no sent answer) it writes the record to the T2 project
 ``<ask id>/<version>``, then sends. A send that fails removes the record, so the next write of the entry tries again,
 and logs ``ask_notify_failed`` to ``hook.log``. The URL is never logged: an ntfy topic is a secret.
 
+An ask block the board cannot read as written (a bad id, lines split off by a thread field, a ``blocking:`` that is
+neither yes nor no) is not sent; the writer's process logs ``ask_notify_unreadable`` for it.
+
 The record is what makes it once: an unchanged rewrite, a retitled entry and a rewrite from another machine all find it.
 Two writes of the same new ask within the second the child takes to start can send twice.
 
@@ -58,14 +61,29 @@ def blocking_asks(title: str, content: str) -> "list[Any]":
     return [a for t in parse_session(title, content).threads for a in t.asks if a.blocking and not a.conditional]
 
 
+def _log_unreadable(title: str, content: str) -> None:
+    """Log each ask block that may have meant to block and cannot be read so: nothing is sent for it."""
+    from nexus.console.threads import parse_session  # noqa: PLC0415 -- a board write only
+
+    for thread in parse_session(title, content).threads:
+        rejected = [(u.id, u.reason) for u in thread.unopened]
+        rejected += [
+            (a.id, "its blocking: line holds neither yes nor no")
+            for a in thread.asks if "blocking" in a.bad_values and not a.conditional
+        ]
+        for ask_id, reason in rejected:
+            _log().warning("ask_notify_unreadable", entry=title, ask=ask_id, reason=reason)
+
+
 def board_written(project: str, title: str, content: str) -> bool:
     """Called after a T2 write landed: start the sender when the write holds an ask to send. Never raises, never waits."""
     if project != BOARD_PROJECT:
         return False
     try:
-        if ask_notify_url() is None or not blocking_asks(title, content):
+        if ask_notify_url() is None:
             return False
-        return _spawn(title)
+        _log_unreadable(title, content)
+        return bool(blocking_asks(title, content)) and _spawn(title)
     except Exception as exc:  # noqa: BLE001 -- the board write already landed and must stay a success
         _log().warning("ask_notify_hook_failed", entry=title, error=f"{type(exc).__name__}: {exc}")
         return False

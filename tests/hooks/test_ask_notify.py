@@ -218,6 +218,20 @@ def test_an_answered_ask_is_not_sent(engine, sink, inline, src_user_settings):
     assert sink.got == []
 
 
+@pytest.mark.parametrize("content, ask_id", [
+    (_entry(_ask(blocking="yes (holds the release)")), "engine-fix"),
+    (_entry(_ask("Engine Fix")), "Engine Fix"),
+    (_entry("ask: engine-fix\nstate: held\nquestion: Ship it?\nblocking: yes"), "engine-fix"),
+], ids=["blocking-neither-yes-nor-no", "bad-id", "split-by-a-thread-field"])
+def test_an_ask_the_board_cannot_read_as_written_is_logged_not_sent(engine, sink, inline, src_user_settings, content, ask_id):
+    src_user_settings(ask_notify_url=sink.url)
+    with capture_logs() as logs:
+        assert _write(engine, content) > 0
+    assert inline == [] and sink.got == []
+    [line] = [e for e in logs if e["event"] == "ask_notify_unreadable"]
+    assert line["log_level"] == "warning" and line["ask"] == ask_id and line["entry"] == ENTRY and line["reason"]
+
+
 # ── failure never reaches the board write ──────────────────────────────────
 
 
