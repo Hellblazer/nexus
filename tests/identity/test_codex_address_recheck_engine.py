@@ -13,7 +13,8 @@ thread let go for the cap RELEASES its identity (Sam 2026-12-18, board ask rdr26
 identity up at once, with its mail, and the thread that returns to the same process takes it up again; the release is sent
 from a worker and tried again while the engine cannot be reached; on an engine that refuses it for good the identity stays
 open and held, and another process waits as it does for any live holder. A row reads the engine only after the process's
-release workers have settled (``_Live.settled``).
+release workers have settled (``_Live.settled``). A released identity the engine has since removed is not taken up: the
+returning thread binds a new one (nexus-fban1).
 
 The rows reuse the machinery of ``test_codex_rebind_engine.py`` and are run by tests/identity/test_identity_engine_journeys.py
 on its one tenant (``NX_ROWS=codex_address_recheck_engine`` runs these alone). Each row has a thread of its own.
@@ -36,6 +37,7 @@ from nexus.identity import token_header
 from nexus.identity.bind_client import SCOPE_TENANT, IdentityApiError, IdentityClient
 from nexus.mcp import core, identity_lease, subscriptions, thread_identity
 from nexus.mcp import mail_peek as mp
+from tests import _tenant_pool
 from tests._mcp_inproc import call_tool
 from tests.identity.conftest import World
 from tests.identity.test_codex_rebind_engine import _codex, _Codex, _Flaky
@@ -364,6 +366,54 @@ def row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_
         assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, shown
 
 
+def _remove_in_engine(world: World, identity: str) -> None:
+    """What the engine's retention does to a released identity: its row is deleted, and its binding and session-index rows
+    go with it. No route does it (purge refuses an unheld identity, retention takes 30 days), so the row is deleted."""
+    proc = _tenant_pool.psql(world.state, "DELETE FROM nexus.identity_records WHERE tenant_id = :'tenant' AND id = :'id' "
+                             "RETURNING id;", tenant=world.tenant, id=identity)
+    assert proc.returncode == 0 and identity in proc.stdout, f"could not remove {identity}: {proc.stderr} {proc.stdout}"
+    with pytest.raises(IdentityApiError) as gone:
+        world.client.show(identity)
+    assert (gone.value.status, gone.value.code) == (404, "unknown_identity")
+
+
+def row_a_thread_whose_released_identity_was_removed_comes_back_with_a_new_one_that_sends_and_receives(world: World) -> None:
+    """nexus-fban1: a thread let go for the cap releases its identity, and the engine removes a released identity 30 days
+    later. The thread that returns to the same server finds no index entry for its session, takes that as nothing to take
+    up and binds a new identity: it sends as it, the old id is refused, the subscription follows, and mail sent to the new
+    address is shown and claimed."""
+    thread, other = _thread(18), _thread(19)
+    with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch, _follower(thread) as subs:
+        monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        made = _counting_creates(codex)
+        server, before = _start(codex, 5901, thread)
+        old = before["identity"]
+        seen = codex.send(old, "read-before-the-eviction")
+        assert seen in _peek(server, thread)
+        _replies_come_from(codex, server, thread, old, None)
+        kept = _call(server, other, "whoami")["identity"]
+        assert thread_identity._IDENTITIES.wait_releases(30), "the release worker settled"  # noqa: SLF001
+        assert world.identity(old)["state"] == "unheld", "the eviction released it"
+
+        _remove_in_engine(world, old)
+        sid = thread_identity.thread_session_id(thread)
+        with pytest.raises(IdentityApiError) as unindexed:
+            world.client.session(sid)
+        assert unindexed.value.status == 404
+
+        new = _call(server, thread, "whoami")["identity"]
+        assert new and new not in (old, kept), "the returning thread holds a new identity"
+        assert made == [old, kept, new] and world.events(new) == ["start"]
+        assert world.client.session(sid)["identity"] == new
+        assert subs.identity == new, "the subscription set followed to the new mailbox"
+        _replies_come_from(codex, server, thread, new, old)
+        assert _peek(server, thread) == "", "nothing waits at the new address yet"
+        fresh = codex.send(new, "after-the-removal")
+        shown = _peek(server, thread)
+        assert shown.count(mp.REFERENCE_PREFIX) == 1 and fresh in shown, shown
+        assert _call(server, thread, "claim", address=new)["id"] == fresh, "and it can consume it, as the mailbox's owner"
+
+
 def _taken_up_at_once(world: World, thread: str, other: str, pids: tuple[int, int], *, tenant_client: bool) -> None:
     """The body of the two release rows. *tenant_client* makes the processes' engine client the one a local install builds
     (``IdentityClient.from_config`` over the static service token: the tenant credential, which sends no identity token);
@@ -496,6 +546,7 @@ ROWS = (
     row_a_second_process_on_a_held_thread_binds_nothing_and_takes_the_identity_up_when_the_holder_is_gone,
     row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over,
     row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_its_mail,
+    row_a_thread_whose_released_identity_was_removed_comes_back_with_a_new_one_that_sends_and_receives,
     row_a_thread_let_go_for_the_cap_in_a_live_process_is_taken_up_at_once_by_another_process_with_its_address_and_mail,
     row_a_thread_let_go_for_the_cap_is_taken_up_at_once_with_the_tenant_credential_of_a_local_install,
     row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_another_process_waiting_until_that_process_exits,

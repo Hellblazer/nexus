@@ -195,6 +195,81 @@ def test_a_pending_file_that_could_not_be_written_promises_nothing(box: _Box) ->
     assert "did not appear" in line and _START in line and "MCP server" not in line, line
 
 
+class _Down:
+    """The engine while nothing can reach it: every call raises. Closing the client does not."""
+
+    def close(self) -> None:
+        return
+
+    def __getattr__(self, name: str):
+        def unreachable(*_args, **_kwargs):
+            raise IdentityUnavailableError("connection refused")
+
+        return unreachable
+
+
+def _calls_fail(box: _Box) -> None:
+    box.patch.setattr(IdentityClient, "from_config", classmethod(lambda cls, **_: _Down()))
+
+
+def _no_endpoint(box: _Box) -> None:
+    def none(cls, **_):
+        raise IdentityUnavailableError("no endpoint")
+
+    box.patch.setattr(IdentityClient, "from_config", classmethod(none))
+
+
+_ADDS = "Once the engine answers, the MCP server adds this session to {held}"
+
+
+@pytest.mark.parametrize(("source", "down", "lease_off", "adds"), [
+    ("clear", _calls_fail, False, True),
+    ("clear", _no_endpoint, False, True),
+    ("clear", _calls_fail, True, False),
+    ("resume", _calls_fail, False, False),
+], ids=["clear, calls fail", "clear, no endpoint", "clear, lease off", "resume"])
+def test_the_arm_line_names_the_identity_the_process_keeps_while_the_engine_is_down(
+        box: _Box, source: str, down, lease_off: bool, adds: bool) -> None:
+    """A start the engine cannot serve, in a process an earlier start gave an identity: its token file still names it and
+    the MCP server's lease goes on holding it, so the line names it and does not say that no mail reaches the session.
+    Where the line says the server adds this session, a real lease then does."""
+    box.process()
+    box.arm_line()                                                    # the startup that bound
+    engine = {"reached": box.engine}
+    now = [time.time()]
+    lease = IdentityLease(client_factory=lambda: engine["reached"], config_dir=box.config, claude_pid=PID, procs=box.procs,
+                          clock=lambda: now[0], client_version="1", sleep=lambda s: None)
+    lease.tick()
+    held = lease.identity
+    assert held is not None
+
+    down(box)
+    engine["reached"] = _Down()
+    if lease_off:
+        box.patch.setenv("NX_IDENTITY_LEASE", "0")
+    new_sid = "99999999-2222-3333-4444-555555555555"
+    box.procs.write_registry(PID, STARTED, T0, session_id=new_sid)
+    text = hooks.session_start(claude_session_id=new_sid, source=source)
+    [line] = [ln for ln in text.splitlines() if ln.startswith(mailbox_arm.ARM_MARKER)]
+
+    assert f"keeps its earlier identity {held} while the engine is down" in line, line
+    assert f"mail to {held} waits in its mailbox" in line, line
+    assert "no mail" not in line and "not bound to an identity" not in line, line
+    assert (_ADDS.format(held=held) in line) is adds, line
+    assert (_START in line) is (not adds), line
+
+    now[0] += 61
+    lease.tick()
+    assert lease.identity == held, "what the line says: the process keeps it while the engine is down"
+    if not adds:
+        return
+    engine["reached"] = box.engine
+    for _ in range(3):                                                # one renewal of grace, then the fork row
+        now[0] += 61
+        lease.tick()
+    assert lease.identity == held and box.engine.sessions[new_sid][0] == held, "the server added the session to it"
+
+
 def test_a_bound_session_gets_the_delivery_line(box: _Box) -> None:
     box.process()
     line = box.arm_line()

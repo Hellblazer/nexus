@@ -425,7 +425,7 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # here rather than inside the pure render.
     text = render_session_start(session_id, mailbox_arm_text=_mailbox_arm_block(
         session_id, bound=_session_is_bound(identity), why=getattr(identity, "unbound_why", ""),
-        later=getattr(identity, "bind_later", "start")))
+        later=getattr(identity, "bind_later", "start"), held=getattr(identity, "held_identity", "")))
     lap("render_ms", mark)
     _logger().info("session_start_finished", session_id=session_id, source=source, sweep_spawned=sweep_spawned,
                    elapsed_ms=int((time.monotonic() - began) * 1000), **stages)
@@ -543,7 +543,8 @@ def _session_is_bound(identity) -> bool:
     return outcome is not None and getattr(outcome, "action", None) not in _UNBOUND_ACTIONS
 
 
-def _mailbox_arm_block(session_id: str, *, bound: bool = True, why: str = "", later: str = "start") -> str:
+def _mailbox_arm_block(session_id: str, *, bound: bool = True, why: str = "", later: str = "start",
+                       held: str = "") -> str:
     """nexus-6konb.9 (MM-3.1), superseded by RDR-211 nexus-rplay.14: the
     RDR-205 mailbox subscribe instruction.
 
@@ -561,7 +562,7 @@ def _mailbox_arm_block(session_id: str, *, bound: bool = True, why: str = "", la
     try:
         from nexus.mailbox_arm import arm_block  # noqa: PLC0415 — deferred import, only needed on this path
 
-        text = arm_block(session_id, bound=bound, why=why, later=later)
+        text = arm_block(session_id, bound=bound, why=why, later=later, held=held)
     except Exception as exc:  # noqa: BLE001 — session start must never break on this probe
         _logger().debug("mailbox_arm_block_failed", error=str(exc))
         return ""

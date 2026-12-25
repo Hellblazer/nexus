@@ -65,8 +65,11 @@ class IdentityResult:
     #: why this start left the session without an identity, for the mailbox line ("" where it has one, or nothing says)
     unbound_why: str = ""
     #: what can bind it later: ``server`` (a pending file is written and the MCP server's lease binds from it),
-    #: ``other`` (the process that holds the creation lock), ``start`` (the next SessionStart tries again) or ``never``
+    #: ``other`` (the process that holds the creation lock), ``start`` (the next SessionStart tries again), ``never``, or
+    #: ``adds`` (the MCP server adds this session to ``held_identity`` once the engine answers)
     bind_later: str = "start"
+    #: the identity this process's token file still names when the engine could not be used to bind this start, or ""
+    held_identity: str = ""
 
     def unbound(self, why: str, later: str = "start") -> None:
         self.unbound_why, self.bind_later = why, later
@@ -183,12 +186,29 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
     except IdentityUnavailableError as exc:
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
         result.unbound("there is no engine to bind against")
+        _note_held(result, directory, procs, claude_pid, source, env)
         return
     try:
         _bind(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
     finally:
         if client is None:
             engine.close()
+
+
+def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, claude_pid: int, source: str,
+               env: Mapping[str, str]) -> None:
+    """The engine could not be used, but an earlier start of this process may have left it an identity: its token file
+    names it, and the MCP server's lease goes on holding it. After a ``/clear`` that lease adds the new session to it
+    (the fork row) once the engine answers, unless the lease is off."""
+    from nexus.identity.token_file import ancestor_token_path, read_token_file  # noqa: PLC0415 — only an unbound start
+
+    path = ancestor_token_path(directory, claude_pid, procs.sessions_dir)
+    record = read_token_file(path) if path is not None else None
+    if record is None:
+        return
+    result.held_identity = record.identity
+    if source in ("clear", "fork") and env.get("NX_IDENTITY_LEASE") != "0":
+        result.bind_later = "adds"
 
 
 def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
@@ -246,6 +266,7 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     if outcome.action in ("unbound",):
         if outcome.row == "engine_unavailable":
             result.unbound("the engine is not answering")
+            _note_held(result, directory, procs, claude_pid, source, env)
         elif outcome.row == "engine_refused":
             result.unbound("the engine refused the bind")
         return

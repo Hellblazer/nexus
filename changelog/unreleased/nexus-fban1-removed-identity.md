@@ -14,4 +14,5 @@
   identities created after it. (nexus-fban1)
 - **A session with no identity is told why.** The mailbox line at session start gave one reason for every case and said
   the MCP server would bind the session. It now gives the reason it has, and names the server's bind only where the hook
-  left a pending file for it. (nexus-fban1)
+  left a pending file for it. When the engine is down and the process already holds an identity (a `/clear`), the line
+  names that identity instead of saying no mail reaches the session. (nexus-fban1)
