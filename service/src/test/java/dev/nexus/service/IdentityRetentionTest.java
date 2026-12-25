@@ -263,6 +263,27 @@ class IdentityRetentionTest {
         assertThat(env.repo.runRetention(t)).containsEntry("failed", 0).containsEntry("tombstoned", 3);
     }
 
+    /** The tenant reset route's evictor: tenant X's next pass starts at the first id again; tenant Y's does not. */
+    @Test
+    void evictingATenantForgetsWhereItsRemovalsStoppedAndNoOneElses() {
+        env.clock.set(T0);
+        java.util.List<String> tenants = java.util.List.of(IdentityTestEnv.freshTenant(), IdentityTestEnv.freshTenant());
+        java.util.List<String> goods = new java.util.ArrayList<>();
+        for (String t : tenants) {
+            java.util.List<String> bad = java.util.List.of(ephemeral(t, "x1", 31, Map.of()),
+                ephemeral(t, "x2", 32, Map.of()), ephemeral(t, "x3", 33, Map.of()));
+            goods.add(ephemeral(t, "x4", 34, Map.of()));
+            bad.forEach(id -> pin(t, id));
+        }
+        env.clock.set(T0.plus(Duration.ofDays(200)));
+        tenants.forEach(t -> assertThatThrownBy(() -> env.repo.runRetention(t)).hasStackTraceContaining("identity_aliases"));
+
+        assertThat(env.repo.evictRetentionTenant(tenants.get(0))).isEqualTo(1);
+        tenants.forEach(t -> assertThatThrownBy(() -> env.repo.runRetention(t)).hasStackTraceContaining("identity_aliases"));
+        assertThat(env.get(tenants.get(0), "/" + goods.get(0)).status()).as("evicted: from the start").isEqualTo(200);
+        assertThat(env.get(tenants.get(1), "/" + goods.get(1)).status()).as("kept: after the stop").isEqualTo(404);
+    }
+
     /**
      * Another transaction holds the row lock of the first identity, so its statement runs into the statement timeout: in
      * the removal when its lapse is already written, in the lapse when it is not. Either stops that step at once, and the

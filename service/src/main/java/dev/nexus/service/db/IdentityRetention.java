@@ -267,6 +267,11 @@ final class IdentityRetention {
         return tombstoned;
     }
 
+    /** Forgets where {@code tenant}'s steps had got to (the tenant reset route); returns how many positions it held. */
+    int evictTenant(String tenant) {
+        return (lapseResumeAfter.remove(tenant) != null ? 1 : 0) + (removalResumeAfter.remove(tenant) != null ? 1 : 0);
+    }
+
     /** The identities of one step of one pass that threw, and when that stops the step. */
     private static final class RowFailures {
         private final String tenant;

@@ -1308,4 +1308,9 @@ public final class IdentityRepository {
     public Map<String, Integer> runRetention(String tenant, java.time.Duration statementTimeout) {
         return retention.run(tenant, statementTimeout);
     }
+
+    /** The tenant reset route's evictor for the positions retention keeps for a tenant; see {@link IdentityRetention#evictTenant}. */
+    public int evictRetentionTenant(String tenant) {
+        return retention.evictTenant(tenant);
+    }
 }

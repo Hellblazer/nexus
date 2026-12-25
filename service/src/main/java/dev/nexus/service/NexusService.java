@@ -1120,6 +1120,7 @@ public final class NexusService {
             dev.nexus.service.db.TenantKeyedState.of("TenantImportSessions", importWiring::evictTenant),
             dev.nexus.service.db.TenantKeyedState.of("EngineJobs.reconcile", reconcileJobs::evictTenant),
             dev.nexus.service.db.TenantKeyedState.of("EngineJobs.manifestFill", manifestFillJobs::evictTenant), dev.nexus.service.db.TenantKeyedState.of("TaxonomyCoverage", t -> taxonomyCoverage().evictTenant(t)),
+            dev.nexus.service.db.TenantKeyedState.of("IdentityRetention", identityRepo::evictRetentionTenant),
             dev.nexus.service.db.TenantKeyedState.of("AckDeadlineTimer", t -> boardOwner == null ? 0 : boardOwner.timer().evictTenant(t)),
             dev.nexus.service.db.TenantKeyedState.of("ValidateConstraintsJobs", t -> dev.nexus.service.http.ValidateConstraintsJobs.forgetTenant(validateConstraintsJobs, t)));
     }
