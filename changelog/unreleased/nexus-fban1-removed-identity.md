@@ -12,3 +12,6 @@
 - **`/rename` no longer claims a seat.** A seat is claimed by `NX_SEAT` or the `-n` launch name. Before, a session with no
   identity yet (or resuming a session the engine had not indexed) took a seat by its renamed name; the new name titles
   identities created after it. (nexus-fban1)
+- **A session with no identity is told why.** The mailbox line at session start gave one reason for every case and said
+  the MCP server would bind the session. It now gives the reason it has, and names the server's bind only where the hook
+  left a pending file for it. (nexus-fban1)

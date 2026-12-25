@@ -190,7 +190,7 @@ def hook(box: Box, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(hooks, "_write_t1_handoff_markers", lambda sid, fields=None: order.append("t1_marker"))
     monkeypatch.setattr(hooks, "_write_tuple_watch_session_marker", lambda sid: order.append("watch_marker"))
     monkeypatch.setattr(hooks, "_stale_mcp_host_warning", lambda: "")
-    monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, bound=True: "")
+    monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, **_: "")
     monkeypatch.setattr(identity_sweep_child, "spawn", lambda request: order.append("sweep_spawn") or True)
     box.dead_holders(3, recorded_gone=False)
     return order

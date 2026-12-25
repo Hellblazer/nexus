@@ -62,6 +62,14 @@ class IdentityResult:
     notices: list[str] = field(default_factory=list)
     #: what the host sweep needs, when the bind calls for one; the hook starts the sweep detached after its markers
     sweep_request: SweepRequest | None = None
+    #: why this start left the session without an identity, for the mailbox line ("" where it has one, or nothing says)
+    unbound_why: str = ""
+    #: what can bind it later: ``server`` (a pending file is written and the MCP server's lease binds from it),
+    #: ``other`` (the process that holds the creation lock), ``start`` (the next SessionStart tries again) or ``never``
+    bind_later: str = "start"
+
+    def unbound(self, why: str, later: str = "start") -> None:
+        self.unbound_why, self.bind_later = why, later
 
     def text(self) -> str:
         return "\n".join(self.notices)
@@ -112,6 +120,8 @@ def bind_at_session_start(
     except Exception as exc:  # noqa: BLE001 — a hook must never fail a session over identity
         _log().warning("identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
         result.notices.append("identity: not bound (the identity step failed; see the nx log)")
+        if not result.unbound_why:
+            result.unbound("the identity step failed (see the nx log)")
     return result
 
 
@@ -128,20 +138,24 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
     # sets NX_IDENTITY_BIND=0. Checked before anything reads the machine or builds a client.
     if (env.get(NX_IDENTITY_BIND_ENV) or "").strip() == "0":
         result.notices.append(f"identity: {NX_IDENTITY_BIND_ENV}=0, so this session binds nothing")
+        result.unbound(f"{NX_IDENTITY_BIND_ENV}=0 is set", "never")
         return
     from nexus.identity.bind_client import IdentityClient, IdentityUnavailableError  # noqa: PLC0415
     from nexus.identity.token_file import identity_dir  # noqa: PLC0415
 
     if (env.get("NX_IDENTITY_TOKEN") or "").strip():
+        result.unbound("it was handed another session's identity token (a delegated child)", "never")
         return
     if (env.get("NX_SESSION_ID") or "").strip():
         result.notices.append("identity: this process inherited NX_SESSION_ID (a nested subprocess), so it binds nothing")
+        result.unbound("it inherited NX_SESSION_ID (a nested subprocess)", "never")
         return
     if claude_pid is None:
         from nexus.session import _command_name_of, find_immediate_claude_pid  # noqa: PLC0415
 
         claude_pid = find_immediate_claude_pid()
         if claude_pid <= 0 or not _command_name_of(claude_pid).lower().startswith("claude"):
+            result.unbound("no Claude process was found above the hook")
             return
     if config_dir is None:
         from nexus import config as _nx_config  # noqa: PLC0415 — a module attribute so a patched config dir reaches it
@@ -168,6 +182,7 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
         engine = client if client is not None else IdentityClient.from_config(timeout=5.0)
     except IdentityUnavailableError as exc:
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
+        result.unbound("there is no engine to bind against")
         return
     try:
         _bind(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
@@ -191,16 +206,19 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
         write_pending(directory, Pending(session_id=session_id, source=source, seat=facts.seat, name=facts.name,
                                          os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),
                       epoch_seconds(proc_start))
+        result.bind_later = "server"   # only once the file is there
 
     # why the MCP server cannot bind this session from a pending file, or None when it can
     server_cannot = ("the process start time cannot be read" if proc_start is None
-                     else "NX_IDENTITY_LEASE=0" if env.get("NX_IDENTITY_LEASE") == "0" else None)
+                     else "NX_IDENTITY_LEASE=0 is set" if env.get("NX_IDENTITY_LEASE") == "0" else None)
+    nothing_left = "" if server_cannot is None else f", and {server_cannot}"
     if source != "compact":
         # NX_SEAT and this launch name are all that claim a seat; the registry's name, /rename included, only titles.
         facts.name, read = launch_name_of(procs, claude_pid)
         if not read and facts.seat is None:
             result.notices.append(_UNREAD_LAUNCH_NOTICE)
     if source != "compact" and not binder.await_registry(facts):
+        result.unbound(f"the Claude registry file did not appear{nothing_left}")
         if server_cannot is None:
             leave_to_the_server()
             result.notices.append(_PENDING_NOTICE)
@@ -219,12 +237,17 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     result.outcome = outcome
     result.notices.extend(outcome.notices)
     if outcome.row == "create_locked":
+        result.unbound(f"another process of this session is still making its identity{nothing_left}", "other")
         if server_cannot is None:
             leave_to_the_server()
             result.notices.append(_LOCKED_PENDING_NOTICE)
         else:
             result.notices.append(_LOCKED_UNBOUND_NOTICE.format(why=server_cannot))
     if outcome.action in ("unbound",):
+        if outcome.row == "engine_unavailable":
+            result.unbound("the engine is not answering")
+        elif outcome.row == "engine_refused":
+            result.unbound("the engine refused the bind")
         return
 
     token_file = outcome.token_file

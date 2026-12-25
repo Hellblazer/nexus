@@ -785,7 +785,7 @@ def test_session_start_returns_without_waiting_and_the_detached_child_records_th
     monkeypatch.setattr(hooks, "_write_t1_handoff_markers", lambda sid, fields=None: None)
     monkeypatch.setattr(hooks, "_write_tuple_watch_session_marker", lambda sid: None)
     monkeypatch.setattr(hooks, "_stale_mcp_host_warning", lambda: "")
-    monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, bound=True: "")
+    monkeypatch.setattr(hooks, "_mailbox_arm_block", lambda sid, **_: "")
     try:
         text = hooks.session_start(claude_session_id="sid-500", source="clear")
 

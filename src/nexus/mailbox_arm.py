@@ -139,7 +139,7 @@ def tuple_surface_available(
     return available
 
 
-def mailbox_arm_instruction(*, channel: bool = True, bound: bool = True) -> str:
+def mailbox_arm_instruction(*, channel: bool = True, bound: bool = True, why: str = "", later: str = "start") -> str:
     """The literal mailbox line. Pure text -- no I/O, no probing -- so tests and
     the mailbox skill can both call it directly.
 
@@ -169,14 +169,21 @@ def mailbox_arm_instruction(*, channel: bool = True, bound: bool = True) -> str:
 
     *bound* ``False`` is a session whose SessionStart bind did not complete:
     it has no identity, so no mail is addressed to it and the line says that
-    instead of promising delivery.
+    instead of promising delivery. *why* is the hook's reason and *later* what
+    can bind it (``IdentityResult.bind_later``): a bind by the MCP server is
+    named only for ``server``, where the hook wrote a pending file.
     """
     if not bound:
+        after = {
+            "server": "The MCP server binds it on a later heartbeat.",
+            "other": "That process may bind it; else the next SessionStart (restart, /clear, resume) tries again.",
+            "start": "The next SessionStart (restart, /clear, resume) tries again.",
+            "never": "This process binds no identity.",
+        }[later]
+        reach = "so no mail is addressed to it" if later == "never" else "so no mail reaches it until it is"
         return (
-            f"{ARM_MARKER}: this session is not bound to an identity, so no mail reaches it until it is. The "
-            "SessionStart bind did not complete (engine down, or the Claude registry file came late); it binds at the "
-            "next SessionStart (restart, /clear, resume), and the MCP server binds a pending session once the "
-            "registry file appears. `nx identity show` says where it stands."
+            f"{ARM_MARKER}: this session is not bound to an identity, {reach}: "
+            f"{why or 'the SessionStart bind did not complete'}. {after} `nx identity show` says where it stands."
         )
     lead = (
         f"{ARM_MARKER}: mail to this session goes to its identity's mailbox, addressed by identity id "
@@ -201,7 +208,8 @@ def mailbox_arm_instruction(*, channel: bool = True, bound: bool = True) -> str:
     )
 
 
-def arm_block(session_id: str | None, *, bound: bool = True, config_dir: Path | None = None) -> str:
+def arm_block(session_id: str | None, *, bound: bool = True, why: str = "", later: str = "start",
+              config_dir: Path | None = None) -> str:
     """The full mailbox line, or ``""`` when one should not be emitted (no usable
     session id, or the tuple surface is not answering). *session_id* only gates
     emission: the line itself names no session. *bound* is whether the SessionStart
@@ -222,4 +230,4 @@ def arm_block(session_id: str | None, *, bound: bool = True, config_dir: Path | 
 
     # RDR-233: only a definite "no flag" switches to the channel-free wording;
     # "cannot tell" (None) keeps the channel wording this line always had.
-    return mailbox_arm_instruction(channel=channel_launch_state() is not False, bound=bound)
+    return mailbox_arm_instruction(channel=channel_launch_state() is not False, bound=bound, why=why, later=later)

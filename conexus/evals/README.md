@@ -217,8 +217,8 @@ file.
   `$HOME/.config/nexus/eval-stub-fallback` says so. `EVAL_GUARD_NO_STUB` skips the stub; the guard tests set it, and
   one test starts the stub and stops it by its pid. The stub removes only the "T2 memory unreachable" line. Both arms
   still see three notices that read as a broken backend: the RDR hook's "the T3 check did not answer" (with an
-  `AttributeError`, since the stub answers `[]` where a dict is expected), "MAILBOX DELIVERY ... engine down, or the
-  Claude registry file came late" and "nx-mcp did not connect within 15 s". They are the same in both arms, so they
+  `AttributeError`, since the stub answers `[]` where a dict is expected), "MAILBOX DELIVERY: this session is not
+  bound to an identity ..." and "nx-mcp did not connect within 15 s". They are the same in both arms, so they
   can lower both arms' scores but do not favour either.
 - The RDR number in the three prompts names the fixture's own RDR, which is fictional content.
 
