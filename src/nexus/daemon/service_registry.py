@@ -1876,10 +1876,10 @@ def pid_alive(
     fixes (declaring something stopped when it might still be running).
 
     POSIX signals 0. Windows must not: CPython maps ``os.kill(pid, 0)`` to
-    ``CTRL_C_EVENT`` there, so it asks kernel32 instead
-    (:func:`_windows_pid_alive`; RDR-224, nexus-f9bgu.25). ctypes rather
-    than psutil because psutil is only a transitive dependency and three
-    kernel32 calls do not justify a direct one. *platform* (default
+    ``CTRL_C_EVENT`` there, so it asks kernel32 through ``ctypes`` instead:
+    ``OpenProcess``, a zero-timeout ``WaitForSingleObject``, ``CloseHandle``
+    (:func:`_windows_pid_alive`; RDR-224, nexus-f9bgu.25). psutil is not a
+    dependency of this package. *platform* (default
     ``sys.platform``) and *win_api* are injection seams so both arms run
     under test on every host. ``tests/test_pid_alive_single_probe_lint.py``
     keeps this the only ``os.kill(pid, 0)`` in ``src/nexus``.
