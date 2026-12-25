@@ -405,7 +405,7 @@ def row_a_thread_whose_released_identity_was_removed_comes_back_with_a_new_one_t
         assert new and new not in (old, kept), "the returning thread holds a new identity"
         assert made == [old, kept, new] and world.events(new) == ["start"]
         assert world.client.session(sid)["identity"] == new
-        assert subs.identity == new, "the subscription set followed to the new mailbox"
+        assert subs.identity == new, f"the subscription set followed to the new mailbox: {subs.identity} {old} {new}"
         _replies_come_from(codex, server, thread, new, old)
         assert _peek(server, thread) == "", "nothing waits at the new address yet"
         fresh = codex.send(new, "after-the-removal")
