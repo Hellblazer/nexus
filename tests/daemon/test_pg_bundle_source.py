@@ -16,14 +16,13 @@ import pytest
 import structlog
 from click.testing import CliRunner
 
-from nexus import engine_version, upgrade_finish
 from nexus.commands.daemon import service_install_binary_cmd
 from nexus.commands.init import _select_bundled_pg
 from nexus.daemon import binary_install, pg_bundle_probe, pg_bundle_refresh, replace_quiesce
 from nexus.daemon.replace_quiesce import RestartAfterReplaceError, default_ops
 from nexus.db import pg_bundle, pg_provision
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
-    _converge, _nx_upgrade, _pg_ctl_runs_its_script, _service_starts, _txz, world,
+    _converge, _nx_upgrade, _pg_ctl_runs_its_script, _pin, _service_starts, _txz, world,
 )
 
 _SOURCE = "engine-service-v1.0.2"
@@ -32,14 +31,6 @@ _DEFAULT = f"nexus-pg-{_ARCH}.txz"
 _VARIANT = f"nexus-pg-{_ARCH}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
 _HELD = (1, 0, 2)  # the pin of the held tag intended to publish
 _real_busy = pg_bundle_refresh.engine_busy_reason  # the world fixture stubs the module attribute; this is the real one
-
-
-def _pin(monkeypatch, version: tuple[int, int, int]) -> str:
-    tag = "engine-service-v" + ".".join(str(p) for p in version)
-    monkeypatch.setattr(binary_install, "PINNED_SERVICE_TAG", tag)
-    monkeypatch.setattr(engine_version, "REQUIRED_ENGINE_VERSION", version)
-    monkeypatch.setattr(upgrade_finish, "REQUIRED_ENGINE_VERSION", version)
-    return tag
 
 
 def _release(world, *, variant_has_background: bool = True) -> None:

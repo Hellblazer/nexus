@@ -102,6 +102,7 @@ Pairs with engine-service-v1.0.2 (8.10.11 shipped on engine-service-v0.1.217 in 
   prompt, and it made one for every new thread, so each one-shot `codex exec` run left an unused identity behind. The mail check
   now takes up only an identity the thread already has and otherwise adds nothing to the prompt. A thread that has only taken
   prompts cannot be mailed until its first nexus tool call. (nexus-fban1)
+- **A local cluster older than PostgreSQL 17 can still get the bundle `pg-upgrade` needs.** With no bundle extracted under the config directory, `nx daemon service install-binary` gives such an install a PostgreSQL 17 bundle beside the old data directory, also once the pinned engine's default bundle is PostgreSQL 19 (then the PostgreSQL 17 bundle of engine-service-v1.0.2). `nx daemon service pg-upgrade` now names that command when it finds no bundle (nexus-lyfv5). A PostgreSQL 17 bundle already extracted beside the old data directory is kept: `install-binary` and `nx upgrade` download nothing for it and point at `pg-upgrade`. `pg-upgrade` refuses new binaries that are not PostgreSQL 17, such as `NEXUS_PG_BIN` left on the old server.
 
 ## [8.10.11] - 2026-12-22
 

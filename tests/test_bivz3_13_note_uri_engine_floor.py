@@ -419,18 +419,22 @@ def _run_stamp(tmp_path: Path, argv: list[str], engine_version_text: str) -> tup
 def _stamp_cases(tmp_path: Path, argv: list[str]) -> None:
     """Value-agnostic: the real constants are read, never the placeholder, so setting a floor at its landing bead needs no edit here."""
     pin, floor, resolve = _version_in(_PIN_LINE), _version_in(_FLOOR_LINE), _version_in(_RESOLVE_FLOOR_LINE)
+    # A floor that leads the pin, derived from it: a fixed one falls behind as the pin moves.
+    above = (pin[0], pin[1], pin[2] + 9999)
+    led = ".".join(map(str, above))
+    assert above > max(pin, floor, resolve), "the premise of the two 'above the pin' cases"
     expect = ".".join(map(str, max(pin, floor, resolve)))
     rc, out, err = _run_stamp(tmp_path, argv, _ENGINE_VERSION_SRC)
     assert (rc, out) == (0, expect), "the stamp is max(pin, every floor) of the tree as it is: " + err
-    rc, out, err = _run_stamp(tmp_path, argv, _with_floor((0, 1, 9999)))
-    assert (rc, out) == (0, "0.1.9999"), "a floor above the pin must be what the gate jar is stamped with: " + err
+    rc, out, err = _run_stamp(tmp_path, argv, _with_floor(above))
+    assert (rc, out) == (0, led), "a floor above the pin must be what the gate jar is stamped with: " + err
     rc, out, err = _run_stamp(tmp_path, argv, _with_floor((0, 0, 1)))
     assert (rc, out) == (0, ".".join(map(str, max(pin, resolve)))), "a floor below the pin leaves the pin (or the other floor)"
     rc, out, err = _run_stamp(tmp_path, argv, _with_floor(None))
     assert rc != 0 or out == "", "a missing floor constant must not stamp"
     # nexus-u5m5g.7: the resolve_or_register floor is stamped like the note-URI one (the gate jar must accept `sensitive`)
-    rc, out, err = _run_stamp(tmp_path, argv, _with_resolve_floor((0, 1, 9999)))
-    assert (rc, out) == (0, "0.1.9999"), "the resolve_or_register floor above the pin must be what the gate jar is stamped with: " + err
+    rc, out, err = _run_stamp(tmp_path, argv, _with_resolve_floor(above))
+    assert (rc, out) == (0, led), "the resolve_or_register floor above the pin must be what the gate jar is stamped with: " + err
     rc, out, err = _run_stamp(tmp_path, argv, _with_resolve_floor((0, 0, 1)))
     assert (rc, out) == (0, ".".join(map(str, max(pin, floor)))), "the resolve_or_register floor below the pin leaves the pin"
     rc, out, err = _run_stamp(tmp_path, argv, _with_resolve_floor(None))

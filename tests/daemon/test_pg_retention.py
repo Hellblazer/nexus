@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ordinary engine upgrades cannot migrate a local PostgreSQL cluster (RDR-272)."""
+import shutil
 import tarfile
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -12,7 +13,7 @@ from nexus.daemon import binary_install, pg_bundle_refresh, storage_service_daem
 from nexus.daemon.replace_quiesce import default_ops
 from nexus.db import pg_bundle, pg_provision
 from tests.daemon._pg_bundle_world import (  # noqa: F401 - fixtures
-    _PINNED_TAG, _converge, _pg_ctl_runs_its_script, _txz, world,
+    _BOTH_PINS, _PINNED_TAG, _converge, _pg_ctl_runs_its_script, _pin, _txz, world,
 )
 
 
@@ -24,30 +25,40 @@ def _cluster(cfg: Path) -> Path:
     return data
 
 
+@pytest.mark.parametrize("version", _BOTH_PINS)
 @pytest.mark.parametrize("route", ["install", "refresh", "no-cache", "raw"])
-def test_upgrade_preserves_recovery_files(world, route):
-    world.ship(background=True, pg_version="17.12")
-    archive, _ = binary_install.install_pg_bundle("engine-service-v0.1.1", world.cfg)
+def test_upgrade_preserves_recovery_files(world, monkeypatch, route, version):
+    tag = _pin(monkeypatch, version)
+    # A pair the pin keeps: before 1.0.0 an older release's, from 1.0.0 the one the install takes now (an older one
+    # moves to the PostgreSQL 17 variant, test_pg_bundle_source.py). That one is downloaded over an older tree.
+    held_from = "engine-service-v0.1.1" if version < (1, 0, 0) else tag
+    world.install_old(background=False, vector="0.8.2")
+    _cluster(world.cfg)
+    world.ship(background=True, pg_version="17.12", vector="0.8.7")
+    archive, _ = binary_install.install_pg_bundle(held_from, world.cfg)
     meta = archive.parent / "nexus-pg.meta.json"
     before = archive.read_bytes(), meta.read_bytes()
-    if route != "no-cache":
+    if route == "no-cache":
+        shutil.rmtree(world.root)
+    else:
         pg_bundle.extract_bundle(archive, world.root)
         marker = world.marker()
-    _cluster(world.cfg)
+    # From here the release answers with PostgreSQL 19, under whichever name this install asks for.
     world.shipped = _txz(world.release, "new.txz", background=True, pg_version="19.0")
-    world.downloads.clear()
+    for record in (world.downloads, world.events):  # the setup's own download and swap
+        record.clear()
     if route == "refresh":
-        prep = pg_bundle_refresh.prepare_refresh(_PINNED_TAG, world.cfg)
+        prep = pg_bundle_refresh.prepare_refresh(tag, world.cfg)
         assert prep.done and not prep.done.problem and not world.downloads
     elif route == "install":
         engine = {"asset": "engine", "version": "0", "sha256": "a" * 64, "source_url": "u"}
         with patch.object(binary_install, "install_binary", return_value=(world.cfg / "engine", engine)):
-            result = CliRunner().invoke(service_install_binary_cmd, [_PINNED_TAG, "--config-dir", str(world.cfg)])
+            result = CliRunner().invoke(service_install_binary_cmd, [tag, "--config-dir", str(world.cfg)])
         assert result.exit_code == 0, result.output
         assert "17" in result.output and not world.downloads
     else:
         with pytest.raises(pg_bundle.PgBundleMajorChangeError, match="17.*19"):
-            binary_install.install_pg_bundle(_PINNED_TAG, world.cfg)
+            binary_install.install_pg_bundle(tag, world.cfg)
     assert (archive.read_bytes(), meta.read_bytes()) == before
     assert not world.stops
     if route == "no-cache":
