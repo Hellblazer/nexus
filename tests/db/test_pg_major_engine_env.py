@@ -15,6 +15,7 @@ import pytest
 
 from nexus.daemon import storage_service_daemon as ssd
 from nexus.daemon.local_engine_env import SEARCH_PCI_ENVS, apply_local_engine_env
+from nexus.daemon.service_registry import ServiceRegistry, service_identity
 from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke
@@ -307,6 +308,7 @@ def _bundle(monkeypatch: pytest.MonkeyPatch, config_dir: Path, *, major: int = 1
 
 
 def _live_install(monkeypatch: pytest.MonkeyPatch, config_dir: Path, tmp_path: Path, endpoint: dict) -> None:
+    """A running local service of this install: its lease is published under *config_dir*."""
     pgdata = tmp_path / "postgres"
     pgdata.mkdir()
     (pgdata / "PG_VERSION").write_text("19\n")
@@ -314,8 +316,10 @@ def _live_install(monkeypatch: pytest.MonkeyPatch, config_dir: Path, tmp_path: P
         f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
     )
     _bundle(monkeypatch, config_dir)
-    supervisor = SimpleNamespace(endpoint=endpoint)
-    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
+    record = ServiceRegistry(dir=config_dir, tier="storage_service", ttl=600).publish(
+        service_identity(), endpoint=endpoint, version="1.0.3", owner_token="t",
+    )
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: record)
 
 
 @pytest.mark.parametrize("populated", [False, True])
@@ -346,9 +350,12 @@ def test_the_live_smoke_refuses_a_lease_that_carries_no_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A token the process's own lease publishes is another install's: nothing is asked of the engine with it."""
-    _live_install(monkeypatch, config_dir, tmp_path, {"host": "127.0.0.1", "port": engine.port})
-    monkeypatch.setattr(
-        "nexus.db.service_endpoint.discover_lease", lambda: (f"http://127.0.0.1:{engine.port}", "of-another-install"),
+    endpoint = {"host": "127.0.0.1", "port": engine.port}
+    _live_install(monkeypatch, config_dir, tmp_path, endpoint)
+    ambient = tmp_path / "ambient"
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(ambient))
+    ServiceRegistry(dir=ambient, tier="storage_service", ttl=600).publish(
+        service_identity(), endpoint={**endpoint, "token": "of-another-install"}, version="1.0.3", owner_token="o",
     )
 
     with pytest.raises(RuntimeError, match="credential|token"):

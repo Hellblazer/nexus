@@ -131,8 +131,11 @@ DEFAULT_LEASE_POLL_INTERVAL_S: float = 0.5
 _has_ever_resolved_lease: bool = False
 
 
-def discover_lease() -> tuple[str | None, str | None]:
+def discover_lease(config_dir: Path | None = None) -> tuple[str | None, str | None]:
     """``(base_url, token)`` from the supervisor's lease, or ``(None, None)``.
+
+    The lease is the one in *config_dir* when given (a command acting on an explicit ``--config-dir``), else the
+    process's own.
 
     Best-effort: any failure (no lease file, unreadable, malformed, expired)
     resolves to ``(None, None)`` and the caller fails loud if env cannot fill
@@ -144,7 +147,9 @@ def discover_lease() -> tuple[str | None, str | None]:
         from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred to avoid circular import
         from nexus.daemon.service_registry import ServiceRegistry, service_identity  # noqa: PLC0415 — deferred to avoid circular import
 
-        registry = ServiceRegistry(dir=nexus_config_dir(), tier="storage_service")
+        registry = ServiceRegistry(
+            dir=config_dir if config_dir is not None else nexus_config_dir(), tier="storage_service",
+        )
         lease = registry.discover(service_identity())
         if lease is not None:
             ep = lease.endpoint

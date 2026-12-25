@@ -26,7 +26,7 @@ from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.engine_requests import SmokeResult, check_engine
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, QueryRunner
 from nexus.db.pg_upgrade.validate import SERVING_COLLECTION_SQL, SourceManifest, ValidationVerdict
-from nexus.db.service_endpoint import host_port_url, select_service_token
+from nexus.db.service_endpoint import discover_lease, host_port_url, select_service_token
 from nexus.util.nx_argv import argv_off_cwd
 
 _log = structlog.get_logger(__name__)
@@ -208,9 +208,10 @@ def smoke_live(major: int, *, config_dir: Path, expected_version: str) -> SmokeR
     endpoint = ensure_storage_supervisor(config_dir).endpoint
     if endpoint.get("host") != "127.0.0.1":
         raise RuntimeError("the local engine did not publish a loopback endpoint")
-    url = host_port_url(endpoint["host"], endpoint["port"])
     # The bearer every client would use for this origin, with the lease of this install and not of the process's own.
-    picked = select_service_token(url, lease=lambda: (url, endpoint.get("token") or None), allow_mint=False)
+    picked = select_service_token(
+        host_port_url(endpoint["host"], endpoint["port"]), lease=lambda: discover_lease(config_dir), allow_mint=False,
+    )
     if picked is None:
         raise RuntimeError("no credential for the local engine: its lease carries no token")
     creds = pp._read_credentials(config_dir / pp.CREDENTIALS_FILENAME)  # the start may have moved the cluster's port

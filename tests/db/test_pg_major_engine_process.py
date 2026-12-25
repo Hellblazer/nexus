@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nexus.daemon.service_registry import ServiceRegistry, service_identity
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke as smoke
 from nexus.db.pg_upgrade.validate import DatabaseManifest, Failure, QueryCase, SourceManifest, ValidationVerdict
@@ -125,9 +126,14 @@ def test_live_starts_only_matching_generation(case, monkeypatch):
     (root / "pg_credentials").write_text(f"PG_DATA={data}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n")
     seen = []
 
+    record = ServiceRegistry(dir=root, tier="storage_service", ttl=600).publish(
+        service_identity(), endpoint=dict(host="127.0.0.1", port=55555, token="published"), version="1.0.3",
+        owner_token="t",
+    )
+
     def start(config_dir):
         seen.append(config_dir)
-        return SimpleNamespace(endpoint=dict(host="127.0.0.1", port=55555, token="published"))
+        return record
 
     monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", start)
     programs = SimpleNamespace(bin_dir=root / "bin", psql=case["bins"].psql)
