@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,7 +117,8 @@ def _bundle_outdated(config_dir: Path, tag: str) -> bool:
 class PrecheckInputs:
     """What the checks look at. *next_tree* is the staged PostgreSQL 19 tree, *work_dir* the existing directory
     pg_upgrade's work directory is made under, *query* a one-column query against the running 17 cluster,
-    *busy_reason* why the engine must not be stopped now (``pg_bundle_refresh.engine_busy_reason``)."""
+    *busy_reason* why the engine must not be stopped now (``pg_bundle_refresh.engine_busy_reason``). *pgdata* is the
+    recorded ``PG_DATA`` with its links unresolved: a link there is itself a refusal."""
 
     config_dir: Path
     pgdata: Path
@@ -132,6 +134,7 @@ class PrecheckInputs:
     bin_major: Callable[[Path], int | None] = pg_bundle.bundle_major
     free_bytes: Callable[[Path], int] = free_bytes
     tree_bytes: Callable[[Path], int] = tree_bytes
+    stat_path: Callable[..., os.stat_result] = os.stat
 
 
 def _gib(count: int) -> str:
@@ -203,6 +206,42 @@ def _cluster_version(inputs: PrecheckInputs) -> Refusal | None:
         "cluster_version",
         f"the cluster at {inputs.pgdata} is PostgreSQL {major}, and this migration starts from {SOURCE_MAJOR}", remedy,
     )
+
+
+def _movable(inputs: PrecheckInputs, check: str, what: str, path: Path) -> Refusal | None:
+    """The swap renames *path* aside and renames a new directory to its name, which works only for a plain
+    directory on its parent's filesystem. An absent one is left to the checks that read it."""
+    try:
+        info = inputs.stat_path(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    real = os.path.realpath(path)
+    stop = "stop the service with `nx daemon service stop`"
+    again = "then start the service and run this again."
+    if stat.S_ISLNK(info.st_mode):
+        return Refusal(
+            check,
+            f"{what} {path} is a symlink to {real}, and the upgrade renames it: the link would move, and the new "
+            f"directory would be written on the filesystem of {path.parent}",
+            f"{stop}, remove the link {path}, move {real} to {path}, {again}",
+        )
+    if info.st_dev != inputs.stat_path(path.parent).st_dev:
+        return Refusal(
+            check,
+            f"{what} {real} is a mount point, and the upgrade renames it, which a mount point does not allow",
+            f"{stop}, copy {real} into a plain directory beside it, unmount {real}, give that directory the name "
+            f"{path}, {again}",
+        )
+    return None
+
+
+def _data_dir_movable(inputs: PrecheckInputs) -> Refusal | None:
+    return _movable(inputs, "data_dir_movable", "the data directory", inputs.pgdata)
+
+
+def _bundle_root_movable(inputs: PrecheckInputs) -> Refusal | None:
+    root = pg_bundle.bundle_extract_root(inputs.config_dir)
+    return _movable(inputs, "bundle_root_movable", "the PostgreSQL bundle directory", root)
 
 
 def _source_tree(inputs: PrecheckInputs) -> Refusal | None:
@@ -350,7 +389,9 @@ _CHECKS: tuple[tuple[str, _Check, str, str], ...] = (
     ("override", _override, "the environment", _AGAIN),
     ("engine_pin", _engine_pin, "the pinned engine", _AGAIN),
     ("cluster_version", _cluster_version, "the cluster's version", _AGAIN),
+    ("data_dir_movable", _data_dir_movable, "the data directory", _AGAIN),
     ("source_tree", _source_tree, f"the PostgreSQL {SOURCE_MAJOR} bundle", _AGAIN),
+    ("bundle_root_movable", _bundle_root_movable, "the PostgreSQL bundle directory", _AGAIN),
     ("tablespaces", _tablespaces, "the cluster's tablespaces", _AGAIN),
     ("prepared_transactions", _prepared_transactions, "prepared transactions", _START),
     ("replication_slots", _replication_slots, "replication slots", _START),

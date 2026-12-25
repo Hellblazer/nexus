@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import os
 import shutil
 import subprocess
 import sys
@@ -284,6 +285,56 @@ def test_a_data_directory_that_is_a_symlink_is_measured_through_it(tmp_path: Pat
     except OSError:
         pytest.skip("this account may not create symlinks")
     assert pc.tree_bytes(link) >= 100_000
+
+
+# ── what the swap renames ────────────────────────────────────────────────────
+
+_RENAMED = {"data_dir_movable": "postgres", "bundle_root_movable": "pg-bundle"}
+
+
+@pytest.mark.parametrize(("check", "name"), _RENAMED.items())
+def test_a_symlinked_directory_the_swap_renames_is_refused(
+    world: pc.PrecheckInputs, tmp_path: Path, check: str, name: str,
+) -> None:
+    path, real = world.config_dir / name, tmp_path / "elsewhere" / name
+    real.parent.mkdir()
+    path.rename(real)
+    path.symlink_to(real, target_is_directory=True)
+    refusal = _refused(world, check)
+    assert "symlink" in refusal.reason
+    assert str(real.resolve()) in refusal.remedy
+
+
+@pytest.mark.parametrize(("check", "name"), _RENAMED.items())
+def test_a_mount_point_the_swap_renames_is_refused(world: pc.PrecheckInputs, check: str, name: str) -> None:
+    mounted = world.config_dir / name
+
+    def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        info = os.stat(path, follow_symlinks=follow_symlinks)
+        if path != mounted:
+            return info
+        fields = list(info)
+        fields[2] += 1  # st_dev: another filesystem than its parent's
+        return os.stat_result(fields)
+
+    refusal = _refused(_with(world, stat_path=stat_path), check)
+    assert "mount point" in refusal.reason
+    assert str(mounted.resolve()) in refusal.remedy
+
+
+def test_a_symlinked_config_directory_is_not_refused(world: pc.PrecheckInputs, tmp_path: Path) -> None:
+    """Only the renamed name matters: a link above it moves nothing."""
+    link = tmp_path / "config-link"
+    link.symlink_to(world.config_dir, target_is_directory=True)
+    inputs = _with(
+        world, config_dir=link, pgdata=link / "postgres", next_tree=link / "pg-bundle.next",
+    )
+    assert pc.run_prechecks(inputs) == ()
+
+
+def test_an_absent_directory_is_left_to_the_checks_that_read_it(world: pc.PrecheckInputs) -> None:
+    shutil.rmtree(world.config_dir / "pg-bundle")
+    assert [r.check for r in pc.run_prechecks(world)] == ["source_tree"]
 
 
 # ── against a real cluster ───────────────────────────────────────────────────
