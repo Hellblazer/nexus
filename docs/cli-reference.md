@@ -4275,13 +4275,19 @@ it says when the last session start was recorded, or "no session start
 recorded" when the detector has never run. It warns when there are any, when
 the last start could not write its marker, and when the markers cannot be read;
 it never fails the sweep. The user of the affected session is also told at its
-next prompt, and the next session start of another Claude process adds one
-line about it for the model. The markers are under `<config>/hook-runs/`, and
-the 20 newest reported ones are kept in `hook-runs/unfinished/`, so a count
-past that reads "at least". A start stopped before the hook's Python verb ran
-(a slow `uv` or interpreter start) leaves no marker and is not counted. The
-Codex session start (`nx-hook codex-session-start`, 10 s limit) is not covered:
-it writes no marker, so a Codex start that is cancelled goes unnoticed.
+next prompt, with `/clear` advised only after a lost startup or clear (after a
+resume, compaction or fork it would drop the conversation). Another session's
+start adds one line about it for the model only once the affected Claude Code
+process is gone, or when no prompt there will tell it (a plugin without the
+notice, or no `CLAUDE_PID` in the hook's environment). A lost start of an
+unattended run (`claude -p`) is told to no session; the row counts it. The
+markers are under `<config>/hook-runs/`, and the 20 newest reported ones are
+kept in `hook-runs/unfinished/`, so a count past that reads "at least". A start
+that is stopped or crashes before the hook's Python verb has written its marker
+(a slow `uv` or interpreter start, an install that cannot be imported) leaves
+nothing and is not counted. The Codex session start
+(`nx-hook codex-session-start`, 10 s limit) is not covered: it writes no
+marker, so a Codex start that is cancelled goes unnoticed.
 
 **Config directory access row (Windows only, nexus-f9bgu.50).** "Config
 directory access (non-elevated)" fails when the config directory's access list has
