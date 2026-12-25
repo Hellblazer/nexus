@@ -463,7 +463,18 @@ _COMMIT = re.compile(_GIT + r"commit\b(?!-)")
 _PUSH = re.compile(_GIT + r"push\b|git-push-develop\.sh")
 _BOARD_CLI = re.compile(r"\bnx\s+memory\s+put\b[^;&|\n]*(?:-p|--project)[ =]+[\"']?threads\b")
 _MAIL_CLI = re.compile(r"\bnx\s+(?:mailbox\s+send|tuple\s+out)\b")
-_CHANGE_CLI = re.compile(r"\bbd\s+(?:update|close|create|comment|note)\b|\bnx\s+memory\s+put\b|\bnx\s+identity\s+work\b")
+#: Commands, besides a commit, a push, a board write and mail, that date a session's first change and keep their line
+#: when an extract is over its cap. A remote shell or a lab run counts whatever it runs: the command inside is a
+#: literal, which is not read.
+_CHANGE_CLI = re.compile("|".join((
+    r"\bbd\s+(?:update|close|create|comment|note|dolt\s+push)\b",
+    r"\bnx\s+(?:memory\s+put|identity\s+work|store\s+put|dt\s+index|index)\b",
+    r"\bgh\s+(?:pr\s+(?:merge|create)|run\s+rerun)\b",
+    r"(?<![\w.-])(?:ssh|lab-remote|lab-run)(?![\w.-])",
+    r"(?<![\w.-])rm\s+(?=(?:-\S+\s+)*-\w*[rR])(?=(?:-\S+\s+)*-\w*f)",
+    _GIT + r"(?:merge|rebase|tag)(?![\w-])",
+    _GIT + r"branch\b[^;&|\n]*?\s-D(?![\w-])",
+)))
 _COMPOUND = re.compile(r"&&|\|\||;|\||\n")
 _CHANGE_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "Agent", "AskUserQuestion", "CronCreate", "CronDelete"})
 _MAIL_TOOLS = ("mailbox_send", "SendMessage", "tuple_out")
