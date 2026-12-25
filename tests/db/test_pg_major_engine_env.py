@@ -154,10 +154,12 @@ def test_the_private_engine_runs_no_job_the_smoke_does_not_need(private, bge, mo
     monkeypatch.setenv("NX_REAPER_ENABLED", "true")
     smoke()
 
-    assert launch.env["NX_REAPER_ENABLED"] == "false" and launch.env["NX_SEARCH_PCI"] == "0"
+    assert launch.env["NX_REAPER_ENABLED"] == "false"
+    # A boot with the index builder off can write that into the cluster's gate-3 latch, so it is left on.
+    assert "NX_SEARCH_PCI" not in launch.env
     supervised: dict[str, str] = {}
     apply_local_engine_env(supervised)
-    assert not {"NX_REAPER_ENABLED", "NX_SEARCH_PCI"} & supervised.keys()
+    assert "NX_REAPER_ENABLED" not in supervised
 
 
 def test_an_operators_own_pacing_reaches_the_private_engine(private, bge, monkeypatch) -> None:

@@ -41,9 +41,10 @@ _BGE_FILES: tuple[str, str] = ("bge-base-en-v1.5/onnx/model.onnx", "bge-base-en-
 #: The default tenant's embedding models that hold a live chunk in a live collection, read by the superuser from the
 #: engine's own liveness view. ``superseded_by`` is read through ``to_jsonb`` because the name column is dropped by
 #: a later data move and may or may not be there.
-#: Engine jobs that change the cluster and that no check here needs, switched off for the private boot only: the chunk
-#: reaper and the per-collection index builder. The re-embed runner has no switch of its own (NX_ENGINE_LOCAL starts it).
-_SMOKE_JOBS_OFF: Mapping[str, str] = {"NX_REAPER_ENABLED": "false", "NX_SEARCH_PCI": "0"}
+#: The chunk reaper deletes rows and no check here needs it: off for the private boot only. The per-collection index
+#: builder stays on, as in the live engine: a boot with it off can record that in the cluster's gate-3 latch, which the
+#: swapped-in copy would keep.
+_SMOKE_JOBS_OFF: Mapping[str, str] = {"NX_REAPER_ENABLED": "false"}
 
 _POPULATED_SQL: str = (
     "SELECT cc.embedding_model AS model, s.collection AS collection, EXISTS (SELECT 1 FROM nexus.catalog_documents d"

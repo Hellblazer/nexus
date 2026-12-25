@@ -15,8 +15,9 @@ and checks, in every database that accepts connections:
   ``EXPLAIN`` shows the search going through that index. One the planner passes over is measured with the table's
   other HNSW indexes dropped inside a rolled-back transaction; one the search still does not use fails as
   unmeasured. Enough is :data:`HNSW_RECALL_THRESHOLD`, or :data:`HNSW_RECALL_ALLOWANCE` under what the same index
-  recalled on the source for the same queries, whichever is lower: :func:`take_manifest` measures that the same way,
-  and an index it could not measure is held to the threshold.
+  recalled on the source for the same queries, whichever is lower. :func:`take_manifest` measures that with no DDL,
+  so an index the source's planner passes over gets no figure there; it, and any other the source could not measure,
+  is held to the threshold.
 
 The verdict names every failure; the checks go on past the first. A check that had nothing to examine is a failure.
 Tables, vector columns and indexes are read from the catalog, not named here, so an engine layout change needs no
@@ -373,9 +374,8 @@ def _exact_top(
 
 def take_manifest(runner: QueryRunner) -> SourceManifest:
     """Record the source cluster. Its server is up and nothing writes to it (the engine is stopped). *runner* must
-    connect as a role row security does not apply to; raises :class:`ManifestError` when it does not. Measuring an
-    HNSW index the planner passes over drops its siblings in a transaction that is rolled back, so the source is
-    left as it was."""
+    connect as a role row security does not apply to; raises :class:`ManifestError` when it does not. No DDL runs on
+    the source, not even inside a transaction that is rolled back."""
     if not _require_unfiltered_role(runner):
         raise ManifestError("the source must be read as a superuser: row security hides rows from any other role")
     databases: dict[str, DatabaseManifest] = {}
@@ -685,12 +685,13 @@ def _hnsw_indexes(runner: QueryRunner, database: str) -> list[tuple[dict[str, An
 
 
 def _baseline_recall(runner: QueryRunner, database: str) -> dict[str, float]:
-    """What each HNSW index of the source recalls. One that cannot be measured is left out, and the target's copy of
-    it is then held to :data:`HNSW_RECALL_THRESHOLD`, which no baseline raises."""
+    """What each HNSW index of the source recalls, searched as it stands: no sibling is dropped there. One that
+    cannot be measured, or that the planner passes over, is left out, and the target's copy of it is then held to
+    :data:`HNSW_RECALL_THRESHOLD`, which no baseline raises."""
     recall: dict[str, float] = {}
     for index, siblings in _hnsw_indexes(runner, database):
         try:
-            probe = _measure(runner, database, index, siblings, notes=[])
+            probe = _measure(runner, database, index, siblings, isolate=False, notes=[])
         except (SqlError, _Unmeasured) as exc:
             _log.warning("pg_validate_no_baseline", database=database, index=index["name"], detail=str(exc))
             continue
@@ -704,7 +705,7 @@ def _check_hnsw(runner: QueryRunner, database: str, source: DatabaseManifest, re
     for index, siblings in _hnsw_indexes(runner, database):
         name = index["name"]
         try:
-            probe = _measure(runner, database, index, siblings, notes=report.notes)
+            probe = _measure(runner, database, index, siblings, isolate=True, notes=report.notes)
         except SqlError as exc:
             report.fail("hnsw_recall", database, name, str(exc))
             continue
@@ -749,10 +750,12 @@ def _drop_targets(runner: QueryRunner, database: str, indexes: Iterable[str]) ->
 
 
 def _measure(
-    runner: QueryRunner, database: str, index: Mapping[str, Any], siblings: Mapping[str, str], *, notes: list[str],
+    runner: QueryRunner, database: str, index: Mapping[str, Any], siblings: Mapping[str, str], *, isolate: bool,
+    notes: list[str],
 ) -> Probe | None:
     """Recall and plan of one HNSW index, searched on its own table; ``None`` when it indexes no row. The queries are
-    the same on any cluster that holds the same rows."""
+    the same on any cluster that holds the same rows. *isolate* lets an index the planner passes over be measured
+    with its siblings dropped and rolled back; without it such an index is unmeasured and no DDL is run."""
     name, table, column, opclass, schema, predicate = (
         index[k] for k in ("name", "table_name", "column_name", "opclass", "type_schema", "predicate")
     )
@@ -786,6 +789,8 @@ def _measure(
             if taken is None:
                 raise _Unmeasured("explain", "the search plan uses no HNSW index; this one is unmeasured")
             if taken != name:
+                if not isolate:
+                    raise _Unmeasured("hnsw_recall", f"unmeasured: the plan takes {taken}")
                 dropped = _drop_targets(runner, database, (i for i in siblings.values() if i != name))
                 ann = "hnsw_isolated_ann"
                 alone = runner.explain(

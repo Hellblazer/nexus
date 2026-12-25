@@ -319,7 +319,8 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
         "ANALYZE nexus.chunks;",
     )
     manifest = source.manifest_of(target, tmp_path / "manifest")
-    assert {PCI, twin} <= manifest.databases["nexus"].recall.keys(), "the source measures a passed-over index too"
+    baselines = manifest.databases["nexus"].recall
+    assert len({PCI, twin} & baselines.keys()) <= 1, "the source drops nothing, so a passed-over twin has no figure"
 
     verdict = v.validate_target(
         source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
@@ -331,6 +332,7 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
     assert {PCI, twin} <= probes.keys()
     assert all(p.used_index == p.index and p.recall >= v.HNSW_RECALL_THRESHOLD for p in verdict.probes)
     assert any("rolled-back" in note for note in verdict.notes), "one of the twins had to be measured alone"
+    assert {p.index: p.baseline for p in verdict.probes} == {p.index: baselines.get(p.index) for p in verdict.probes}
     assert source.ask(
         target, tmp_path / "ask",
         "SELECT count(*) AS n FROM pg_class WHERE relname IN"

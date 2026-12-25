@@ -812,3 +812,19 @@ def test_an_index_is_held_to_the_lower_of_the_threshold_and_its_own_recall_on_th
     [probe] = verdict.probes
     assert probe.recall == pytest.approx(after / 100)
     assert probe.baseline == (None if before is None else pytest.approx(before / 100))
+
+
+def test_the_source_is_searched_as_it_stands_so_a_passed_over_index_gets_no_baseline() -> None:
+    """No DDL on the source. The target measures the index alone and holds it to the threshold."""
+    source = _planner_takes_the_sibling(PCI, isolated_hits=3)
+
+    manifest = v.take_manifest(source)
+
+    assert source.dropped == [] and source.executed == []
+    assert not {kind for _, kind, _ in source.read} & {"hnsw_root", "hnsw_isolated_explain", "hnsw_isolated_ann"}
+    assert manifest.databases[DB].recall == {HNSW: pytest.approx(1.0)}
+
+    verdict = v.validate(_planner_takes_the_sibling(PCI, isolated_hits=3), manifest)
+
+    assert _failed(verdict) == {("hnsw_recall", PCI)}
+    assert next(p for p in verdict.probes if p.index == PCI).baseline is None
