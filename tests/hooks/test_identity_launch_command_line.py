@@ -19,7 +19,7 @@ _CHILD = "import time; print('up', flush=True); time.sleep(120)"
 @contextlib.contextmanager
 def _launched(*args: str) -> Iterator[int]:
     """A real child whose argv ends with *args*, up by the time its pid is handed out."""
-    child = subprocess.Popen([sys.executable, "-c", _CHILD, *args], stdout=subprocess.PIPE, text=True)
+    child = subprocess.Popen([sys.executable, "-c", _CHILD, *args], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         assert child.stdout is not None and child.stdout.readline().strip() == "up"
         yield child.pid
