@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Route the managed major upgrade without invoking a live copy job."""
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,9 @@ def job(tmp_path, monkeypatch):
         status=lambda root: SimpleNamespace(phase=None, started_at=None, updated_at=None,
             job_alive=False, retained_until=None, finalize_ready=False, reason="no job"),
     )
+    # Exercise the supported dispatch path on every host. The Windows
+    # contract below checks the platform gate before loading the job.
+    monkeypatch.setattr(command, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(command, "_job", lambda: api)
     return api, calls
 
@@ -115,11 +119,15 @@ def test_refusal(tmp_path, job):
     assert result.exit_code == 1 and "busy" in result.output
 
 
-def test_windows(tmp_path, job, monkeypatch):
-    monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
-    result = invoke(tmp_path, "--apply")
-    assert result.exit_code == 1 and "Windows" in result.output
-    assert not job[1]
+@pytest.mark.parametrize("args", [[], ["--check-only"], ["--apply"], ["--rollback"], ["--finalize"]])
+def test_windows(tmp_path, monkeypatch, args):
+    (tmp_path / "postgres").mkdir()
+    (tmp_path / "postgres/PG_VERSION").write_text("17\n")
+    if sys.platform != "win32":
+        monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(command, "_job", lambda: pytest.fail("Windows loaded the migration job"))
+    result = invoke(tmp_path, *args)
+    assert result.exit_code == 1 and "Windows" in result.output and "17" in result.output
 
 
 def test_dry_run_does_not_trigger_upgrade_finish(tmp_path, job, monkeypatch):
