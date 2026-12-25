@@ -889,11 +889,15 @@ public final class DataMoveWorker implements AutoCloseable {
         finisher.forget(label);
     }
 
-    /** The move is paused: its state says so, and the finisher's per-move memory (a wait's start) does not outlive the pause. */
+    /**
+     * The move is paused: its state says so, the finisher's per-move memory (a wait's start) does not outlive the pause, and the failure handler's
+     * autovacuum chain ends, as at a deferral: nothing is recorded while it is paused.
+     */
     private void pausedMove(DataMove move) {
         libraryBlocked.remove(move.label());
         states.paused(move);
         finisher.forget(move.label());
+        failures.deferred(move.label());
     }
 
     /** {@link #fail} for a failure that is already built (the finisher's). */

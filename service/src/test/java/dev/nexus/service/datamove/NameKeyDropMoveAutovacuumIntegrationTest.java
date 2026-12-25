@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.db.PciBuilders;
+import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -29,8 +31,8 @@ import java.util.concurrent.TimeUnit;
  * ({@link AutovacuumTestSupport}); the test's clock steps the move's own backoff.
  *
  * <p>The drop asks ACCESS EXCLUSIVE, so anything holding any lock on a relation it alters stops it: a reader or a writer, beside the autovacuum or
- * alone, keeps the failure a strike, and an autovacuum of another of those relations is no strike. A reader that began after the drop asked for its
- * locks only queued behind it and is not counted. The one test that completes the drop runs last, as the keys it drops are gone from the class's
+ * alone, keeps the failure a strike, and an autovacuum of another of those relations is no strike. A reader or writer that began after the drop asked
+ * for its locks only queued behind it and is not counted. The one test that completes the drop runs last, as the keys it drops are gone from the class's
  * container afterwards.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -150,29 +152,31 @@ class NameKeyDropMoveAutovacuumIntegrationTest extends DataMoveIntegrationBase {
         assertThreeStrikes(w);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"read", "write"})
     @Order(3)
-    void aReaderThatBeganAfterTheDropAskedForItsLocks_isNotCounted() throws Exception {
-        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-late", "namekey-late");
+    void aTransactionThatBeganAfterTheDropAskedForItsLocks_isNotCounted(String how) throws Exception {
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-late-" + how, "namekey-late-" + how);
         var finisher = new VerifyingFinisher();
         var detector = finisher.buildWait.detector;
-        // the reads between the failure and the holders' read take a while: the reader's age is taken as of the failure, not as of the read
+        // the reads between the failure and the holders' read take a while: a holder's age is taken as of the failure, not as of the read
         finisher.buildWait.detector = ctx -> {
             sleep(Duration.ofMillis(1_500));
             return detector.apply(ctx);
         };
         var w = registeredDropWorker(finisher);
         AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
-        Connection reader = client();
+        Connection late = client();
         try (Connection poll = pg.createConnection("")) {
-            var late = AutovacuumTestSupport.readOnceADropWaits(poll, reader, leaf, Duration.ofMillis(200));
+            var queued = AutovacuumTestSupport.onceADropWaits(poll, Duration.ofMillis(200), () -> hold(late, how, leaf));
             w.runCycle();
-            late.get(30, TimeUnit.SECONDS);
+            queued.get(30, TimeUnit.SECONDS);
         }
 
-        assertThat(clientHoldsAccessShare(leaf)).as("non-vacuity: the queued reader was granted the leaf and still holds it").isTrue();
+        assertThat(clientHolds(leaf, how.equals("write") ? "RowExclusiveLock" : "AccessShareLock"))
+            .as("non-vacuity: the queued client was granted the leaf and still holds it").isTrue();
         assertThat(retries()).isEqualTo(1);
-        assertThat(lastWasAutovacuum()).as("a reader queued behind the drop did not block it: %s", lastTransient()).isTrue();
+        assertThat(lastWasAutovacuum()).as("a %s queued behind the drop did not block it: %s", how, lastTransient()).isTrue();
     }
 
     private static void sleep(Duration d) {
@@ -183,7 +187,7 @@ class NameKeyDropMoveAutovacuumIntegrationTest extends DataMoveIntegrationBase {
         }
     }
 
-    private boolean clientHoldsAccessShare(String relation) {
+    private boolean clientHolds(String relation, String mode) {
         var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var a = DSL.table(DSL.name("pg_catalog", "pg_stat_activity")).as("a");
@@ -191,7 +195,7 @@ class NameKeyDropMoveAutovacuumIntegrationTest extends DataMoveIntegrationBase {
             .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("l", "relation"))))
             .join(a).on(DSL.field(DSL.name("a", "pid")).eq(DSL.field(DSL.name("l", "pid"))))
             .where(DSL.field(DSL.name("c", "relname"), String.class).eq(relation))
-            .and(DSL.field(DSL.name("l", "mode"), String.class).eq("AccessShareLock"))
+            .and(DSL.field(DSL.name("l", "mode"), String.class).eq(mode))
             .and(DSL.field(DSL.name("l", "granted"), Boolean.class).isTrue())
             .and(DSL.field(DSL.name("a", "backend_type"), String.class).eq("client backend")));
     }
@@ -259,23 +263,53 @@ class NameKeyDropMoveAutovacuumIntegrationTest extends DataMoveIntegrationBase {
         assertThat(needsOperator(w)).as("autovacuum blocked two attempts, not the whole hour between them").isFalse();
     }
 
+    /** A paused move records no failure either, and resume keeps the retry count: the pause must not count towards the ceiling. */
     @Test
     @Order(7)
-    void theReadCoversEveryRelationTheDropLocksExclusively() throws Exception {
-        assertThat(NameKeyDropMove.registerIfAbsent(latched(), ctx(), "9.9.9-namekey-av")).isTrue();
-        var move = DataMoveRegistry.reload(ctx(), LABEL_UNDER_TEST).orElseThrow();
-        Connection c = client();
+    void aPause_endsTheAutovacuumCeilingsClock() throws Exception {
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-pause", "namekey-pause");
+        var w = registeredDropWorker(new VerifyingFinisher());
+        AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
+        w.runCycle();
+        assertThat(lastWasAutovacuum()).as("non-vacuity: the first failure was autovacuum's: %s", lastTransient()).isTrue();
 
-        MoveSql.runOnComplete(c, NameKeyDropMove.onComplete());
+        DataMoveTestFixtures.pause(ctx(), LABEL_UNDER_TEST, true);
+        clock.advance(MoveRetryPolicy.AUTOVACUUM_CEILING.multipliedBy(2));
+        w.runCycle();
+        assertThat(retries()).as("non-vacuity: the paused move was not run").isEqualTo(1);
+        DataMoveTestFixtures.pause(ctx(), LABEL_UNDER_TEST, false);
+        cycle(w);
 
-        var locked = AutovacuumTestSupport.lockedExclusively(c);
-        assertThat(locked).as("non-vacuity: the drop holds its locks").contains("chunks", "catalog_collections");
-        assertThat(locked.stream().filter(r -> !r.equals("chunks") && !r.startsWith("chunks_")))
-            .isSubsetOf(AutovacuumBlockers.exclusiveRelations(move));
+        assertThat(AutovacuumTestSupport.autovacuumPidsOn(su, leaf)).isNotEmpty();
+        assertThat(retries()).isEqualTo(2);
+        assertThat(lastWasAutovacuum()).isTrue();
+        assertThat(needsOperator(w)).as("autovacuum blocked two attempts, not the hour the move was paused").isFalse();
     }
 
     @Test
     @Order(8)
+    void theReadCoversEveryRelationTheDropLocksExclusively() throws Exception {
+        assertThat(NameKeyDropMove.registerIfAbsent(latched(), ctx(), "9.9.9-namekey-av")).isTrue();
+        var move = DataMoveRegistry.reload(ctx(), LABEL_UNDER_TEST).orElseThrow();
+        // the queue's table is gone from this schema and the drop's text skips it then: a stand-in, so the list's entry for it is checked too
+        var queue = DSL.name("nexus", NameKeyDropMove.QUEUE_KEY.table());
+        DSL.using(su, SQLDialect.POSTGRES).createTable(queue).column("id", SQLDataType.INTEGER).execute();
+        Connection c = client();
+        try {
+            MoveSql.runOnComplete(c, NameKeyDropMove.onComplete());
+
+            var locked = AutovacuumTestSupport.lockedExclusively(c);
+            assertThat(locked).as("non-vacuity: the drop holds its locks").contains("chunks", "catalog_collections");
+            assertThat(locked.stream().filter(r -> !r.equals("chunks") && !r.startsWith("chunks_")))
+                .containsExactlyInAnyOrderElementsOf(AutovacuumBlockers.exclusiveRelations(move));
+        } finally {
+            c.rollback();   // first: the client's own lock on the stand-in would hold the drop of it forever
+            DSL.using(su, SQLDialect.POSTGRES).dropTable(queue).execute();
+        }
+    }
+
+    @Test
+    @Order(9)
     void anAutovacuumOnALeaf_isNeverAStrike_andTheDropCompletesOnceItIsGone() throws Exception {
         String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-bulk", "namekey");
         var w = registeredDropWorker(new VerifyingFinisher());

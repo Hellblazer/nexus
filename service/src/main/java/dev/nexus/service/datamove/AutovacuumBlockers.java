@@ -43,10 +43,12 @@ import java.util.stream.Stream;
  *
  * <p><b>The read</b> is the adoption's ({@link AdoptionBuilders}): the granted locks on those relations in a mode that conflicts with a write ({@code ROW
  * EXCLUSIVE} and up, which includes the {@code SHARE UPDATE EXCLUSIVE} autovacuum holds), by a backend other than this session, in this database. For a
- * drop move the reader modes too ({@code ACCESS SHARE}, {@code ROW SHARE}), which block ACCESS EXCLUSIVE, but only of a transaction that was older than
- * the completion's lock bound when the failure was raised: a lock it blocked on was held for the whole of that wait, and a search that began during the
- * wait queued behind the drop and was granted when the drop gave up, so it blocked nothing. A transaction whose start this role may not see counts. It
- * runs in a transaction of its own, read only, under a statement bound of {@value #READ_STATEMENT_TIMEOUT_MS} ms and a lock bound of
+ * drop move the reader modes too ({@code ACCESS SHARE}, {@code ROW SHARE}), which block ACCESS EXCLUSIVE, and every holder that is not an autovacuum
+ * worker, reader or writer, counts only if its transaction was older than the completion's lock bound when the failure was raised: the lock the drop
+ * timed out on was held for the whole of that wait, and a search or a write that began during the wait queued behind the drop and was granted when the
+ * drop gave up, so it blocked nothing. The age is measured back from the failure, so it is the start of the attempt's LAST wait: an attempt takes its
+ * locks one after another, and a transaction that began during an earlier wait of the same attempt is counted although it may have blocked nothing
+ * either. That errs to counting the failure. A transaction whose start this role may not see counts. It runs in a transaction of its own, read only, under a statement bound of {@value #READ_STATEMENT_TIMEOUT_MS} ms and a lock bound of
  * {@value #READ_LOCK_TIMEOUT_MS} ms, and a holder with no activity row (a prepared transaction has no pid) is kept and counts. The read is made after the
  * failed transaction rolled back, so it can miss a holder that left before it (the failure then counts, as a no-holder one does, unless an autovacuum
  * worker is there too) and can see an autovacuum that started after the failure and took the leaf from another cause; the ceiling bounds both. Nothing is
@@ -62,7 +64,7 @@ import java.util.stream.Stream;
  *
  * <p>Every doubt about what the read returns counts the failure as before: no holder (the autovacuum ended before the read), a holder that is not an
  * autovacuum worker or has no backend type, a wraparound vacuum, a move that is not a {@link #lockTarget}, a read that failed or raised anything
- * ({@link #read} logs it). The read returns the locks named above and no others: a drop move's reader younger than the lock bound is not among them.
+ * ({@link #read} logs it). The read returns the locks named above and no others: a drop move's client younger than the lock bound is not among them.
  */
 final class AutovacuumBlockers {
 
@@ -106,7 +108,7 @@ final class AutovacuumBlockers {
 
     /**
      * The {@code nexus} relations, beside {@code chunks} and its leaves, on which {@code move}'s {@code on_complete} takes ACCESS EXCLUSIVE: the two
-     * drop moves'. Empty for every other move, and a non-empty list is what makes the read count readers. The name-key drop's are the tables whose keys
+     * drop moves'. Empty for every other move, and a non-empty list is what makes the read count readers and filter clients by age. The name-key drop's are the tables whose keys
      * it drops and the table those keys reference.
      */
     static List<String> exclusiveRelations(DataMove move) {
@@ -153,7 +155,7 @@ final class AutovacuumBlockers {
     /**
      * Reads who holds a conflicting lock on {@code move}'s relations now, on the pass's admin session, and returns the {@link #autovacuumOnly}
      * verdict; null when the failure is to be counted: {@code move} is not a {@link #lockTarget}, or the read raised anything (logged, and counted).
-     * {@code failedAtNanos} is {@link System#nanoTime()} when the failure was raised: a reader's age is taken as of then.
+     * {@code failedAtNanos} is {@link System#nanoTime()} when the failure was raised: a client's age is taken as of then.
      */
     static Hold read(DSLContext admin, DataMove move, long failedAtNanos) {
         return read(admin, move, ctx -> holders(ctx, move, failedAtNanos));
@@ -189,8 +191,8 @@ final class AutovacuumBlockers {
         });
     }
 
-    /** {@code readerAge}: how long before now a reader's transaction must have begun to count; unused when {@code exclusive} is empty. */
-    private static List<Holder> query(DSLContext admin, List<String> exclusive, Duration readerAge) {
+    /** {@code clientAge}: how long before now a client's transaction must have begun to count; unused when {@code exclusive} is empty. */
+    private static List<Holder> query(DSLContext admin, List<String> exclusive, Duration clientAge) {
         var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
@@ -219,9 +221,10 @@ final class AutovacuumBlockers {
         if (!exclusive.isEmpty()) {
             Field<OffsetDateTime> began = DSL.field(DSL.name("a", "xact_start"), SQLDataType.TIMESTAMPWITHTIMEZONE);
             Field<OffsetDateTime> cutoff = DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE)
-                .minus(DSL.val(DayToSecond.valueOf(readerAge)));
+                .minus(DSL.val(DayToSecond.valueOf(clientAge)));
+            Condition older = began.isNull().or(began.lt(cutoff));
             relations = relations.or(relname.in(exclusive));
-            modes = modes.or(mode.in(READERS).and(began.isNull().or(began.lt(cutoff))));
+            modes = mode.in(CONFLICTING).and(older.or(backendType.eq(BACKEND_TYPE))).or(mode.in(READERS).and(older));
         }
         admin.select(DSL.function("pg_stat_clear_snapshot", Object.class)).fetch();   // the activity view is cached per transaction
         return admin.select(pid, backendType, query, relname, aged)

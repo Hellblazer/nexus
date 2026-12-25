@@ -194,7 +194,7 @@ public interface FailureHandler {
     /** The move is no longer open (completed, superseded, gone): drop anything kept about it. Default: nothing is kept. */
     default void forget(String label) { }
 
-    /** The move was not run this time and nothing was counted (a deferral behind an index build). Default: nothing is kept. */
+    /** The move was not run this time and nothing was counted (a deferral behind an index build, a pause). Default: nothing is kept. */
     default void deferred(String label) { }
 
     /** The labels of the moves open now: drop what is kept for every other. Default: nothing is kept. */
