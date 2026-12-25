@@ -2480,8 +2480,11 @@ def test_scoped_search_tools_cap_oversized_results(monkeypatch):
          "content": f"padding content number {i} " * 10, "chash": ""}
         for i in range(20)
     ]
+    # The text render asks the catalog for DEVONthink route lines on darwin (nexus.dt_pages); a stub keeps that
+    # lookup off the real catalog, which this tenant-less test must not reach.
     with patch("nexus.db.http_vector_client.is_service_backed", return_value=True), \
-         patch.object(mcp_core, "_grouped_combined_query", return_value=list(rows)):
+         patch.object(mcp_core, "_grouped_combined_query", return_value=list(rows)), \
+         patch.object(mcp_core, "_get_catalog", return_value=None):
         out = mcp_core.search_metadata_scoped(query="padding", corpus="knowledge__k")
         assert "[search_metadata_scoped: result capped at 100 chars" in out
         out = mcp_core.search_graph_hop(query="padding", seeds=["1.1"],
