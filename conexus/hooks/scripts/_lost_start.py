@@ -66,8 +66,8 @@ def start_token(pid: int) -> "str | None":
         return None
     try:
         out = subprocess.run(  # noqa: S603 -- ps found off the current directory, a fixed argv, no shell
-            [ps, "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=2, check=True,
-            stdin=subprocess.DEVNULL, env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+            [ps, "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, encoding="ascii", errors="replace",
+            timeout=2, check=True, stdin=subprocess.DEVNULL, env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
         ).stdout
         return datetime.strptime(out.strip(), "%a %b %d %H:%M:%S %Y").strftime("%Y-%m-%dT%H:%M:%SZ")
     except (OSError, ValueError, subprocess.SubprocessError):

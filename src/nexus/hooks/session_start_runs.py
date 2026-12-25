@@ -118,16 +118,16 @@ def process_start_token(pid: int) -> str | None:
     """When the process *pid* started, as an opaque string equal for one process and different for the next holder of the
     pid; None when it cannot be read. Linux counts ticks since boot, which a clock change does not move; elsewhere it is
     the OS start time (:func:`nexus.identity.holder.os_start_time`)."""
-    if sys.platform.startswith("linux"):
-        try:
-            with open(f"/proc/{pid}/stat", "rb") as handle:
-                stat = handle.read(_MAX_MARKER_BYTES)
-            return "ticks:" + stat.rsplit(b")", 1)[1].split()[19].decode("ascii")
-        except (OSError, IndexError, UnicodeDecodeError):
-            return None
-    from nexus.identity.holder import os_start_time  # noqa: PLC0415 -- only a hook run or doctor reads it
+    if sys.platform == "win32" or not sys.platform.startswith("linux"):
+        from nexus.identity.holder import os_start_time  # noqa: PLC0415 -- only a hook run or doctor reads it
 
-    return os_start_time(pid)
+        return os_start_time(pid)  # the creation FILETIME on Windows, ``ps`` on macOS
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            stat = handle.read(_MAX_MARKER_BYTES)
+        return "ticks:" + stat.rsplit(b")", 1)[1].split()[19].decode("ascii")
+    except (OSError, IndexError, UnicodeDecodeError):
+        return None
 
 
 def _still_running(run: Run) -> bool:
