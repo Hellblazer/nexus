@@ -29,10 +29,12 @@ import java.util.stream.Collectors;
  * fixed {@link MoveRetryPolicy#AUTOVACUUM_RETRY} cadence for it, and holds it to a ceiling ({@link MoveRetryPolicy#AUTOVACUUM_CEILING}).
  *
  * <p><b>Which moves.</b> Only a move whose {@code on_complete} locks the chunk table or its leaves ({@link #lockTarget}: the chunks swap, the
- * adoption move and the per-leaf validation moves, named one by one). The read covers {@code nexus.chunks} and its leaves ({@code chunks_%}) and no
- * other relation, so a move that waits on another table (a validation of {@code topic_assignments}, say) or on a row of {@code nexus.data_moves} never
- * takes this path, whatever autovacuum is doing to a leaf at the time. For the moves it does take, a failure that waited on a registry-row lock
- * while a leaf was being autovacuumed is read as autovacuum's; that misreading is bounded by the ceiling.
+ * adoption move, the per-leaf validation moves, the name-key drop and P4.1's drop, named one by one). The read covers {@code nexus.chunks} and its
+ * leaves ({@code chunks_%}) and no other relation, so a move that waits on another table (a validation of {@code topic_assignments}, say) or on a row of
+ * {@code nexus.data_moves} never takes this path, whatever autovacuum is doing to a leaf at the time. For the moves it does take, a failure
+ * that waited on a registry-row lock while a leaf was being autovacuumed is read as autovacuum's; that misreading is bounded by the ceiling. The two drop moves lock other tables besides
+ * the chunk tree: a wait on one of those while a leaf is being autovacuumed is read the same way, and an autovacuum of one of those tables is not read,
+ * so that failure counts.
  *
  * <p>The read is the adoption's ({@link AdoptionBuilders}): the granted locks on those relations in a mode that conflicts with a write ({@code ROW
  * EXCLUSIVE} and up, which includes the {@code SHARE UPDATE EXCLUSIVE} autovacuum holds), by a backend other than this session, in this database. It
@@ -75,13 +77,16 @@ final class AutovacuumBlockers {
      * Whether {@code move}'s {@code on_complete} locks the chunk table or its leaves, so that a holder of a lock on them can be the cause of its lock
      * timeout. Named by label, one by one, as {@link ChunkFamily#waitsForIndexBuilds} is: the chunks swap (SHARE ROW EXCLUSIVE on {@code nexus.chunks}
      * and its leaves, through the child keys it adds), the adoption move (the same lock on chunks) and a per-leaf validation move (SHARE UPDATE
-     * EXCLUSIVE on its leaf). A move registered later is not one until a decision says so.
+     * EXCLUSIVE on its leaf), and the name-key drop ({@link NameKeyDropMove}) and P4.1's drop ({@link P41DropMove}), each ACCESS EXCLUSIVE on
+     * {@code nexus.chunks} and its leaves (nexus-e2mid). A move registered later is not one until a decision says so.
      */
     static boolean lockTarget(DataMove move) {
         String label = move.label();
         return label.equals(dev.nexus.service.vectors.LeafIndexPass.swapLabel("chunks"))
             || label.equals(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL)
-            || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX);
+            || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX)
+            || label.equals(NameKeyDropMove.LABEL)
+            || label.equals(P41DropMove.LABEL);
     }
 
     /** A lock a backend holds on the chunk table or a leaf: {@code agedForWraparound} is the catalog's answer, see the class note. */

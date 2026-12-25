@@ -1,0 +1,3 @@
+### Fixed
+
+- **An engine upgrade no longer pages for an operator, or backs off for minutes, when autovacuum holds a chunk partition that a drop move needs.** The name-key drop and the RDR-229 P4.1 drop move lock the whole `nexus.chunks` tree with a 700 ms bound. An autovacuum of a partition the previous move had just rewritten made each attempt time out and counted as a strike: needs-an-operator at the third, then waits of up to 480 s between attempts, long enough to overrun an upgrade's time limit. A lock timeout behind autovacuum alone is now no strike for either move and is retried every 60 s, as the chunks swap and foreign-key adoption moves already are. Engine change; ships with the next engine cut (nexus-e2mid).

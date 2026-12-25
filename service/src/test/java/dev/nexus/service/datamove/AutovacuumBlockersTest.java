@@ -118,6 +118,8 @@ class AutovacuumBlockersTest {
         assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("chunks")))).isTrue();
         assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.ADOPT_LABEL))).isTrue();
         assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.LEAF_LABEL_PREFIX + "chunks_bge_000"))).isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(NameKeyDropMove.LABEL))).as("the name-key drop: ACCESS EXCLUSIVE on the chunks tree").isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(P41DropMove.LABEL))).as("P4.1's drop: the same lock").isTrue();
         assertThat(AutovacuumBlockers.lockTarget(moveOn("rdr229-p41-idnn-topic_assignments", "nexus", "topic_assignments"))).isFalse();
         assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("topic_assignments")))).isFalse();
     }
