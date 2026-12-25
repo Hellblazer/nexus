@@ -4,8 +4,9 @@
 The job serializes migration commands. It calls cutover and rollback with
 both servers stopped under the spawn lock, inside quiesced(restart_after=False);
 both refuse without the lock or with a server running on a data directory.
-Release that lock before start_and_verify. finalize takes it for its last
-checks and the deletion. The private engine smoke belongs to validation,
+Release that lock before start_and_verify, which refuses a held one. finalize
+takes it for its last checks and the deletion, and refuses a server running on
+the retained data directory. The private engine smoke belongs to validation,
 before handing the stopped target to cutover.
 """
 from __future__ import annotations
@@ -84,11 +85,16 @@ def _require_job(root: Path) -> None:
         raise IllegalTransition("this step needs the service spawn lock, which the upgrade job does not hold")
 
 
-def _require_stopped(record: MigrationState) -> None:
-    """No directory of either cluster may move, or be recorded as restored, under a running server."""
-    for data in (record.data_path, record.data_next_path, record.data_retained_path):
+def _require_no_server(*directories: Path) -> None:
+    """No data directory may move, be recorded as restored or be deleted under a running server."""
+    for data in directories:
         if (pid := live_server(data)) is not None:
             raise IllegalTransition(f"PostgreSQL is still running on {data} (pid {pid}): stop it and run this again")
+
+
+def _require_stopped(record: MigrationState) -> None:
+    """Every data directory of both clusters, as a swap or a rollback needs them."""
+    _require_no_server(record.data_path, record.data_next_path, record.data_retained_path)
 
 
 def _job_lock(root: Path) -> AbstractContextManager[object]:
@@ -170,6 +176,8 @@ def cutover(config_dir: Path, verdict: Verdict | None = None) -> MigrationState:
 def start_and_verify(config_dir: Path, *, smoke: Callable[[int], None]) -> MigrationState:
     """After lock release, start and check /version and one search. Smoke raises on failure."""
     root = config_dir.absolute()
+    if state.holds_spawn_lock(root):
+        raise IllegalTransition("release the service spawn lock first: the service start would wait on this job")
     record, _ = _current(root)
     if record.phase is Phase.ROLLED_BACK:
         smoke(record.source_major)
@@ -221,6 +229,7 @@ def finalize(
     with _job_lock(root):
         if _current(root)[0] != record:
             raise IllegalTransition("upgrade changed during backup verification")
+        _require_no_server(record.data_retained_path)  # the live 19 on data_path stays up
         live = live_target_identifier(record)
         if live != target:
             if live == backup:

@@ -191,8 +191,10 @@ def smoke_live(major: int, *, config_dir: Path, expected_version: str) -> SmokeR
     """For cutover.start_and_verify, after releasing the spawn lock:
     ``partial(smoke_live, config_dir=..., expected_version=...)`` is the whole contract.
 
-    The model groups the private check proved by SQL come from the upgrade record, the programs are the bundle under
-    *config_dir* (which must report *major*) and the bearer is the one in that directory's service lease.
+    The model groups the private check proved by SQL come from the upgrade record. The programs are
+    ``NEXUS_PG_BIN`` when set, else the bundle under *config_dir*; either must report *major*, so an override of
+    another major is refused. The bearer is the process's stored ``service_token`` when one was issued for the
+    engine's origin, else the token in *config_dir*'s service lease.
     """
     from nexus.commands.daemon import ensure_storage_supervisor  # noqa: PLC0415 - CLI imports the migration job
 

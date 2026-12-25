@@ -32,11 +32,33 @@ class Crash(BaseException):
     pass
 
 
+class Job:
+    """The job's hold of the service spawn lock: let go for the service start and taken again after it."""
+
+    def __init__(self, root):
+        self.root = root
+        self.take()
+
+    def take(self):
+        self._hold = job_lock(self.root)
+
+    def release(self):
+        self._hold.release()
+
+    def start(self, *, smoke):
+        self.release()
+        try:
+            return job.start_and_verify(self.root, smoke=smoke)
+        finally:
+            self.take()
+
+
 @pytest.fixture
 def held(tmp_path):
-    """The job's hold of the service spawn lock; a test that wants no job releases it."""
-    with job_lock(tmp_path) as hold:
-        yield hold
+    """A test that wants no job releases it."""
+    hold = Job(tmp_path)
+    yield hold
+    hold.release()
 
 
 @pytest.fixture
@@ -163,26 +185,9 @@ def test_no_swap_of_a_staged_cluster_the_smoke_did_not_pass_on(site, monkeypatch
     assert state.read_state(site).renames == ()
 
 
-@pytest.mark.parametrize("number", range(1, 5))
-def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, monkeypatch, number):
-    """``smoke_live`` runs after the lock is released and takes the omitted groups from the record."""
-    interrupt(site, monkeypatch, number, after=True)
-    job.cutover(site)
-    seen = []
-
-    job.start_and_verify(site, smoke=lambda _major: seen.append(state.read_state(site).smoke_omitted_groups))
-
-    assert seen == [("voyage-code-3",)]
-    assert state.read_state(site).target_system_identifier == "456"
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
-def test_the_real_live_smoke_is_complete_as_the_job_passes_it(site, held, monkeypatch):
-    """``partial(smoke_live, config_dir=..., expected_version=...)`` and nothing else: the omitted groups come from
-    the record, the programs from this install's bundle and the token from this install's lease. Only the engine's
-    answers are faked."""
-    job.cutover(site, OK)
-    held.release()
+def real_live_smoke(site, monkeypatch):
+    """``partial(smoke_live, config_dir=..., expected_version=...)`` over the promoted install, with only the
+    engine's answers faked, and the list of what the engine was asked."""
     bin_dir = pg_bundle.bundle_bin_dir(site / "pg-bundle")
     bin_dir.mkdir(parents=True)
     for name in ("initdb", "pg_ctl", "psql", "createdb"):
@@ -214,11 +219,51 @@ def test_the_real_live_smoke_is_complete_as_the_job_passes_it(site, held, monkey
             raise RuntimeError("private engine cannot search model group voyage-code-3 and has no validated SQL evidence")
 
     monkeypatch.setattr(engine_smoke, "check_engine", check_engine)
-    smoke = partial(engine_smoke.smoke_live, config_dir=site, expected_version="1.0.3")
+    return partial(engine_smoke.smoke_live, config_dir=site, expected_version="1.0.3"), asked
 
-    assert job.start_and_verify(site, smoke=smoke).phase is Phase.RETAINED
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+@pytest.mark.parametrize("number", range(1, 5))
+def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, held, monkeypatch, number):
+    """``smoke_live`` runs after the lock is released and takes the omitted groups from the record."""
+    interrupt(site, monkeypatch, number, after=True)
+    job.cutover(site)
+    smoke, asked = real_live_smoke(site, monkeypatch)
+
+    assert held.start(smoke=smoke).phase is Phase.RETAINED
 
     assert asked == [(55555, "1.0.3", "of-this-install")]
+    assert state.read_state(site).target_system_identifier == "456"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+def test_the_real_live_smoke_is_complete_as_the_job_passes_it(site, held, monkeypatch):
+    """``partial(smoke_live, config_dir=..., expected_version=...)`` and nothing else: the omitted groups come from
+    the record, the programs from this install's bundle and the token from this install's lease. Only the engine's
+    answers are faked."""
+    job.cutover(site, OK)
+    smoke, asked = real_live_smoke(site, monkeypatch)
+
+    assert held.start(smoke=smoke).phase is Phase.RETAINED
+
+    assert asked == [(55555, "1.0.3", "of-this-install")]
+
+
+@pytest.mark.parametrize("phase", [Phase.ADMITTED, Phase.ROLLED_BACK])
+def test_the_service_start_refuses_while_the_job_still_holds_the_spawn_lock(site, held, phase):
+    """The supervisor the smoke starts would wait on the thread that waits for it."""
+    job.cutover(site, OK)
+    if phase is Phase.ROLLED_BACK:
+        job.rollback(site, discard_writes=True)
+    record = state.read_state(site)
+    started = []
+
+    with pytest.raises(IllegalTransition, match="spawn lock"):
+        job.start_and_verify(site, smoke=started.append)
+
+    assert started == [] and state.read_state(site) == record
+    assert held.start(smoke=started.append).phase is (Phase.RETAINED if phase is Phase.ADMITTED else phase)
+    assert started == [19 if phase is Phase.ADMITTED else 17]
 
 
 @pytest.mark.parametrize("phase", [Phase.SWAPPED, Phase.ADMITTED])
@@ -242,7 +287,7 @@ def test_admission_crash(site, monkeypatch, phase):
     assert (site / "service/pg17-retained" / pg_bundle_asset_name()).read_bytes() == b"old"
 
 
-def retain(site):
+def retain(site, held):
     job.cutover(site, OK)
 
     def smoke(major):
@@ -251,25 +296,25 @@ def retain(site):
         assert live(site)["archive"] == b"new"
         assert state.start_refusal(site) is None
 
-    assert job.start_and_verify(site, smoke=smoke).phase is Phase.RETAINED
+    assert held.start(smoke=smoke).phase is Phase.RETAINED
 
 
-def test_discard_requires_explicit_consent(site):
+def test_discard_requires_explicit_consent(site, held):
     old = live(site)
-    retain(site)
+    retain(site, held)
     (site / "postgres/new").write_bytes(b"write")
     with pytest.raises(IllegalTransition, match="every write"):
         job.rollback(site)
     assert job.rollback(site, discard_writes=True).phase is Phase.ROLLED_BACK
     started = []
-    job.start_and_verify(site, smoke=started.append)
+    held.start(smoke=started.append)
     assert started == [17]
     assert live(site) == old
     assert (site / "postgres.next/new").read_bytes() == b"write"
 
 
-def test_failure_to_verify_source_keeps_fence(site, monkeypatch):
-    retain(site)
+def test_failure_to_verify_source_keeps_fence(site, held, monkeypatch):
+    retain(site, held)
 
     def failed(root, record):
         assert state.start_refusal(root)
@@ -290,14 +335,14 @@ def test_reject_invalid_verdict(site):
     assert state.read_state(site).phase is Phase.ROLLED_BACK
 
 
-def test_failed_smoke_never_authorizes_removal(site):
+def test_failed_smoke_never_authorizes_removal(site, held):
     job.cutover(site, OK)
 
     def fail(major):
         raise ValueError("smoke")
 
     with pytest.raises(ValueError):
-        job.start_and_verify(site, smoke=fail)
+        held.start(smoke=fail)
     with pytest.raises(IllegalTransition):
         job.finalize(site)
     assert state.read_state(site).phase is Phase.ADMITTED
@@ -317,8 +362,8 @@ def finalize(root, *, caller=None, **changes):
 
 @pytest.mark.parametrize("bad", [None, {"major": 17}, {"system_identifier": "123"},
                                  {"created_at": 0}, {"created_at": float("nan")}])
-def test_bad_backup_preserves_rollback(site, bad):
-    retain(site)
+def test_bad_backup_preserves_rollback(site, held, bad):
+    retain(site, held)
     with pytest.raises(IllegalTransition):
         if bad is None:
             job.finalize(site)
@@ -329,8 +374,8 @@ def test_bad_backup_preserves_rollback(site, bad):
 
 
 @pytest.mark.parametrize("number", [1, 2, 3])
-def test_finalize_resumes_after_deletion(site, monkeypatch, number):
-    retain(site)
+def test_finalize_resumes_after_deletion(site, held, monkeypatch, number):
+    retain(site, held)
     old = live(site)
     remove = job.rmtree
     calls = 0
@@ -361,28 +406,28 @@ def test_finalize_resumes_after_deletion(site, monkeypatch, number):
         assert not (site / path).exists()
 
 
-def test_unexpected_data_path_refused(site):
-    retain(site)
+def test_unexpected_data_path_refused(site, held):
+    retain(site, held)
     (site / "pg_credentials").write_text(f"PG_DATA={site / 'other'}\n")
     with pytest.raises(state.MigrationStateError):
         finalize(site)
     assert (site / "postgres.pg17").exists()
 
 
-def test_interrupted_recovery_pair_cannot_start(site, monkeypatch):
+def test_interrupted_recovery_pair_cannot_start(site, held, monkeypatch):
     with monkeypatch.context() as m, pytest.raises(Crash):
         def stop(*args, **kwargs):
             raise Crash
         m.setattr(job, "move_pair", stop)
         job.cutover(site, OK)
     with pytest.raises(state.MigrationStateError):
-        job.start_and_verify(site, smoke=lambda major: pytest.fail("pair incomplete"))
+        held.start(smoke=lambda major: pytest.fail("pair incomplete"))
     job.cutover(site)
-    job.start_and_verify(site, smoke=lambda major: None)
+    held.start(smoke=lambda major: None)
 
 
-def test_backup_in_retained_tree_cannot_authorize_its_own_removal(site):
-    retain(site)
+def test_backup_in_retained_tree_cannot_authorize_its_own_removal(site, held):
+    retain(site, held)
     archive = site / "postgres.pg17/backup"
     archive.write_bytes(b"dump")
     with pytest.raises(IllegalTransition):
@@ -409,8 +454,8 @@ def test_ordinary_failure_before_admission_reverses_automatically(site, monkeypa
     assert live(site) == original
 
 
-def test_mismatched_retained_major_refuses_deletion(site):
-    retain(site)
+def test_mismatched_retained_major_refuses_deletion(site, held):
+    retain(site, held)
     (site / "postgres.pg17/PG_VERSION").write_text("19")
     with pytest.raises(IllegalTransition):
         finalize(site)
@@ -425,8 +470,8 @@ def test_mismatched_retained_major_refuses_deletion(site):
     ("456", "456", "456", "789", "caller.*differs"),
     ("456", "456", None, "456", "missing.*backup"),
 ])
-def test_finalize_checks_each_identity(site, monkeypatch, recorded, current, backup, caller, reason):
-    retain(site)
+def test_finalize_checks_each_identity(site, held, monkeypatch, recorded, current, backup, caller, reason):
+    retain(site, held)
     path = state.state_path(site)
     row = json.loads(path.read_text())
     row["target_system_identifier"] = recorded
@@ -447,8 +492,8 @@ def test_finalize_checks_each_identity(site, monkeypatch, recorded, current, bac
     (control(""), "", 0),
     (control("456x"), "", 0),
 ])
-def test_finalize_refuses_untrustworthy_control_data(site, monkeypatch, out, err, code):
-    retain(site)
+def test_finalize_refuses_untrustworthy_control_data(site, held, monkeypatch, out, err, code):
+    retain(site, held)
     result = SimpleNamespace(returncode=code, stderr=err, stdout=out)
     monkeypatch.setattr(source_check, "run_bounded", lambda *a, **kw: result)
     with pytest.raises(IllegalTransition, match="control data") as exc:
@@ -458,8 +503,8 @@ def test_finalize_refuses_untrustworthy_control_data(site, monkeypatch, out, err
     job.rollback(site, discard_writes=True)
 
 
-def test_finalize_with_matching_identities_needs_no_caller_id(site):
-    retain(site)
+def test_finalize_with_matching_identities_needs_no_caller_id(site, held):
+    retain(site, held)
     assert finalize(site).phase is Phase.FINALIZED
     assert not (site / "postgres.pg17").exists()
 
@@ -514,7 +559,7 @@ def test_a_stale_postmaster_pid_does_not_stop_the_job(site, tmp_path):
 
 
 def test_finalize_reads_the_live_cluster_and_deletes_under_the_spawn_lock(site, held, monkeypatch):
-    retain(site)
+    retain(site, held)
     held.release()
     path = site / spawn_lock_filename("storage_service")
     seen = []
@@ -538,8 +583,50 @@ def test_finalize_reads_the_live_cluster_and_deletes_under_the_spawn_lock(site, 
         pass
 
 
+def test_finalize_refuses_an_upgrade_that_moved_during_the_restore_check(site, held):
+    """The restore check holds no lock. A cluster admitted again meanwhile is newer than the backup it verified."""
+    retain(site, held)
+
+    def verify(archive):
+        admitted = state.read_state(site).admitted_at
+        path = state.state_path(site)
+        row = json.loads(path.read_text())
+        row["phase_times"]["admitted"] = admitted + 2
+        path.write_text(json.dumps(row))
+        return SimpleNamespace(major=19, system_identifier="456", created_at=admitted + 1)
+
+    with pytest.raises(IllegalTransition, match="changed during backup verification"):
+        job.finalize(site, archive=site / "backup", verify_backup=verify)
+
+    assert state.read_state(site).finalize_started_at is None
+    assert (site / "postgres.pg17").is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+@pytest.mark.parametrize("resumed", [False, True], ids=["first_run", "resumed"])
+def test_finalize_refuses_to_delete_the_retained_data_under_a_running_server(site, held, monkeypatch, resumed):
+    retain(site, held)
+    if resumed:
+        def stop(path):
+            raise Crash
+
+        with monkeypatch.context() as m, pytest.raises(Crash):
+            m.setattr(job, "rmtree", stop)
+            finalize(site)
+    record = state.read_state(site)
+    data = site / "postgres.pg17"
+    with child(data) as server:
+        (data / "postmaster.pid").write_text(f"{server.pid}\n{data}\n")
+
+        with pytest.raises(IllegalTransition, match="still running"):
+            finalize(site)
+
+        assert data.is_dir() and (site / "pg-bundle.pg17").is_dir()
+        assert state.read_state(site) == record
+
+
 def test_finalize_refuses_while_another_holds_the_spawn_lock(site, held):
-    retain(site)
+    retain(site, held)
     held.release()
     others: list = []
     other = threading.Thread(target=lambda: others.append(job_lock(site)))

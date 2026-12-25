@@ -6,6 +6,7 @@ runs a real PostgreSQL 19 and a real engine is ``test_pg_major_engine_smoke.py``
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -362,6 +363,60 @@ def test_the_live_smoke_refuses_a_lease_that_carries_no_token(
         engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
 
     assert not engine.calls
+
+
+@pytest.mark.expects_unresolvable_endpoint  # the token selector refuses with its credential-origin error
+def test_the_live_smoke_sends_no_token_issued_for_another_engine(
+    engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lease of this install names another port than the engine the start handed back: nothing is sent to it."""
+    engine.ready()
+    engine.reply(_STATS, [])
+    _live_install(monkeypatch, config_dir, tmp_path, {"host": "127.0.0.1", "port": 1, "token": _LIVE_TOKEN})
+    started = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port})
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: started)
+
+    with pytest.raises(RuntimeError, match="was not issued for"):
+        engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
+
+    assert not engine.calls
+
+
+def test_the_live_smoke_sends_a_stored_service_token_ahead_of_the_leases(
+    engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine.ready()
+    engine.reply(_STATS, [])
+    _live_install(monkeypatch, config_dir, tmp_path,
+                  {"host": "127.0.0.1", "port": engine.port, "token": "of-the-lease"})
+    monkeypatch.setenv("NX_SERVICE_TOKEN", _LIVE_TOKEN)
+
+    engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
+
+    asked = {auth for _, path, auth, _ in engine.calls if path.startswith(("/v1/catalog", "/v1/vectors"))}
+    assert asked == {f"Bearer {_LIVE_TOKEN}"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
+def test_the_live_smoke_refuses_a_nexus_pg_bin_of_another_major(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``NEXUS_PG_BIN`` wins over the bundle under *config_dir*, so the major is read from what was picked."""
+    real_discover, real_major = pp.discover_pg_binaries, pg_bundle.bundle_major
+    _live_install(monkeypatch, config_dir, tmp_path, {})
+    monkeypatch.setattr(pp, "discover_pg_binaries", real_discover)
+    monkeypatch.setattr(pg_bundle, "bundle_major", real_major)
+    override = tmp_path / "override"
+    override.mkdir()
+    for name in ("initdb", "pg_ctl", "psql", "createdb"):
+        (override / name).write_text('#!/bin/sh\necho "pg_ctl (PostgreSQL) 17.12"\n')
+        (override / name).chmod(0o700)
+    monkeypatch.setenv("NEXUS_PG_BIN", str(override))
+
+    with pytest.raises(RuntimeError, match=f"{override} are not PostgreSQL 19"):
+        engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
 
 
 @pytest.mark.parametrize("found", [17, None])
