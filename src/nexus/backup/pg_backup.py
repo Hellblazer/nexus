@@ -468,7 +468,7 @@ def engine_version() -> str | None:
     when none answers, the installed binary's receipt. None when neither says (a dev jar reports none)."""
     from urllib.parse import urlsplit  # noqa: PLC0415 - one use
 
-    from nexus.config import nexus_config_dir  # noqa: PLC0415 - deferred, as above
+    from nexus import config  # noqa: PLC0415 - deferred, as above
     from nexus.daemon.binary_lifecycle import fetch_service_version, read_installed_provenance  # noqa: PLC0415 - deferred: daemon package
     from nexus.db.service_endpoint import discover_lease  # noqa: PLC0415 - deferred: heavy resolver
 
@@ -478,7 +478,7 @@ def engine_version() -> str | None:
         served = fetch_service_version(parts.hostname or "127.0.0.1", parts.port)
         if served is not None:
             return str(served.get("release_version") or "") or None
-    receipt = read_installed_provenance(nexus_config_dir())
+    receipt = read_installed_provenance(config.nexus_config_dir())
     return str((receipt or {}).get("version") or "") or None
 
 

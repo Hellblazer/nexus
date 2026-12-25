@@ -70,9 +70,9 @@ def pg_start(
     ``ServiceRegistry.fenced_start``'s.
     """
     if config_dir is None:
-        from nexus.config import nexus_config_dir  # noqa: PLC0415 - deferred, keeps the import cheap for callers
+        from nexus import config  # noqa: PLC0415 - deferred, keeps the import cheap for callers
 
-        config_dir = nexus_config_dir()
+        config_dir = config.nexus_config_dir()
     root = Path(config_dir).absolute()
     registry = ServiceRegistry(dir=root, tier=_TIER)
     return registry.fenced_start(
