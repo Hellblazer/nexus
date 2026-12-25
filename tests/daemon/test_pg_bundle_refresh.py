@@ -111,6 +111,8 @@ def test_a_converged_engine_with_a_current_bundle_does_not_download(world, monke
     _pin(monkeypatch, version)
     world.install_current()
     world.ship(background=True, variant="would-differ")
+    # Without the placed archive a broken currency check has to download, so this case can fail on it.
+    b.pg_bundle_dest(world.cfg).unlink(missing_ok=True)
 
     actions, install, cycle = _converge(world, engine="converged")
 
