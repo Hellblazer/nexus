@@ -716,11 +716,15 @@ def extract_bundle(
         # A lost extraction cache does not make the cluster a fresh install.
         _refuse_bundle_change(extract_root, archive)
         staging = _stage(archive, extract_root, identity)
-        with _start_fence(extract_root, archive):
-            if extract_root.exists():
-                shutil.rmtree(extract_root)
-            replace_with_retry(staging, extract_root, platform=platform)
-            in_place()
+        try:
+            with _start_fence(extract_root, archive):
+                if extract_root.exists():
+                    shutil.rmtree(extract_root)
+                replace_with_retry(staging, extract_root, platform=platform)
+                in_place()
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)  # refused at the lock, as on the swap path
+            raise
     else:
         # Nothing usable is present, so extracting in place risks nothing.
         with _start_fence(extract_root, archive):
