@@ -16,9 +16,10 @@ Who says it:
 
 * the plugin's prompt notice (``hooks/scripts/_lost_start.py``, a stdlib mirror of the reading half of this module) tells
   the user at the next prompt of the same Claude process;
-* a later ``session-start`` adds one line to the model's context, but only for a marker no prompt will tell
-  (``notice_due``: the plugin ships the notice, the run was attended and ``CLAUDE_PID`` named its Claude process) or whose
-  Claude process is gone, so that one session never takes the report of another that is still waiting to be prompted;
+* a later ``session-start`` adds one line to the model's context, but only for a marker no prompt will tell (one without
+  ``notice_due``) or whose Claude process is gone, so that one session never takes the report of another that is still
+  waiting to be prompted. ``notice_due`` is set when the plugin ships the notice, the run was attended and ``CLAUDE_PID``
+  named its Claude process;
 * ``nx doctor`` counts them.
 
 Whoever says it first moves the marker to ``hook-runs/unfinished/`` (the newest :data:`HISTORY_LIMIT` are kept). The verb
