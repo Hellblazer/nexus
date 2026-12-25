@@ -13,7 +13,8 @@ constraint), so a class never depends on what the session then did. The second s
 extract, and gives a verdict and the numbers of the actions behind it. Times are computed here from those numbers.
 
 What a model is sent: the two handoff sections the items come from (never the rest of the handoff), and the extract,
-which holds tool names and targets, command lines with every quoted string, here-string and heredoc body replaced,
+which holds tool names and targets, command lines with every quoted string, here-string and heredoc body replaced
+(and the arguments of the commands and flags that carry text, such as ``echo`` and ``--body``),
 the user's turns and the session's messages to the user, all truncated and redacted. Tool results are not in it.
 
 A record that exists is not scored again, with two exceptions: a partial one marked ``retry`` (the model failed, or
@@ -41,17 +42,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-SCORER_VERSION: str = "3"
+SCORER_VERSION: str = "4"
 PROJECT: str = "continuations"
 #: How long after its start a restart is scored, and the window of the transcript that is read.
 MIN_AGE_S: float = 3600.0
 WINDOW_S: float = 3600.0
 EXTRACT_CAP: int = 30_000
-HANDOFF_CAP: int = 20_000
 MODEL: str = "sonnet"
 MODEL_TIMEOUT_S: float = 300.0
 NX_TIMEOUT_S: float = 60.0
 LOCK_NAME: str = ".score.lock"
+MAX_ATTEMPTS: int = 3
 CLASSES: tuple[str, ...] = ("startup", "work", "wait", "constraint")
 UNKNOWN_CLASS: str = "unknown"
 UNSCORED: str = "unscored"
@@ -164,7 +165,7 @@ _SHARED = _load("_nx_score_redact", "redact.py")
 _REDACTED = "[redacted]"
 _KEYWORD = (r"(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|"
             r"authorization|cookie|(?<![a-z])(?:pass|pwd|key|auth|dsn)(?![a-z]))")
-_NAME = rf"[A-Za-z0-9_.-]*{_KEYWORD}[A-Za-z0-9_.-]*"
+_NAME = rf"[A-Za-z0-9_.-]{{0,80}}{_KEYWORD}[A-Za-z0-9_.-]{{0,80}}"
 #: A value: a whole quoted string on one line (to its end when the quote never closes), else one bare word.
 _VALUE = (r"""(?:\\["'][^"'\\\n]*(?:\\["'])?|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|"""
           r"""[^\s"',;&|<>(){}\[\]]+)""")
@@ -184,21 +185,33 @@ _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # markdown emphasis may sit between the label and the value.
     (re.compile(rf"(?i)(?<![A-Za-z0-9_.-])((?:\\?[\"'])?{_NAME}(?:\\?[\"'])?\s*(?:=>|:=|=|:)\s*(?:[*_`]{{2,}}\s*)?"
                 rf"(?:(?:bearer|basic|token|apikey|digest)\s+)?)({_VALUE})"), r"\1" + _REDACTED),
-    (re.compile(rf"(?i)((?<![A-Za-z0-9_-])--?[A-Za-z0-9_-]*{_KEYWORD}[A-Za-z0-9_-]*\s+)(?!-)({_VALUE})"),
+    (re.compile(rf"(?i)((?<![A-Za-z0-9_-])--?[A-Za-z0-9_-]{{0,80}}{_KEYWORD}[A-Za-z0-9_-]{{0,80}}\s+)(?!-)({_VALUE})"),
      r"\1" + _REDACTED),
     # "token is X", "| password | X |", "secret -> X", "api key X": only where X looks generated.
     (re.compile(rf"(?i)({_STRONG}s?(?:\s+(?:is|was|of|->|=>|\|))?\s+)"
                 r"(?=[^\s|,;]*\d)(?=[^\s|,;]*[A-Za-z])[^\s|,;\"'\[\]]{8,}"), r"\1" + _REDACTED),
-    (re.compile(r"((?<![\w-])(?:sshpass\s+-p\s*|(?:mysql|mariadb|mysqldump)\b[^\n;|&]*?\s-p))(?!-)[^\s\"']+"),
+    (re.compile(r"((?<![\w-])(?:sshpass\s+-p\s*|(?:mysql|mariadb|mysqldump)\b[^\n;|&]{0,200}?\s-p))(?!-)[^\s\"']+"),
      r"\1" + _REDACTED),
     (re.compile(r"((?<![\w-])(?:-u|--user|--proxy-user)(?:\s+|=)\"[^\":\n]*:)[^\"\n]+"), r"\1" + _REDACTED),
-    (re.compile(r"((?<![\w-])(?:-u|--user|--proxy-user)(?:\s+|=)'?[^\s:\"']+:)[^\s\"']+"), r"\1" + _REDACTED),
+    (re.compile(r"((?<![\w-])(?:-u|--user|--proxy-user)(?:\s+|=)'?[^\s:\"'+%][^\s:\"']*:)[^\s\"']+"), r"\1" + _REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), _REDACTED),
     (re.compile(r"\b(?:sk-|pa-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|hf_|npm_|xox[abprs]-)[A-Za-z0-9_-]{12,}"),
      _REDACTED),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{12,}"), _REDACTED),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}"), _REDACTED),
 )
+
+
+#: A private key over several lines, taken out of a whole handoff before it is split: it needs an END marker, or lines
+#: of base64 after the BEGIN, and it never crosses a heading. A marker only mentioned in prose is left to the
+#: per-item patterns, which cannot reach past their item.
+_KEY_MARKER = r"[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+_KEY_LINE = r"[ \t]*[A-Za-z0-9+/=]"
+_KEY_BLOCK = re.compile(
+    "-----BEGIN " + _KEY_MARKER + "(?:"
+    + r"(?:(?!\n## )[\s\S]){0,20000}?-----END " + _KEY_MARKER
+    + r"|[ \t]*\n(?:[ \t]*(?:(?:Proc-Type|DEK-Info|Version|Comment):[^\n]*)?\n)*"
+    + _KEY_LINE + r"{16,}[ \t]*(?=\n|\Z)(?:\n" + _KEY_LINE + r"*[ \t]*(?=\n|\Z))*)")
 
 
 def redact(text: str) -> str:
@@ -241,7 +254,7 @@ class _Shell:
     def code(self, i: int, out: list[str], closer: str = "") -> int:
         """Copy code from *i*, to the end or past the *closer* parenthesis; returns where it stopped."""
         text, n, depth = self.text, len(self.text), 0
-        heredocs: list[str] = []
+        heredocs: list[tuple[str, bool]] = []  # (delimiter, opened with <<-)
         while i < n:
             c = text[i]
             if c == "\\":
@@ -259,7 +272,7 @@ class _Shell:
                 delimiter = re.sub(r"[\\'\"]", "", text[opened.end():end].strip())
                 out.append("<<" + delimiter if delimiter else "<<")
                 if delimiter:
-                    heredocs.append(delimiter)
+                    heredocs.append((delimiter, opened.group().startswith("<<-")))
                 i = end
             elif c == "\n" and heredocs:
                 out.append(c)
@@ -321,13 +334,13 @@ class _Shell:
                 i += 1
         return min(i, n)
 
-    def bodies_end(self, i: int, delimiters: list[str]) -> int:
+    def bodies_end(self, i: int, delimiters: list[tuple[str, bool]]) -> int:
         text, n = self.text, len(self.text)
-        for delimiter in delimiters:
+        for delimiter, dashed in delimiters:
             while i < n:
                 end = text.find("\n", i)
                 end = n if end < 0 else end
-                line = text[i:end].strip()
+                line = text[i:end].lstrip("\t") if dashed else text[i:end]  # as the shell compares it
                 if line == delimiter:
                     i = end + 1
                     break
@@ -342,6 +355,74 @@ def _command(text: str, *, hide: bool) -> str:
     out: list[str] = []
     _Shell(text, hide).code(0, out)
     return "".join(out)
+
+
+_SEGMENT = re.compile(r"(\|\||&&|(?<![<>])&(?!>)|[;|\n()`])")
+_WORD = re.compile(r"(?:\\.|[^\s\\])+", re.DOTALL)
+_REDIRECT = re.compile(r"\d*(?:&>|>>?|<<?<?)")
+#: Flags whose value is text somebody wrote. ``-m`` of an interpreter or of pytest names a module or a marker.
+_TEXT_FLAGS = frozenset({"--body", "--message", "--content", "--data", "--data-raw", "--data-binary",
+                         "--data-urlencode", "-m", "-d"})
+_MODULE_RUNNERS = re.compile(r"python[\d.]*|pytest")
+_PUT_FLAGS = frozenset({"-p", "--project", "-t", "--title", "--tags", "--ttl", "-c", "--collection", "--category",
+                        "--agent", "--session", "--replaces"})
+_SECRET_FLAGS = frozenset({"-R", "--repo", "-e", "--env", "-o", "--org", "-a", "--app", "-v", "--visibility", "-r",
+                           "--repos", "-f", "--env-file"})
+#: Commands whose every positional argument is text, with the flags whose value is kept.
+_TEXT_COMMANDS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (("echo",), frozenset()), (("printf",), frozenset()), (("tee",), frozenset()),
+    (("gh", "secret", "set"), _SECRET_FLAGS), (("nx", "memory", "put"), _PUT_FLAGS),
+    (("nx", "store", "put"), _PUT_FLAGS), (("nx", "scratch", "put"), _PUT_FLAGS))
+
+
+def _hide_words(segment: str) -> str:
+    """One simple command with the arguments that carry text replaced; its name and flags stay."""
+    words = list(_WORD.finditer(segment))
+    names = [w.group().rsplit("/", 1)[-1] for w in words]
+    start, keeps = len(words), frozenset()
+    for i in range(len(words)):
+        found = next(((c, k) for c, k in _TEXT_COMMANDS if tuple(names[i:i + len(c)]) == c), None)
+        if found:
+            start, keeps = i + len(found[0]), found[1]
+            break
+    runs_module = any(_MODULE_RUNNERS.fullmatch(n) for n in names)
+    shown: dict[int, str] = {}
+    hide_next = keep_next = False
+    for i, word in enumerate(words):
+        text = word.group()
+        flag, equals, _value = text.partition("=")
+        is_flag = len(text) > 1 and text.startswith("-")
+        if keep_next:
+            keep_next = False
+        elif redirect := _REDIRECT.match(text):
+            keep_next, hide_next = redirect.end() == len(text), False
+        elif hide_next and not is_flag:
+            shown[i], hide_next = "…", False
+        elif flag in _TEXT_FLAGS and not (flag == "-m" and runs_module):
+            hide_next = not equals
+            if equals:
+                shown[i] = f"{flag}=…"
+        elif "git" in names and re.fullmatch(r"-[A-Za-z]+m", text):
+            hide_next = True
+        elif (text[:2] == "-m" and "git" in names or text[:2] == "-d" and "curl" in names) and len(text) > 2:
+            shown[i] = text[:2] + "…"
+        elif i >= start:
+            if is_flag:
+                keep_next, hide_next = text in keeps, False
+            else:
+                shown[i] = "…"
+        else:
+            hide_next = False
+    for i in sorted(shown, reverse=True):
+        if words[i].group().strip("\"'…"):  # an already hidden literal keeps its quotes
+            segment = segment[:words[i].start()] + shown[i] + segment[words[i].end():]
+    return segment
+
+
+def _shown_command(command: str) -> str:
+    """*command* as a model may see it: literals and text arguments replaced."""
+    hidden = _command(command, hide=True).replace("\\\n", " ")
+    return "".join(part if n % 2 else _hide_words(part) for n, part in enumerate(_SEGMENT.split(hidden))).strip()
 
 
 # --- the handoff's threads -------------------------------------------------------------------------------------------
@@ -394,10 +475,11 @@ def _items(lines: list[str]) -> list[str]:
 
 
 def parse_threads(document: str) -> list[dict[str, str]]:
-    """The handoff's next steps (``N1``..) and open threads (``T1``..). The document is redacted whole first: a
-    secret over several lines must go before the lines are split into items."""
-    sections = _section_lines(redact(document))
-    return [{"id": f"{prefix}{n}", "kind": kind, "text": text}
+    """The handoff's next steps (``N1``..) and open threads (``T1``..), redacted item by item. Only a key block is
+    taken out of the whole document first: it spans lines, and the other patterns, run over everything, would eat
+    the next heading."""
+    sections = _section_lines(_KEY_BLOCK.sub(_REDACTED, document))
+    return [{"id": f"{prefix}{n}", "kind": kind, "text": redact(text)}
             for heading, prefix, kind in _SECTIONS
             for n, text in enumerate(_items(sections.get(heading, [])), 1)]
 
@@ -499,7 +581,7 @@ def _tool_action(at: float, name: str, inp: dict) -> Action:
     if name == "Bash":
         command = str(inp.get("command") or "")
         hidden = _command(command, hide=True).strip()
-        action.target = _short(hidden, 200)
+        action.target = _short(_shown_command(command), 200)
         action.commits = len(_COMMIT.findall(hidden))
         # the project name may be quoted, so the board write is looked for with the quotes left in
         action.board = bool(_BOARD_CLI.search(_command(command, hide=False)))
@@ -571,7 +653,7 @@ def _incoming(at: float, origin: str, meta: bool, text: str) -> Action | None:
     if meta or origin == "task-notification" or not text.strip():
         return None
     if typed := _BASH_INPUT.match(text):  # a command the user ran: its output is another row, which is left out
-        return Action(at, "user", "user", _short("! " + _command(typed.group(1), hide=True), 200))
+        return Action(at, "user", "user", _short("! " + _shown_command(typed.group(1)), 200))
     if origin == "human":
         return Action(at, "user", "user", _short(text, 200))
     return None
@@ -699,7 +781,11 @@ def record_title(receipt: dict) -> str:
 
 
 def _items_block(threads: list[dict], classes: dict[str, dict] | None = None) -> str:
-    return "\n".join(f"{t['id']}{f' [{classes[t['id']]['class']}]' if classes else ''}: {t['text']}" for t in threads)
+    lines = []
+    for thread in threads:
+        tag = f" [{classes[thread['id']]['class']}]" if classes else ""
+        lines.append(f"{thread['id']}{tag}: {thread['text']}")
+    return "\n".join(lines)
 
 
 def classify_prompt(threads: list[dict]) -> str:
@@ -906,6 +992,15 @@ def _worse(new: dict, old: dict) -> bool:
     return old.get("status") == "scored" and new["status"] != "scored"
 
 
+def _count_attempt(record: dict, old: dict | None) -> None:
+    """Number this attempt, and stop retrying a partial record at :data:`MAX_ATTEMPTS`."""
+    again = old is not None and old.get("status") == "partial" and _version(old) == int(SCORER_VERSION)
+    record["attempts"] = (int(old.get("attempts") or 1) if again else 0) + 1
+    if record["retry"] and record["attempts"] >= MAX_ATTEMPTS:
+        record["retry"] = False
+        record["partial_reason"] += f"; gave up after {MAX_ATTEMPTS} attempts"
+
+
 def score_pending(root: Path, projects: Path, store: Store, model: Model, *, now: float,
                   emit: Callable[[str], None], dry_run: bool = False, rescore: bool = False) -> int:
     """Score every restart that is due (no record, or one :func:`_due_again` takes); one line each through *emit*.
@@ -940,6 +1035,7 @@ def score_pending(root: Path, projects: Path, store: Store, model: Model, *, now
                     emit(f"continuation scoring kept the earlier record of {title}: the new one is partial "
                          f"({record['partial_reason']})")
                     continue
+                _count_attempt(record, old)
                 if dry_run:
                     emit(json.dumps(record, indent=1))
                 else:
