@@ -29,8 +29,9 @@ import pytest
 
 from nexus._locking import lock_file, unlock_file
 from nexus.bounded_subprocess import run_bounded
+from nexus.daemon import binary_install
 from nexus.daemon.binary_install import PINNED_SERVICE_TAG
-from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG
+from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, _release_identity, bundle_source
 from nexus.db import pg_provision as pp
 from nexus.db.pg_bundle import ensure_pg_bundle, extracted_bin_dir
 from nexus.db.pg_upgrade import validate as v
@@ -153,25 +154,33 @@ def _pg19_bin_dir() -> Path:
 
 
 def _pg17_bin_dir() -> Path:
-    """The 17.12 variant, taken the way an install with a PostgreSQL 17 data directory takes it."""
-    cache_dir = substrate_cache_root() / f"{PG17_SOURCE_TAG}-pg17"
+    """The 17.12 variant: the asset the product picks for a PostgreSQL 17 data directory, through its signed
+    download. ``install_pg_bundle`` itself refuses to place it for such a directory with no extracted tree, so the
+    archive is put in place here."""
+    cache_dir = substrate_cache_root() / f"{PG17_SOURCE_TAG}-pg17.12"
     cache_dir.parent.mkdir(parents=True, exist_ok=True)
     with (cache_dir.parent / f"{cache_dir.name}.provision.lock").open("a+") as lock_fh:
         lock_file(lock_fh, blocking=True)
         try:
             if (cached := extracted_bin_dir(cache_dir)) is not None:
                 return cached
-            (cache_dir / "service").mkdir(parents=True, exist_ok=True)
-            # What makes the product's own rule pick the variant over the release's PostgreSQL 19 default.
-            (cache_dir / "postgres").mkdir(exist_ok=True)
-            (cache_dir / "postgres" / "PG_VERSION").write_text("17\n", encoding="ascii")
-            _install_pg_bundle_with_tuf_retry(PG17_SOURCE_TAG, cache_dir)
+            asks = cache_dir / "asks-as-17"
+            (asks / "postgres").mkdir(parents=True, exist_ok=True)
+            (asks / "postgres" / "PG_VERSION").write_text("17\n", encoding="ascii")
+            wanted = bundle_source(asks, PG17_SOURCE_TAG)
+            assert wanted.pg_major == 17 and wanted.vector, wanted
+            (cache_dir / "service").mkdir(exist_ok=True)
+            archive, _, _ = binary_install._fetch_verified(
+                wanted.tag, wanted.asset, cache_dir / "service", None,
+                identity_regexp=_release_identity(wanted.tag),
+            )
+            archive.replace(binary_install.pg_bundle_dest(cache_dir))
             return ensure_pg_bundle(cache_dir, search_dirs=[cache_dir / "service"])
         finally:
             unlock_file(lock_fh)
 
 
-def _bins(bin_dir: Path, release: str) -> pp.PgBinaries:
+def _checked_bins(bin_dir: Path, release: str) -> pp.PgBinaries:
     """The binaries under *bin_dir*, which must be PostgreSQL *release* (a version prefix)."""
     bins = pp.PgBinaries.from_dir(bin_dir)
     if not bins.all_present():
@@ -183,6 +192,11 @@ def _bins(bin_dir: Path, release: str) -> pp.PgBinaries:
     if done.returncode != 0 or not version.rsplit(" ", 1)[-1].startswith(release):
         pytest.fail(f"this test needs the PostgreSQL {release} bundle, found {version!r} under {bins.bin_dir}")
     return bins
+
+
+def _bins() -> pp.PgBinaries:
+    """The PostgreSQL 19 binaries, the migration's target."""
+    return _checked_bins(_pg19_bin_dir(), "19.")
 
 
 @contextlib.contextmanager
@@ -204,7 +218,7 @@ def _new_cluster(bins: pp.PgBinaries, user: str, prefix: str) -> Iterator[tuple[
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
-    bins = _bins(_pg19_bin_dir(), "19.")
+    bins = _bins()
     user = pp.bootstrap_superuser()
     with _new_cluster(bins, user, "nexus_pg_validate_") as (root, pgdata):
         with PrivateServer(bins, pgdata, tmp_path_factory.mktemp("source-server")) as server:
@@ -376,7 +390,7 @@ _NEXT_XID = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS xid"
 
 
 def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(tmp_path: Path) -> None:
-    bins = _bins(_pg17_bin_dir(), "17.12")
+    bins = _checked_bins(_pg17_bin_dir(), "17.12")
     user = pp.bootstrap_superuser()
     with _new_cluster(bins, user, "nexus_pg17_manifest_") as (_, pgdata):
         with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
