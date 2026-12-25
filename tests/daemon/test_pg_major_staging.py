@@ -1,0 +1,422 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Staging the pinned PostgreSQL 19 bundle beside the live 17 tree (nexus-3rc7t.7).
+
+Real tarballs and real files under ``tmp_path``; the release download and the trial start are stubbed (the trial needs a
+real PostgreSQL, ``test_pg_bundle_probe``), except the verification tests, which run the real sha256 and signature
+gates over a local release."""
+from __future__ import annotations
+
+import hashlib
+import shutil
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from nexus.daemon import binary_install as b
+from nexus.daemon import pg_bundle_next, pg_bundle_probe
+from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, bundle_source
+from nexus.db import pg_bundle
+from tests._module_seam import setattr_in
+from tests.daemon._pg_bundle_world import _EXE, _pg_ctl_runs_its_script, _txz, world  # noqa: F401 - fixtures
+
+_TAG = "engine-service-v1.0.3"
+_DEFAULT = b.pg_bundle_asset_name()
+_REAL_FETCH = b._fetch_verified  # before the world fixture replaces it
+_SENTINEL = "left-by-the-test"
+
+
+@pytest.fixture(autouse=True)
+def _no_overrides(monkeypatch):
+    for name in ("NEXUS_PG_BIN", "NEXUS_PG_BUNDLE", "NEXUS_SERVICE_TAG"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def trials(monkeypatch) -> list[Path]:
+    """The bin directories the trial start was asked to prove."""
+    seen: list[Path] = []
+    monkeypatch.setattr(pg_bundle_probe, "probe_bundle", lambda bins, work_dir: seen.append(bins.bin_dir))
+    return seen
+
+
+def _bundle19(
+    work: Path, name: str = "pg19.txz", *, pg_version: str = "19.0", background: bool = True,
+    without: tuple[str, ...] = (), note: str = "",
+) -> Path:
+    """The world's synthetic bundle plus what a PostgreSQL 19 bundle also carries; *without* leaves parts out."""
+    archive = _txz(work, name, background=background, pg_version=pg_version, vector="1.0.0", variant=note)
+    bundle = work / f"_stage_{name}" / "bundle"
+    (bundle / "bin" / f"pg_controldata{_EXE}").write_text("", encoding="utf-8")
+    (bundle / "share" / "postgresql" / "extension" / "amcheck.control").write_text(
+        "default_version = '1.5'\n", encoding="utf-8",
+    )
+    for part in without:
+        if part == "amcheck":
+            (bundle / "share" / "postgresql" / "extension" / "amcheck.control").unlink()
+        else:
+            (bundle / "bin" / f"{part}{_EXE}").unlink()
+    with tarfile.open(archive, "w:xz") as tf:
+        tf.add(bundle, arcname="bundle")
+    return archive
+
+
+def _release(world, **kw) -> Path:
+    """Publish a PostgreSQL 19 default asset in the world's release."""
+    shutil.rmtree(world.release / f"_stage_{_DEFAULT}", ignore_errors=True)
+    world.shipped = _bundle19(world.release, _DEFAULT, **kw)
+    return world.shipped
+
+
+def _install_17(world) -> None:
+    """A refreshed 17 install: extracted tree, data directory and recovery pair."""
+    world.install_old(cluster="17", background=True, vector="0.8.7")
+    service = world.cfg / "service"
+    service.mkdir()
+    (service / _DEFAULT).write_bytes(b"the 17 recovery archive")
+    (service / "nexus-pg.meta.json").write_text('{"tag": "engine-service-v1.0.2"}', encoding="utf-8")
+
+
+def _snapshot(config_dir: Path) -> dict[str, str]:
+    """Every file and directory under *config_dir* that staging must not touch, with each file's digest."""
+    owned = (config_dir / "pg-bundle.next", config_dir / "service" / "pg19-pending")
+    return {
+        p.relative_to(config_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir"
+        for p in config_dir.rglob("*")
+        if not any(p == o or p.is_relative_to(o) for o in owned)
+    }
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _next(world) -> Path:
+    return world.cfg / "pg-bundle.next"
+
+
+def _pending(world) -> Path:
+    return world.cfg / "service" / "pg19-pending"
+
+
+# ── which asset ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("cluster", ["17", "16", None])
+def test_target_19_gives_the_default_asset_whatever_the_cluster_major(world, cluster):
+    if cluster is not None:
+        (world.cfg / "postgres").mkdir()
+        (world.cfg / "postgres" / "PG_VERSION").write_text(cluster + "\n", encoding="utf-8")
+
+    source = bundle_source(world.cfg, _TAG, target_major=19)
+
+    assert (source.tag, source.asset, source.pg_major, source.vector) == (_TAG, _DEFAULT, 19, None)
+
+
+def test_without_a_target_a_17_cluster_still_takes_the_17_variant(world):
+    (world.cfg / "postgres").mkdir()
+    (world.cfg / "postgres" / "PG_VERSION").write_text("17\n", encoding="utf-8")
+
+    source = bundle_source(world.cfg, _TAG)
+
+    assert (source.tag, source.pg_major) == (PG17_SOURCE_TAG, 17)
+    assert source.asset != _DEFAULT
+
+
+@pytest.mark.parametrize("tag", ["engine-service-v0.1.217", "engine-service-v1.0.3-rc1"])
+def test_target_19_refuses_a_tag_without_a_postgresql_19_default(world, tag):
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="PostgreSQL 19"):
+        bundle_source(world.cfg, tag, target_major=19)
+
+
+def test_a_target_other_than_19_is_an_error(world):
+    with pytest.raises(ValueError, match="19"):
+        bundle_source(world.cfg, _TAG, target_major=17)
+
+
+# ── staging ──────────────────────────────────────────────────────────────────
+
+
+def test_staging_puts_a_19_tree_beside_the_17_one_and_changes_nothing_else(world, trials):
+    _install_17(world)
+    published = _release(world)
+    before = _snapshot(world.cfg)
+
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert _snapshot(world.cfg) == before
+    assert staged.root == _next(world)
+    assert staged.bin_dir == _next(world) / "bundle" / "bin"
+    assert (staged.tag, staged.sha256, staged.reused) == (_TAG, _sha(published), False)
+    assert (_next(world) / pg_bundle._EXTRACT_MARKER).read_text(encoding="utf-8") == f"sha256={_sha(published)}\n"
+    assert staged.archive == _pending(world) / _DEFAULT
+    assert _sha(staged.archive) == _sha(published)
+    sidecar = (_pending(world) / "nexus-pg.meta.json").read_text(encoding="utf-8")
+    assert _TAG in sidecar and _sha(published) in sidecar
+    assert world.fetched == [(_TAG, _DEFAULT)]
+    assert world.identities == [None]  # the default signing identity, as install_pg_bundle asks for
+    assert trials == [staged.bin_dir]
+    assert world.stops == []
+
+
+def test_the_marker_is_written_only_after_the_trial_start(world, monkeypatch):
+    _install_17(world)
+    _release(world)
+    marked_during_trial: list[bool] = []
+    monkeypatch.setattr(
+        pg_bundle_probe, "probe_bundle",
+        lambda bins, work_dir: marked_during_trial.append((_next(world) / pg_bundle._EXTRACT_MARKER).exists()),
+    )
+
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert marked_during_trial == [False]
+
+
+def test_a_second_run_with_the_same_bytes_does_nothing(world, trials):
+    _install_17(world)
+    _release(world)
+    first = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+
+    again = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert again.reused and again.sha256 == first.sha256
+    assert (_next(world) / _SENTINEL).exists()
+    assert len(world.downloads) == 1
+    assert len(trials) == 1
+
+
+@pytest.mark.parametrize("damage", ["gone", "changed", "no_sidecar"])
+def test_a_damaged_download_is_fetched_again_and_the_same_bytes_keep_the_tree(world, trials, damage):
+    _install_17(world)
+    published = _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+    if damage == "gone":
+        staged.archive.unlink()
+    elif damage == "changed":
+        staged.archive.write_bytes(b"not the bundle")
+    else:
+        (_pending(world) / "nexus-pg.meta.json").unlink()
+
+    again = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert len(world.downloads) == 2
+    assert _sha(again.archive) == _sha(published)
+    assert again.reused and (_next(world) / _SENTINEL).exists()
+    assert len(trials) == 1
+
+
+def test_another_release_replaces_the_staged_tree(world, trials):
+    _install_17(world)
+    _release(world)
+    pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+    newer = _release(world, note="a later build")
+
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not staged.reused and staged.sha256 == _sha(newer)
+    assert not (_next(world) / _SENTINEL).exists()
+    assert world.fetched[-1] == (_TAG, _DEFAULT)
+    assert len(trials) == 2
+
+
+def test_a_partial_tree_without_a_marker_is_discarded_and_restaged(world, trials):
+    _install_17(world)
+    _release(world)
+    (_next(world) / "bundle" / "bin").mkdir(parents=True)
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not staged.reused
+    assert not (_next(world) / _SENTINEL).exists()
+    assert pg_bundle.is_bundle_extracted(_next(world))
+
+
+def test_a_marked_tree_that_lost_a_tool_is_restaged(world, trials):
+    _install_17(world)
+    _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    (staged.bin_dir / f"pg_upgrade{_EXE}").unlink()
+
+    again = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not again.reused
+    assert (again.bin_dir / f"pg_upgrade{_EXE}").is_file()
+    assert len(trials) == 2
+
+
+def test_a_removal_that_dies_part_way_leaves_no_marker_to_trust(world, trials, monkeypatch):
+    _install_17(world)
+    _release(world)
+    pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+    _release(world, note="a later build")
+
+    def _dies(*_a, **_kw):
+        raise OSError("killed while removing")
+
+    setattr_in(monkeypatch, pg_bundle_next, "shutil.rmtree", _dies)
+
+    with pytest.raises(OSError, match="killed while removing"):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not (_next(world) / pg_bundle._EXTRACT_MARKER).exists()
+
+
+@pytest.mark.parametrize(
+    ("part", "background"),
+    [("pg_upgrade", True), ("vacuumdb", True), ("pg_controldata", True), ("amcheck", True), ("pg_background", False)],
+)
+def test_a_tree_missing_a_required_part_is_refused(world, trials, part, background):
+    _install_17(world)
+    _release(world, background=background, without=() if part == "pg_background" else (part,))
+    before = _snapshot(world.cfg)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match=part):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not _next(world).exists()
+    assert _snapshot(world.cfg) == before
+    assert trials == []
+
+
+def test_a_bundle_that_is_not_postgresql_19_is_refused(world, trials):
+    _install_17(world)
+    _release(world, pg_version="17.12")
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="PostgreSQL 19"):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not _next(world).exists()
+    assert trials == []
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("psql failed: no vector"), KeyboardInterrupt()])
+def test_a_trial_start_that_does_not_finish_leaves_no_staged_tree(world, monkeypatch, failure):
+    _install_17(world)
+    _release(world)
+    before = _snapshot(world.cfg)
+
+    def _fails(bins, work_dir):
+        raise failure
+
+    monkeypatch.setattr(pg_bundle_probe, "probe_bundle", _fails)
+
+    with pytest.raises(type(failure)):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not _next(world).exists()
+    assert _snapshot(world.cfg) == before
+
+    monkeypatch.setattr(pg_bundle_probe, "probe_bundle", lambda bins, work_dir: None)
+    assert not pg_bundle_next.stage_next(world.cfg, tag=_TAG).reused
+    assert len(world.downloads) == 1  # the verified download was kept
+
+
+@pytest.mark.parametrize("name", ["NEXUS_PG_BIN", "NEXUS_PG_BUNDLE"])
+def test_an_override_is_refused_before_any_download(world, trials, monkeypatch, name):
+    _install_17(world)
+    _release(world)
+    # Naming the install's own tree or archive is refused too: the job runs the managed pair only.
+    monkeypatch.setenv(name, str(world.root / "bundle" / "bin") if name == "NEXUS_PG_BIN" else str(world.shipped))
+    before = _snapshot(world.cfg)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match=name):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert world.downloads == []
+    assert not _next(world).exists()
+    assert not _pending(world).exists()
+    assert _snapshot(world.cfg) == before
+
+
+def test_the_pinned_tag_is_asked_when_none_is_given(world, trials, monkeypatch):
+    _install_17(world)
+    _release(world)
+    monkeypatch.setattr(b, "PINNED_SERVICE_TAG", _TAG)
+
+    assert pg_bundle_next.stage_next(world.cfg).tag == _TAG
+    assert world.fetched == [(_TAG, _DEFAULT)]
+
+
+def test_no_configured_tag_is_refused(world, monkeypatch):
+    monkeypatch.setattr(b, "PINNED_SERVICE_TAG", None)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="NEXUS_SERVICE_TAG"):
+        pg_bundle_next.stage_next(world.cfg)
+
+    assert world.downloads == []
+
+
+# ── verification ─────────────────────────────────────────────────────────────
+
+
+class _Checker:
+    def __init__(self, *, accept: bool) -> None:
+        self.accept = accept
+        self.identities: list[str] = []
+
+    def check(self, *, asset_bytes: bytes, bundle_bytes: bytes, identity_regexp: str, issuer: str) -> None:
+        self.identities.append(identity_regexp)
+        if not self.accept:
+            raise RuntimeError("signed by somebody else")
+
+
+def _serve(world, monkeypatch, *, digest: str | None = None) -> None:
+    """The real verified fetch over a local release: only the transfer is replaced."""
+    archive = world.shipped
+    served = {
+        "": archive.read_bytes(),
+        ".sha256": f"{digest or _sha(archive)}  {_DEFAULT}\n".encode(),
+        ".sigstore.json": b"{}",
+    }
+    monkeypatch.setattr(b, "_fetch_verified", _REAL_FETCH)
+    monkeypatch.setattr(
+        b, "_download", lambda url, dest, **_kw: dest.write_bytes(served[url.rsplit("/", 1)[-1][len(_DEFAULT):]]),
+    )
+
+
+def test_the_real_gates_pass_a_good_release(world, trials, monkeypatch):
+    _install_17(world)
+    _release(world)
+    _serve(world, monkeypatch)
+    checker = _Checker(accept=True)
+
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG, checker=checker)
+
+    assert checker.identities == [b.CERT_IDENTITY_REGEXP]
+    assert pg_bundle.is_bundle_extracted(staged.root)
+
+
+@pytest.mark.parametrize(("digest", "accept"), [("0" * 64, True), (None, False)])
+def test_a_download_that_fails_a_gate_places_nothing(world, trials, monkeypatch, digest, accept):
+    _install_17(world)
+    _release(world)
+    _serve(world, monkeypatch, digest=digest)
+    before = _snapshot(world.cfg)
+
+    with pytest.raises(b.BinaryVerificationError):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG, checker=_Checker(accept=accept))
+
+    assert not _next(world).exists()
+    assert list(_pending(world).iterdir()) == []
+    assert _snapshot(world.cfg) == before
+
+
+# ── the swap guard stays ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("swap", [pg_bundle.extract_bundle, pg_bundle.prestage_bundle])
+def test_the_bundle_swap_still_refuses_17_to_19(world, swap):
+    _install_17(world)
+    archive = _release(world)
+    marker = world.marker()
+
+    with pytest.raises(pg_bundle.PgBundleMajorChangeError):
+        swap(archive, world.root)
+
+    assert world.marker() == marker
+    assert not pg_bundle.staging_dir(world.root).exists()

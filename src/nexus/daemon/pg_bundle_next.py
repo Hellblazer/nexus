@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Stage the pinned PostgreSQL 19 bundle beside the live 17 tree, as ``pg-bundle.next`` (nexus-3rc7t.7).
+
+The major-version migration runs ``pg_upgrade`` from the extracted tree to this one, so both exist at once. Nothing
+here swaps, stops or starts the install, and nothing writes to the live tree, the data directory or the 17 recovery
+pair (``service/nexus-pg-<arch>.txz`` and its sidecar): the download waits in ``service/pg19-pending/``.
+
+``pg_bundle.prestage_bundle`` cannot do this: its swap guard refuses a 19 tree beside a 17 data directory, and that
+guard stays for every bundle swap. The tree here gets the same extraction checks and its own: the tools and extensions
+the migration needs, PostgreSQL 19, and a trial start. The extraction marker is written last, so a tree without one is
+partial and is thrown away.
+
+One caller at a time: the migration job holds the spawn lock while it stages.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import structlog
+
+from nexus.daemon.replace_guard import replace_with_retry
+from nexus.db import pg_bundle
+
+if TYPE_CHECKING:
+    from nexus.daemon.binary_install import _SignatureChecker
+    from nexus.daemon.pg_bundle_source import BundleSource
+
+_log = structlog.get_logger(__name__)
+
+TARGET_MAJOR: int = 19
+
+_NEXT_DIR = "pg-bundle.next"
+#: Under ``<config>/service/``: the verified 19 download. Not ``pg-pending/``, which a bundle swap owns.
+_PENDING_DIR = "pg19-pending"
+#: What the migration runs from the new tree beyond the four binaries every bundle is checked for.
+_TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
+
+
+@dataclass(frozen=True)
+class StagedBundle:
+    """A verified PostgreSQL 19 tree at *root*, made from *archive* (digest *sha256*, release *tag*). *reused* is
+    true when the tree was already there for these bytes."""
+
+    root: Path
+    bin_dir: Path
+    archive: Path
+    tag: str
+    sha256: str
+    reused: bool
+
+
+def next_bundle_root(config_dir: Path) -> Path:
+    """Where the PostgreSQL 19 tree is staged, beside ``pg-bundle``."""
+    return config_dir / _NEXT_DIR
+
+
+def stage_next(
+    config_dir: Path,
+    *,
+    tag: str | None = None,
+    installed_by: str = "",
+    checker: _SignatureChecker | None = None,
+    platform_tag: str | None = None,
+) -> StagedBundle:
+    """Leave a verified, trial-started PostgreSQL 19 tree of *tag* (default: the pinned tag) at
+    :func:`next_bundle_root`.
+
+    A second call for the same bytes changes nothing and downloads nothing. A partial tree, a tree of other bytes or
+    one that no longer passes the checks is discarded and made again.
+
+    Raises ``PgBundleSwapRefused`` when an override is set, the tag has no PostgreSQL 19 bundle or the bundle is
+    incomplete; ``BinaryVerificationError`` when the download fails the sha256 or signature gate; ``RuntimeError``
+    when the trial start fails. A failure leaves no staged tree; a verified download is kept."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+    from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 - deferred, as above
+
+    _refuse_overrides()
+    tag = tag or binary_install.resolve_service_tag()
+    if tag is None:
+        raise pg_bundle.PgBundleSwapRefused(
+            f"No engine release is pinned: name one with {binary_install.SERVICE_TAG_ENV}."
+        )
+    binary_install._validate_tag(tag)  # noqa: SLF001
+    source = bundle_source(config_dir, tag, platform_tag, target_major=TARGET_MAJOR)
+    archive, digest = _pending_archive(config_dir, source, checker=checker, installed_by=installed_by)
+    identity = f"sha256={digest}\n"
+    root = next_bundle_root(config_dir)
+    staged = StagedBundle(root, pg_bundle.bundle_bin_dir(root), archive, tag, digest, reused=True)
+    if _already_staged(root, identity):
+        _log.debug("pg_bundle_next_already_staged", root=str(root), tag=tag)
+        return staged
+
+    _discard(root)
+    try:
+        pg_bundle._extract_and_validate(archive, root)  # noqa: SLF001 - the one extraction and genuineness check
+        _require_complete(root, archive)
+        _trial_start(config_dir, root)
+        pg_bundle._write_marker(root, identity)  # noqa: SLF001 - last: the marker says the tree was proven
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    _log.info("pg_bundle_next_staged", root=str(root), tag=tag, sha256=digest[:12])
+    return StagedBundle(root, staged.bin_dir, archive, tag, digest, reused=False)
+
+
+def _refuse_overrides() -> None:
+    """The migration moves the managed tree to the managed tree: an operator's binaries or archive is neither."""
+    for name in ("NEXUS_PG_BIN", pg_bundle.BUNDLE_ENV):
+        if os.environ.get(name, "").strip():
+            raise pg_bundle.PgBundleSwapRefused(
+                f"{name} is set. The PostgreSQL 19 migration uses only the installed and the pinned bundle: unset it."
+            )
+
+
+def _pending_archive(
+    config_dir: Path, source: BundleSource, *, checker: _SignatureChecker | None, installed_by: str,
+) -> tuple[Path, str]:
+    """The verified archive of *source* under ``service/pg19-pending/`` and its digest. The one already there is used
+    when its sidecar names *source* and its bytes still match; else it is fetched through the same two fail-closed
+    gates and signing identity as ``install_pg_bundle``."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+    from nexus.daemon.pg_bundle_source import sidecar_is_from  # noqa: PLC0415 - deferred, as above
+
+    pending = config_dir / "service" / _PENDING_DIR
+    # The local name is this host's, whatever the release asset is called, as for the recovery pair.
+    dest = pending / source.asset
+    receipt = pending / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
+    try:
+        meta = json.loads(receipt.read_text(encoding="utf-8"))
+        if sidecar_is_from(meta, source) and binary_install.compute_sha256(dest) == meta.get("sha256"):
+            return dest, meta["sha256"]
+    except (OSError, ValueError, AttributeError):
+        pass  # missing or unreadable: fetch again
+
+    pending.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=pending, prefix="nx_stage_pg19_") as td:
+        asset, digest, url = binary_install._fetch_verified(source.tag, source.asset, Path(td), checker)  # noqa: SLF001
+        replace_with_retry(asset, dest, raise_original=True)
+    provenance = binary_install._provenance(source.tag, dest.name, digest, url, installed_by)  # noqa: SLF001
+    binary_install._atomic_write_json(receipt, provenance)  # noqa: SLF001
+    return dest, digest
+
+
+def _already_staged(root: Path, identity: str) -> bool:
+    """True when *root* holds a proven tree of exactly these bytes that still has every part."""
+    if not pg_bundle.is_bundle_extracted(root):
+        return False
+    try:
+        if (root / pg_bundle._EXTRACT_MARKER).read_text(encoding="utf-8") != identity:  # noqa: SLF001
+            return False
+    except (OSError, UnicodeDecodeError):
+        return False
+    return not _missing_parts(root) and pg_bundle.bundle_major(pg_bundle.bundle_bin_dir(root)) == TARGET_MAJOR
+
+
+def _missing_parts(root: Path) -> list[str]:
+    """What the tree at *root* lacks for the migration. pg_background is here because the swap guard that stops a
+    bundle from dropping it does not run on this path; data moves need it."""
+    bin_dir = pg_bundle.bundle_bin_dir(root)
+    suffix = pg_bundle.PgBinaries.from_dir(bin_dir).pg_ctl.suffix
+    missing = [name for name in _TOOLS if not (bin_dir / f"{name}{suffix}").is_file()]
+    # The extension directory is the one the pg_background control file is looked for in.
+    extension_dirs = [p.parent for p in pg_bundle.pg_background_control_files(root)]
+    if not any((d / "amcheck.control").is_file() for d in extension_dirs):
+        missing.append("amcheck")
+    if not pg_bundle.bundle_has_pg_background(root):
+        missing.append("pg_background")
+    return missing
+
+
+def _require_complete(root: Path, archive: Path) -> None:
+    if missing := _missing_parts(root):
+        raise pg_bundle.PgBundleSwapRefused(
+            f"The PostgreSQL bundle {archive} lacks what the migration needs: {', '.join(missing)}."
+        )
+    major = pg_bundle.bundle_major(pg_bundle.bundle_bin_dir(root))
+    if major != TARGET_MAJOR:
+        raise pg_bundle.PgBundleSwapRefused(
+            f"The bundle {archive} is not PostgreSQL {TARGET_MAJOR}: "
+            f"{'it reports no version' if major is None else f'it is PostgreSQL {major}'}."
+        )
+
+
+def _trial_start(config_dir: Path, root: Path) -> None:
+    """``initdb``, start and ``CREATE EXTENSION`` with the staged tree's own binaries on a throwaway cluster."""
+    from nexus.daemon import pg_bundle_probe  # noqa: PLC0415 - deferred, heavy import
+
+    pg_bundle_probe.probe_bundle(pg_bundle.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(root)), config_dir)
+
+
+def _discard(root: Path) -> None:
+    """Remove a staged tree. The marker goes first: a removal cut short must not leave a tree that reads as proven."""
+    (root / pg_bundle._EXTRACT_MARKER).unlink(missing_ok=True)  # noqa: SLF001
+    if root.exists():
+        shutil.rmtree(root)

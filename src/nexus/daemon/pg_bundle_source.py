@@ -49,15 +49,28 @@ class BundleSource:
     vector: str | None = None
 
 
-def bundle_source(config_dir: Path, tag: str, platform_tag: str | None = None) -> BundleSource:
+def bundle_source(
+    config_dir: Path, tag: str, platform_tag: str | None = None, *, target_major: int | None = None,
+) -> BundleSource:
     """What the install under *config_dir* takes when *tag*'s bundle is asked for. Reads ``PG_VERSION`` only for a
-    tag whose default is PostgreSQL 19; raises ``PgBundleSwapRefused`` when that file cannot be read."""
+    tag whose default is PostgreSQL 19; raises ``PgBundleSwapRefused`` when that file cannot be read.
+
+    *target_major* 19 is the major-version migration's question: *tag*'s default asset whatever the data directory is,
+    so nothing is read from it. A tag with no PostgreSQL 19 default raises ``PgBundleSwapRefused``. The answer is for
+    :mod:`nexus.daemon.pg_bundle_next` to stage beside the live tree, never for a bundle swap."""
     from nexus.daemon.binary_install import pg_bundle_asset_name  # noqa: PLC0415 - binary_install re-exports from here
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
+    if target_major not in (None, 19):
+        raise ValueError(f"the only migration target is PostgreSQL 19, not {target_major}")
     default = pg_bundle_asset_name(platform_tag)
     match = _TAG_RE.fullmatch(tag)
-    if match is None or tuple(int(p) for p in match.groups()) < _FIRST_PG19_DEFAULT:
+    pg19_default = match is not None and tuple(int(p) for p in match.groups()) >= _FIRST_PG19_DEFAULT
+    if target_major == 19:
+        if not pg19_default:
+            raise pg_bundle.PgBundleSwapRefused(f"{tag} publishes no PostgreSQL 19 bundle")
+        return BundleSource(tag, default, 19)
+    if not pg19_default:
         return BundleSource(tag, default, 17)
     cluster = pg_bundle.cluster_major(config_dir)
     if cluster is None or cluster > 17:
