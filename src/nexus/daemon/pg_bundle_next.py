@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -38,6 +39,10 @@ TARGET_MAJOR: int = 19
 _NEXT_DIR = "pg-bundle.next"
 #: Under ``<config>/service/``: the verified 19 download. Not ``pg-pending/``, which a bundle swap owns.
 _PENDING_DIR = "pg19-pending"
+#: A download directory there is ``nx_stage_pg19_<pid of its process>-<random>``: the owner is named from the moment
+#: the directory exists.
+_STAGE_PREFIX = "nx_stage_pg19_"
+_STAGE_OWNER_RE = re.compile(rf"{_STAGE_PREFIX}(\d+)-")
 #: What the migration runs from the new tree beyond the four binaries every bundle is checked for.
 _TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
 
@@ -129,6 +134,7 @@ def _pending_archive(
 
     pending = config_dir / "service" / _PENDING_DIR
     # The local name is this host's, whatever the release asset is called, as for the recovery pair.
+    _sweep_stale_downloads(pending)
     dest = pending / source.asset
     receipt = pending / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
     try:
@@ -139,12 +145,29 @@ def _pending_archive(
         pass  # missing or unreadable: fetch again
 
     pending.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=pending, prefix="nx_stage_pg19_") as td:
+    with tempfile.TemporaryDirectory(dir=pending, prefix=f"{_STAGE_PREFIX}{os.getpid()}-") as td:
         asset, digest, url = binary_install._fetch_verified(source.tag, source.asset, Path(td), checker)  # noqa: SLF001
         replace_with_retry(asset, dest, raise_original=True)
     provenance = binary_install._provenance(source.tag, dest.name, digest, url, installed_by)  # noqa: SLF001
     binary_install._atomic_write_json(receipt, provenance)  # noqa: SLF001
     return dest, digest
+
+
+def _sweep_stale_downloads(pending: Path) -> None:
+    """Remove the download directories under *pending* that no running process owns: a killed run's own cleanup never
+    ran. A pid since reused by another process keeps its directory until that one ends. A directory that cannot be
+    removed is logged and left: it does not stop the staging."""
+    from nexus.daemon.service_registry import pid_running  # noqa: PLC0415 - deferred, heavy import
+
+    for left in pending.glob(f"{_STAGE_PREFIX}*"):
+        owner = _STAGE_OWNER_RE.match(left.name)
+        if owner is not None and pid_running(int(owner.group(1))):
+            continue
+        shutil.rmtree(left, ignore_errors=True)
+        if left.exists():
+            _log.warning("pg_bundle_next_stale_download_not_removed", path=str(left))
+        else:
+            _log.info("pg_bundle_next_stale_download_removed", path=str(left))
 
 
 def _already_staged(root: Path, identity: str) -> bool:

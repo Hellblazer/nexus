@@ -7,7 +7,10 @@ gates over a local release."""
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -349,6 +352,82 @@ def test_no_configured_tag_is_refused(world, monkeypatch):
         pg_bundle_next.stage_next(world.cfg)
 
     assert world.downloads == []
+
+
+# ── downloads a killed run left ──────────────────────────────────────────────
+
+
+def _left_download(world, name: str) -> Path:
+    """A download directory as a run that was killed, or is still going, has it."""
+    left = _pending(world) / name
+    left.mkdir(parents=True)
+    (left / _DEFAULT).write_bytes(b"part of a download")
+    return left
+
+
+@pytest.fixture
+def dead_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    return child.pid
+
+
+@pytest.fixture
+def live_pid():
+    """Another process that is running for as long as the test is."""
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    yield child.pid
+    child.communicate()
+
+
+def test_a_download_directory_whose_process_is_gone_is_removed(world, trials, dead_pid):
+    _install_17(world)
+    _release(world)
+    dead = _left_download(world, f"nx_stage_pg19_{dead_pid}-abcd1234")
+    nameless = _left_download(world, "nx_stage_pg19_abcd1234")  # no owner to wait for
+
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not dead.exists() and not nameless.exists()
+
+
+def test_a_download_directory_of_a_live_process_is_left_alone(world, trials, live_pid):
+    _install_17(world)
+    _release(world)
+    live = _left_download(world, f"nx_stage_pg19_{live_pid}-abcd1234")
+
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert (live / _DEFAULT).read_bytes() == b"part of a download"
+
+
+def test_a_run_that_reuses_its_download_sweeps_too_and_keeps_the_pair(world, trials, dead_pid):
+    _install_17(world)
+    _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    dead = _left_download(world, f"nx_stage_pg19_{dead_pid}-abcd1234")
+
+    assert pg_bundle_next.stage_next(world.cfg, tag=_TAG).reused
+
+    assert not dead.exists()
+    assert sorted(p.name for p in _pending(world).iterdir()) == sorted([staged.archive.name, "nexus-pg.meta.json"])
+
+
+def test_a_download_in_flight_is_named_for_its_process(world, trials, monkeypatch):
+    """The sweep reads the owner from the name, so what stage_next creates has to carry it."""
+    _install_17(world)
+    _release(world)
+    fetch, names = b._fetch_verified, []
+
+    def _fetch(tag, name, tmp, checker, **kw):
+        names.append(tmp.name)
+        return fetch(tag, name, tmp, checker, **kw)
+
+    monkeypatch.setattr(b, "_fetch_verified", _fetch)
+
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert len(names) == 1 and names[0].startswith(f"nx_stage_pg19_{os.getpid()}-")
 
 
 # ── verification ─────────────────────────────────────────────────────────────
