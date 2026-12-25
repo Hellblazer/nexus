@@ -63,7 +63,7 @@ def move_pair(config_dir: Path, record: MigrationState, *, forward: bool) -> Non
 
 
 def _validated_moves(config_dir: Path, record: MigrationState) -> tuple[tuple[_Rename, ...], int]:
-    source = record.source_tree_digest.removeprefix("sha256=").removesuffix("\n")
+    source = record.source_tree_digest
     target = record.target_archive_digest
     if (
         (record.source_major, record.target_major) != (17, 19)

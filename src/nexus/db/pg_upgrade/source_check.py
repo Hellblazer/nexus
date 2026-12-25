@@ -72,7 +72,7 @@ def verify_source(config_dir: Path, record: MigrationState) -> None:
 
 def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
     tree = record.tree_path
-    digest = record.source_tree_digest.removeprefix("sha256=")
+    digest = record.source_tree_digest
     marker = pg_bundle._recorded_identity(tree)  # noqa: SLF001 - use the bundle extractor's marker reader
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or marker not in {f"sha256={digest}", f"sha256={digest}\n"}:
         raise SourceVerificationError("the restored PostgreSQL bundle digest differs from the migration record")

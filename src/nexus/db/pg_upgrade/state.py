@@ -40,6 +40,8 @@ from nexus.daemon.replace_guard import replace_with_retry
 SCHEMA_VERSION: int = 1
 STATE_FILENAME: str = "pg-major-migration.json"
 _STATE_SUBDIR: str = "service"
+#: The two forms a digest is taken in: bare, and as the bundle's extraction marker writes it.
+_DIGEST_RE: re.Pattern[str] = re.compile(r"sha256=([0-9a-f]{64})\n?|([0-9a-f]{64})")
 _COMMAND: str = "nx daemon service pg-upgrade"
 _log = structlog.get_logger(__name__)
 
@@ -345,6 +347,15 @@ def _write(config_dir: Path, state: MigrationState) -> MigrationState:
 # -- writes -----------------------------------------------------------------
 
 
+def _bare_digest(value: object, key: str) -> str:
+    """*value* as the bare lowercase hex the record holds, which is what every reader of it compares."""
+    if type(value) is not str:
+        raise TypeError(f"{key} is not a str")
+    if (match := _DIGEST_RE.fullmatch(value)) is None:
+        raise ValueError(f"{key} is not a sha256 digest in lowercase hex")
+    return match[1] or match[2]
+
+
 def begin(
     config_dir: Path,
     *,
@@ -371,6 +382,7 @@ def begin(
             raise IllegalTransition(
                 f"{retained} already exists, and the swap renames {directory.name} to that name: move it aside and retry"
             )
+    source_tree_digest = _bare_digest(source_tree_digest, "source_tree_digest")
     stamp = time.time() if now is None else now
     state = MigrationState(
         phase=Phase.PLANNED, system_identifier=system_identifier, source_major=source_major,
@@ -426,6 +438,9 @@ def advance(
             raise IllegalTransition(f"cannot record rolled_back: the directories are not yet reversed ({layout})")
     if phase is Phase.FINALIZED and current.finalize_started_at is None:
         raise IllegalTransition("call begin_finalize before removing anything, then record finalized")
+
+    if target_archive_digest is not None:
+        target_archive_digest = _bare_digest(target_archive_digest, "target_archive_digest")
 
     times = dict(current.phase_times)
     changes: dict = {}
