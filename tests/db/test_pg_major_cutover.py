@@ -1,0 +1,287 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Interrupt each rename. Only disk state survives into the next call."""
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from nexus.daemon.binary_install import pg_bundle_asset_name
+from nexus.db.pg_upgrade import cutover as job
+from nexus.db.pg_upgrade import state
+from nexus.db.pg_upgrade.state import IllegalTransition, Phase
+
+OK = SimpleNamespace(ok=True)
+
+
+class Crash(BaseException):
+    pass
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    root = tmp_path
+    for name in ("postgres", "pg-bundle"):
+        for suffix, major in (("", "17"), (".next", "19")):
+            directory = root / (name + suffix)
+            directory.mkdir()
+            (directory / ("PG_VERSION" if name == "postgres" else "binary")).write_text(major)
+    (root / "pg_credentials").write_text(f"PG_DATA={root / 'postgres'}\n")
+    service = root / "service"
+    digests = []
+    for dest, archive in ((service, b"old"), (service / "pg19-pending", b"new")):
+        dest.mkdir()
+        asset = pg_bundle_asset_name()
+        (dest / asset).write_bytes(archive)
+        digests.append(hashlib.sha256(archive).hexdigest())
+        (dest / "nexus-pg.meta.json").write_text(json.dumps({"asset": asset, "sha256": digests[-1]}))
+    state.begin(root, system_identifier="123", source_major=17, target_major=19,
+                data_path=root / "postgres", tree_path=root / "pg-bundle",
+                data_checksums=True, source_tree_digest=digests[0])
+    for phase in (Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED):
+        state.advance(root, phase, target_archive_digest=digests[1])
+    monkeypatch.setattr(job, "verify_source", lambda root, record: None)
+    return root
+
+
+def live(root):
+    return {name: {str(p.relative_to(root / name)): p.read_bytes() for p in (root / name).rglob("*")
+                   if p.is_file()} for name in ("postgres", "pg-bundle")} | {
+        "archive": (root / "service" / pg_bundle_asset_name()).read_bytes(),
+        "receipt": (root / "service/nexus-pg.meta.json").read_bytes(),
+        "credentials": (root / "pg_credentials").read_bytes(),
+    }
+
+
+def interrupt(root, patch, number, after, reverse=False):
+    real = job.replace_with_retry
+    calls = 0
+
+    def rename(src, dst, **kwargs):
+        nonlocal calls
+        calls += 1
+        record = state.read_state(root)
+        assert record.phase is (Phase.ROLLING_BACK if reverse else Phase.SWAPPING)
+        assert record.renames[-1].startswith("undo_") == reverse
+        assert state.start_refusal(root)
+        if calls == number and not after:
+            raise Crash
+        real(src, dst, **kwargs)
+        if calls == number:
+            raise Crash
+
+    with patch.context() as m, pytest.raises(Crash):
+        m.setattr(job, "replace_with_retry", rename)
+        if reverse:
+            job.rollback(root, discard_writes=True)
+        else:
+            job.cutover(root, OK)
+
+
+@pytest.mark.parametrize("number", range(1, 5))
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("direction", ["continue", "reverse", "resume_reverse"])
+def test_interrupted_rename(site, monkeypatch, number, after, direction):
+    original = live(site)
+    if direction == "resume_reverse":
+        job.cutover(site, OK)
+        interrupt(site, monkeypatch, number, after, reverse=True)
+        with pytest.raises(IllegalTransition):
+            job.cutover(site)
+    else:
+        interrupt(site, monkeypatch, number, after)
+    if direction == "continue":
+        assert job.cutover(site).phase is Phase.ADMITTED
+        assert live(site)["archive"] == b"new"
+        assert live(site)["postgres"] == {"PG_VERSION": b"19"}
+        assert live(site)["pg-bundle"] == {"binary": b"19"}
+        assert live(site)["credentials"] == original["credentials"]
+    else:
+        assert job.rollback(site).phase is Phase.ROLLED_BACK
+        assert live(site) == original
+        assert (site / "postgres.next/PG_VERSION").read_text() == "19"
+
+
+@pytest.mark.parametrize("phase", [Phase.SWAPPED, Phase.ADMITTED])
+def test_admission_crash(site, monkeypatch, phase):
+    write = state._write
+
+    def crash(root, record):
+        saved = write(root, record)
+        if record.phase is phase:
+            raise Crash
+        return saved
+
+    with monkeypatch.context() as m, pytest.raises(Crash):
+        m.setattr(state, "_write", crash)
+        job.cutover(site, OK)
+    if phase is Phase.ADMITTED:
+        with pytest.raises(IllegalTransition, match="every write"):
+            job.rollback(site)
+    job.cutover(site)
+    assert live(site)["archive"] == b"new"
+    assert (site / "service/pg17-retained" / pg_bundle_asset_name()).read_bytes() == b"old"
+
+
+def retain(site):
+    job.cutover(site, OK)
+
+    def smoke(major):
+        assert major == 19
+        assert state.read_state(site).admitted_at is not None
+        assert live(site)["archive"] == b"new"
+        assert state.start_refusal(site) is None
+
+    assert job.start_and_verify(site, smoke=smoke).phase is Phase.RETAINED
+
+
+def test_discard_requires_explicit_consent(site):
+    old = live(site)
+    retain(site)
+    (site / "postgres/new").write_bytes(b"write")
+    with pytest.raises(IllegalTransition, match="every write"):
+        job.rollback(site)
+    assert job.rollback(site, discard_writes=True).phase is Phase.ROLLED_BACK
+    started = []
+    job.start_and_verify(site, smoke=started.append)
+    assert started == [17]
+    assert live(site) == old
+    assert (site / "postgres.next/new").read_bytes() == b"write"
+
+
+def test_failure_to_verify_source_keeps_fence(site, monkeypatch):
+    retain(site)
+
+    def failed(root, record):
+        assert state.start_refusal(root)
+        assert live(root)["archive"] == b"old"
+        raise ValueError("identity")
+
+    monkeypatch.setattr(job, "verify_source", failed)
+    with pytest.raises(ValueError, match="identity"):
+        job.rollback(site, discard_writes=True)
+    assert state.start_refusal(site)
+
+
+def test_reject_invalid_verdict(site):
+    original = live(site)
+    with pytest.raises(IllegalTransition):
+        job.cutover(site, SimpleNamespace(ok=False))
+    assert live(site) == original
+    assert state.read_state(site).phase is Phase.ROLLED_BACK
+
+
+def test_failed_smoke_never_authorizes_removal(site):
+    job.cutover(site, OK)
+
+    def fail(major):
+        raise ValueError("smoke")
+
+    with pytest.raises(ValueError):
+        job.start_and_verify(site, smoke=fail)
+    with pytest.raises(IllegalTransition):
+        job.finalize(site)
+    assert state.read_state(site).phase is Phase.ADMITTED
+    assert (site / "postgres.pg17").is_dir()
+
+
+def finalize(root, **changes):
+    fields = dict(major=19, system_identifier="789", created_at=state.read_state(root).admitted_at + 1)
+    fields.update(changes)
+    return job.finalize(root, archive=root / "backup", target_system_identifier="789",
+                        verify_backup=lambda path: SimpleNamespace(**fields))
+
+
+@pytest.mark.parametrize("bad", [None, {"major": 17}, {"system_identifier": "123"},
+                                 {"created_at": 0}, {"created_at": float("nan")}])
+def test_bad_backup_preserves_rollback(site, bad):
+    retain(site)
+    with pytest.raises(IllegalTransition):
+        if bad is None:
+            job.finalize(site)
+        else:
+            finalize(site, **bad)
+    assert state.read_state(site).finalize_started_at is None
+    job.rollback(site, discard_writes=True)
+
+
+@pytest.mark.parametrize("number", [1, 2, 3])
+def test_finalize_resumes_after_deletion(site, monkeypatch, number):
+    retain(site)
+    old = live(site)
+    remove = job.rmtree
+    calls = 0
+
+    def delete(path):
+        nonlocal calls
+        assert state.read_state(site).finalize_started_at is not None
+        remove(path)
+        calls += 1
+        if calls == number:
+            raise Crash
+
+    with monkeypatch.context() as m, pytest.raises(Crash):
+        m.setattr(job, "rmtree", delete)
+        finalize(site)
+    with pytest.raises(IllegalTransition):
+        job.rollback(site, discard_writes=True)
+    assert job.finalize(site).phase is Phase.FINALIZED
+    assert live(site) == old
+    for path in ("postgres.pg17", "pg-bundle.pg17", "service/pg17-retained"):
+        assert not (site / path).exists()
+
+
+def test_unexpected_data_path_refused(site):
+    retain(site)
+    (site / "pg_credentials").write_text(f"PG_DATA={site / 'other'}\n")
+    with pytest.raises(state.MigrationStateError):
+        finalize(site)
+    assert (site / "postgres.pg17").exists()
+
+
+def test_interrupted_recovery_pair_cannot_start(site, monkeypatch):
+    with monkeypatch.context() as m, pytest.raises(Crash):
+        def stop(*args, **kwargs):
+            raise Crash
+        m.setattr(job, "move_pair", stop)
+        job.cutover(site, OK)
+    with pytest.raises(state.MigrationStateError):
+        job.start_and_verify(site, smoke=lambda major: pytest.fail("pair incomplete"))
+    job.cutover(site)
+    job.start_and_verify(site, smoke=lambda major: None)
+
+
+def test_backup_in_retained_tree_cannot_authorize_its_own_removal(site):
+    retain(site)
+    archive = site / "postgres.pg17/backup"
+    archive.write_bytes(b"dump")
+    with pytest.raises(IllegalTransition):
+        job.finalize(site, archive=archive, target_system_identifier="789",
+                     verify_backup=lambda path: SimpleNamespace(major=19, system_identifier="789",
+                                                               created_at=state.read_state(site).admitted_at + 1))
+    assert archive.exists()
+    assert state.read_state(site).finalize_started_at is None
+
+
+def test_ordinary_failure_before_admission_reverses_automatically(site, monkeypatch):
+    original = live(site)
+    replace = job.replace_with_retry
+
+    def fail(src, dst, **kwargs):
+        if src == site / "pg-bundle.next":
+            raise OSError("promotion failed")
+        replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(job, "replace_with_retry", fail)
+    with pytest.raises(OSError, match="promotion"):
+        job.cutover(site, OK)
+    assert state.read_state(site).phase is Phase.ROLLED_BACK
+    assert live(site) == original
+
+
+def test_mismatched_retained_major_refuses_deletion(site):
+    retain(site)
+    (site / "postgres.pg17/PG_VERSION").write_text("19")
+    with pytest.raises(IllegalTransition):
+        finalize(site)
+    assert state.read_state(site).finalize_started_at is None

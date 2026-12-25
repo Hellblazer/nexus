@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Verify the restored PostgreSQL 17 pair while rollback still fences normal starts."""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+from nexus.bounded_subprocess import run_bounded
+from nexus.db import pg_bundle, pg_provision
+from nexus.db.admin_sql import AdminCredentials, resolve_admin_credentials
+from nexus.db.pg_bundle import bundle_major as _bundle_major
+from nexus.db.pg_upgrade.state import MigrationState, MigrationStateError
+
+_SOURCE_MAJOR: int = 17
+# PG_CONTROL_VERSION in PostgreSQL 17's pg_control.h.
+_SOURCE_CONTROL_VERSION: str = "1700"
+_STOPPED: int = 3
+_PORT: int = 5432  # The socket directory is unique and TCP is disabled.
+_CTL_WAIT: int = 120
+_QUERY: str = (
+    "SELECT pg_catalog.current_database(), "
+    "pg_catalog.current_setting('server_version_num')::integer / 10000, "
+    "pg_catalog.current_setting('data_checksums'), pg_catalog.pg_is_in_recovery()"
+)
+
+
+class SourceVerificationError(MigrationStateError):
+    """The source pair did not pass verification and must remain fenced."""
+
+
+def verify_source(config_dir: Path, record: MigrationState) -> None:
+    """Verify 17 at its restored data and bundle paths, then leave it stopped.
+
+    The caller holds the service spawn lock and has already restored the source
+    directory names. Failures contain only the verification step that failed.
+    """
+    if os.name == "nt" or record.source_major != _SOURCE_MAJOR:
+        raise SourceVerificationError("private rollback verification requires PostgreSQL 17 on POSIX")
+    bins = _verify_bundle(record)
+    pgdata = record.data_path
+    status = _ctl(bins, pgdata, "status", timeout=30)
+    if status.returncode == 0:
+        raise SourceVerificationError("the rollback source PostgreSQL cluster is already running")
+    if status.returncode != _STOPPED:
+        raise SourceVerificationError("could not confirm that the rollback source PostgreSQL cluster is stopped")
+
+    _verify_control_data(bins, record)
+    credentials = resolve_admin_credentials(config_dir / pg_provision.CREDENTIALS_FILENAME)
+    if credentials is None:
+        raise SourceVerificationError("the rollback source needs the saved PostgreSQL administrator credentials")
+
+    try:
+        # Use a short path for the Unix socket and make the whole directory private.
+        with tempfile.TemporaryDirectory(prefix="nx-pg17-", dir="/tmp") as scratch:
+            socket_dir = Path(scratch)
+            hba = socket_dir / "pg_hba.conf"
+            hba.write_text("local nexus all scram-sha-256\n", encoding="ascii")
+            try:
+                _start_source(bins, pgdata, socket_dir, hba)
+                _verify_connection(bins, socket_dir, credentials, record)
+            finally:
+                _stop_source(bins, pgdata)
+    except OSError:
+        raise SourceVerificationError("could not prepare or clean up private PostgreSQL verification files") from None
+
+
+def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
+    tree = record.tree_path
+    digest = record.source_tree_digest.removeprefix("sha256=")
+    marker = pg_bundle._recorded_identity(tree)  # noqa: SLF001 - use the bundle extractor's marker reader
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or marker not in {f"sha256={digest}", f"sha256={digest}\n"}:
+        raise SourceVerificationError("the restored PostgreSQL bundle digest differs from the migration record")
+    bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(tree))
+    if not bins.all_present() or any(
+        not (bins.bin_dir / name).is_file() for name in ("postgres", "pg_controldata")
+    ):
+        raise SourceVerificationError("the restored PostgreSQL bundle is incomplete")
+    if _bundle_major(bins.bin_dir) != _SOURCE_MAJOR:
+        raise SourceVerificationError("the restored PostgreSQL bundle did not report major version 17")
+    return bins
+
+
+def _verify_control_data(bins: pg_provision.PgBinaries, record: MigrationState) -> None:
+    if pg_bundle._data_major(record.data_path) != _SOURCE_MAJOR:  # noqa: SLF001 - use the provisioning version reader
+        raise SourceVerificationError("the restored PostgreSQL data directory did not report major version 17")
+    result = _run(
+        [str(bins.bin_dir / "pg_controldata"), str(record.data_path)],
+        failure="could not read PostgreSQL 17 control data",
+    )
+    # pg_controldata reports a bad CRC on stderr and can still print the fields.
+    if result.returncode or result.stderr.strip():
+        raise SourceVerificationError("could not read trustworthy PostgreSQL 17 control data")
+    fields = dict(line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)
+    if fields.get("pg_control version number", "").strip() != _SOURCE_CONTROL_VERSION:
+        raise SourceVerificationError("the restored PostgreSQL control file version is not the version for 17")
+    identifier = fields.get("Database system identifier", "").strip()
+    if not re.fullmatch(r"[0-9]+", identifier) or identifier != record.system_identifier:
+        raise SourceVerificationError("the restored PostgreSQL system identifier differs from the migration record")
+    if fields.get("Data page checksum version", "").strip() != str(int(record.data_checksums)):
+        raise SourceVerificationError("the restored PostgreSQL data checksums differ from the migration record")
+
+
+def _start_source(bins: pg_provision.PgBinaries, pgdata: Path, socket_dir: Path, hba: Path) -> None:
+    # Override endpoint and side-effect settings even if the retained configuration named production values.
+    settings = (
+        f"data_directory={pgdata}",
+        "listen_addresses=",
+        f"unix_socket_directories={socket_dir}",
+        "unix_socket_permissions=0700",
+        f"hba_file={hba}",
+        "autovacuum=off",
+        "archive_mode=off",
+        "primary_conninfo=",
+        "restore_command=",
+        "max_logical_replication_workers=0",
+        "logging_collector=off",
+        "log_destination=stderr",
+        "default_transaction_read_only=on",
+    )
+    options = shlex.join(["-p", str(_PORT), *(arg for setting in settings for arg in ("-c", setting))])
+    result = _ctl(
+        bins, pgdata, "-p", str(bins.bin_dir / "postgres"), "-l", os.devnull, "-o", options,
+        "-w", "-t", str(_CTL_WAIT), "start",
+    )
+    if result.returncode:
+        raise SourceVerificationError("could not start the private PostgreSQL 17 rollback probe")
+
+
+def _verify_connection(
+    bins: pg_provision.PgBinaries, socket_dir: Path, credentials: AdminCredentials, record: MigrationState,
+) -> None:
+    failure = "the authenticated PostgreSQL query against the private rollback source failed"
+    result = _run(
+        [str(bins.psql), "-X", "-w", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", str(socket_dir),
+         "-p", str(_PORT), "-U", credentials.user, "-d", pg_provision.NEXUS_DB_NAME, "-c", _QUERY],
+        failure=failure,
+        env={"PGPASSWORD": credentials.password, "PGCONNECT_TIMEOUT": "10", "PGREQUIREAUTH": "scram-sha-256"},
+    )
+    if result.returncode:
+        raise SourceVerificationError(failure)
+    checksums = "on" if record.data_checksums else "off"
+    if result.stdout.strip() != f"{pg_provision.NEXUS_DB_NAME}|{_SOURCE_MAJOR}|{checksums}|f":
+        raise SourceVerificationError("the private PostgreSQL query returned unexpected source cluster properties")
+
+
+def _stop_source(bins: pg_provision.PgBinaries, pgdata: Path) -> None:
+    for mode in ("fast", "immediate"):
+        if _is_stopped(bins, pgdata):
+            return
+        try:
+            _ctl(bins, pgdata, "-m", mode, "-w", "-t", str(_CTL_WAIT), "stop")
+        except SourceVerificationError:
+            # Status, not pg_ctl stop's exit, decides whether the cluster is still running.
+            pass
+    if not _is_stopped(bins, pgdata):
+        raise SourceVerificationError("could not stop the private PostgreSQL 17 rollback probe")
+
+
+def _is_stopped(bins: pg_provision.PgBinaries, pgdata: Path) -> bool:
+    try:
+        return _ctl(bins, pgdata, "status", timeout=30).returncode == _STOPPED
+    except SourceVerificationError:
+        return False
+
+
+def _ctl(
+    bins: pg_provision.PgBinaries, pgdata: Path, *args: str, timeout: float = _CTL_WAIT + 30,
+) -> subprocess.CompletedProcess[str]:
+    return _run(
+        [str(bins.pg_ctl), "-D", str(pgdata), *args],
+        timeout=timeout,
+        failure=f"could not run pg_ctl {args[-1]} for the private PostgreSQL 17 rollback probe",
+    )
+
+
+def _run(
+    argv: list[str], *, failure: str, env: Mapping[str, str] | None = None, timeout: float = 60,
+) -> subprocess.CompletedProcess[str]:
+    # PGHOSTADDR, PGSERVICE and PGOPTIONS from the parent must not affect the probe.
+    clean_env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    clean_env.update(env or {})
+    clean_env["LC_ALL"] = "C"
+    try:
+        return run_bounded(
+            argv, env=pg_provision._bundle_lib_env(argv, clean_env),  # noqa: SLF001 - relocatable bundle libraries
+            timeout=timeout, kill_on_interrupt=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise SourceVerificationError(failure) from None
