@@ -19,6 +19,7 @@ from nexus.hooks import continuation_verify as leg
 from nexus.hooks import session_start_verb
 from nexus.identity import continuation as c
 from nexus.identity.token_file import TokenFile, write_token_file
+from tests.hooks.test_identity_launch_command_line import _launched
 
 NONCE = "0123456789abcdef0123456789abcdef"
 REPO = Path(__file__).resolve().parents[2]
@@ -47,6 +48,18 @@ def pending(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(leg, "_launch_args", lambda: f"claude -n wren -- {c.first_prompt(NONCE)}")
     monkeypatch.setattr(leg, "_held_identity", lambda: ("i5", 4))
     return root
+
+
+@pytest.mark.parametrize(("args", "nonce"), [
+    (("-n", "wren", "--", c.first_prompt(NONCE)), NONCE),
+    (("-n", "wren"), None),
+])
+def test_the_restart_prompt_is_read_off_the_real_claude_process(monkeypatch, args: tuple[str, ...], nonce: str | None) -> None:
+    with _launched(*args) as pid:
+        monkeypatch.setattr("nexus.session.find_immediate_claude_pid", lambda: pid)
+        line = leg._launch_args()
+    assert line is not None and "-n wren" in line
+    assert c.launch_nonce(line) == nonce
 
 
 def _payload(source: str = "startup") -> dict:

@@ -879,6 +879,24 @@ constants:
   evidence: 'RDR-253: identity binding is product'
   target_state: as is
   phase: '-'
+- id: nexus.hooks.identity_bind:_LOCKED_PENDING_NOTICE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-253: identity binding is product; said only when another binder of this process held the creation lock'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.identity_bind:_LOCKED_UNBOUND_NOTICE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-253: identity binding is product; the same lock case where the MCP server has nothing to bind from'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.identity_bind:_UNREAD_LAUNCH_NOTICE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-253: identity binding is product; said only where the launch command line could not be read and NX_SEAT is unset'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.mailbox_drain:_PEER_FRAME
   audience: EVERY-USER
   gate: data
