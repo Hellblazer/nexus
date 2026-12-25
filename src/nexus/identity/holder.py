@@ -101,6 +101,15 @@ def epoch_seconds(instant: str) -> int:
 # ── the process table ───────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class CommandLine:
+    """The arguments a process was started with, ``argv[0]`` included. *exact* False: they are the joined ``ps`` line
+    split at spaces, in which one argument that held a space reads as several."""
+
+    argv: tuple[str, ...]
+    exact: bool
+
+
 def os_start_time(pid: int, *, platform: str | None = None, run: Callable[..., Any] | None = None,
                   win_api: Any = None) -> str | None:
     """The OS start time of *pid* as a UTC instant, or None when it cannot be read (no such process, a failed ``ps``).
@@ -152,15 +161,29 @@ class Processes:
     def os_start(self, pid: int) -> str | None:
         return os_start_time(pid, platform=self.platform, win_api=self.win_api)
 
-    def command_line(self, pid: int) -> str:
-        """The command line of *pid* from the process table (``nexus.session`` reads it with a Windows branch), ``""``
-        when it cannot be read."""
+    def command_line(self, pid: int) -> CommandLine | None:
+        """The arguments of *pid*, read for that one process, or None when they cannot be read. Exact on Linux
+        (``/proc/<pid>/cmdline``), Windows (the kernel's command line, split as the C runtime splits it) and macOS
+        (``KERN_PROCARGS2``). Where none of those answers, the joined ``ps`` line, marked not exact; never on Windows,
+        where the text left is the image path."""
         try:
-            from nexus.session import _list_processes  # noqa: PLC0415 — deferred: hook import cost
+            from nexus.daemon.service_registry import process_argv  # noqa: PLC0415 — deferred: hook import cost
 
-            return next((command for p, _parent, command in _list_processes() if p == pid), "")
-        except Exception:  # noqa: BLE001 — best effort: the caller does without
-            return ""
+            argv = process_argv(pid, platform=self.platform, win_info_api=self.win_api)
+            if not argv and self.platform == "darwin":
+                from nexus.util.procargs import darwin_argv  # noqa: PLC0415 — deferred: macOS only
+
+                argv = darwin_argv(pid) or []
+            if argv:
+                return CommandLine(tuple(argv), exact=True)
+            if self.platform == "win32":
+                return None
+            from nexus.channel_launch import read_command_line  # noqa: PLC0415 — the one bounded ps -p read
+
+            tokens = read_command_line(pid, platform=self.platform).split()
+            return CommandLine(tuple(tokens), exact=False) if tokens else None
+        except Exception:  # noqa: BLE001 — best effort: the caller does without, and says so
+            return None
 
 
 # ── the registry ────────────────────────────────────────────────────────────

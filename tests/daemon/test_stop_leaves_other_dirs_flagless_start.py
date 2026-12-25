@@ -34,6 +34,7 @@ from nexus.commands import daemon as daemon_mod
 from nexus.daemon import service_registry as sr
 from nexus.daemon import storage_service_daemon as ssd
 from nexus.daemon.binary_lifecycle import well_known_binary_path
+from nexus.util import procargs
 
 
 class TestEnvironmentReaderWindows:
@@ -58,7 +59,7 @@ class TestEnvironmentReaderFailsClosed:
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(sr, "_procfs_available", lambda: False)
-        monkeypatch.setattr(sr, "_load_libc", lambda: object())  # no .sysctl
+        monkeypatch.setattr(procargs, "_load_libc", lambda: object())  # no .sysctl
         assert sr.process_environment_values(1, ("HOME",), platform="darwin") is None
 
     def test_a_struct_error_is_unreadable_not_a_crash(

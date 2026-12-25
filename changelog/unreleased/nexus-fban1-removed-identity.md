@@ -9,5 +9,6 @@
   the heartbeat replaces a removed one for a thread a call has asked for; the prompt hook never creates one. An
   `nx tuple wait` parked on the old mailbox names the new identity and asks to be run again. `mailbox_send` no longer takes
   its default sender from a token file that ran out more than 29 days ago. (nexus-fban1)
-- **`/rename` no longer claims a seat.** A seat is claimed by `NX_SEAT` or the `-n` launch name. Before, a session renamed
-  to a seat's name took that seat at its next `/clear` or resume. The new name still titles the session. (nexus-fban1)
+- **`/rename` no longer claims a seat.** A seat is claimed by `NX_SEAT` or the `-n` launch name. Before, a session with no
+  identity yet (or resuming a session the engine had not indexed) took a seat by its renamed name; the new name titles
+  identities created after it. (nexus-fban1)

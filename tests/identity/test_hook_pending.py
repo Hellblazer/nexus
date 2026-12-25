@@ -6,7 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+import structlog
+
+from nexus import channel_launch
+from nexus.daemon import service_registry
 from nexus.hooks.identity_bind import bind_at_session_start, launch_name_from_args
+from nexus.identity.holder import CommandLine, Processes
 from nexus.identity.pending import pending_files, read_pending
 from tests.identity.fakes import FakeProcesses
 
@@ -45,10 +51,77 @@ def test_a_registry_file_that_never_appears_leaves_a_pending_file_and_the_hook_s
     assert path.name.startswith("pending.700.")
 
 
-def test_launch_name_comes_from_the_claude_command_line_when_the_registry_has_none() -> None:
-    assert launch_name_from_args("/x/claude -n marginalia --resume abc") == "marginalia"
-    assert launch_name_from_args("claude --name=halcyon") == "halcyon"
-    assert launch_name_from_args("claude --resume abc") is None and launch_name_from_args("") is None
+def _exact(*argv: str) -> CommandLine:
+    return CommandLine(argv, exact=True)
+
+
+def _split(line: str) -> CommandLine:
+    return CommandLine(tuple(line.split()), exact=False)
+
+
+@pytest.mark.parametrize(("line", "name"), [
+    (_exact("/x/claude", "-n", "marginalia", "--resume", "abc"), "marginalia"),
+    (_exact("claude", "--name=halcyon"), "halcyon"),
+    (_exact("claude", "-n", "two words"), "two words"),
+    (_exact("claude", "--resume", "abc"), None),
+    (_exact("claude", "-n"), None),
+    (_exact(), None),
+    (_exact("claude", "-p", "kubectl -n board-keeper get pods"), None),
+    (_exact("claude", "-p", "please run head -n board-keeper now"), None),
+    (_exact("claude", "fix the bug", "-n", "seat"), "seat"),        # Claude Code takes an option after a prompt
+    (_exact("claude", "--", "-n", "seat"), None),
+    (_split("claude -n seat"), "seat"),
+    (_split("claude --verbose --name seat"), "seat"),
+    (_split("claude -p please run head -n board-keeper now"), None),
+    (_split("claude -p 'kubectl -n board-keeper get pods'"), None),
+    (_split("claude -- -n seat"), None),
+])
+def test_the_launch_name_is_an_option_of_the_launch_never_a_word_of_a_prompt(line: CommandLine, name: str | None) -> None:
+    assert launch_name_from_args(line) == name
+
+
+def test_where_no_exact_arguments_can_be_read_the_joined_line_is_marked_as_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service_registry, "process_argv", lambda pid, **_: [])
+    monkeypatch.setattr(channel_launch, "read_command_line", lambda pid, **_: "claude -n seat\n")
+    assert Processes(platform="linux").command_line(7) == CommandLine(("claude", "-n", "seat"), exact=False)
+    monkeypatch.setattr(channel_launch, "read_command_line", lambda pid, **_: "")
+    assert Processes(platform="linux").command_line(7) is None
+
+
+def test_on_windows_an_unreadable_command_line_is_unreadable_not_the_image_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service_registry, "process_argv", lambda pid, **_: [])
+    monkeypatch.setattr(channel_launch, "read_command_line", lambda pid, **_: r"C:\Program Files\claude.exe")
+    assert Processes(platform="win32").command_line(7) is None
+
+
+@pytest.mark.parametrize("env", [{}, {"NX_SEAT": "alpha"}], ids=["no NX_SEAT", "NX_SEAT"])
+def test_a_hook_that_cannot_read_the_launch_says_so_unless_nx_seat_names_the_seat(tmp_path: Path, env: dict) -> None:
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, T0, registry=False)
+    procs.launched.pop(700)                                          # the process runs; its arguments cannot be read
+    clock = _Time()
+    with structlog.testing.capture_logs() as logs:
+        got = bind_at_session_start("sid-p", "startup", env=env, claude_pid=700, procs=procs, client=_NoEngine(),
+                                    config_dir=tmp_path / "config", clock=clock, sleep=clock.sleep)
+    assert any("command line could not be read" in n for n in got.notices) is (not env), got.notices
+    assert [e for e in logs if e["event"] == "identity_launch_command_line_unreadable"], logs
+
+
+@pytest.mark.parametrize(("env", "start_read", "why"), [
+    ({"NX_IDENTITY_LEASE": "0"}, True, "NX_IDENTITY_LEASE=0"),
+    ({}, False, "start time cannot be read"),
+])
+def test_a_missing_registry_file_promises_no_server_bind_that_cannot_happen(
+        tmp_path: Path, env: dict, start_read: bool, why: str) -> None:
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, T0, registry=False)
+    if not start_read:
+        procs.os_start_unreadable.add(700)
+    clock = _Time()
+    got = bind_at_session_start("sid-p", "startup", env=env, claude_pid=700, procs=procs, client=_NoEngine(),
+                                config_dir=tmp_path / "config", clock=clock, sleep=clock.sleep)
+    assert why in got.text() and "will bind" not in got.text(), got.text()
+    assert not pending_files(tmp_path / "config" / "identity")
 
 
 def test_a_registry_file_that_is_not_this_processs_is_waited_past_like_an_absent_one(tmp_path: Path) -> None:

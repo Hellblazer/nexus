@@ -63,7 +63,7 @@ from nexus.identity import token_contract
 from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
 from nexus.identity.binder import NX_SEAT_ENV, BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process, normalise_instant, read_registry_entry
-from nexus.identity.pending import delete_pending, take_pending
+from nexus.identity.pending import delete_pending, discard_pending, parse_pending_name, pending_files, pending_path, take_pending
 from nexus.identity.token_file import (
     TokenFile, ancestor_token_path, delete_files_naming, delete_token_file, identity_dir, read_token_file, update_token_file,
 )
@@ -408,7 +408,9 @@ class IdentityLease:
                         report.pending_bound = self._recover_lapse()
                 else:
                     report.adopted = self._reread()
-                    if self.identity is None:
+                    if self.bound:
+                        self._drop_own_pending()   # before anything this heartbeat does can unbind the lease
+                    elif self.identity is None:
                         report.pending_bound = self._pending_bind()
                         if self.identity is None and self._rebind_owed:
                             report.rebound = self._rebind_removed()
@@ -759,7 +761,7 @@ class IdentityLease:
             return self._rebind_failed(["identity: not bound, the registry file is an earlier owner's of this pid"])
         from nexus.hooks.identity_bind import launch_name_of  # noqa: PLC0415 -- only a rebind after a removal needs it
 
-        facts.name = launch_name_of(self._procs, self._claude_pid)
+        facts.name, _ = launch_name_of(self._procs, self._claude_pid)   # an unreadable command line is logged there
         outcome = binder.bind(facts)
         if outcome.token_file is None or read_token_file(outcome.token_file) is None:
             if outcome.row == "engine_unavailable":
@@ -1008,8 +1010,20 @@ class IdentityLease:
             self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not settled else 0.0
             self._retry_set_by_look = not asking
 
+    def _drop_own_pending(self) -> None:
+        """A bound lease has no use for its process's pending file (a hook that gave up on the creation lock left one
+        while this server was making the identity), and after a removal it would be bound from. The start time, a probe
+        of the process, is read only when a file names this pid."""
+        if not any(parse_pending_name(p)[0] == self._claude_pid for p in pending_files(self._idir)):
+            return
+        start = normalise_instant(self._procs.os_start(self._claude_pid))
+        if start is not None:
+            delete_pending(pending_path(self._idir, self._claude_pid, epoch_seconds(start)))
+
     def _pending_bind(self) -> bool:
-        """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
+        """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time) and the
+        session the registry has now. A file of an earlier session of the process is dropped: the hook of the session
+        that replaced it spoke later."""
         entry = read_registry_entry(self._claude_pid, self._procs.sessions_dir)
         if entry is None or entry.started_at is None:
             return False
@@ -1020,6 +1034,10 @@ class IdentityLease:
         if found is None:
             return False
         path, pending = found
+        if entry.session_id and pending.session_id != entry.session_id:
+            _log.info("identity_pending_stale", pending_session=pending.session_id, session_id=entry.session_id)
+            discard_pending(path, pending)
+            return False
         facts = LaunchFacts(source=pending.source, session_id=pending.session_id, host=self._procs.host,
                             claude_pid=self._claude_pid, proc_start=start, client_version=self._version,
                             seat=pending.seat, name=pending.name, pane=pending.pane)
@@ -1028,7 +1046,7 @@ class IdentityLease:
         if outcome.action == "unbound":
             _log.warning("identity_pending_bind_failed", notices=outcome.notices)
             return False  # kept: the next heartbeat retries
-        delete_pending(path)
+        discard_pending(path, pending)
         return self._adopt_outcome(outcome, "identity_pending_bind")
 
     def _binder(self) -> SessionBinder:

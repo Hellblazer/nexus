@@ -36,7 +36,7 @@ from typing import Any
 
 from nexus.hooks.identity_sweep_child import SweepRequest
 from nexus.identity.binder import HANDOFF_SOURCES, NX_SEAT_ENV, BindOutcome, LaunchFacts, SessionBinder
-from nexus.identity.holder import Processes, epoch_seconds, this_host
+from nexus.identity.holder import CommandLine, Processes, epoch_seconds, this_host
 
 #: ``NX_IDENTITY_BIND=0`` makes the hook bind nothing and make no engine call (the MCP server's lease has its own
 #: switch, ``NX_IDENTITY_LEASE=0``).
@@ -45,6 +45,15 @@ NX_IDENTITY_BIND_ENV = "NX_IDENTITY_BIND"
 #: What the hook says when the Claude registry file never appeared (the MCP server then binds from the pending file).
 _PENDING_NOTICE = ("identity: not bound yet. The Claude registry file did not appear within 5 seconds; "
                    "the MCP server will bind this session when it does.")
+
+#: What the hook adds when another binder of this process held the creation lock, by whether the MCP server can bind.
+_LOCKED_PENDING_NOTICE = "identity: the MCP server binds this session on a later heartbeat"
+_LOCKED_UNBOUND_NOTICE = ("identity: nothing is left for the MCP server to bind from ({why}), so this session stays "
+                          "unbound unless that other process binds it")
+
+#: What the hook says when it could not read how Claude was launched and no NX_SEAT names the seat.
+_UNREAD_LAUNCH_NOTICE = ("identity: this process's command line could not be read, so a seat named with -n, if there is "
+                         "one, was not seen; NX_SEAT claims a seat without it")
 
 
 @dataclass
@@ -58,26 +67,35 @@ class IdentityResult:
         return "\n".join(self.notices)
 
 
-def launch_name_from_args(args: str) -> str | None:
-    """The ``-n`` / ``--name`` value of a Claude Code command line, for a hook that runs before the registry file
-    holds the name. None when the line names none."""
-    tokens = args.split()
+def launch_name_from_args(line: CommandLine) -> str | None:
+    """The ``-n`` / ``--name`` value among the arguments of a Claude Code launch, or None.
+
+    In the exact arguments a prompt is one element, so its words are never read as options; ``--`` ends the options.
+    Claude Code takes an option after a prompt (measured, 2.1.358), so a positional does not end the search there. A
+    line split at spaces cannot tell a prompt from options: the search then ends at the first word that is not an
+    option, which also misses a ``-n`` written after another option's value."""
+    tokens = line.argv[1:]
     for i, token in enumerate(tokens):
-        if token in ("-n", "--name") and i + 1 < len(tokens):
-            return tokens[i + 1]
+        if token == "--":
+            break
+        if token in ("-n", "--name"):
+            return (tokens[i + 1] or None) if i + 1 < len(tokens) else None
         if token.startswith("--name="):
             return token.split("=", 1)[1] or None
+        if not line.exact and not token.startswith("-"):
+            break
     return None
 
 
-def _claude_args(pid: int) -> str:
-    """The command line of the process *pid*, ``""`` when it cannot be read."""
-    return Processes().command_line(pid)
-
-
-def launch_name_of(procs: Processes | Any, pid: int) -> str | None:
-    """The ``-n`` name the Claude process *pid* was launched with, or None."""
-    return launch_name_from_args(procs.command_line(pid))
+def launch_name_of(procs: Processes | Any, pid: int) -> tuple[str | None, bool]:
+    """``(the -n name the Claude process *pid* was launched with, or None; whether its arguments could be read)``. A
+    read that fails is logged: a ``-n`` launch then claims no seat."""
+    line = procs.command_line(pid)
+    if line is None:
+        _log().warning("identity_launch_command_line_unreadable", claude_pid=pid,
+                       consequence="a seat named with -n is not claimed; NX_SEAT claims a seat without this read")
+        return None, False
+    return launch_name_from_args(line), True
 
 
 def bind_at_session_start(
@@ -174,15 +192,20 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
                                          os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),
                       epoch_seconds(proc_start))
 
+    # why the MCP server cannot bind this session from a pending file, or None when it can
+    server_cannot = ("the process start time cannot be read" if proc_start is None
+                     else "NX_IDENTITY_LEASE=0" if env.get("NX_IDENTITY_LEASE") == "0" else None)
     if source != "compact":
         # NX_SEAT and this launch name are all that claim a seat; the registry's name, /rename included, only titles.
-        facts.name = launch_name_of(procs, claude_pid)
+        facts.name, read = launch_name_of(procs, claude_pid)
+        if not read and facts.seat is None:
+            result.notices.append(_UNREAD_LAUNCH_NOTICE)
     if source != "compact" and not binder.await_registry(facts):
-        if proc_start is not None:
+        if server_cannot is None:
             leave_to_the_server()
             result.notices.append(_PENDING_NOTICE)
         else:
-            result.notices.append("identity: not bound; neither the Claude registry file nor the process start time is readable")
+            result.notices.append(f"identity: not bound; the Claude registry file did not appear and {server_cannot}")
         clean_local_files(directory, procs, host=host)
         return
     if source == "compact":
@@ -195,8 +218,12 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     outcome = binder.bind(facts, env=env)
     result.outcome = outcome
     result.notices.extend(outcome.notices)
-    if outcome.row == "create_locked" and proc_start is not None:
-        leave_to_the_server()
+    if outcome.row == "create_locked":
+        if server_cannot is None:
+            leave_to_the_server()
+            result.notices.append(_LOCKED_PENDING_NOTICE)
+        else:
+            result.notices.append(_LOCKED_UNBOUND_NOTICE.format(why=server_cannot))
     if outcome.action in ("unbound",):
         return
 

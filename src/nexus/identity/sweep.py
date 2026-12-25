@@ -23,6 +23,7 @@ every sweep's budget ahead of the others.
 """
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -309,21 +310,21 @@ def clean_local_files(identity_dir: Path, procs: Processes | Any, *, host: str, 
     # lock files nothing else names: a bind that failed before it wrote its token file, a removed identity's file.
     # Only a process that is not running: a lock removed under a holder or a waiter would let a second writer in.
     try:
-        for entry in Path(identity_dir).iterdir():
-            parsed_lock = parse_lock_name(entry)
-            if parsed_lock is not None and not parsed_lock[1].exists() and not procs.alive(parsed_lock[0]):
-                entry.unlink()
+        entries = list(Path(identity_dir).iterdir())
     except OSError:
-        pass
+        entries = []
+    for entry in entries:
+        parsed_lock = parse_lock_name(entry)
+        if parsed_lock is not None and not parsed_lock[1].exists() and not procs.alive(parsed_lock[0]):
+            with contextlib.suppress(OSError):     # one file that cannot go (held open on Windows) leaves the rest to go
+                entry.unlink()
 
     # temp files a crashed writer left (a token file's, a pending file's): nothing is mid-write for ten minutes
-    try:
-        for tmp in Path(identity_dir).glob("*.tmp"):
+    for tmp in (e for e in entries if e.name.endswith(".tmp")):
+        with contextlib.suppress(OSError):
             if time.time() - tmp.stat().st_mtime > TMP_MAX_AGE_S:
                 tmp.unlink()
                 rep.tmp_files_removed.append(tmp.name)
-    except OSError:
-        pass
 
     def start_epoch(pid: int) -> int | None:
         started = procs.os_start(pid)

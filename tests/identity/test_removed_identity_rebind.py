@@ -6,6 +6,7 @@ removed it, and no later call brings it back. Tenant-free: a fake engine, a fake
 journeys against the engine itself are rows of test_mcp_identity_lease.py."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -22,6 +23,8 @@ from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.identity.binder import BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.board import SENDER_GRACE_S
+from nexus.identity.holder import CommandLine, epoch_seconds
+from nexus.identity.pending import Pending, pending_files, read_pending, write_pending
 from nexus.identity.sweep import clean_local_files
 from nexus.identity.token_file import (
     CreateLockBusy, TokenFile, creating_locked, delete_files_naming, delete_token_file, identity_dir, locked,
@@ -103,13 +106,14 @@ class Box:
 
 
 @pytest.fixture(autouse=True)
-def own_launch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def own_launch(monkeypatch: pytest.MonkeyPatch) -> list:
     """The rebind reads ``NX_SEAT``, ``TMUX_PANE`` and the Claude process's command line: none of them the runner's.
-    Set the list's one item to give the process another command line."""
+    Set the list's one item to the argv the process was launched with, or None for one that cannot be read."""
     monkeypatch.delenv("NX_SEAT", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
-    launched = ["claude"]
-    monkeypatch.setattr(FakeProcesses, "command_line", lambda self, pid: launched[0])
+    launched: list = [("claude",)]
+    monkeypatch.setattr(FakeProcesses, "command_line",
+                        lambda self, pid: None if launched[0] is None else CommandLine(launched[0], exact=True))
     return launched
 
 
@@ -404,7 +408,7 @@ def test_a_rebind_claims_the_seat_the_launch_names(box: Box, monkeypatch: pytest
     if how == "NX_SEAT":
         monkeypatch.setenv("NX_SEAT", "board-keeper")
     else:
-        own_launch[0] = "claude -n board-keeper"
+        own_launch[0] = ("claude", "-n", "board-keeper")
     _rename(box, "something else")
     assert _rebound(box, first, lease)["id"] == seat
 
@@ -769,7 +773,7 @@ def test_a_resume_in_a_bound_process_keeps_its_identity_whatever_the_session_is_
 
 @pytest.mark.parametrize("source", ["startup", "resume"])
 def test_the_hook_claims_the_seat_the_launch_names(box: Box, own_launch: list, source: str) -> None:
-    own_launch[0] = "claude -n board-keeper"
+    own_launch[0] = ("claude", "-n", "board-keeper")
     box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1, name="something else")
     seat = _seat(box)
     result = _hook_leg(box, source, SID_1)
@@ -790,7 +794,161 @@ def test_the_pending_bind_never_claims_a_seat_by_the_display_name(box: Box) -> N
 @pytest.mark.parametrize(("renamed", "shown"), [("reviewing", "reviewing"), ("", "build")])
 def test_a_launch_name_that_is_no_seat_titles_only_until_the_session_is_renamed(
         box: Box, own_launch: list, renamed: str, shown: str) -> None:
-    own_launch[0] = "claude -n build"
+    own_launch[0] = ("claude", "-n", "build")
     box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1, name=renamed)
     outcome = _hook_leg(box, "startup", SID_1).outcome
     assert box.engine.show(outcome.identity)["display_name"] == shown
+
+
+# ── the launch name, as the hook and the rebind read it ─────────────────────
+
+
+@pytest.mark.parametrize("prompt", ["kubectl -n board-keeper get pods", "please run head -n board-keeper now"])
+def test_words_of_a_prompt_claim_no_seat(box: Box, own_launch: list, prompt: str) -> None:
+    own_launch[0] = ("claude", "-p", prompt)
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    seat = _seat(box)
+    assert _hook_leg(box, "startup", SID_1).outcome.identity != seat
+
+
+def test_a_rebind_that_cannot_read_the_launch_binds_and_logs_it(box: Box, own_launch: list) -> None:
+    first, lease = box.claude_session()
+    own_launch[0] = None
+    with structlog.testing.capture_logs() as logs:
+        assert _rebound(box, first, lease)["kind"] == "ephemeral"
+    assert _events(logs, "identity_launch_command_line_unreadable"), logs
+
+
+# ── the pending file a hook left ────────────────────────────────────────────
+
+
+def _leave_pending(box: Box, session_id: str, *, written_at: float = 0.0) -> Path:
+    record = Pending(session_id=session_id, source="clear", seat=None, os_start=T0, claude_pid=PID, written_at=written_at)
+    return write_pending(identity_dir(box.config), record, epoch_seconds(T0))
+
+
+def test_a_hook_that_gave_up_while_the_server_was_creating_leaves_no_pending_file_behind(
+        box: Box, short_lock_wait: float) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    create, gave_up = box.engine.create_ephemeral, []
+
+    def create_while_the_hook_gives_up(**kwargs):
+        if not gave_up:
+            gave_up.append(_returns(lambda: _hook_leg(box, "clear", SID_1)))
+        return create(**kwargs)
+
+    box.engine.create_ephemeral = create_while_the_hook_gives_up
+    box.now[0] += 61
+    assert lease.tick().rebound
+    assert gave_up[0].outcome.row == "create_locked" and "later heartbeat" in gave_up[0].text()
+    assert pending_files(identity_dir(box.config)), "the hook left its payload"
+    box.now[0] += 61
+    assert lease.tick().renewed
+    assert not pending_files(identity_dir(box.config))
+
+
+def test_a_pending_file_of_a_session_the_process_has_left_is_dropped_unbound(box: Box) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_2)
+    _leave_pending(box, SID_1)
+    assert not box.claude().tick().pending_bound
+    assert box.created() == 0 and not pending_files(identity_dir(box.config))
+
+
+def test_a_removal_and_a_failed_rebind_never_bind_under_the_session_id_a_pending_file_kept(box: Box) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    renew = box.engine.renew
+
+    def a_hook_leaves_its_payload_during_the_renewal(identity: str, generation: int, client_version: str | None = None):
+        _leave_pending(box, SID_1)
+        box.engine.renew = renew
+        return renew(identity, generation, client_version)
+
+    box.engine.renew = a_hook_leaves_its_payload_during_the_renewal
+    box.engine.refuse["create_ephemeral"] = _refuse(500, "boom", "no")
+    box.now[0] += 61
+    assert lease.tick().removed and lease.identity is None
+    del box.engine.refuse["create_ephemeral"]
+    box.procs.set_session(PID, SID_2)                                # a /clear the server's next heartbeat sees
+    box.now[0] += 61
+    assert lease.tick().rebound
+    assert box.token_file().session_ids == (SID_2,), "nothing was bound under the earlier session id"
+
+
+@pytest.mark.parametrize("answer", ["bound", "stale"])
+def test_a_pending_file_published_after_the_one_read_is_not_deleted_with_it(
+        box: Box, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_2)
+    path = _leave_pending(box, SID_2 if answer == "bound" else SID_1, written_at=1.0)
+    take = identity_lease.take_pending
+
+    def a_hook_publishes_after_the_read(*args):
+        found = take(*args)
+        _leave_pending(box, SID_2, written_at=2.0)
+        return found
+
+    monkeypatch.setattr(identity_lease, "take_pending", a_hook_publishes_after_the_read)
+    assert box.claude().tick().pending_bound is (answer == "bound")
+    assert read_pending(path).written_at == 2.0
+    assert [p.name for p in identity_dir(box.config).iterdir() if "claimed" in p.name] == []
+
+
+@pytest.mark.parametrize(("env", "start_read", "why"), [
+    ({"NX_IDENTITY_LEASE": "0"}, True, "NX_IDENTITY_LEASE=0"),
+    ({}, False, "start time cannot be read"),
+])
+def test_a_hook_that_gives_up_the_lock_promises_no_server_bind_that_cannot_happen(
+        box: Box, short_lock_wait: float, env: dict, start_read: bool, why: str) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    if not start_read:
+        box.procs.os_start_unreadable.add(PID)
+    box.procs.set_session(PID, SID_1)
+    with creating_locked(_own_path(box)):
+        result = _returns(lambda: identity_bind.bind_at_session_start(
+            SID_1, "startup", env=env, claude_pid=PID, procs=box.procs, client=box.engine, config_dir=box.config,
+            clock=lambda: box.now[0], sleep=lambda s: None))
+    assert result.outcome.row == "create_locked"
+    assert why in result.text() and "stays unbound" in result.text() and "later heartbeat" not in result.text()
+    assert not pending_files(identity_dir(box.config))
+
+
+def test_the_default_lock_wait_leaves_the_hook_well_inside_its_session_start_budget(box: Box) -> None:
+    """The unpatched default. hooks.json gives the SessionStart hook 40 s for this leg, the registry wait, the process
+    probes and every engine call together."""
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    out: list = []
+    thread = threading.Thread(target=lambda: out.append(_hook_leg(box, "startup", SID_1)), daemon=True)
+    with creating_locked(_own_path(box)):
+        started = time.monotonic()
+        thread.start()
+        thread.join(15.0)
+        took = time.monotonic() - started
+        assert out, f"the hook still waits on the lock after {took:.0f} s"
+    assert out[0].outcome.row == "create_locked"
+    assert took >= 1.0, "another binder's create is a few round trips: the hook waits for it"
+
+
+@pytest.mark.parametrize("suffix", [".lock", ".tmp"])
+def test_one_leftover_that_cannot_be_removed_leaves_the_others_removed(
+        box: Box, monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+    directory = identity_dir(box.config)
+    for pid in (555, 556, 557):
+        with creating_locked(token_path(directory, pid, 1)), locked(token_path(directory, pid, 1)):
+            pass
+        tmp = directory / f"{pid}.1.token.{pid}.tmp"
+        tmp.write_text("{", encoding="utf-8")
+        os.utime(tmp, (time.time() - 3600,) * 2)
+    stuck: list[Path] = []
+    unlink = Path.unlink
+
+    def the_first_is_held_open(path: Path, *args, **kwargs):
+        if path.name.endswith(suffix) and not stuck:
+            stuck.append(path)
+        if path in stuck:
+            raise PermissionError(f"held open: {path.name}")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", the_first_is_held_open)
+    clean_local_files(directory, box.procs, host=HOST)
+    assert [p.name for p in directory.iterdir() if p.name.endswith((".lock", ".tmp"))] == [stuck[0].name]

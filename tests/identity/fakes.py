@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus.identity.bind_client import IdentityApiError
+from nexus.identity.holder import CommandLine
 
 HOST = "testhost"
 
@@ -32,7 +33,7 @@ class FakeProcesses:
         self.platform = platform
         self.procs: dict[int, str] = {}
         self.os_start_unreadable: set[int] = set()   # pids that run but whose start time the probe cannot read
-        self.launched: dict[int, str] = {}           # pid -> command line
+        self.launched: dict[int, tuple[str, ...]] = {}   # pid -> argv
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
     def start(self, pid: int, os_start: str, *, started_at: int | None = None, session_id: str = "s-0",
@@ -41,7 +42,7 @@ class FakeProcesses:
         """A running process, launched with ``-n`` *name* when it has one. *os_start* is the UTC instant
         ``2026-11-17T08:00:00Z``. A later :meth:`write_registry` renames the session and leaves the command line."""
         self.procs[pid] = os_start
-        self.launched[pid] = f"claude -n {name}" if name else "claude"
+        self.launched[pid] = ("claude", "-n", name) if name else ("claude",)
         if registry:
             self.write_registry(pid, started_at if started_at is not None else pid * 1000, os_start,
                                 session_id=session_id, name=name, entrypoint=entrypoint, kind=kind, tmux=tmux)
@@ -74,8 +75,9 @@ class FakeProcesses:
     def alive(self, pid: int) -> bool:
         return pid in self.procs
 
-    def command_line(self, pid: int) -> str:
-        return self.launched.get(pid, "") if pid in self.procs else ""
+    def command_line(self, pid: int) -> CommandLine | None:
+        argv = self.launched.get(pid) if pid in self.procs else None
+        return None if argv is None else CommandLine(argv, exact=True)
 
     def os_start(self, pid: int) -> str | None:
         return None if pid in self.os_start_unreadable else self.procs.get(pid)

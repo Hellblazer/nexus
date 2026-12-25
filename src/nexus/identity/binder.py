@@ -184,9 +184,9 @@ class SessionBinder:
             self._seen = self._file_identity(facts)
             return self._apply(facts)
         except CreateLockBusy:
+            # no promise of a later bind here: the hook knows whether anything is left for one (identity_bind)
             return BindOutcome("unbound", "create_locked", notices=[
-                "identity: not bound yet, another process of this session is still making its identity; the MCP server "
-                "binds this session on a later heartbeat"])
+                "identity: not bound yet, another process of this session is still making its identity"])
         except IdentityUnavailableError as exc:
             return BindOutcome("unbound", "engine_unavailable", notices=[f"identity: not bound, the engine is not answering ({exc})"])
         except IdentityApiError as exc:

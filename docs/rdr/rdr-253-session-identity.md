@@ -670,7 +670,13 @@ Claude Desktop session, and it is not known whether the registry already holds
 the resumed session id when the hook runs at an in-process `/resume` (confirmed
 for `/clear` only; Critical Assumption 1). If it does not, the hook's wait ends
 without a registry entry that matches, so it binds nothing at that `/resume`
-and writes a pending file.
+and writes a pending file. The hook writes the same file in a second case: it
+must create an identity while another binder of its process (the MCP server)
+has held the creation lock for 5 seconds. In either case, when the process's
+start time cannot be read or `NX_IDENTITY_LEASE=0`, the server cannot bind, so
+the hook writes nothing and says so. The server takes a file only while its
+session id is the one the registry has now, and drops any other. A server that
+is already bound deletes its process's pending file without binding from it.
 
 **Take-over.** `nx identity claim <seat> --take-over` supersedes a live
 holder. It runs only from an interactive Claude session: its nearest Claude

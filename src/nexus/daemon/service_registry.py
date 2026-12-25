@@ -73,6 +73,10 @@ from nexus.bounded_subprocess import run_bounded
 from nexus.daemon.footprint import FootprintGauge
 from nexus.util import win_console
 from nexus.util.process_group import KILL_SIGNAL
+from nexus.util.procargs import (  # parse_procargs2_environment is re-exported: the macOS block parse moved out (nexus-fban1)
+    darwin_procargs_environment as _darwin_procargs_environment,
+    parse_procargs2_environment,  # noqa: F401
+)
 from nexus.util.stable_cwd import (  # noqa: F401 — re-exported: the detached-daemon cwd rule (nexus-x3m8e); stdlib-only so the hooks can share it, re-exported here as its home
     REPO_ROOT_ENV,
     current_project_root,
@@ -2797,94 +2801,6 @@ def process_environment_values(
         if sep and key in wanted:
             out[wanted[key]] = value.decode("utf-8", "replace")
     return out
-
-
-def parse_procargs2_environment(data: bytes) -> list[bytes] | None:
-    """The environment entries of a macOS ``KERN_PROCARGS2`` block, or
-    ``None`` when the block is not internally consistent (nexus-oacd3).
-
-    Layout: ``int32 argc`` (host order), the exec path and its NUL, NUL
-    padding, ``argc`` NUL-terminated argv strings, then the environment
-    strings, each NUL-terminated. A pure function over bytes so every
-    platform's tests exercise it.
-
-    nexus-wnbba: the padding rounds the exec path and its NUL up to a multiple
-    of 8 bytes, so argv[0] starts at ``4 + roundup(len(path) + 1, 8)``
-    (measured on Darwin 27 arm64, 2026-10-21: exec paths of 14 to 30 bytes,
-    argv[0] empty and not). Skipping NULs instead swallows an empty argv[0],
-    which is itself one NUL, and reads every later string one place off. When
-    the bytes up to that offset are not all NUL (a block that does not follow
-    the rule), the parse falls back to skipping the NUL run.
-
-    Every length is checked before it is used. ``None`` (never ``[]`` and
-    never a slice of the wrong region) for: fewer than 4 bytes, a negative
-    ``argc``, an exec path with no terminator, fewer than ``argc`` argv
-    strings in the block (``argc`` too big, or a block truncated inside
-    argv), and an environment region whose last entry is unterminated (a
-    truncated read). A block with an empty environment is a clean ``[]``.
-    """
-    if len(data) < 4:
-        return None
-    try:
-        (argc,) = struct.unpack_from("i", data, 0)
-    except struct.error:
-        return None
-    if argc < 0:
-        return None
-    pos = data.find(b"\x00", 4)
-    if pos < 0:
-        return None  # no exec-path terminator
-    path_with_nul = pos + 1 - 4
-    argv_start = 4 + -(-path_with_nul // 8) * 8
-    if argv_start <= len(data) and not data[pos:argv_start].strip(b"\x00"):
-        pos = argv_start  # the kernel's padding rule: an empty argv[0] stays an argv string
-    else:
-        while pos < len(data) and data[pos] == 0:
-            pos += 1  # a block off the rule: skip the NUL run after the exec path
-    for _ in range(argc):
-        end = data.find(b"\x00", pos)
-        if end < 0:
-            return None  # fewer argv strings than argc claims
-        pos = end + 1
-    rest = data[pos:]
-    if rest and not rest.endswith(b"\x00"):
-        return None  # last environment entry cut off
-    return [part for part in rest.split(b"\x00") if part]
-
-
-def _load_libc() -> Any:
-    """The process's libc through ctypes; a seam so a test can stand in a libc
-    that lacks ``sysctl`` without patching ``ctypes`` process-wide."""
-    import ctypes  # noqa: PLC0415 — deferred: only the macOS branch needs it
-
-    return ctypes.CDLL(None, use_errno=True)
-
-
-def _darwin_procargs_environment(pid: int) -> list[bytes] | None:
-    """The environment entries from macOS ``KERN_PROCARGS2`` for *pid*.
-
-    ``None`` when the sysctl refuses (a process of another user, or gone),
-    reports an implausible size, or returns a block
-    :func:`parse_procargs2_environment` rejects.
-    """
-    import ctypes  # noqa: PLC0415 — deferred: only the macOS branch needs it
-
-    libc = _load_libc()
-    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2, pid
-    size = ctypes.c_size_t(0)
-    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
-        return None
-    if size.value < 4 or size.value > _MAX_PROCARGS2_BYTES:
-        return None
-    buf = ctypes.create_string_buffer(size.value)
-    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-        return None
-    return parse_procargs2_environment(buf.raw[: min(size.value, len(buf))])
-
-
-#: Upper bound on a KERN_PROCARGS2 block we will allocate for (macOS ARG_MAX is
-#: 1 MiB; anything far past that is not a real exec block).
-_MAX_PROCARGS2_BYTES: int = 8 * 1024 * 1024
 
 
 def process_config_dir(

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import structlog.testing
 
-from nexus.hooks.identity_bind import launch_name_from_args
+from nexus.hooks.identity_bind import launch_name_of
 from nexus.identity import hostname
 from nexus.identity.delegated import check_dispatcher, delegated_token_path
 from nexus.identity.binder import LaunchFacts, SessionBinder
@@ -429,7 +429,7 @@ class _Day:
         entry = read_registry_entry(pid, self.procs.sessions_dir)
         assert entry is not None
         facts.with_registry(entry)
-        facts.name = launch_name_from_args(self.procs.command_line(pid))     # as the hook reads it
+        facts.name = launch_name_of(self.procs, pid)[0]     # as the hook reads it
         return binder.bind(facts)
 
 

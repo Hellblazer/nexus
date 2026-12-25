@@ -101,6 +101,27 @@ def delete_pending(path: Path) -> None:
         pass
 
 
+def discard_pending(path: Path, record: Pending) -> None:
+    """Delete the pending file at *path* if it still holds *record*. A hook may have published a newer payload under the
+    same name since *record* was read; that one is left. The file is renamed aside before it is compared, so nothing
+    published between the compare and the delete can be lost. Best effort."""
+    path = Path(path)
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex}.claimed")
+    try:
+        os.rename(path, claimed)
+    except OSError:
+        return
+    if read_pending(claimed) != record:
+        try:
+            os.link(claimed, path)          # put it back, unless a still newer one is there already
+        except FileExistsError:
+            pass
+        except OSError:                     # a filesystem with no hard links
+            with contextlib.suppress(OSError):
+                os.replace(claimed, path)
+    delete_pending(claimed)
+
+
 def pending_files(directory: Path) -> list[Path]:
     try:
         return sorted(p for p in Path(directory).iterdir() if parse_pending_name(p) is not None)
