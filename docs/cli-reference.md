@@ -4275,8 +4275,12 @@ it says when the last session start was recorded, or "no session start
 recorded" when the detector has never run. It warns when there are any, when
 the last start could not write its marker, and when the markers cannot be read;
 it never fails the sweep. The user of the affected session is also told at its
-next prompt, with `/clear` advised only after a lost startup or clear (after a
-resume, compaction or fork it would drop the conversation). Another session's
+next prompt, with `/clear` advised only where the session the user is then in
+began with a startup or a clear (after a resume, compaction or fork it would
+drop the conversation). On Windows, where the cancel can miss the hook process,
+the limit is counted from when Claude Code started the hook's first process,
+and a run that ends in the last half second of it is still counted: its output
+may not have been read, and writing it succeeds either way. Another session's
 start adds one line about it for the model only once the affected Claude Code
 process is gone, or when no prompt there will tell it (a plugin without the
 notice, or no `CLAUDE_PID` in the hook's environment). A lost start of an
