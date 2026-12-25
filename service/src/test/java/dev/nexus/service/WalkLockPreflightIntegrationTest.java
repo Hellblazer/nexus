@@ -28,6 +28,8 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -63,28 +65,36 @@ class WalkLockPreflightIntegrationTest {
         return 100 + 80 * 4 + 19 * leaves;
     }
 
-    @Test
-    void pg19ReadsTheServerVersionAndBoundsSharedEntriesDuringTheWalk() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {32, 64})
+    void pg19ReadsTheServerVersionAndBoundsSharedEntriesDuringTheWalk(int locksPerTransaction) throws Exception {
         var image = DockerImageName.parse(PgContainerRecipe.imageFor("1.0.0-pg19"));
         try (var pg = PgContainerHelper.newContainer(image)) {
             var command = new java.util.ArrayList<>(List.of(pg.getCommandParts()));
             command.addAll(List.of("-c", "max_connections=20", "-c", "autovacuum_worker_slots=16",
                 "-c", "max_worker_processes=8", "-c", "max_wal_senders=10",
-                "-c", "max_prepared_transactions=0", "-c", "max_locks_per_transaction=32"));
+                "-c", "max_prepared_transactions=0", "-c", "max_locks_per_transaction=" + locksPerTransaction));
             pg.setCommand(command.toArray(new String[0]));
             pg.start();
             Hygiene001NotNullMigrationRlsTest.bootstrapAdminRole(pg, ADMIN, ADMIN_PASS);
             try (HikariDataSource ds = pool(pg)) {
                 migrateUpTo(ds, WALK);
-                // Nine tokens plus default. The estimate exceeds 32 x 56, but this isolated walk fits.
                 seedTokenTenants(pg, 9);
                 long expected = estimate(leaves(9));
-                assertThatThrownBy(() -> SchemaMigrator.migrate(ds))
-                    .isInstanceOf(MigrationException.class)
-                    .hasMessageContaining("about " + expected + " relation locks")
-                    .hasMessageContaining("1792 (max_locks_per_transaction 32 x 56 backend and prepared-transaction slots)");
-                assertThat(walkApplied(pg)).isFalse();
-                measureSharedEntriesBeforeCommit(ds, expected);
+                long capacity = lockTableCapacity(pg);
+                assertThat(capacity).as("PG19 counts two special workers").isEqualTo(56L * locksPerTransaction);
+                if (locksPerTransaction == 32) {
+                    assertThat(capacity).isLessThan(expected);
+                    assertThatThrownBy(() -> SchemaMigrator.migrate(ds))
+                        .isInstanceOf(MigrationException.class)
+                        .hasMessageContaining("about " + expected + " relation locks")
+                        .hasMessageContaining("1792 (max_locks_per_transaction 32 x 56 backend and prepared-transaction slots)");
+                    assertThat(walkApplied(pg)).isFalse();
+                } else {
+                    // The shared table must let the walk exceed its estimate for the bound to be falsifiable.
+                    assertThat(capacity).isGreaterThan(expected);
+                    measureSharedEntriesBeforeCommit(ds, expected);
+                }
             }
         }
     }
