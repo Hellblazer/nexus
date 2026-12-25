@@ -333,10 +333,14 @@ class IdentityRetentionTest {
             }));
             assertThat(taken.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             var pass = java.util.concurrent.CompletableFuture.supplyAsync(() -> env.repo.runRetention(t));
-            assertThat(PgActivityProbe.waitsOnALock(env.pg, "%identity_records%for update%"))
-                .as("the pass is waiting for the row").isTrue();
-            commit.countDown();
-            taker.join();
+            try {
+                // The table name only: the server cuts a long statement's text before its "for update".
+                assertThat(PgActivityProbe.waitsOnALock(env.pg, "%identity_records%"))
+                    .as("the pass is waiting for the row").isTrue();
+            } finally {
+                commit.countDown();
+                taker.join();
+            }
             assertThat(pass.get(30, java.util.concurrent.TimeUnit.SECONDS))
                 .as("released again: %s", releasedAgain).containsEntry("tombstoned", 0).containsEntry("failed", 0);
             assertThat(storedState(t, id)).isEqualTo(releasedAgain ? "unheld" : "live");
