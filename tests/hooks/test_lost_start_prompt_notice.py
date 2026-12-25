@@ -6,6 +6,7 @@ directory holding markers the CLI's own writer wrote.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -137,6 +138,34 @@ def test_a_settings_problem_and_a_lost_start_are_one_message(tmp_path: Path, con
     message = out["systemMessage"]
     assert "conexus: An earlier session start" in message and "did you mean subagent_git" in message
     assert "did not finish" in _context(out) and "1 problem" in _context(out)
+
+
+#: Runs the notice with a settings reader that raises.
+_BROKEN_SETTINGS_DRIVER = (
+    "import runpy, sys\n"
+    "scripts, script = sys.argv[1], sys.argv[2]\n"
+    "sys.path.insert(0, scripts)\n"
+    "import _audience\n"
+    "def boom(*args, **kwargs):\n"
+    "    raise RuntimeError('unforeseen')\n"
+    "_audience.settings_problems = boom\n"
+    "sys.argv = [script]\n"
+    "runpy.run_path(script, run_name='__main__')\n"
+)
+
+
+def test_a_settings_part_that_raises_does_not_swallow_the_claimed_notice(
+    tmp_path: Path, config: Path, dead_pid: int, monkeypatch,
+) -> None:
+    _marker(config, dead_pid)
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(name, str(tmp_path))  # where the session's first-prompt mark goes
+    scripts = PLUGIN / "hooks" / "scripts"
+    proc = subprocess.run(  # noqa: S603 -- this interpreter, a fixed driver
+        [sys.executable, "-c", _BROKEN_SETTINGS_DRIVER, str(scripts), str(scripts / "settings_notice.py")],
+        input=json.dumps({"session_id": "s", "cwd": str(tmp_path)}), capture_output=True, text=True, timeout=60,
+        check=False, encoding="utf-8")
+    assert "did not finish" in _out(proc)["systemMessage"]
 
 
 def test_the_history_stays_bounded(tmp_path: Path, config: Path, dead_pid: int) -> None:
