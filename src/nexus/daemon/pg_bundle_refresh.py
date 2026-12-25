@@ -717,6 +717,12 @@ def _pending(config_dir: Path, tag: str, why: str) -> BundleRefresh:
     swaps, words = _outlook(config_dir, tag)
     if not swaps:
         return BundleRefresh(problem=words)  # no later run would swap it either
+    if below := _below_17(config_dir):  # only an unproven tree can still be swapped there, and nothing runs on it
+        return BundleRefresh(needs_human=(
+            f"the swapped-in PostgreSQL bundle is not proven yet, and settling it was held back: {why}. Only an "
+            f"attended `nx upgrade` on an idle engine settles it; the data move comes after: "
+            f"{pg_upgrade_text(below, config_dir)}."
+        ))
     return BundleRefresh(
         problem=f"held back: {why}",
         next_step=(
@@ -724,6 +730,17 @@ def _pending(config_dir: Path, tag: str, why: str) -> BundleRefresh:
             f"`nx daemon service install-binary {tag}` to do it now); `nx doctor` has a PostgreSQL bundle row until then."
         ),
     )
+
+
+def _below_17(config_dir: Path) -> int | None:
+    """The data directory's major when it is below 17, else ``None``; an unreadable one is ``None``."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    try:
+        major = pg_bundle.cluster_major(config_dir)
+    except pg_bundle.PgBundleSwapRefused:
+        return None
+    return major if major is not None and major < 17 else None
 
 
 # -- the idle gate of the converged-engine leg ---------------------------------------------------------

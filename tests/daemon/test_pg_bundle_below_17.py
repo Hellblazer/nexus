@@ -290,7 +290,23 @@ def test_an_unproven_tree_beside_a_below_17_cluster_is_held_like_any_other(world
 
     assert install_engine.call_count == 1, actions
     assert pg_bundle.swap_is_unproven(world.root) and world.stops == [], world.events
-    assert "held back" in "\n".join(actions), actions
+    said = "\n".join(actions)
+    assert "held back" in said and "attended `nx upgrade`" in said, said
+    # Below 17 no stack runs on the tree, and install-binary keeps it without settling it.
+    assert "keeps running" not in said and "install-binary" not in said, said
+    assert _command(said, "pg-upgrade")[-2:] == ["--config-dir", str(world.cfg)], said
+
+
+def test_a_corrupt_pg_version_beside_an_unproven_tree_does_not_stop_the_engine_change(world, monkeypatch):
+    _pin(monkeypatch, _HELD)
+    _era_tree(world, background=True)
+    (world.root / pg_bundle._UNPROVEN_FLAG).write_text("", encoding="utf-8")
+    (world.cfg / "postgres" / "PG_VERSION").write_text("not a version\n", encoding="utf-8")
+    _release(world)
+
+    actions, install_engine, _cycle = _converge(world, engine="older", unattended=True)
+
+    assert install_engine.call_count == 1 and "held back" in "\n".join(actions), actions
 
 
 # ── A tree of another major beside the old data directory ────────────────────
