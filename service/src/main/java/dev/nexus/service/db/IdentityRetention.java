@@ -36,7 +36,10 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  * not. A tombstone deletes the identity row, which cascades to its binding and
  * session-index rows, deletes its board entry, its memberships, its work rows and its mailbox, and writes one
  * {@code gc_audit} row. The counter keeps the numbers: an id is never issued twice. Binding rows older than 180
- * days go, never an identity's newest, and session-index rows whose binding rows went go with them.
+ * days go, never an identity's newest, and session-index rows whose binding rows went go with them. An
+ * {@code unheld} identity (never bound, or released) is neither ended nor lapsed, so no pass removes it.
+ * A pass takes each identity in its own transaction: one that fails is logged, counted as {@code failed} and
+ * left for the next pass, and the rest of the pass runs.
  *
  * <p>The purge is the same deletion on request, for a seat as well, but a seat keeps its record, aliases and
  * binding rows (permanent history). It answers an identity that {@code ended} or is {@code lapsed} with its holder
@@ -113,6 +116,9 @@ final class IdentityRetention {
         details.put("identity", rec.getId());
         details.put("kind", rec.getKind());
         details.put("state", rec.getState());
+        // What the removal was timed from: a gone verdict, or a lapse with none (gone_at null).
+        details.put("lapsed_at", IdentityRows.str(rec.getLapsedAt()));
+        details.put("gone_at", IdentityRows.str(rec.getGoneAt()));
         details.put("removed", removed);
         CatalogRepository.insertGcAuditRow(ctx, tenant, operation, "", actor, false, List.of(), details);
     }
@@ -165,11 +171,14 @@ final class IdentityRetention {
         return result;
     }
 
-    /** One retention pass over one tenant. Returns {@code tombstoned}, {@code bindings_pruned}, {@code sessions_pruned}. */
+    /**
+     * One retention pass over one tenant. Returns {@code tombstoned}, {@code failed} (identities whose lapse or removal
+     * threw, left for the next pass), {@code bindings_pruned}, {@code sessions_pruned}.
+     */
     Map<String, Integer> run(String tenant, java.time.Duration statementTimeout) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         OffsetDateTime cutoff = now.minusDays(TOMBSTONE_DAYS);
-        applyDueLapses(tenant, now, statementTimeout);
+        int failed = applyDueLapses(tenant, now, statementTimeout);
         List<String> due = scope.withTenant(tenant, ctx -> {
             SweepBounds.applyStatementTimeout(ctx, statementTimeout);
             return ctx.select(IDENTITY_RECORDS.ID).from(IDENTITY_RECORDS)
@@ -179,32 +188,39 @@ final class IdentityRetention {
         int tombstoned = 0;
         AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
         for (String id : due) {
-            tombstoned += scope.withTenant(tenant, ctx -> {
-                SweepBounds.applyStatementTimeout(ctx, statementTimeout);
-                // Re-read under the lock: a renewal or a rebind since the listing keeps the identity.
-                IdentityRecordsRecord rec = ctx.selectFrom(IDENTITY_RECORDS)
-                    .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
-                    .and(eligible(cutoff)).forUpdate().fetchOne();
-                if (rec == null) {
-                    return 0;
-                }
-                Removed owned = removeOwned(ctx, tenant, id, true);
-                audit(ctx, tenant, "identity_tombstone", "engine", rec, owned.counts());
-                wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: after the audit row
-                return 1;
-            });
-            notices.signal(tenant, wake.getAndSet(Set.of()));
+            try {
+                tombstoned += scope.withTenant(tenant, ctx -> {
+                    SweepBounds.applyStatementTimeout(ctx, statementTimeout);
+                    // Re-read under the lock: a renewal or a rebind since the listing keeps the identity.
+                    IdentityRecordsRecord rec = ctx.selectFrom(IDENTITY_RECORDS)
+                        .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.ID.eq(id))
+                        .and(eligible(cutoff)).forUpdate().fetchOne();
+                    if (rec == null) {
+                        return 0;
+                    }
+                    Removed owned = removeOwned(ctx, tenant, id, true);
+                    audit(ctx, tenant, "identity_tombstone", "engine", rec, owned.counts());
+                    wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: after the audit row
+                    return 1;
+                });
+                notices.signal(tenant, wake.getAndSet(Set.of()));
+            } catch (RuntimeException e) {
+                wake.set(Set.of());   // rolled back: nothing to wake anyone for
+                failed++;
+                log.warn("event=identity_retention_row_failed tenant={} id={} step=tombstone", tenant, id, e);
+            }
         }
         int[] pruned = {pruneBindings(tenant, now.minusDays(BINDING_RETENTION_DAYS), statementTimeout),
             pruneSessions(tenant, statementTimeout)};
         pruneOrphanScratch(tenant, statementTimeout);
         Map<String, Integer> out = new LinkedHashMap<>();
         out.put("tombstoned", tombstoned);
+        out.put("failed", failed);
         out.put("bindings_pruned", pruned[0]);
         out.put("sessions_pruned", pruned[1]);
-        if (tombstoned > 0 || pruned[0] > 0 || pruned[1] > 0) {
-            log.info("event=identity_retention tenant={} tombstoned={} bindings_pruned={} sessions_pruned={}", tenant,
-                tombstoned, pruned[0], pruned[1]);
+        if (tombstoned > 0 || failed > 0 || pruned[0] > 0 || pruned[1] > 0) {
+            log.info("event=identity_retention tenant={} tombstoned={} failed={} bindings_pruned={} sessions_pruned={}",
+                tenant, tombstoned, failed, pruned[0], pruned[1]);
         }
         return out;
     }
@@ -316,8 +332,9 @@ final class IdentityRetention {
      * Lapse is written lazily, when the engine reads a binding, so an identity that died and was never read has no
      * {@code lapsed} state for the 30-day rule to see. A delegated identity whose dispatcher died, or an ephemeral on a
      * host nothing lists, is exactly that, so the pass applies the lapses that are due on non-seat identities first.
+     * Returns how many of them threw.
      */
-    private void applyDueLapses(String tenant, OffsetDateTime now, java.time.Duration statementTimeout) {
+    private int applyDueLapses(String tenant, OffsetDateTime now, java.time.Duration statementTimeout) {
         List<String> ids = scope.withTenant(tenant, ctx -> {
             SweepBounds.applyStatementTimeout(ctx, statementTimeout);
             return ctx.select(IDENTITY_RECORDS.ID).from(IDENTITY_RECORDS)
@@ -326,20 +343,31 @@ final class IdentityRetention {
                 .and(IDENTITY_RECORDS.LAST_RENEWAL.lt(now.minusSeconds(IdentityRows.LAPSE_SECONDS)))
                 .orderBy(IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
         });
+        int failed = 0;
         for (String id : ids) {
-            scope.withTenant(tenant, ctx -> {
-                SweepBounds.applyStatementTimeout(ctx, statementTimeout);
-                IdentityRows.lapseIfDue(ctx, IdentityRows.lock(ctx, tenant, id), now);
-                return null;
-            });
+            try {
+                scope.withTenant(tenant, ctx -> {
+                    SweepBounds.applyStatementTimeout(ctx, statementTimeout);
+                    IdentityRecordsRecord rec = IdentityRows.lockIfPresent(ctx, tenant, id);
+                    if (rec != null) {   // null: purged since the listing
+                        IdentityRows.lapseIfDue(ctx, rec, now);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                failed++;
+                log.warn("event=identity_retention_row_failed tenant={} id={} step=lapse", tenant, id, e);
+            }
         }
+        return failed;
     }
 
     /**
      * Ephemeral or delegated, and, 30 days ago or more: ended; or lapsed and recorded gone; or lapsed, for a delegated
      * identity or one with no {@code gone} verdict at all. A verdict recorded after the lapse restarts an ephemeral's
-     * window at the verdict. Only a {@code leased} binding lapses without a verdict ({@link IdentityRows#lapseIfDue}),
-     * so a live or unleased holder is never eligible.
+     * window at the verdict, whether it came inside the 30 days or after them but before a pass removed the row. Only a
+     * {@code leased} binding lapses without a verdict ({@link IdentityRows#lapseIfDue}), so a live holder is never
+     * eligible, and an unleased one only after it ended or was recorded gone. An {@code unheld} row is never eligible.
      */
     private static org.jooq.Condition eligible(OffsetDateTime cutoff) {
         return IDENTITY_RECORDS.KIND.ne("seat").and(
