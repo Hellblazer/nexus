@@ -148,7 +148,7 @@ class IdentityRetentionTest {
         assertThat(env.tupleCount(t, "mailbox/" + id)).as("mailbox").isZero();
         assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
         assertThat(env.audit(t, "identity_tombstone").get(0).get(1)).as("the audit row says which rule: a lapse, no verdict")
-            .contains("\"lapsed_at\": \"" + lapsed + "\"").contains("\"gone_at\": null");
+            .contains("\"lapsed_at\":\"" + lapsed + "\"").contains("\"gone_at\":null");
         // A holder that wakes now finds no identity: its renewal and its start are refused, so it binds a new one.
         assertThat(env.post(t, "/" + id + "/renew", Map.of("generation", 1)).status()).isEqualTo(404);
         assertThat(env.post(t, "/" + id + "/bind", Map.of("event", "start", "expected_generation", 1,
@@ -171,8 +171,8 @@ class IdentityRetentionTest {
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
         env.clock.set(verdict.plus(Duration.ofDays(30)));
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 1);
-        assertThat(env.audit(t, "identity_tombstone").get(0).get(1)).contains("\"gone_at\": \"" + verdict + "\"")
-            .contains("\"lapsed_at\": \"" + lapsed + "\"");
+        assertThat(env.audit(t, "identity_tombstone").get(0).get(1)).contains("\"gone_at\":\"" + verdict + "\"")
+            .contains("\"lapsed_at\":\"" + lapsed + "\"");
     }
 
     /** The row is already past its 30 days, but no pass has run yet: the verdict still moves it to the gone rule. */
@@ -207,8 +207,9 @@ class IdentityRetentionTest {
     }
 
     /**
-     * One identity whose lapse always throws and one whose removal always throws, both sorting before a good one: the
-     * pass skips them, removes the good one and still runs its prunes. The throws are triggers on those two rows only.
+     * One identity whose lapse throws and one whose removal throws, both sorting before a good one: the pass skips them,
+     * removes the good one and still runs its prunes. Another transaction holds those two rows' locks for the whole pass,
+     * so each of their statements runs into the statement timeout.
      */
     @Test
     void aRowThatCannotBeLapsedOrRemovedIsSkippedAndThePassGoesOn() throws Exception {
@@ -219,39 +220,37 @@ class IdentityRetentionTest {
         String fine = ephemeral(t, "f3", 14, Map.of());
         assertThat(java.util.List.of(noLapse, noDelete, fine)).as("the pass takes them in this order").isSorted();
         env.putTuple(t, "mailbox/" + noDelete);
-        refuse(t, noLapse, "UPDATE");
-        refuse(t, noDelete, "DELETE");
         env.clock.set(T0.plus(Duration.ofDays(200)));
+        // noDelete is lapsed before the lock is taken, so only its removal is left to fail.
+        assertThat(env.get(t, "/" + noDelete).str("state")).isEqualTo("lapsed");
+
+        var locked = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> env.scope.withTenant(t, ctx -> {
+            ctx.selectFrom(IDENTITY_RECORDS)
+                .where(IDENTITY_RECORDS.TENANT_ID.eq(t)).and(IDENTITY_RECORDS.ID.in(noLapse, noDelete)).forUpdate().fetch();
+            locked.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        }));
         try {
-            Map<String, Integer> pass = env.repo.runRetention(t);
+            assertThat(locked.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            Map<String, Integer> pass = env.repo.runRetention(t, Duration.ofMillis(500));
             assertThat(pass).containsEntry("failed", 2).containsEntry("tombstoned", 1);
             assertThat(pass.get("bindings_pruned")).as("the prunes ran after the failures").isPositive();
-            assertThat(env.get(t, "/" + fine).status()).isEqualTo(404);
-            assertThat(env.get(t, "/" + noDelete).status()).as("rolled back whole").isEqualTo(200);
-            assertThat(env.tupleCount(t, "mailbox/" + noDelete)).isEqualTo(1);
-            assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
         } finally {
-            allow("UPDATE");
-            allow("DELETE");
+            release.countDown();
+            holder.join();
         }
+        assertThat(env.get(t, "/" + fine).status()).isEqualTo(404);
+        assertThat(env.get(t, "/" + noDelete).status()).as("rolled back whole").isEqualTo(200);
+        assertThat(env.tupleCount(t, "mailbox/" + noDelete)).isEqualTo(1);
+        assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
         assertThat(env.repo.runRetention(t)).as("left for the next pass").containsEntry("failed", 0).containsEntry("tombstoned", 2);
-    }
-
-    private void refuse(String tenant, String id, String operation) throws Exception {
-        try (var su = env.pg.createConnection(""); var st = su.createStatement()) {
-            st.execute("CREATE OR REPLACE FUNCTION nexus.test_refuse_row() RETURNS trigger LANGUAGE plpgsql AS "
-                + "$$ BEGIN RAISE EXCEPTION 'this row always fails'; END $$");
-            st.execute("CREATE TRIGGER test_refuse_" + operation.toLowerCase(java.util.Locale.ROOT) + " BEFORE " + operation
-                + " ON nexus.identity_records FOR EACH ROW WHEN (OLD.tenant_id = '" + tenant + "' AND OLD.id = '" + id
-                + "') EXECUTE FUNCTION nexus.test_refuse_row()");
-        }
-    }
-
-    private void allow(String operation) throws Exception {
-        try (var su = env.pg.createConnection(""); var st = su.createStatement()) {
-            st.execute("DROP TRIGGER IF EXISTS test_refuse_" + operation.toLowerCase(java.util.Locale.ROOT)
-                + " ON nexus.identity_records");
-        }
     }
 
     @Test

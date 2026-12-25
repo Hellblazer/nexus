@@ -39,7 +39,7 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  * days go, never an identity's newest, and session-index rows whose binding rows went go with them. An
  * {@code unheld} identity (never bound, or released) is neither ended nor lapsed, so no pass removes it.
  * A pass takes each identity in its own transaction: one that fails is logged, counted as {@code failed} and
- * left for the next pass, and the rest of the pass runs.
+ * left for the next pass, and the rest of the pass runs; the scheduled sweep then leaves the tenant unstamped.
  *
  * <p>The purge is the same deletion on request, for a seat as well, but a seat keeps its record, aliases and
  * binding rows (permanent history). It answers an identity that {@code ended} or is {@code lapsed} with its holder

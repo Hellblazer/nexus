@@ -2048,9 +2048,17 @@ public final class NexusService {
             }
 
             // Arm 4 (RDR-253 Step 1, nexus-hczdo.1.1): identity retention, tombstones and binding-row pruning. One bounded
-            // pass per visit (IdentityRetention.PASS_LIMIT); failure is contained like the arms above.
+            // pass per visit (IdentityRetention.PASS_LIMIT); failure is contained like the arms above. The pass itself goes
+            // on past an identity it cannot lapse or remove and counts it, so that count fails the arm too: the tenant keeps
+            // its old stamp.
             try {
-                identityRepo.runRetention(tenant, statementTimeout);
+                int failed = identityRepo.runRetention(tenant, statementTimeout).get("failed");
+                if (failed > 0) {
+                    complete = false;
+                    tenantCause = worseTupleSweepCause(tenantCause, TupleSweepIncompleteCause.TENANT_ERROR);
+                    log.warn("event=tuple_sweep_arm_failed arm=identity_retention tenant={} failed_identities={}",
+                            tenant, failed);
+                }
             } catch (Exception ex) {
                 complete = false;
                 tenantCause = worseTupleSweepCause(tenantCause, TupleSweepIncompleteCause.TENANT_ERROR);
