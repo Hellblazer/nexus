@@ -695,6 +695,10 @@ def _probe(
     recall = sum(recalls) / len(recalls)
     report.examined["hnsw_probed"] += 1
     report.probes.append(Probe(database, name, used, total, len(recalls), recall))
+    _log.info(
+        "pg_validate_hnsw_probe", database=database, index=name, used_index=used, rows=total, queries=len(recalls),
+        recall=round(recall, 4),
+    )
     if recall < HNSW_RECALL_THRESHOLD - 1e-9:
         report.fail(
             "hnsw_recall", database, name,

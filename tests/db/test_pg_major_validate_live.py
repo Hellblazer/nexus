@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The migration's validation against a real PostgreSQL 19 from the bundle (nexus-3rc7t.11). No engine, no JVM.
+
+A "source" cluster is built in the engine's shape (pgvector in schema ``nexus``, a tenant-partitioned chunk table with
+HNSW and GIN indexes and one per-collection partial HNSW index, forced row security) and its manifest is taken. Each
+test then validates a copy of its data directory, as the migration validates the upgraded one. The logic of each
+failure is in ``test_pg_major_validate.py``; this file proves the statements run on a real server and that a healthy
+cluster passes them.
+
+The bundle is the pinned engine tag's once that tag's default is PostgreSQL 19, and :data:`PG19_TAG`'s before then,
+downloaded once through the product's signed-download seam into the per-tag test cache. A bundle that cannot be
+provisioned, or is not PostgreSQL 19, is an ERROR here and never a skip: with a skip this file would pass having
+examined nothing.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from nexus._locking import lock_file, unlock_file
+from nexus.bounded_subprocess import run_bounded
+from nexus.daemon.binary_install import PINNED_SERVICE_TAG
+from nexus.db import pg_provision as pp
+from nexus.db.pg_bundle import ensure_pg_bundle, extracted_bin_dir
+from nexus.db.pg_upgrade import validate as v
+from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner
+from tests._child_process import integration_pg_conf, pg_data_tempdir
+from tests.db._service_fixture import _install_pg_bundle_with_tuf_retry, substrate_cache_root
+
+pytestmark = [
+    pytest.mark.no_service_jar,
+    # The private server's process control is POSIX-only; Windows is nexus-3rc7t.32.
+    pytest.mark.skipif(sys.platform == "win32", reason="the migration runner for Windows is nexus-3rc7t.32"),
+]
+
+#: A published engine tag whose default bundle is PostgreSQL 19, for as long as the pin's is 17.
+PG19_TAG = "engine-service-v1.0.3"
+PASSWORD = "nxv-live-test-password"
+ROWS_PER_COLLECTION = 500
+TENANTS = ("t1", "t2")
+#: Rows a tenant's leaf holds: above ``hnsw.ef_search``, so the recall measured is the index's, not a full scan's.
+LEAF_ROWS = 3 * ROWS_PER_COLLECTION
+PCI = "nexus.pci_chunks_t1_1"
+ORDER_INDEX = "nexus.catalog_documents_order"
+
+_SCHEMA = f"""
+CREATE SCHEMA nexus;
+CREATE EXTENSION vector SCHEMA nexus;
+CREATE EXTENSION pg_trgm SCHEMA nexus;
+CREATE EXTENSION pg_background SCHEMA nexus;
+
+CREATE TABLE nexus.chunks (
+    tenant_id text NOT NULL, collection_id bigint NOT NULL, chash bytea NOT NULL, chunk_text text NOT NULL,
+    embedding_384 nexus.vector(384),
+    chunk_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english'::regconfig, chunk_text)) STORED,
+    CONSTRAINT chunks_pk PRIMARY KEY (tenant_id, collection_id, chash)
+) PARTITION BY LIST (tenant_id);
+CREATE TABLE nexus.chunks_t1 PARTITION OF nexus.chunks FOR VALUES IN ('t1');
+CREATE TABLE nexus.chunks_t2 PARTITION OF nexus.chunks FOR VALUES IN ('t2');
+
+SELECT pg_catalog.setseed(0.42);
+INSERT INTO nexus.chunks (tenant_id, collection_id, chash, chunk_text, embedding_384)
+SELECT t.tenant, c.collection, sha256(convert_to(t.tenant || c.collection || '-' || g, 'UTF8')),
+       'chunk ' || g || ' of collection ' || c.collection || ' for ' || t.tenant,
+       (SELECT array_agg(random() - 0.5)::real[] FROM generate_series(1, 384) d WHERE g > 0)::nexus.vector
+FROM unnest(ARRAY['t1', 't2']) t(tenant), generate_series(1, 3) c(collection),
+     generate_series(1, {ROWS_PER_COLLECTION}) g;
+
+CREATE INDEX idx_chunks_embedding_384 ON nexus.chunks USING hnsw (embedding_384 nexus.vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+CREATE INDEX pci_chunks_t1_1 ON nexus.chunks_t1 USING hnsw (embedding_384 nexus.vector_cosine_ops)
+    WITH (m = 16, ef_construction = 200) WHERE collection_id = 1;
+CREATE INDEX idx_chunks_trgm ON nexus.chunks USING gin (chunk_text nexus.gin_trgm_ops);
+CREATE INDEX idx_chunks_tsv ON nexus.chunks USING gin (chunk_tsv);
+ALTER TABLE nexus.chunks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE nexus.chunks FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON nexus.chunks USING (tenant_id = current_setting('nexus.tenant', true));
+ANALYZE nexus.chunks;
+
+CREATE FUNCTION nexus.order_key(n integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT n';
+CREATE TABLE nexus.catalog_documents (tenant_id text, tumbler integer, PRIMARY KEY (tenant_id, tumbler));
+INSERT INTO nexus.catalog_documents SELECT 't1', g FROM generate_series(1, 2000) g;
+CREATE INDEX catalog_documents_order ON nexus.catalog_documents (nexus.order_key(tumbler));
+"""
+
+
+@dataclass
+class Source:
+    bins: pp.PgBinaries
+    root: Path
+    pgdata: Path
+    user: str
+    manifest: v.SourceManifest
+
+    def copy(self, name: str) -> Path:
+        target = self.root / name
+        shutil.copytree(self.pgdata, target, symlinks=True)
+        return target
+
+    def validate(self, pgdata: Path, workdir: Path) -> v.ValidationVerdict:
+        return v.validate_target(
+            self.bins, pgdata, self.manifest, user=self.user, password=PASSWORD, workdir=workdir,
+        )
+
+    def change(self, pgdata: Path, workdir: Path, sql: str) -> None:
+        """Run *sql* in the nexus database of *pgdata*, on a server of its own."""
+        with PrivateServer(self.bins, pgdata, workdir) as server:
+            self.runner(server.port).execute("nexus", sql)
+
+    def ask(self, pgdata: Path, workdir: Path, sql: str) -> list[dict]:
+        with PrivateServer(self.bins, pgdata, workdir) as server:
+            return self.runner(server.port).rows("nexus", sql)
+
+    def runner(self, port: int) -> PsqlRunner:
+        return PsqlRunner(self.bins.psql, port=port, user=self.user, password=PASSWORD)
+
+
+def _pg19_bin_dir() -> Path:
+    pinned = re.fullmatch(r"engine-service-v(\d+)\.\d+\.\d+", PINNED_SERVICE_TAG or "")
+    tag = PINNED_SERVICE_TAG if pinned and int(pinned.group(1)) >= 1 else PG19_TAG
+    cache_dir = substrate_cache_root() / tag
+    if (cached := extracted_bin_dir(cache_dir)) is not None:
+        return cached
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    # The substrate's lock for this tag, so parallel workers do not extract into one directory.
+    with (cache_dir.parent / f"{tag}.provision.lock").open("a+") as lock_fh:
+        lock_file(lock_fh, blocking=True)
+        try:
+            if (cached := extracted_bin_dir(cache_dir)) is not None:
+                return cached
+            (cache_dir / "service").mkdir(parents=True, exist_ok=True)
+            _install_pg_bundle_with_tuf_retry(tag, cache_dir)
+            return ensure_pg_bundle(cache_dir, search_dirs=[cache_dir / "service"])
+        finally:
+            unlock_file(lock_fh)
+
+
+def _bins() -> pp.PgBinaries:
+    bins = pp.PgBinaries.from_dir(_pg19_bin_dir())
+    if not bins.all_present():
+        pytest.fail(f"no PostgreSQL bundle: {bins.missing_names()} missing under {bins.bin_dir}")
+    done = run_bounded(
+        [str(bins.pg_ctl), "--version"], env=pp._bundle_lib_env([str(bins.pg_ctl)], None), timeout=60,
+    )
+    version = done.stdout.strip()
+    if done.returncode != 0 or not version.rsplit(" ", 1)[-1].startswith("19."):
+        pytest.fail(f"this test needs the PostgreSQL 19 bundle, found {version!r} under {bins.bin_dir}")
+    return bins
+
+
+@pytest.fixture(scope="module")
+def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
+    bins = _bins()
+    root = Path(pg_data_tempdir("nexus_pg_validate_"))
+    try:
+        pgdata, user = root / "source", pp.bootstrap_superuser()
+        pwfile = root / "pwfile"
+        pwfile.write_text(PASSWORD + "\n", encoding="utf-8")
+        argv = pp._initdb_argv(bins, pgdata, user, auth="scram-sha-256", pwfile=str(pwfile))
+        done = run_bounded(argv, env=pp._bundle_lib_env(argv, None), timeout=180)
+        assert done.returncode == 0, done.stderr
+        with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
+            conf.write("\n" + integration_pg_conf(str(pgdata)))
+
+        with PrivateServer(bins, pgdata, tmp_path_factory.mktemp("source-server")) as server:
+            runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
+            runner.execute("postgres", "CREATE DATABASE nexus")
+            runner.execute("nexus", _SCHEMA)
+            manifest = v.take_manifest(runner)
+        # What the migration does with it: written to disk and read back.
+        yield Source(bins, root, pgdata, user, v.SourceManifest.from_dict(manifest.to_dict()))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _checks(verdict: v.ValidationVerdict) -> set[str]:
+    return {f.check for f in verdict.failures}
+
+
+def test_the_manifest_holds_what_the_source_holds(source: Source) -> None:
+    db = source.manifest.databases["nexus"]
+    assert db.tables["nexus.chunks_t1"] == db.tables["nexus.chunks_t2"] == LEAF_ROWS
+    assert sorted(db.groups["nexus.chunks"]) == [
+        (t, str(c), ROWS_PER_COLLECTION) for t in TENANTS for c in (1, 2, 3)
+    ]
+    assert len(db.queries) == len(TENANTS) * 3 * v.QUERIES_PER_GROUP
+    # Each query is a stored vector, so its nearest row is itself, at distance zero.
+    assert all(len(q.top) == v.EXACT_K + v.EXACT_MARGIN and abs(q.top[0][1]) < 1e-6 for q in db.queries)
+    assert db.extensions["vector"] and "pg_background" in db.extensions
+    assert {m for _, _, m in db.indexes} == {"btree", "gin", "hnsw"}
+
+
+def test_a_faithful_copy_passes_every_check(source: Source, tmp_path: Path) -> None:
+    target = source.copy("faithful")
+
+    verdict = source.validate(target, tmp_path / "work")
+
+    assert (target / "PG_VERSION").read_text().strip() == "19"
+    assert verdict.ok, verdict.failures
+    assert verdict.repaired == ()
+    seen = verdict.examined
+    assert seen["databases"] >= 2  # nexus, postgres, template1
+    assert seen["btree_indexes"] > 100  # the system catalogs' and the data's
+    assert seen["gin_indexes"] >= 4  # two leaves, two indexes each
+    assert seen["exact_queries"] == len(source.manifest.databases["nexus"].queries)
+    assert seen["hnsw_probed"] == 3  # two leaf indexes and the per-collection one
+    probes = {p.index: p for p in verdict.probes}
+    assert probes[PCI].used_index == PCI and probes[PCI].rows == ROWS_PER_COLLECTION
+    assert all(p.recall >= v.HNSW_RECALL_THRESHOLD and p.used_index for p in verdict.probes)
+    assert {p.rows for p in verdict.probes} == {LEAF_ROWS, ROWS_PER_COLLECTION}
+    assert Path(verdict.server_log).is_file()
+    assert source.ask(target, tmp_path / "ask", "SELECT extname FROM pg_extension WHERE extname = 'amcheck'") == []
+
+
+def test_a_corrupt_btree_is_reindexed_and_the_copy_then_passes(source: Source, tmp_path: Path) -> None:
+    target = source.copy("corrupt")
+    # The index was built on n; the function now says -n, so no row has the entry it should. bt_index_check finds
+    # that with heapallindexed, and a REINDEX repairs it.
+    source.change(
+        target, tmp_path / "change",
+        "CREATE OR REPLACE FUNCTION nexus.order_key(n integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT -n'",
+    )
+
+    verdict = source.validate(target, tmp_path / "work")
+
+    assert verdict.ok, verdict.failures
+    assert [(r.database, r.index) for r in verdict.repaired] == [("nexus", ORDER_INDEX)]
+
+
+def test_a_lost_row_and_a_lost_index_are_each_named(source: Source, tmp_path: Path) -> None:
+    target = source.copy("lossy")
+    lost = source.manifest.databases["nexus"].queries[0]
+    source.change(
+        target, tmp_path / "change",
+        f"DELETE FROM nexus.chunks WHERE embedding_384 OPERATOR(nexus.=) '{lost.query}'::nexus.vector;\n"
+        f"DROP INDEX {PCI}",
+    )
+
+    verdict = source.validate(target, tmp_path / "work")
+
+    assert not verdict.ok
+    assert {"counts", "indexes", "exact_search"} <= _checks(verdict)
+    assert ("indexes", PCI) in {(f.check, f.subject) for f in verdict.failures}
+    counted = {f.subject for f in verdict.failures if f.check == "counts"}
+    assert f"nexus.chunks_{lost.tenant}" in counted and "nexus.chunks by tenant and collection" in counted
+
+
+def test_a_cluster_with_a_running_server_is_refused_and_left_running(source: Source, tmp_path: Path) -> None:
+    target = source.copy("busy")
+    with PrivateServer(source.bins, target, tmp_path / "first") as server:
+        verdict = source.validate(target, tmp_path / "second")
+
+        assert _checks(verdict) == {"server"} and "already running" in verdict.failures[0].detail
+        assert source.runner(server.port).rows("nexus", "SELECT 1 AS one") == [{"one": 1}]
