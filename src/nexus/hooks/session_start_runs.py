@@ -19,7 +19,8 @@ Who says it:
 * a later ``session-start`` adds one line to the model's context, but only for a marker no prompt will tell (one without
   ``notice_due``) or whose Claude process is gone, so that one session never takes the report of another that is still
   waiting to be prompted. ``notice_due`` is set when the plugin ships the notice, the run was attended and ``CLAUDE_PID``
-  named its Claude process;
+  named its Claude process. A later start of the same Claude process notes its own source on such a marker
+  (``now_source``), so that the prompt's advice fits the conversation the user is in;
 * ``nx doctor`` counts them.
 
 Whoever says it first moves the marker to ``hook-runs/unfinished/`` (the newest :data:`HISTORY_LIMIT` are kept). The verb
@@ -69,8 +70,12 @@ _MAX_MARKER_BYTES = 4096
 _MAX_PID = 2**31 - 1
 #: Sleeps between attempts to move or remove a marker a Windows scanner briefly holds.
 _RETRY_DELAYS_S = (0.05, 0.1, 0.25)
-#: On Windows the limit is shortened by this (at most a tenth of it): the verb starts after ``uv`` and the launcher, and
-#: there the stop can miss the hook process, which then finishes a run whose output was already discarded.
+#: On Windows the stop can miss the hook process, which then finishes a run whose output Claude Code has already dropped,
+#: and writing that output still succeeds: only Claude Code's own clock separates the two. It starts with the process it
+#: spawns (``uv``), so :func:`_spawned_at` reads it from there, and what is left after the last check (the write and the
+#: interpreter's exit, both on that clock) is this much, at most a tenth of the limit.
+_WRITE_MARGIN_S = 0.5
+#: When that process cannot be found the verb has only its own, later, clock, and allows this much for the difference.
 _LATE_MARGIN_S = 2.0
 _SOURCES = frozenset({"startup", "resume", "clear", "compact", "fork"})
 
@@ -395,21 +400,44 @@ def _warn(event: str, exc: BaseException) -> None:
     _emit("warning", event, error=f"{type(exc).__name__}: {str(exc)[:160]}")
 
 
+def _spawned_at(claude_pid: int) -> float | None:
+    """When the process Claude Code spawned for this hook was created (Unix time): the one of this process and its
+    ancestors whose parent is *claude_pid*. Windows only; None when the chain cannot be read or never reaches it."""
+    try:
+        from nexus._install import winproc_core  # noqa: PLC0415 -- Windows only
+        from nexus.session import _ppid_of  # noqa: PLC0415, PLC2701 -- the one parent-pid reader
+
+        pid = os.getpid()
+        for _ in range(12):  # python, launcher, nx-hook, python, uv: a few hops, and never a loop
+            parent = _ppid_of(pid)
+            if parent == claude_pid:
+                return winproc_core.process_creation_unix(pid, winproc_core.ctypes_win_info_api())
+            if not parent:
+                return None
+            pid = parent
+    except Exception as exc:  # noqa: BLE001 -- the verb's own clock serves
+        _warn("session_start_spawn_time_unread", exc)
+    return None
+
+
 class StartWatch:
     """One run of the verb: its own marker, and the lost starts it found. No method raises. Without a config directory and
     a limit it does nothing."""
 
     def __init__(self, *, config_dir: Path | None = None, timeout_s: float | None = None, claude_pid: int = 0,
-                 attended: bool = True, notice_due: bool = False, mono: Callable[[], float] = time.monotonic,
-                 platform: str = sys.platform) -> None:
+                 attended: bool = True, notice_due: bool = False, head_start: float | None = None,
+                 mono: Callable[[], float] = time.monotonic, platform: str = sys.platform) -> None:
         self._config_dir = config_dir
         self._timeout_s = timeout_s
         self._claude_pid = claude_pid
         self._attended = attended
         self._notice_due = notice_due
+        #: How long Claude Code had been counting when this watch began; None when that is not known.
+        self._head_start = head_start
         self._mono = mono
         self._platform = platform
         self._began = mono()
+        self._source = ""
         self._marker: Path | None = None
         self._found: list[Run] = []
 
@@ -430,8 +458,12 @@ class StartWatch:
             config_dir = nexus_config_dir()
             attended = env.get("CLAUDE_CODE_SESSION_ATTENDED") != "0"
             notice_due = bool(attended and _named_claude_pid(env) and (Path(plugin_root) / PROMPT_NOTICE_PATH).is_file())
-            watch = cls(config_dir=config_dir, timeout_s=timeout_s, claude_pid=_claude_pid(env), attended=attended,
-                        notice_due=notice_due, mono=mono, platform=platform)
+            claude_pid = _claude_pid(env)
+            head_start = None
+            if platform == "win32" and (spawned := _spawned_at(claude_pid)) is not None:
+                head_start = max(0.0, clock() - spawned)
+            watch = cls(config_dir=config_dir, timeout_s=timeout_s, claude_pid=claude_pid, attended=attended,
+                        notice_due=notice_due, head_start=head_start, mono=mono, platform=platform)
             error = watch.mark(session_id=session_id or "", source=source or "", now=clock())
             try:
                 _publish(config_dir / LAST_START_NAME, {"at": clock(), "error": error})
@@ -444,6 +476,7 @@ class StartWatch:
 
     def mark(self, *, session_id: str, source: str, now: float) -> str | None:
         """Write this run's marker; returns why it could not, or None."""
+        self._source = source
         if self._config_dir is None or self._timeout_s is None:
             return None
         try:
@@ -463,13 +496,30 @@ class StartWatch:
         if len(found) > HISTORY_LIMIT:  # where nobody is ever told, they must not pile up
             claim(self._config_dir, found[:-HISTORY_LIMIT])
             found = found[-HISTORY_LIMIT:]
+        for run in found:
+            if run.notice_due and run.claude_pid == self._claude_pid:
+                self._note_source(run.path)
         self._found = found if self._attended else []
 
+    def _note_source(self, marker: Path) -> None:
+        """The prompt that will tell of *marker* is in the conversation this run starts, not the lost one's: the notice
+        takes its advice from this source."""
+        try:
+            _publish(marker, {**_read_json(marker), "now_source": self._source})
+        except Exception as exc:  # noqa: BLE001 -- the notice then goes by the lost start's own source
+            _warn("session_start_marker_unnoted", exc)
+
     def _late(self) -> bool:
+        """Whether Claude Code has given up, or may before this run's output reaches it."""
         if self._timeout_s is None:
             return False
-        margin = min(_LATE_MARGIN_S, self._timeout_s * 0.1) if self._platform == "win32" else 0.0
-        return self._mono() - self._began >= self._timeout_s - margin
+        ran, margin = self._mono() - self._began, 0.0
+        if self._platform == "win32":  # elsewhere the stop reaches the process: a run past its limit never gets here
+            if self._head_start is None:
+                margin = min(_LATE_MARGIN_S, self._timeout_s * 0.1)
+            else:
+                ran, margin = ran + self._head_start, min(_WRITE_MARGIN_S, self._timeout_s * 0.1)
+        return ran >= self._timeout_s - margin
 
     def with_report(self, output: str | None) -> str | None:
         """*output* with the line about the lost starts this run claims, or *output* unchanged."""

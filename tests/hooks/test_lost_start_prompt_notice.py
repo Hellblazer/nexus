@@ -12,10 +12,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from nexus.hooks import session_start_runs as runs_mod
+from nexus.hooks.session_start_verb import run
 from tests.hooks.test_settings_problem_notice import PLUGIN, _context, _home, _out, _repo, _run
 
 CLAUDE = "4242"
@@ -83,6 +85,25 @@ def test_clear_is_advised_only_where_there_is_no_conversation_to_drop(
     _marker(config, dead_pid, source=source)
     message = _out(_prompt(tmp_path))["systemMessage"]
     assert message.endswith(f". {advice}"), message
+
+
+@pytest.mark.parametrize(("later", "advice"), [
+    *[(source, "Run `nx brief me` for your startup note; /clear would drop this conversation.")
+      for source in ("resume", "compact", "fork")],
+    ("clear", "Run /clear to start again, or `nx brief me` for your startup note."),
+])
+def test_the_advice_follows_the_session_the_user_is_in_now(
+    tmp_path: Path, config: Path, dead_pid: int, monkeypatch, later: str, advice: str,
+) -> None:
+    # A startup is lost, and before any prompt the same Claude Code resumes, compacts or clears: the real verb runs.
+    monkeypatch.setenv("CLAUDE_PID", str(os.getpid()))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(PLUGIN))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
+    _marker(config, dead_pid, pid=os.getpid(), source="startup", notice_due=True)
+    with patch("nexus.hooks.session_start", return_value="guidance"):
+        run({"session_id": "later", "source": later})
+    message = _out(_prompt(tmp_path))["systemMessage"]
+    assert "(startup, " in message and message.endswith(f". {advice}"), message
 
 
 def test_an_unattended_runs_lost_start_is_not_told_at_the_prompt(tmp_path: Path, config: Path, dead_pid: int) -> None:

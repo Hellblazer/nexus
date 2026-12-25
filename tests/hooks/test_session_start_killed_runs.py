@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
+from nexus._install import winproc_core
 from nexus.daemon import replace_guard
 from nexus.daemon.service_registry import pid_alive
 from nexus.doctor_session_starts import check_unfinished_session_starts
@@ -402,6 +403,17 @@ def test_the_same_claude_process_leaves_its_own_to_the_prompt(config: Path, with
         assert _live(config) == [name]
 
 
+def test_a_later_start_of_the_same_claude_process_notes_its_source_on_what_it_leaves(
+    config: Path, with_notice, lose, monkeypatch,
+) -> None:
+    with _claude_process() as mine, _claude_process() as theirs:
+        kept, other = lose(mine.pid, "mine0000-x", "startup"), lose(theirs.pid, "theirs00-x", "startup")
+        monkeypatch.setenv("CLAUDE_PID", str(mine.pid))
+        assert not _lost_lines(_start("resume"))
+        assert _body(config, kept)["now_source"] == "resume"
+        assert "now_source" not in _body(config, other)
+
+
 def test_a_claude_pid_taken_by_another_process_counts_as_gone(config: Path, with_notice, lose, monkeypatch) -> None:
     monkeypatch.setenv("CLAUDE_PID", "5555")
     with _claude_process() as claude:
@@ -635,6 +647,56 @@ def test_on_windows_the_limit_has_a_margin(config: Path, platform: str, late: bo
     ticks[0] += 39
     watch.finish()
     assert bool(_live(config)) is late
+
+
+@pytest.mark.parametrize(("head_start", "ran", "late"), [
+    (0.2, 39.0, False),   # finished and delivered, inside the margin the verb needs when it cannot see Claude's clock
+    (0.2, 39.4, True),    # what is left (the write, the exit) no longer fits
+    (10.0, 31.0, True),   # a slow uv: the verb ran 31 s, Claude Code had counted 41
+    (10.0, 29.0, False),
+])
+def test_on_windows_the_limit_runs_from_when_claude_code_started_the_hook(
+    config: Path, monkeypatch, head_start: float, ran: float, late: bool,
+) -> None:
+    asked: list[int] = []
+
+    def spawned(claude_pid: int) -> float:
+        asked.append(claude_pid)
+        return 1000.0 - head_start
+
+    monkeypatch.setattr(runs_mod, "_spawned_at", spawned)
+    ticks = [5.0]
+    watch = runs_mod.StartWatch.begin(session_id="s", source="clear", clock=lambda: 1000.0, mono=lambda: ticks[0],
+                                      platform="win32")
+    ticks[0] += ran
+    watch.finish()
+    assert asked == [4242]
+    assert bool(_live(config)) is late
+
+
+def test_off_windows_the_hooks_first_process_is_not_looked_for(config: Path, monkeypatch) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(runs_mod, "_spawned_at", asked.append)
+    runs_mod.StartWatch.begin(session_id="s", source="clear", platform="darwin").finish()
+    assert asked == []
+
+
+def test_the_hooks_first_process_is_the_ancestor_whose_parent_is_claude_code(monkeypatch) -> None:
+    parents = {os.getpid(): 30, 30: 20, 20: 10, 10: 1}
+    monkeypatch.setattr("nexus.session._ppid_of", parents.get)
+    monkeypatch.setattr(winproc_core, "ctypes_win_info_api", lambda: None)
+    monkeypatch.setattr(winproc_core, "process_creation_unix", lambda pid, api: float(pid))
+    assert runs_mod._spawned_at(10) == 20.0
+    assert runs_mod._spawned_at(30) == float(os.getpid())
+    assert runs_mod._spawned_at(999) is None, "a chain that never reaches Claude Code"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the process creation time is read on Windows only")
+def test_on_windows_the_creation_time_of_the_real_chain_is_read() -> None:
+    api = winproc_core.ctypes_win_info_api()
+    spawned = runs_mod._spawned_at(os.getppid())
+    assert spawned is not None and spawned == winproc_core.process_creation_unix(os.getpid(), api)
+    assert 0 <= time.time() - spawned < DAY
 
 
 def test_a_run_that_finishes_past_the_limit_keeps_its_marker_and_claims_nothing(config: Path, leftover) -> None:

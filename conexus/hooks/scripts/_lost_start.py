@@ -37,7 +37,8 @@ EFFECT_GUIDANCE = "its session guidance was lost"
 
 #: What the user reads; the model is told the line alone, since nothing here says whether the message was shown.
 USER_NOTICE = "conexus: {line} {advice}"
-#: ``/clear`` is advised only where the lost start had no conversation behind it.
+#: ``/clear`` is advised only where the session the user is now in has no conversation to drop: the source of the latest
+#: lost start, or of a later start of this Claude process (``now_source``).
 ADVICE_CLEAR = "Run /clear to start again, or `nx brief me` for your startup note."
 ADVICE_KEEP = "Run `nx brief me` for your startup note; /clear would drop this conversation."
 
@@ -183,7 +184,8 @@ def notice() -> "tuple[str, str] | None":
         if not runs:
             return None
         line = _line(runs)
-        advice = ADVICE_CLEAR if _latest(runs).get("source") in ("startup", "clear") else ADVICE_KEEP
+        latest = _latest(runs)
+        advice = ADVICE_CLEAR if latest.get("now_source", latest.get("source")) in ("startup", "clear") else ADVICE_KEEP
         return USER_NOTICE.format(line=line, advice=advice), line
     except BaseException:  # noqa: BLE001 -- a UserPromptSubmit hook never fails the prompt
         return None
