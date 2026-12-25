@@ -475,6 +475,7 @@ _NOT_SENDERS: dict[str, str] = {
     "nexus/db/t2/http_centroid_store.py": "MockTransport test seam; real requests use the mixin's headers",
     # third parties, not the engine
     "nexus/aspect_readers.py": "third-party URLs (HTTPS stat)",
+    "nexus/hooks/ask_notify.py": "third party: the URL the user set in ask_notify_url",
     "nexus/bib_enricher.py": "third party: bibliographic APIs",
     "nexus/bib_enricher_openalex.py": "third party: OpenAlex",
     "nexus/commands/catalog_cmds/backfill.py": "third-party URLs (ETag capture)",
