@@ -15,6 +15,7 @@ from pathlib import Path
 
 import structlog
 
+from nexus._winsec import make_user_dir
 from nexus.config import get_credential, local_embed_profile
 from nexus.daemon.local_engine_env import LOCAL_ENGINE_OPERATOR_ENVS, apply_local_engine_env
 from nexus.daemon.storage_service_daemon import local_engine_launcher
@@ -23,6 +24,8 @@ from nexus.db.onnx_model_root import ENV_MODEL_DIR, ENV_ORT_NATIVE_DIR, service_
 from nexus.db.pg_upgrade.engine_requests import SmokeResult, check_engine
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, QueryRunner
 from nexus.db.pg_upgrade.validate import SERVING_COLLECTION_SQL, SourceManifest, ValidationVerdict
+from nexus.db.service_endpoint import host_port_url, select_service_token
+from nexus.util.nx_argv import argv_off_cwd
 
 _log = structlog.get_logger(__name__)
 
@@ -152,7 +155,7 @@ def smoke_private(
     launch = local_engine_launcher(config_dir.absolute())  # the engine's cwd is the scratch directory
     avoid = {*avoid_ports, int(credentials["PG_PORT"])}
     workdir = workdir.absolute()
-    workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_user_dir(workdir)
     with PrivateServer(bins, pgdata, workdir, avoid_ports=avoid) as pg:
         if pg.port in avoid:
             raise RuntimeError("private PostgreSQL port overlaps a reserved endpoint")
@@ -164,7 +167,7 @@ def smoke_private(
             env = _engine_env(credentials, pgdata, pg.port, scratch, embedder)
             with tempfile.NamedTemporaryFile(prefix="engine-", suffix=".log", dir=workdir, delete=False) as log:
                 child = subprocess.Popen(
-                    launch(jvm_properties=(f"-Djava.io.tmpdir={scratch}",)), cwd=scratch, env=env,
+                    argv_off_cwd(launch(jvm_properties=(f"-Djava.io.tmpdir={scratch}",))), cwd=scratch, env=env,
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 try:
@@ -190,12 +193,16 @@ def smoke_live(
         raise RuntimeError("missing or invalid engine or PostgreSQL version")
     _require_major(Path(creds["PG_DATA"]), major)
     endpoint = ensure_storage_supervisor(config_dir).endpoint
-    if endpoint.get("host") != "127.0.0.1" or not endpoint.get("token"):
-        raise RuntimeError("the local engine did not publish an authenticated loopback endpoint")
+    if endpoint.get("host") != "127.0.0.1":
+        raise RuntimeError("the local engine did not publish a loopback endpoint")
+    # The bearer every client would use for this origin: it reads the lease of the process's config directory.
+    picked = select_service_token(host_port_url(endpoint["host"], endpoint["port"]), allow_mint=False)
+    if picked is None:
+        raise RuntimeError("no credential for the local engine: its lease carries no token")
     creds = pp._read_credentials(config_dir / pp.CREDENTIALS_FILENAME)  # the start may have moved the cluster's port
     runner = PsqlRunner(bins.psql, port=int(creds["PG_PORT"]), user=pp.bootstrap_superuser(),
                         password=creds[pp.SUPERUSER_PASS_KEY])
-    return check_engine(endpoint["port"], expected_version=expected_version, token=endpoint["token"],
+    return check_engine(endpoint["port"], expected_version=expected_version, token=picked[0],
                         sql_groups=sql_groups, populated=lambda: populated_groups(runner))
 
 

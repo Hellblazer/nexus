@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from nexus.db.client_identity import CLIENT_VERSION_HEADER, client_version
 from nexus.db.pg_upgrade import engine_requests
 from nexus.db.pg_upgrade.engine_requests import SmokeResult
 
@@ -33,6 +34,7 @@ _EMPTY = _holds()
 
 class _Engine:
     def __init__(self) -> None:
+        self.versions: list[str | None] = []
         self.calls: list[tuple[str, str, str | None, Any]] = []
         self.responses: dict[str, deque[tuple[int, Any]]] = defaultdict(deque)
         self.port = 0
@@ -58,6 +60,7 @@ def engine() -> Iterator[_Engine]:
             size = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(size)) if size else None
             engine.calls.append((self.command, self.path, self.headers.get("Authorization"), body))
+            engine.versions.append(self.headers.get(CLIENT_VERSION_HEADER))
             responses = engine.responses[self.path]
             status, payload = responses.popleft() if responses else (500, {"error": "unexpected request"})
             data = json.dumps(payload).encode()
@@ -274,3 +277,13 @@ def test_an_omitted_group_without_documents_needs_only_a_catalog_read(engine: _E
     assert engine_requests.check_engine(
         engine.port, expected_version="1.0.3", sql_groups=frozenset({_VOYAGE}), populated=_holds(voyage=None),
     ) == SmokeResult(searched=(), omitted=(_VOYAGE,))
+
+
+def test_every_request_names_the_client_version(engine: _Engine) -> None:
+    engine.ready()
+    engine.reply(_STATS, [{"name": "first", "count": 1, "embedding_model": _BGE}])
+    engine.reply(_SEARCH, [{"id": "seed1", "collection": "first"}])
+
+    engine_requests.check_engine(engine.port, expected_version="1.0.3", populated=_holds(bge="first"))
+
+    assert engine.versions and set(engine.versions) == {client_version()}

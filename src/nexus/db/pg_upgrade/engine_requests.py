@@ -13,6 +13,8 @@ from urllib.parse import urlencode
 
 import structlog
 
+from nexus.db.client_identity import client_identity_headers
+
 _log = structlog.get_logger(__name__)
 
 _READY_TIMEOUT_S: float = 120.0
@@ -47,7 +49,9 @@ def _request(
     # The address is literal and HTTPConnection neither follows redirects nor reads proxy settings.
     conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
     route = path.partition("?")[0]
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = client_identity_headers()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         if body is None:
             conn.request("GET", path, headers=headers)

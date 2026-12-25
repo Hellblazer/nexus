@@ -277,8 +277,11 @@ def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
     (config_dir / pp.CREDENTIALS_FILENAME).write_text(
         f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
     )
-    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port, "token": _LIVE_TOKEN})
+    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port})
     monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
+    monkeypatch.setattr(
+        "nexus.db.service_endpoint.discover_lease", lambda: (f"http://127.0.0.1:{engine.port}", _LIVE_TOKEN),
+    )
 
     def smoke() -> Any:
         return engine_smoke.smoke_live(
@@ -287,7 +290,33 @@ def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
 
     if not populated:
         assert smoke().searched == ()
+        asked = {auth for _, path, auth, _ in engine.calls if path.startswith(("/v1/catalog", "/v1/vectors"))}
+        assert asked == {f"Bearer {_LIVE_TOKEN}"}
         return
     database.append({"model": _BGE, "collection": "knowledge", "has_documents": True})
     with pytest.raises(RuntimeError, match=rf"lists no populated collection.*{_BGE}"):
         smoke()
+
+
+@pytest.mark.parametrize("published", [(None, None), ("http://127.0.0.1:1", _LIVE_TOKEN)])
+def test_the_live_smoke_sends_no_token_issued_for_another_engine(
+    engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, published: tuple[str | None, str | None],
+) -> None:
+    """No lease, or one published for another port: the smoke refuses, and nothing is asked of the engine."""
+    pgdata = tmp_path / "postgres"
+    pgdata.mkdir()
+    (pgdata / "PG_VERSION").write_text("19\n")
+    (config_dir / pp.CREDENTIALS_FILENAME).write_text(
+        f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
+    )
+    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port})
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
+    monkeypatch.setattr("nexus.db.service_endpoint.discover_lease", lambda: published)
+
+    with pytest.raises(RuntimeError, match="credential|token"):
+        engine_smoke.smoke_live(
+            19, bins=SimpleNamespace(psql=Path("/b/psql")), config_dir=config_dir, expected_version="1.0.3",
+        )
+
+    assert not engine.calls

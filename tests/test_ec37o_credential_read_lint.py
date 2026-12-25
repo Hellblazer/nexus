@@ -347,7 +347,6 @@ _allow(ALLOWED, "src/nexus/commands/daemon.py", "_start_via_autostart_unit", _LI
 _allow(ALLOWED, "src/nexus/commands/daemon.py", "ensure_storage_supervisor", _LIFECYCLE, "reference to discover_storage_service_lease", "reference to discover_storage_service_lease", "reference to discover_storage_service_lease")
 _allow(ALLOWED, "src/nexus/commands/daemon.py", "service_status_cmd", "`nx daemon service status` asks the engine the lease names, with that lease's own token on that lease's own host and port (the status route, loopback)", 'lease.get("token")')
 _allow(ALLOWED, "src/nexus/daemon/storage_service_daemon.py", "StorageServiceSupervisor._start_locked", "returns the running supervisor's own lease endpoint to `nx daemon service start`'s caller; no request is built here", 'lease.get("token")')
-_allow(ALLOWED, "src/nexus/db/pg_upgrade/engine_smoke.py", "smoke_live", "asks the engine the supervisor just published, with that lease's own token on its own port, after refusing any host but 127.0.0.1", 'lease.get("token")', 'lease["token"]')
 _allow(ALLOWED, "src/nexus/daemon/installer.py", "_probe_survivors", _LIFECYCLE + " (reads the supervisor pid off the lease)", "reference to _discover_service_lease")
 _allow(ALLOWED, "src/nexus/commands/config_cmd.py", "config_get", _DISPLAY, "get_credential(<non-literal>)")
 _allow(ALLOWED, "src/nexus/commands/config_cmd.py", "config_init", _DISPLAY, "get_credential(<non-literal>)")

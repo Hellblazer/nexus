@@ -127,9 +127,10 @@ def test_live_starts_only_matching_generation(case, monkeypatch):
 
     def start(config_dir):
         seen.append(config_dir)
-        return SimpleNamespace(endpoint=dict(host="127.0.0.1", port=55555, token="published"))
+        return SimpleNamespace(endpoint=dict(host="127.0.0.1", port=55555))
 
     monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", start)
+    monkeypatch.setattr("nexus.db.service_endpoint.discover_lease", lambda: ("http://127.0.0.1:55555", "published"))
     monkeypatch.setattr(smoke, "check_engine", lambda port, **kw: seen.append((port, kw)))
     with pytest.raises(RuntimeError):
         smoke.smoke_live(19, bins=case["bins"], config_dir=root, expected_version="1.0.3")
