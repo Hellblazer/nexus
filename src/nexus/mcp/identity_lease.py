@@ -720,7 +720,6 @@ class IdentityLease:
             if (self.identity, self.generation) != (identity, generation):
                 return True        # the lease moved meanwhile: the answer is about the old one
             self._removed = (identity, self.token)
-            told = self._token_lapsed and self._process_session is not None    # the listeners heard of the lapse already
             self.identity = self.generation = self.token = self.token_expires_at = self.session_id = None
             self.superseded = self._token_lapsed = self._suspect = False
             self._wake_pending, self._wake_failures = False, 0
@@ -729,8 +728,7 @@ class IdentityLease:
             self._rebind_owed, self._rebind_warned = self._process_session is None, False
         if self._process_session is None:
             delete_files_naming(self._idir, self._claude_pid, identity)
-        if not told:
-            self._notify(None)
+        self._notify(None)
         _log.warning("identity_removed", identity=identity,
                      consequence="the engine has no record of it: it is renewed and offered no more, and mail to it is refused")
         if report is not None:
@@ -921,8 +919,6 @@ class IdentityLease:
         except IdentityApiError as exc:
             if exc.status not in (404, 409):
                 raise
-            if self._drop_removed(exc, identity, generation):
-                return self._bind_process()
             _log.warning("identity_lapse_not_recovered", identity=identity, error=str(exc))
             view = None
         if isinstance(view, Held):

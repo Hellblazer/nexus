@@ -18,7 +18,9 @@ from nexus import tuple_directory
 from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.identity.binder import LaunchFacts, SessionBinder
-from nexus.identity.token_file import TokenFile, identity_dir, read_token_file, token_path, write_token_file
+from nexus.identity.token_file import (
+    TokenFile, delete_files_naming, identity_dir, read_token_file, token_files, token_path, write_token_file,
+)
 from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests.identity.codex_machine import T0
@@ -334,6 +336,18 @@ def test_a_server_whose_lease_renews_the_identity_still_sends_as_it_after_its_to
     monkeypatch.setattr(identity_lease, "_LEASE", lease)
     assert sender() == first
     assert tuple_directory.check_from_address_is_own(first, state_dir=box.config, claude_pid=PID) == first
+
+
+def test_only_this_processs_files_that_name_the_removed_identity_are_deleted(box: Box) -> None:
+    """A hook may have rewritten the process's file for its new identity already, and other processes' files are theirs."""
+    _file(box, 1, "i7", expires_at=box.now[0] + 3600, session_id=SID_1, held=(SID_1,))
+    _file(box, 2, "i8", expires_at=box.now[0] + 3600, session_id=SID_1, held=(SID_1,))
+    other = token_path(identity_dir(box.config), PID + 1, 3)
+    write_token_file(other, TokenFile(identity="i7", generation=1, token="t", expires_at=None, session_id=SID_2,
+                                      pid=PID + 1, started_at=3, proc_start=T0, host=HOST))
+    delete_files_naming(identity_dir(box.config), PID, "i7")
+    kept = {p.name for p in token_files(identity_dir(box.config))}
+    assert kept == {f"{PID}.2.token", f"{PID + 1}.3.token"}
 
 
 def test_only_the_engines_unknown_identity_removes_an_identity(box: Box) -> None:
