@@ -56,10 +56,8 @@ import java.util.List;
  * {@code catalog-036-2} seeds, so that count stands in.
  *
  * <p><strong>Capacity.</strong> A lower bound on the table Postgres guarantees: {@code max_locks_per_transaction}
- * times every backend slot, MaxBackends ({@code max_connections + autovacuum_max_workers + 1 +
- * max_worker_processes + max_wal_senders}; {@code autovacuum_worker_slots} in place of
- * {@code autovacuum_max_workers} where the server has it; PostgreSQL 17 counts one more special worker than the
- * {@code + 1} here, so this is a slot short there, on the safe side), plus {@code max_prepared_transactions}. A
+ * times the backend and prepared-transaction slots counted by {@link #lockSlots}. The autovacuum term uses
+ * {@code autovacuum_worker_slots} where available and otherwise {@code autovacuum_max_workers}. A
  * setting the server does not have counts as 0; an unreadable {@code max_locks_per_transaction} or
  * {@code max_connections} skips the check. The estimate is admitted up to the whole table: room for other
  * sessions' locks is the shared-memory slack past it, which Postgres does not promise. Measured once, on one host
@@ -99,6 +97,18 @@ public final class WalkLockPreflight {
     }
 
     /**
+     * PostgreSQL 19 sizes NLOCKENTS from MaxBackends plus max_prepared_transactions. InitializeMaxBackends
+     * counts two special workers (proc.h): the autovacuum launcher and the slotsync worker. A single backend
+     * taking ACCESS SHARE locks can also fill its private fast-path slots. Those do not enlarge the shared
+     * table. Keep the existing conservative allowance on other server versions.
+     */
+    static long lockSlots(long serverVersionNum, long connections, long autovacuum, long workers,
+                          long walSenders, long prepared) {
+        long specialWorkers = serverVersionNum / 10_000 == 19 ? 2 : 1;
+        return connections + autovacuum + specialWorkers + workers + walSenders + prepared;
+    }
+
+    /**
      * Refuses (throws {@link SchemaMigrator.MigrationException}) when the walk is pending on a store with a
      * {@code nexus.chunks} table and its estimated lock count exceeds the server's lock table. Otherwise returns,
      * having logged why; a query that fails is logged and skipped, never a refusal.
@@ -120,15 +130,16 @@ public final class WalkLockPreflight {
             long leaves = models * tenants * 2;
             long estimated = estimatedLocks(models, leaves);
             long perTransaction = setting(ctx, "max_locks_per_transaction");
-            if (perTransaction <= 0 || setting(ctx, "max_connections") <= 0) {
+            long connections = setting(ctx, "max_connections");
+            if (perTransaction <= 0 || connections <= 0) {
                 log.warn("event=walk_lock_preflight_skipped reason=\"the lock-table settings are unreadable\"");
                 return;
             }
             long workerSlots = setting(ctx, "autovacuum_worker_slots");
-            long slots = setting(ctx, "max_connections")
-                + (workerSlots > 0 ? workerSlots : setting(ctx, "autovacuum_max_workers")) + 1
-                + setting(ctx, "max_worker_processes") + setting(ctx, "max_wal_senders")
-                + setting(ctx, "max_prepared_transactions");
+            long slots = lockSlots(setting(ctx, "server_version_num"), connections,
+                workerSlots > 0 ? workerSlots : setting(ctx, "autovacuum_max_workers"),
+                setting(ctx, "max_worker_processes"), setting(ctx, "max_wal_senders"),
+                setting(ctx, "max_prepared_transactions"));
             long capacity = perTransaction * slots;
             if (estimated > capacity) {
                 // Rounded up to a multiple of 64 (the default), which also leaves headroom for other sessions.

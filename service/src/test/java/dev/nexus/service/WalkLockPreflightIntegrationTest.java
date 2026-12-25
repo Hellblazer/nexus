@@ -309,7 +309,7 @@ class WalkLockPreflightIntegrationTest {
     /**
      * The table Postgres guarantees, written out by hand: max_locks_per_transaction x (MaxBackends +
      * max_prepared_transactions), MaxBackends = max_connections + autovacuum workers (autovacuum_worker_slots where
-     * the server has it) + 1 + max_worker_processes + max_wal_senders.
+     * the server has it) + special workers + max_worker_processes + max_wal_senders.
      */
     private static long lockTableCapacity(PostgreSQLContainer<?> pg) throws Exception {
         try (Connection su = pg.createConnection("")) {
@@ -318,7 +318,9 @@ class WalkLockPreflightIntegrationTest {
             if (autovacuum == 0) {
                 autovacuum = setting(ctx, "autovacuum_max_workers");
             }
-            long backends = setting(ctx, "max_connections") + autovacuum + 1
+            long version = setting(ctx, "server_version_num");
+            long special = version >= 190000 && version < 200000 ? 2 : 1;
+            long backends = setting(ctx, "max_connections") + autovacuum + special
                 + setting(ctx, "max_worker_processes") + setting(ctx, "max_wal_senders");
             return setting(ctx, "max_locks_per_transaction") * (backends + setting(ctx, "max_prepared_transactions"));
         }
