@@ -28,17 +28,21 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from nexus.db.pg_upgrade.runner import Interrupted as _Interrupted
+from nexus.db.pg_upgrade.runner import child_env as _child_env
+from nexus.db.pg_upgrade.runner import interrupts_held as _interrupts_held
+from nexus.db.pg_upgrade.runner import interrupts_raise as _interrupts_raise
+from nexus.db.pg_upgrade.runner import signals_blocked as _signals_blocked
 from nexus.db.pg_upgrade.status import Observation
 
 if TYPE_CHECKING:
@@ -144,75 +148,6 @@ class _StepFailed(Exception):
     """One external step failed (internal; carries the scrubbed tail of its output)."""
 
 
-class _Interrupted(KeyboardInterrupt):
-    """A termination signal delivered during ``--apply``, raised so the run unwinds through the rollback."""
-
-
-_FATAL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
-
-
-@contextlib.contextmanager
-def _signals_blocked() -> Iterator[None]:
-    """Block the fatal signals while handlers are swapped, so a second signal cannot land between two
-    ``signal.signal`` calls (review r2). A pending one is delivered when the mask is restored."""
-    mask = getattr(signal, "pthread_sigmask", None)
-    if mask is None:  # no POSIX signal masks (Windows, which the command refuses anyway)
-        yield
-        return
-    previous = mask(signal.SIG_BLOCK, _FATAL_SIGNALS)
-    try:
-        yield
-    finally:
-        mask(signal.SIG_SETMASK, previous)
-
-
-@contextlib.contextmanager
-def _interrupts_raise() -> Iterator[None]:
-    """For the block: SIGINT, SIGTERM and SIGHUP raise :class:`_Interrupted` in the main thread.
-
-    A signal whose disposition is already "ignore" is left alone (``nohup`` asked for exactly that).
-    Off the main thread ``signal.signal`` refuses, and the block runs without handlers.
-    """
-    def handler(signum: int, _frame: object) -> None:
-        raise _Interrupted(signal.Signals(signum).name)
-
-    saved: dict[int, object] = {}
-    with _signals_blocked():
-        for sig in _FATAL_SIGNALS:
-            try:
-                if signal.getsignal(sig) == signal.SIG_IGN:
-                    continue
-                saved[sig] = signal.signal(sig, handler)
-            except (ValueError, OSError):
-                break
-    try:
-        yield
-    finally:
-        with _signals_blocked():
-            for sig, previous in saved.items():
-                with contextlib.suppress(ValueError, OSError):
-                    signal.signal(sig, previous if previous is not None else signal.SIG_DFL)  # type: ignore[arg-type]
-
-
-@contextlib.contextmanager
-def _interrupts_held() -> Iterator[None]:
-    """For the block: SIGINT, SIGTERM and SIGHUP are ignored, so a rollback cannot be cut in half."""
-    saved: dict[int, object] = {}
-    with _signals_blocked():
-        for sig in _FATAL_SIGNALS:
-            try:
-                saved[sig] = signal.signal(sig, signal.SIG_IGN)
-            except (ValueError, OSError):
-                break
-    try:
-        yield
-    finally:
-        with _signals_blocked():
-            for sig, previous in saved.items():
-                with contextlib.suppress(ValueError, OSError):
-                    signal.signal(sig, previous if previous is not None else signal.SIG_DFL)  # type: ignore[arg-type]
-
-
 @dataclass(frozen=True)
 class UpgradePlan:
     """What an upgrade would do, resolved and validated; building one changes nothing."""
@@ -235,14 +170,6 @@ class UpgradePlan:
     @property
     def vacuumdb(self) -> Path:
         return self.new_bins.bin_dir / "vacuumdb"
-
-
-def _child_env(password: str | None = None) -> dict[str, str]:
-    """A CHILD environment: the inherited one without any PGPASSWORD, plus *password* when given."""
-    env = {k: v for k, v in os.environ.items() if k != "PGPASSWORD"}
-    if password:
-        env["PGPASSWORD"] = password
-    return env
 
 
 def _major(text: str) -> int | None:
