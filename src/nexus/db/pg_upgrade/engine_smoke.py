@@ -193,8 +193,8 @@ def smoke_live(major: int, *, config_dir: Path, expected_version: str) -> SmokeR
 
     The model groups the private check proved by SQL come from the upgrade record. The programs are
     ``NEXUS_PG_BIN`` when set, else the bundle under *config_dir*; either must report *major*, so an override of
-    another major is refused. The bearer is the process's stored ``service_token`` when one was issued for the
-    engine's origin, else the token in *config_dir*'s service lease.
+    another major is refused. The bearer is the process's ``NX_SERVICE_TOKEN``, else its saved ``service_token``
+    when that was issued for the engine's origin, else the token in *config_dir*'s service lease.
     """
     from nexus.commands.daemon import ensure_storage_supervisor  # noqa: PLC0415 - CLI imports the migration job
 
