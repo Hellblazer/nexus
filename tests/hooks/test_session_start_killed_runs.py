@@ -63,11 +63,11 @@ def config(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.fixture(scope="module")
-def dead_pid() -> int:
+def dead_pid() -> Iterator[int]:
     """The pid of a process that has exited and been reaped."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603 -- this interpreter, a fixed script
     child.wait(timeout=60)
-    return child.pid
+    yield child.pid  # *child* stays referenced: Windows gives a pid out again once its last handle is closed
 
 
 @pytest.fixture

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,10 +35,10 @@ def config(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.fixture(scope="module")
-def dead_pid() -> int:
+def dead_pid() -> Iterator[int]:
     child = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603 -- this interpreter, a fixed script
     child.wait(timeout=60)
-    return child.pid
+    yield child.pid  # *child* stays referenced: Windows gives a pid out again once its last handle is closed
 
 
 def _marker(config: Path, hook_pid: int, *, pid: int = int(CLAUDE), source: str = "clear", session: str = SESSION,
