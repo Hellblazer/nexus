@@ -553,7 +553,7 @@ engine_draft_check_pin "$REPO_ROOT" "$E2E_PYTHON" || exit 2
 #
 # UNIX-SOCKET PATH LIMIT (macOS caps sun_path at 104 bytes): this journey
 # creates NO unix socket, so no short socket-only dir is needed. The bundled
-# Postgres runs TCP-only: _configure_cluster (src/nexus/db/pg_provision.py)
+# Postgres runs TCP-only: _configure_cluster (src/nexus/db/pg_managed_conf/__init__.py)
 # writes unix_socket_directories = '' and _pg_ctl_start passes no -k, and the
 # engine service speaks HTTP over 127.0.0.1. The only would-be socket path,
 # $HOME_DIR/.config/nexus/postgres/.s.PGSQL.<port>, is never opened. Its
