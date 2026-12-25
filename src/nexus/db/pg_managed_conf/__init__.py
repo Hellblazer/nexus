@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from nexus.daemon.replace_guard import replace_with_retry
+from nexus.db.pg_upgrade.floor import PG_VERSION_MARKER
 
 if TYPE_CHECKING:
     from nexus.db.pg_provision import PgBinaries
@@ -34,6 +35,7 @@ def _initdb_argv(
     *,
     auth: str,
     pwfile: str | None = None,
+    data_checksums: bool | None = None,
 ) -> list[str]:
     """The ``initdb`` command line for a cluster nx creates: the one place its options live.
 
@@ -41,6 +43,12 @@ def _initdb_argv(
     command (``nx daemon service pg-upgrade``), which needs the same encoding,
     locale and superuser name with ``--auth=trust`` and no password file, so the
     cluster it creates is the one ``pg_upgrade`` can fill (nexus-j738q).
+
+    *data_checksums* ``None`` passes no flag, so ``initdb`` takes its own default:
+    off on PostgreSQL 17, on from 18. A new install passes ``None``. A major
+    version upgrade passes the source cluster's setting, because ``pg_upgrade``
+    refuses a mismatch (nexus-3rc7t.4). ``--no-data-checksums`` exists only from
+    PostgreSQL 18, so ``False`` is for a new cluster of 18 or later.
     """
     argv = [
         str(bins.initdb),
@@ -50,6 +58,8 @@ def _initdb_argv(
     ]
     if pwfile is not None:
         argv.append(f"--pwfile={pwfile}")
+    if data_checksums is not None:
+        argv.append("--data-checksums" if data_checksums else "--no-data-checksums")
     argv += ["--username", os_user]
     return argv
 
@@ -63,12 +73,40 @@ def _initdb_argv(
 #: (provision, the supervisor's ``_ensure_pg_running``, the replace quiesce)
 #: rewrites the managed block first, so ``nx daemon service stop --with-pg`` then
 #: ``nx daemon service start`` applies it to an existing install.
+#: This is the value for a PostgreSQL 17 cluster; :func:`managed_max_locks` picks by major.
 MANAGED_MAX_LOCKS_PER_TRANSACTION: int = 128
+
+#: The value for PostgreSQL 19 and later (nexus-3rc7t.4). At 128, PostgreSQL 19 ran out
+#: of locks at a count the preflight had admitted, with 2% to spare, where 17 ran past
+#: it (RDR-272 F13); 256 passed. About 6 MB more shared memory.
+_MANAGED_MAX_LOCKS_PG19: int = 256
 
 #: An active (uncommented) ``max_locks_per_transaction`` directive, ``=`` optional,
 #: any case, as PostgreSQL's conf parser accepts it.
 _MAX_LOCKS_DIRECTIVE = re.compile(r"^\s*max_locks_per_transaction(\s*=|\s)", re.IGNORECASE)
 _MAX_LOCKS_VALUE = re.compile(r"^\s*max_locks_per_transaction\s*=?\s*'?(\d+)'?\s*(#.*)?$", re.IGNORECASE)
+
+
+def managed_max_locks(major: int | None) -> int:
+    """The ``max_locks_per_transaction`` nx sets for a cluster of PostgreSQL *major*;
+    ``None``, a major that could not be read, gets the lower PostgreSQL 17 value."""
+    if major is not None and major >= 19:
+        return _MANAGED_MAX_LOCKS_PG19
+    return MANAGED_MAX_LOCKS_PER_TRANSACTION
+
+
+def _data_directory_major(pgdata: Path) -> int | None:
+    """The major in *pgdata*'s ``PG_VERSION``, or ``None``, logged, when it cannot be read."""
+    try:
+        text = (pgdata / PG_VERSION_MARKER).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        _log.warning("pg_conf_cluster_major_unknown", pgdata=str(pgdata), error=repr(exc))
+        return None
+    head = text.split(".", 1)[0]
+    if not (head.isascii() and head.isdigit()):
+        _log.warning("pg_conf_cluster_major_unknown", pgdata=str(pgdata), error=f"not a version: {text[:40]!r}")
+        return None
+    return int(head)
 
 
 def _configure_cluster(pgdata: Path, port: int) -> None:
@@ -84,12 +122,12 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
     Setting it empty disables the socket entirely, which also sidesteps the
     macOS 104-char socket-path limit that motivated dropping ``-k``. (nexus-6laob)
 
-    ``max_locks_per_transaction`` (:data:`MANAGED_MAX_LOCKS_PER_TRANSACTION`) is
-    written only when the conf outside the block does not already set it: the block
+    ``max_locks_per_transaction`` (:func:`managed_max_locks` of the major in the data
+    directory's ``PG_VERSION``) is written only when the conf outside the block does not already set it: the block
     comes last and PostgreSQL takes the last value, so ours would override, and
     could lower, the user's own (nexus-o26hs). Only this file is read: a value set
     in an ``include``d file is not seen, and the block would override it. A value
-    raised by hand on the managed line is kept when it is above the default.
+    raised by hand on the managed line is kept when it is above that value.
     """
     conf_path = pgdata / "postgresql.conf"
     conf_text = conf_path.read_text(encoding="utf-8") if conf_path.exists() else ""
@@ -102,7 +140,7 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
     skipping = False
     # A value raised by hand on the managed line itself (where the engine's refusal
     # sends a reader of postgresql.conf) is kept rather than reset (nexus-o26hs).
-    managed_max_locks = MANAGED_MAX_LOCKS_PER_TRANSACTION
+    max_locks = managed_max_locks(_data_directory_major(pgdata))
     for l in conf_text.splitlines():
         if l == begin:
             skipping = True
@@ -112,7 +150,7 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
             continue
         if skipping:
             if m := _MAX_LOCKS_VALUE.match(l):
-                managed_max_locks = max(managed_max_locks, int(m.group(1)))
+                max_locks = max(max_locks, int(m.group(1)))
             continue
         # Drop stale pre-sentinel managed comment lines (e.g. "# nexus-managed:
         # port") left by an older nexus. Their value lines (port =, listen_
@@ -134,7 +172,7 @@ def _configure_cluster(pgdata: Path, port: int) -> None:
         f"unix_socket_directories = ''",
     ]
     if not any(_MAX_LOCKS_DIRECTIVE.match(l) for l in lines):
-        lines.append(f"max_locks_per_transaction = {managed_max_locks}")
+        lines.append(f"max_locks_per_transaction = {max_locks}")
     lines.append(end)
     _replace_conf(conf_path, "\n".join(lines) + "\n")
 
