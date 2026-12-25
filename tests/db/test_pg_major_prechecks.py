@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -40,6 +42,12 @@ _UPGRADE_TOOLS = (
 _SOURCE_TOOLS = ("postgres", "pg_controldata", "pg_resetwal")
 _ARCHIVE_17 = b"recovery archive 17"
 _ARCHIVE_19 = b"recovery archive 19"
+#: The engine's own DDL for the re-embed job table and its row-level security, so the query meets the real shape.
+_REEMBED_CHANGELOG = (
+    Path(__file__).resolve().parents[2] / "service/src/main/resources/db/changelog/vectors-037-reembed-jobs.xml"
+)
+_UNFINISHED = ("planned", "running", "paused", "cutover", "failed")
+_FINISHED = ("done", "done_with_skips", "aborted")
 
 
 _ROOT_MOUNT = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
@@ -237,6 +245,13 @@ def test_a_replication_slot_is_refused(world: pc.PrecheckInputs) -> None:
     assert "standby_1" in refusal.reason and "pg_drop_replication_slot" in refusal.remedy
 
 
+def test_an_unfinished_reembed_job_is_refused_by_id_with_both_ways_out(world: pc.PrecheckInputs) -> None:
+    job = "6f9c1c1e-0000-4000-8000-000000000001 (running, tenant default)"
+    refusal = _refused(_with(world, query=lambda sql: [job] if "reembed_jobs" in sql else []), "reembed_jobs")
+    assert job in refusal.reason and "Voyage" in refusal.reason
+    assert "finish" in refusal.remedy and "nx collection re-embed --abort" in refusal.remedy
+
+
 def test_a_busy_engine_is_refused(world: pc.PrecheckInputs) -> None:
     refusal = _refused(_with(world, busy_reason=lambda: "the engine reports background work (x)"), "engine_idle")
     assert "background work (x)" in refusal.reason
@@ -247,7 +262,7 @@ def test_a_check_that_cannot_look_refuses_and_the_rest_still_run(world: pc.Prech
         raise RuntimeError("connection refused")
 
     refusals = pc.run_prechecks(_with(world, query=query, euid=0))
-    assert [r.check for r in refusals] == ["root", "prepared_transactions", "replication_slots"]
+    assert [r.check for r in refusals] == ["root", "prepared_transactions", "replication_slots", "reembed_jobs"]
     assert all("could not check" in r.reason and "connection refused" in r.reason for r in refusals[1:])
     assert all("nx daemon service start" in r.remedy for r in refusals[1:])
 
@@ -519,6 +534,10 @@ def cluster() -> Iterator[tuple[Path, Path]]:
         _bundle_run(
             [str(bin_dir / "pg_ctl"), "-D", str(pgdata), "-l", str(pgdata / "pg.log"), "-m", "fast", "-w", "restart"],
         )
+        _sql((pgdata, bin_dir), "CREATE DATABASE nexus")
+        ns = "{http://www.liquibase.org/xml/ns/dbchangelog}"
+        changes = [change.findtext(f"{ns}sql") for change in ET.parse(_REEMBED_CHANGELOG).getroot().iter(f"{ns}changeSet")]
+        _sql((pgdata, bin_dir), "CREATE SCHEMA nexus", *changes, database="nexus")
         yield pgdata, bin_dir
 
 
@@ -540,11 +559,11 @@ def _live(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> pc.PrecheckIn
     return _with(world, query=query)
 
 
-def _sql(cluster: tuple[Path, Path], *statements: str) -> None:
+def _sql(cluster: tuple[Path, Path], *statements: str, database: str = "postgres") -> None:
     pgdata, bin_dir = cluster
     commands = [arg for statement in statements for arg in ("-c", statement)]
     _bundle_run(
-        [str(bin_dir / "psql"), "-X", "-w", "-v", "ON_ERROR_STOP=1", "-h", str(pgdata), "-d", "postgres", *commands],
+        [str(bin_dir / "psql"), "-X", "-w", "-v", "ON_ERROR_STOP=1", "-h", str(pgdata), "-d", database, *commands],
     )
 
 
@@ -585,5 +604,56 @@ def test_live_a_stopped_server_is_refused_not_passed(
 ) -> None:
     query = pc.psql_query(cluster[1] / "psql", host=str(tmp_path), port=5432, user=getpass.getuser(), password=None)
     refusals = pc.run_prechecks(_with(world, query=query))
-    assert [r.check for r in refusals] == ["prepared_transactions", "replication_slots"]
+    assert [r.check for r in refusals] == ["prepared_transactions", "replication_slots", "reembed_jobs"]
     assert all("could not check" in r.reason for r in refusals)
+
+
+def _job(cluster: tuple[Path, Path], state: str) -> str:
+    job_id = str(uuid.uuid4())
+    _sql(
+        cluster,
+        "INSERT INTO nexus.reembed_jobs (tenant_id, job_id, source_collection, target_collection, state, "
+        f"started_at, updated_at) VALUES ('default', '{job_id}', 'source-{job_id}', 'target', '{state}', now(), now())",
+        database="nexus",
+    )
+    return job_id
+
+
+@pytest.fixture
+def no_jobs(cluster: tuple[Path, Path]) -> Iterator[tuple[Path, Path]]:
+    yield cluster
+    _sql(cluster, "DELETE FROM nexus.reembed_jobs", database="nexus")
+
+
+@pytest.mark.parametrize("state", _UNFINISHED)
+def test_live_an_unfinished_reembed_job_is_refused(
+    world: pc.PrecheckInputs, no_jobs: tuple[Path, Path], state: str,
+) -> None:
+    job_id = _job(no_jobs, state)
+    reason = _refused(_live(world, no_jobs), "reembed_jobs").reason
+    assert job_id in reason and state in reason
+
+
+def test_live_finished_reembed_jobs_are_not_refused(world: pc.PrecheckInputs, no_jobs: tuple[Path, Path]) -> None:
+    for state in _FINISHED:
+        _job(no_jobs, state)
+    assert pc.run_prechecks(_live(world, no_jobs)) == ()
+
+
+def test_live_a_role_that_row_security_would_blind_is_refused_not_passed(
+    world: pc.PrecheckInputs, no_jobs: tuple[Path, Path],
+) -> None:
+    """The table is under forced row-level security: a role without a bypass sees no rows, which would read as no
+    jobs."""
+    _job(no_jobs, "running")
+    pgdata, bin_dir = no_jobs
+    _sql(
+        no_jobs, "CREATE ROLE precheck_reader LOGIN", "GRANT USAGE ON SCHEMA nexus TO precheck_reader",
+        "GRANT SELECT ON nexus.reembed_jobs TO precheck_reader", database="nexus",
+    )
+    try:
+        query = pc.psql_query(bin_dir / "psql", host=str(pgdata), port=5432, user="precheck_reader", password=None)
+        refusal = _refused(_with(_live(world, no_jobs), query=query), "reembed_jobs")
+        assert "could not check" in refusal.reason and "row-level security" in refusal.reason
+    finally:
+        _sql(no_jobs, "DROP OWNED BY precheck_reader", "DROP ROLE precheck_reader", database="nexus")

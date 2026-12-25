@@ -23,6 +23,7 @@ from nexus.daemon.pg_bundle_source import PG17_VARIANT_VECTOR
 from nexus.db import pg_bundle
 from nexus.db.pg_provision import (
     CREDENTIALS_FILENAME,
+    NEXUS_DB_NAME,
     SUPERUSER_PASS_KEY,
     PgBinaries,
     _read_credentials,
@@ -62,6 +63,12 @@ _MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 _PREPARED_SQL = "SELECT gid || ' (database ' || database || ')' FROM pg_catalog.pg_prepared_xacts ORDER BY 1"
 _SLOTS_SQL = "SELECT slot_name FROM pg_catalog.pg_replication_slots ORDER BY 1"
+#: Every state but the three the engine calls terminal (``ReembedJobRepository.TERMINAL_STATES``), so a state added
+#: later refuses until it is judged.
+_REEMBED_SQL = (
+    "SELECT job_id::text || ' (' || state || ', tenant ' || tenant_id || ')' FROM nexus.reembed_jobs "
+    "WHERE state NOT IN ('done', 'done_with_skips', 'aborted') ORDER BY started_at, job_id"
+)
 
 
 @dataclass(frozen=True)
@@ -116,17 +123,19 @@ def mount_targets(mountinfo: str) -> frozenset[str]:
 
 
 def psql_query(
-    psql: Path, *, host: str, port: int, user: str, password: str | None, database: str = "postgres",
+    psql: Path, *, host: str, port: int, user: str, password: str | None, database: str = NEXUS_DB_NAME,
 ) -> Callable[[str], list[str]]:
     """A :attr:`PrecheckInputs.query` that runs *psql*: one string per row of a one-column query.
 
     The child gets no inherited ``PG*`` variable (``PGHOSTADDR`` or ``PGSERVICE`` would point it elsewhere) and the
-    password in its environment only.
+    password in its environment only. Row security is off, so a role that a policy would filter gets an error and
+    not an empty answer.
     """
 
     def query(sql: str) -> list[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
         env["PGCONNECT_TIMEOUT"] = "10"
+        env["PGOPTIONS"] = "-c row_security=off"
         if password:
             env["PGPASSWORD"] = password
         done = _run(
@@ -150,7 +159,8 @@ def _bundle_outdated(config_dir: Path, tag: str) -> bool:
 @dataclass(frozen=True)
 class PrecheckInputs:
     """What the checks look at. *next_tree* is the staged PostgreSQL 19 tree, *work_dir* the existing directory
-    pg_upgrade's work directory is made under, *query* a one-column query against the running 17 cluster,
+    pg_upgrade's work directory is made under, *query* a one-column query against the running 17 cluster's
+    ``nexus`` database (:func:`psql_query`),
     *busy_reason* why the engine must not be stopped now (``pg_bundle_refresh.engine_busy_reason``). *pgdata* is the
     recorded ``PG_DATA`` with its links unresolved: a link there is itself a refusal."""
 
@@ -380,6 +390,20 @@ def _replication_slots(inputs: PrecheckInputs) -> Refusal | None:
     )
 
 
+def _reembed_jobs(inputs: PrecheckInputs) -> Refusal | None:
+    held = inputs.query(_REEMBED_SQL)
+    if not held:
+        return None
+    return Refusal(
+        "reembed_jobs",
+        f"the engine holds unfinished re-embed jobs: {', '.join(held)}. The migration starts an engine on the copy, "
+        "which would carry such a job on there and could spend Voyage credit",
+        "let each one finish (`nx collection re-embed --status` shows it; a paused or failed one needs "
+        "`nx collection re-embed --resume JOB`), or cancel it with `nx collection re-embed --abort JOB`, then run "
+        "this again.",
+    )
+
+
 def _engine_idle(inputs: PrecheckInputs) -> Refusal | None:
     busy = inputs.busy_reason()
     if not busy:
@@ -543,6 +567,7 @@ _CHECKS: tuple[tuple[str, _Check, str, str], ...] = (
     ("tablespaces", _tablespaces, "the cluster's tablespaces", _AGAIN),
     ("prepared_transactions", _prepared_transactions, "prepared transactions", _START),
     ("replication_slots", _replication_slots, "replication slots", _START),
+    ("reembed_jobs", _reembed_jobs, "re-embed jobs", _START),
     ("engine_idle", _engine_idle, "whether the engine is idle", _AGAIN),
     ("target_tree", _target_tree, f"the PostgreSQL {TARGET_MAJOR} bundle", _AGAIN),
     ("recovery_pair", _recovery_pair, "the PostgreSQL recovery pair", _AGAIN),
