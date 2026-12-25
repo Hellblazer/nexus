@@ -40,6 +40,7 @@ WATCHED_MODULES: frozenset[str] = frozenset({
     "test_supervisor_stop_grace",
     "test_hard_kill_and_posix_wait",
     "test_windows_upgrade_replace",
+    "test_pg_major_fence",
 })
 
 

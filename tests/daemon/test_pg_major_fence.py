@@ -743,3 +743,9 @@ def test_the_job_process_record_holds_every_process(cfg: Path, tmp_path: Path) -
 
     start_fence.clear_job_processes(cfg)
     assert not start_fence.job_processes_path(cfg).exists()
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="Windows arms faulthandler instead of an interval timer")
+def test_the_per_test_watchdog_is_armed_for_this_file() -> None:
+    """A starter that stops refusing waits for the live holder for ever (tests/daemon/_watchdog.py)."""
+    assert signal.getitimer(signal.ITIMER_REAL)[0] > 0, "check WATCHED_MODULES"
