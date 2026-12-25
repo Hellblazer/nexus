@@ -154,6 +154,57 @@ def test_an_upgrade_that_finishes_while_a_swap_waits_still_refuses_it(install: I
     assert (quiesce.entered, install.snapshot(), install.leftovers()) == (1, before, [])
 
 
+def test_an_upgrade_that_finishes_while_a_lost_tree_is_restored_still_refuses_it(
+    install: Install, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same, for the tree that is gone: it is staged before the spawn lock is taken, and no service is stopped."""
+    shutil.rmtree(install.tree)
+    stage = pg_bundle._stage  # noqa: SLF001 - the step between the early check and the lock
+    staged: list[Path] = []
+
+    def then_finish(*args: object) -> Path:
+        staged.append(stage(*args))
+        install.record(Phase.RETAINED)
+        return staged[-1]
+
+    monkeypatch.setattr(pg_bundle, "_stage", then_finish)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="upgrade is not finalized"):
+        pg_bundle.extract_bundle(install.new, install.tree)
+
+    assert len(staged) == 1 and not install.tree.exists()
+
+
+def _unproven(install: Install) -> Path:
+    """A swapped-in tree nothing has started on yet, with the one it displaced beside it."""
+    flag = install.tree / pg_bundle._UNPROVEN_FLAG  # noqa: SLF001
+    shutil.copytree(install.tree, install.cfg / "pg-bundle.replaced")
+    flag.write_text("", encoding="utf-8")
+    return flag
+
+
+def test_an_unproven_swap_of_a_frozen_bundle_is_refused_before_anything_is_stopped(install: Install) -> None:
+    flag = _unproven(install)
+    install.record(Phase.RETAINED)
+    quiesce = _Quiesce()
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="upgrade is not finalized"):
+        pg_bundle.settle_unproven_swap(install.tree, quiesce=quiesce)
+
+    assert (quiesce.entered, flag.is_file(), install.leftovers()) == (0, True, ["pg-bundle.replaced"])
+
+
+def test_an_upgrade_that_finishes_while_a_settle_stops_the_stack_still_refuses_it(install: Install) -> None:
+    """Settling keeps the tree and drops the displaced one; under an admitted upgrade it may do neither."""
+    flag = _unproven(install)
+    quiesce = _Quiesce(on_enter=lambda: install.record(Phase.RETAINED))
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="upgrade is not finalized"):
+        pg_bundle.settle_unproven_swap(install.tree, quiesce=quiesce)
+
+    assert (quiesce.entered, flag.is_file(), install.leftovers()) == (1, True, ["pg-bundle.replaced"])
+
+
 @pytest.mark.parametrize("phase", FROZEN, ids=str)
 def test_the_recovery_pair_takes_no_other_archive(install: Install, phase: Phase) -> None:
     install.record(phase)
