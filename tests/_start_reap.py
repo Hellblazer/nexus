@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The START pass of the session reaper fixture (moved out of ``tests/conftest.py``, nexus-zzbtl).
+"""The start-of-run drains: the reaper fixture's START pass and the crashed-run tmp tree drain
+(moved out of ``tests/conftest.py``, nexus-zzbtl).
 
-``tests/conftest.py`` keeps ``_drain_stale_roots_at_start`` as a thin name that passes in its own
-``stale_pytest_roots``, ``_ps_all`` and ``reap_leaked_test_daemons``, so a test that patches those on the
-conftest module still steers the drain.
+``tests/conftest.py`` keeps ``_drain_stale_roots_at_start`` and ``_drain_stale_tmp_run`` as thin names that
+pass in its own ``stale_pytest_roots``, ``_ps_all`` and ``reap_leaked_test_daemons``, so a test that patches
+those on the conftest module still steers the drain.
+
+Windows has no process listing to give either drain (no POSIX ``ps``, and the reap matches command lines,
+which ``tasklist`` does not print), so nothing is probed there and the summary says the roots are unchecked.
 """
 from __future__ import annotations
 
@@ -13,6 +17,31 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from tests import _bounded_ps, _signal_fence
+
+
+def _note_skipped_on_windows(what: str) -> None:
+    _bounded_ps.add_notice(
+        f"process listing is not available on Windows, so {what}; "
+        f"whether any of their daemons is still running is unchecked"
+    )
+
+
+def drain_stale_tmp_run(
+    pytest_root: Path,
+    *,
+    list_procs: Callable[[], list[tuple[int, str]]],
+    reap: Callable[..., list[tuple[str, int]]],
+    kill: Callable[[int, str], None] | None = None,
+) -> None:
+    """The drain for a crashed run's private pytest tree (``tests/_tmp_root.py``, nexus-kyujr): its basetemp is
+    no sibling of ours, so the START pass never sees it. Same scoped reaper, one listing. *kill* is the reaper's
+    test seam (``(pid, signal_name)``)."""
+    if sys.platform == "win32":
+        _note_skipped_on_windows(f"the stale tmp-run drain was skipped for {pytest_root}")
+        return
+    snapshot = list_procs()
+    with _signal_fence.sanctioned("stale tmp-run drain"):  # an earlier, dead run's daemons (nexus-xzorj)
+        reap(tmp_root=pytest_root, _list_procs=lambda: snapshot, _kill=kill)
 
 
 def drain_stale_roots_at_start(
@@ -26,18 +55,12 @@ def drain_stale_roots_at_start(
 
     One process listing serves every stale root. An empty listing (a probe that gave up) skips the
     reap and says so in the terminal summary, with the number of roots left undrained.
-
-    Windows has no listing to give (no POSIX ``ps``, and the reap matches command lines, which
-    ``tasklist`` does not print), so nothing is probed there and the summary says the roots are unchecked.
     """
     orig_tmp = os.environ.get("NX_TEST_TMP_ORIG")  # tests/_tmp_root.py moved TMPDIR (nexus-kyujr)
     stale_roots = stale_roots_of(basetemp, extra_tempdirs=[Path(orig_tmp)] if orig_tmp else [])
     drained: list[tuple[str, int]] = []
     if stale_roots and sys.platform == "win32":
-        _bounded_ps.add_notice(
-            f"process listing is not available on Windows, so this run's START reap was skipped for "
-            f"{len(stale_roots)} stale pytest root(s); whether any of their daemons is still running is unchecked"
-        )
+        _note_skipped_on_windows(f"this run's START reap was skipped for {len(stale_roots)} stale pytest root(s)")
     elif stale_roots:
         try:
             snapshot = list_procs()

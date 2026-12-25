@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 from tests import _bounded_ps
+from tests import conftest as cf
 from tests._start_reap import drain_stale_roots_at_start
 from tests.conftest import reap_leaked_aspect_workers
 
@@ -354,6 +355,25 @@ class TestStaleRootDiscovery:
         assert "START reap was skipped for 2 stale pytest root(s)" in notices[0]
         assert "unchecked" in notices[0]
         assert "stay running" not in notices[0]
+
+    def test_on_windows_the_tmp_run_drain_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """``_drain_stale_tmp_run`` of tests/conftest.py (a crashed run's private tree) follows the START pass
+        on Windows: no listing, no signal, and one notice that names the tree as unchecked."""
+        notices: list[str] = []
+        probed: list[str] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(cf, "_ps_all", lambda: probed.append("list") or [])
+        monkeypatch.setattr(cf, "reap_leaked_test_daemons", lambda **k: probed.append("reap") or [])
+
+        cf._drain_stale_tmp_run(tmp_path / "p")
+
+        assert probed == [], probed
+        assert len(notices) == 1, notices
+        assert "stale tmp-run drain was skipped" in notices[0] and str(tmp_path / "p") in notices[0]
+        assert "unchecked" in notices[0]
 
     def test_a_garbage_lock_skips_one_root_not_the_whole_scan(self, tmp_path: Path) -> None:
         """A lock naming a pid too large for kill() raises OverflowError, which

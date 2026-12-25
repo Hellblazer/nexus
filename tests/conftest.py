@@ -16,9 +16,9 @@ from nexus.db.minilm_direct import MiniLMDirectEmbeddingFunction as DefaultEmbed
 from nexus.db.t2 import T2Database
 from nexus.db.t3 import T3Database
 
-from tests import _bounded_ps, _signal_fence, _storage_touch_guard
+from tests import _bounded_ps, _storage_touch_guard
 from tests._manager_probe import diff_manager_state, snapshot_manager_state
-from tests._start_reap import drain_stale_roots_at_start
+from tests._start_reap import drain_stale_roots_at_start, drain_stale_tmp_run
 from tests._pytest_args import is_full_suite as _is_full_suite
 from tests._real_config_live_state import EXEMPTION_HOMES, is_live_session_state
 
@@ -4583,13 +4583,8 @@ _ps_aspect_workers = _ps_all
 
 
 def _drain_stale_tmp_run(pytest_root: Path, *, _kill=None) -> None:
-    """The start-of-run drain for a crashed run's private pytest tree
-    (``tests/_tmp_root.py``, nexus-kyujr): its basetemp is no sibling of ours, so
-    :func:`stale_pytest_roots` never sees it. Same scoped reaper, one ``ps``.
-    *_kill* is the reaper's test seam (``(pid, signal_name)``)."""
-    snapshot = _ps_all()
-    with _signal_fence.sanctioned("stale tmp-run drain"):  # an earlier, dead run's daemons (nexus-xzorj)
-        reap_leaked_test_daemons(tmp_root=pytest_root, _list_procs=lambda: snapshot, _kill=_kill)
+    """The crashed-run tree drain (``tests/_start_reap.py``); names resolve here so a test can patch them."""
+    drain_stale_tmp_run(pytest_root, list_procs=_ps_all, reap=reap_leaked_test_daemons, kill=_kill)
 
 
 def _matches_class(cmd: str, label: str) -> bool:
