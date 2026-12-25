@@ -662,7 +662,7 @@ def test_a_new_identity_for_the_same_session_asks_for_the_wait_again(monkeypatch
             pass
 
     bound("i7")
-    monkeypatch.setattr("nexus.config.nexus_config_dir", lambda: tmp_path)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("nexus.identity.token_header.token_file_path", lambda: path)
     monkeypatch.setattr(tuple_cmd, "_board_entries_reader", lambda _sid: (lambda: []))
     store = Store()
