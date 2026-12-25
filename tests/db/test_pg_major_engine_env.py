@@ -1,0 +1,293 @@
+"""What the upgrade's private engine is launched with, and what the two engine smokes ask the database.
+
+``smoke_private`` and ``smoke_live`` run for real against a stand-in engine over HTTP. Only the processes are faked:
+PostgreSQL (a port), psql (canned rows) and the engine's ``Popen`` (which records its environment). The half that
+runs a real PostgreSQL 19 and a real engine is ``test_pg_major_engine_smoke.py``.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from nexus.daemon import storage_service_daemon as ssd
+from nexus.daemon.local_engine_env import apply_local_engine_env
+from nexus.db import pg_provision as pp
+from nexus.db.pg_upgrade import engine_smoke
+from nexus.db.pg_upgrade import validate as v
+from tests._module_seam import setattr_in
+from tests.db.test_pg_major_engine_requests import _STATS, _Engine, engine  # noqa: F401 - engine is a fixture
+
+_BGE = "bge-base-en-v15-768"
+_LIVE_TOKEN = "live-root-token"
+_UNSET = (
+    "NEXUS_SERVICE_JAR", "NX_SERVICE_MAX_HEAP", "VOYAGE_API_KEY", "NX_VOYAGE_API_KEY", "NX_SERVICE_TOKEN", "NX_DATA_MOVE_SLEEP_MS", "NX_DATA_MOVE_THREADS",
+    "NX_OWNERLESS_WRITE_MODE", "NX_CHUNK_KEY_CHECK_MODE", "NX_ENGINE_LOCAL", "DJL_CACHE_DIR", "ENGINE_CACHE_DIR",
+)
+
+
+def _install_bge(root: Path) -> None:
+    model = root / "bge-base-en-v1.5" / "onnx"
+    model.mkdir(parents=True)
+    (model / "model.onnx").write_bytes(b"model")
+    (model / "tokenizer.json").write_bytes(b"tokenizer")
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An install with its own config and model directories and no Voyage key."""
+    for name in _UNSET:
+        monkeypatch.delenv(name, raising=False)
+    directory = tmp_path / "config"
+    directory.mkdir()
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(directory))
+    monkeypatch.setenv("NX_ONNX_MODEL_DIR", str(tmp_path / "models"))
+    binary = tmp_path / "nexus-service"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("NEXUS_SERVICE_BIN", str(binary))
+    return directory
+
+
+@pytest.fixture
+def bge(config_dir: Path, tmp_path: Path) -> None:
+    _install_bge(tmp_path / "models")
+
+
+@pytest.fixture
+def database(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The rows the cluster answers the populated-model question with; empty is an empty install."""
+    rows: list[dict[str, Any]] = []
+
+    class Runner:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def rows(self, database: str, sql: str) -> list[dict[str, Any]]:
+            return rows if "collection_vector_stats" in sql else []
+
+    monkeypatch.setattr(engine_smoke, "PsqlRunner", Runner)
+    return rows
+
+
+class _Launch:
+    """Stands in for the private PostgreSQL and the engine process."""
+
+    def __init__(self, port: int, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.argv: list[str] = []
+        self.env: dict[str, str] = {}
+        self.booted = False
+        launch = self
+
+        class Server:
+            def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+                self.port = 41999
+
+            def __enter__(self) -> Server:
+                launch.booted = True
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                pass
+
+        def popen(argv: list[str], *, env: dict[str, str], **_kwargs: Any) -> SimpleNamespace:
+            launch.argv = list(argv)
+            launch.env = dict(env)
+            Path(env["NX_SERVICE_PORT_FILE"]).write_text(str(port), encoding="ascii")
+            return SimpleNamespace(
+                poll=lambda: None, terminate=lambda: None, kill=lambda: None, wait=lambda timeout=None: 0,
+            )
+
+        monkeypatch.setattr(engine_smoke, "PrivateServer", Server)
+        setattr_in(monkeypatch, engine_smoke, "subprocess.Popen", popen)
+
+
+@pytest.fixture
+def private(
+    engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[_Launch, Callable[[], Any]]:
+    """``smoke_private`` over a staged directory, as a zero-argument call, and what it launched."""
+    engine.ready()
+    engine.reply(_STATS, [])
+    launch = _Launch(engine.port, monkeypatch)
+    pgdata = tmp_path / "postgres.next"
+    pgdata.mkdir()
+    (pgdata / "PG_VERSION").write_text("19\n")
+    credentials = {
+        "PG_DATA": str(tmp_path / "postgres"), "PG_PORT": "5433", "NX_DB_USER": "nexus_svc", "NX_DB_PASS": "svc",
+        "NX_DB_ADMIN_USER": "admin", "NX_DB_ADMIN_PASS": "admin", "NX_SERVICE_TOKEN": _LIVE_TOKEN,
+        pp.SUPERUSER_PASS_KEY: "super",
+    }
+
+    def smoke() -> Any:
+        return engine_smoke.smoke_private(
+            SimpleNamespace(psql=Path("/b/psql")), pgdata, credentials=credentials, config_dir=config_dir,
+            expected_version="1.0.3", workdir=tmp_path / "work",
+            validation=(v.SourceManifest({}), v.ValidationVerdict()),
+        )
+
+    return launch, smoke
+
+
+def test_the_private_engine_gets_the_local_engine_settings(private, bge, tmp_path: Path) -> None:
+    launch, smoke = private
+    smoke()
+
+    env = launch.env
+    assert env["NX_ENGINE_LOCAL"] == "1"
+    assert env["NX_DATA_MOVE_SLEEP_MS"] == "0" and env["NX_DATA_MOVE_THREADS"] == "3"
+    assert env["NX_OWNERLESS_WRITE_MODE"] == "enforce" and env["NX_CHUNK_KEY_CHECK_MODE"] == "log-only"
+    assert env["NX_SERVICE_PARENT_DEATH_EXIT"] == "1"
+    assert env["DJL_CACHE_DIR"]
+    assert env["NX_ONNX_MODEL_DIR"] == str(tmp_path / "models")
+    assert Path(env["NX_ORT_NATIVE_DIR"]).parent.parent == tmp_path / "work"
+
+
+def test_the_private_engine_runs_no_job_the_smoke_does_not_need(private, bge, monkeypatch) -> None:
+    """Off for the private boot alone, whatever the operator's environment says; the supervisor's are untouched."""
+    launch, smoke = private
+    monkeypatch.setenv("NX_REAPER_ENABLED", "true")
+    smoke()
+
+    assert launch.env["NX_REAPER_ENABLED"] == "false" and launch.env["NX_SEARCH_PCI"] == "0"
+    supervised: dict[str, str] = {}
+    apply_local_engine_env(supervised)
+    assert not {"NX_REAPER_ENABLED", "NX_SEARCH_PCI"} & supervised.keys()
+
+
+def test_an_operators_own_pacing_reaches_the_private_engine(private, bge, monkeypatch) -> None:
+    launch, smoke = private
+    monkeypatch.setenv("NX_DATA_MOVE_SLEEP_MS", "250")
+    smoke()
+
+    assert launch.env["NX_DATA_MOVE_SLEEP_MS"] == "250"
+
+
+@pytest.mark.parametrize("opted_in", [False, True])
+def test_the_private_engine_is_launched_as_the_supervisor_would_launch_it(
+    private, bge, config_dir: Path, tmp_path: Path, monkeypatch, opted_in: bool,
+) -> None:
+    """A JVM launch only through the supervisor's own opt-in; heap bound and socket family included either way."""
+    launch, smoke = private
+    monkeypatch.setenv("NX_SERVICE_MAX_HEAP", "1g")
+    jar = tmp_path / "service.jar"
+    jar.write_bytes(b"jar")
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "jdk"))
+    java = tmp_path / "jdk" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.write_text("#!/bin/sh\n")
+    java.chmod(0o700)
+    if opted_in:
+        monkeypatch.setenv("NEXUS_SERVICE_JAR", str(jar))
+    smoke()
+
+    scratch = next(a for a in launch.argv if a.startswith("-Djava.io.tmpdir=")).partition("=")[2]
+    assert Path(scratch).parent == tmp_path / "work"
+    kind, artifact = ("jar", jar) if opted_in else ("native", tmp_path / "nexus-service")
+    assert launch.argv == ssd.engine_launch_argv(
+        artifact.resolve(), kind, config_dir=config_dir, jvm_properties=(f"-Djava.io.tmpdir={scratch}",),
+    )
+    assert launch.argv[0] == str(java if opted_in else artifact.resolve())
+    assert "-Xmx1g" in launch.argv and "-Djava.net.preferIPv4Stack=true" in launch.argv
+
+
+def test_an_install_with_no_engine_is_refused_before_anything_boots(private, bge, monkeypatch) -> None:
+    launch, smoke = private
+    monkeypatch.delenv("NEXUS_SERVICE_BIN")
+
+    with pytest.raises(ssd.StorageServiceStartError, match="No nexus-service launch artifact"):
+        smoke()
+
+    assert not launch.booted and not launch.env
+
+
+def test_the_private_engine_keeps_the_live_token(private, bge) -> None:
+    """The engine stores the token's hash in the cluster and rotates it on another, so a one-off would stay behind."""
+    launch, smoke = private
+    smoke()
+
+    assert launch.env["NX_SERVICE_TOKEN"] == _LIVE_TOKEN
+
+
+@pytest.mark.parametrize("models_installed", [False, True])
+def test_a_voyage_install_gives_the_private_engine_its_key_and_profile(
+    private, config_dir: Path, tmp_path: Path, models_installed: bool,
+) -> None:
+    launch, smoke = private
+    if models_installed:
+        _install_bge(tmp_path / "models")
+    (config_dir / "config.yml").write_text(
+        "local:\n  embed_model: voyage-context-3\ncredentials:\n  voyage_api_key: test-voyage-key\n",
+    )
+    smoke()
+
+    assert launch.env["NX_VOYAGE_API_KEY"] == "test-voyage-key"
+    assert launch.env["NX_EMBED_PROFILE"] == "voyage"
+
+
+def test_a_bge_install_passes_no_key(private, bge) -> None:
+    launch, smoke = private
+    smoke()
+
+    assert launch.env["NX_EMBED_PROFILE"] == "bge"
+    assert "NX_VOYAGE_API_KEY" not in launch.env
+
+
+def test_an_install_with_no_embedder_is_refused_before_anything_boots(private) -> None:
+    launch, smoke = private
+
+    with pytest.raises(RuntimeError, match=r"no embedder.*no Voyage key.*bge-base-en-v1.5/onnx/model.onnx"):
+        smoke()
+
+    assert not launch.booted and not launch.env
+
+
+def test_the_private_smoke_fails_when_the_engine_lists_nothing_of_a_populated_database(
+    private, bge, database: list[dict[str, Any]],
+) -> None:
+    _, smoke = private
+    database.append({"model": _BGE, "collection": "knowledge", "has_documents": True})
+
+    with pytest.raises(RuntimeError, match=rf"lists no populated collection.*{_BGE}"):
+        smoke()
+
+
+def test_the_private_smoke_requires_a_validation() -> None:
+    with pytest.raises(TypeError, match="validation"):
+        engine_smoke.smoke_private(  # type: ignore[call-arg]
+            SimpleNamespace(), Path("/p.next"), credentials={}, config_dir=Path("/c"), expected_version="1.0.3",
+            workdir=Path("/w"),
+        )
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_the_live_smoke_asks_the_cluster_what_the_engine_must_list(
+    engine: _Engine, config_dir: Path, tmp_path: Path, database: list[dict[str, Any]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, populated: bool,
+) -> None:
+    engine.ready()
+    engine.reply(_STATS, [])
+    pgdata = tmp_path / "postgres"
+    pgdata.mkdir()
+    (pgdata / "PG_VERSION").write_text("19\n")
+    (config_dir / pp.CREDENTIALS_FILENAME).write_text(
+        f"PG_DATA={pgdata}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n",
+    )
+    supervisor = SimpleNamespace(endpoint={"host": "127.0.0.1", "port": engine.port, "token": _LIVE_TOKEN})
+    monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", lambda _directory: supervisor)
+
+    def smoke() -> Any:
+        return engine_smoke.smoke_live(
+            19, bins=SimpleNamespace(psql=Path("/b/psql")), config_dir=config_dir, expected_version="1.0.3",
+        )
+
+    if not populated:
+        assert smoke().searched == ()
+        return
+    database.append({"model": _BGE, "collection": "knowledge", "has_documents": True})
+    with pytest.raises(RuntimeError, match=rf"lists no populated collection.*{_BGE}"):
+        smoke()

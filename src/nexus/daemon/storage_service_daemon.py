@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import os
 import re
 import signal
@@ -86,7 +87,7 @@ import dataclasses
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import structlog
 
@@ -94,17 +95,19 @@ from nexus import _locking
 from nexus import pdeathsig as _pdeathsig
 from nexus.daemon import readiness
 from nexus.daemon import session_end as _session_end
-from nexus.db.onnx_model_root import (
-    ENV_MODEL_DIR,
-    apply_djl_cache_env,
-    apply_ort_native_env,
-    service_onnx_models_root,
-)
 from nexus.db.service_bge_model import service_bge_engine_dir_mismatch
 from nexus.db.service_crossencoder_model import service_crossencoder_engine_dir_mismatch
 from nexus.util import win_job as _win_job
 from nexus.util.nx_argv import which_off_cwd
 from nexus.daemon.appliance_handoff import HANDOFF_FILE_ENV
+from nexus.daemon.local_engine_env import (
+    CHUNK_KEY_CHECK_MODE_ENV as CHUNK_KEY_CHECK_MODE_ENV,
+    DATA_MOVE_SLEEP_ENV as DATA_MOVE_SLEEP_ENV,
+    DATA_MOVE_THREADS_DEFAULT as DATA_MOVE_THREADS_DEFAULT,
+    DATA_MOVE_THREADS_ENV as DATA_MOVE_THREADS_ENV,
+    OWNERLESS_WRITE_MODE_ENV as OWNERLESS_WRITE_MODE_ENV,
+    apply_local_engine_env,
+)
 from nexus.daemon.service_registry import (
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_STOP_ELECTION_BUDGET,
@@ -153,25 +156,6 @@ _SERVICE_HOST: str = "127.0.0.1"
 #: historical names so the Popen call site below and its tests are unchanged.
 _LIBC = _pdeathsig.LIBC
 _set_pdeathsig_preexec = _pdeathsig.set_pdeathsig_preexec
-
-#: The engine setting that decides whether an ownerless chunk write is refused or only logged
-#: (RDR-223 Phase 3 Step 2). An unset value means log-only on the engine; the local launch sets enforce.
-OWNERLESS_WRITE_MODE_ENV = "NX_OWNERLESS_WRITE_MODE"
-#: RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the engine's chunk-metadata allow-list mode, the same
-#: shape as the ownerless-write mode: unset or blank is log-only on the engine, ``enforce`` refuses
-#: a chunk write that names a key outside the CHUNK set with the typed 422 ``chunk_metadata_key_refused``.
-CHUNK_KEY_CHECK_MODE_ENV = "NX_CHUNK_KEY_CHECK_MODE"
-#: The engine setting that overrides every registered data move's ``sleep_ms``, the pause between a move's
-#: chunks (``DataMoveWorker.SLEEP_ENV``; 0 to 60000, read at engine boot, unset or blank means each move keeps
-#: its own). The local launch sets 0 (nexus-880-upgrade-floor-wait, Sam 2026-12-14 "Fast moves on local").
-DATA_MOVE_SLEEP_ENV = "NX_DATA_MOVE_SLEEP_MS"
-#: The engine setting for how many dml_utils workers run one data move's chunks at once
-#: (``DataMoveWorker.THREADS_ENV``; the engine clamps it to 1-4 and reads it only when ``NX_ENGINE_LOCAL`` is ``1``,
-#: so a managed engine keeps one worker). The local launch sets 3 (nexus-zzbtl): the rdr229-stamp-chunks move is
-#: 96% HNSW inserts, and four parallel sessions measured 2.8x faster than one.
-DATA_MOVE_THREADS_ENV = "NX_DATA_MOVE_THREADS"
-DATA_MOVE_THREADS_DEFAULT = "3"
-
 
 class HealthProbe(Enum):
     """Outcome of a ``GET /health`` probe (nexus-7f7gb).
@@ -712,6 +696,97 @@ def _resolve_launch_artifact(config_dir: Path) -> tuple[Path, str]:
             "nexus-service-*.jar (unverified; requires a JVM)."
         )
     return binary, "native"
+
+
+def engine_launch_argv(
+    artifact: Path, kind: str, *, config_dir: Path, jvm_properties: Sequence[str] = (),
+) -> list[str]:
+    """The command line of a local engine. The supervisor and the upgrade's private boot both run this one.
+
+    *artifact* and *kind* are :func:`_resolve_launch_artifact`'s answer; *jvm_properties* are a caller's own ``-D``
+    options, placed where both launch kinds accept them.
+    """
+    # Native binary (argv[0] = binary) or, when explicitly opted in via
+    # NEXUS_SERVICE_JAR, the JVM (argv = java -jar <jar>). The -Xmx option below is accepted by both GraalVM native-image and the JVM.
+    if kind == "jar":
+        java_exe = _resolve_java_executable()
+        argv = [java_exe]
+    else:
+        argv = [str(artifact)]
+    # nexus-9gaj7: defense-in-depth alongside Main.main's in-process
+    # TimeZone.setDefault(UTC) pin (SchemaMigrator.pinJvmTimeZoneToUtc,
+    # asserted at boot — a non-UTC zone here now fails the engine's own
+    # startup loudly rather than silently, but a launch-line pin still
+    # closes the window before that first line of Java runs). -D options
+    # are accepted at runtime by both GraalVM native-image and the JVM,
+    # the same as -Xmx below.
+    argv.append("-Duser.timezone=UTC")
+    # RDR-218 Gap 2 (nexus-ijue9.7): the native image bakes
+    # java.net.preferIPv4Stack=true (Ipv4StackFeature), because binding
+    # 127.0.0.1 on Linux otherwise yields a dual-stack AF_INET6 listener on
+    # ::ffff:127.0.0.1 that WSL2's localhost relay will not forward. That
+    # baked value is a DEFAULT, not a lock: this flag overrides it for a
+    # deployment that turns out to need a dual-stack listener. Not "for
+    # Voyage/EgressProxy", which is what this said until the citation was
+    # checked: EgressProxy.java:34 records the cloud egress proxy as IPv4.
+    # Measured both directions on GraalVM 25.
+    # The value is stated EXPLICITLY for both launch kinds rather than
+    # relying on the baked default, because the baked default exists only
+    # in the native image: a NEXUS_SERVICE_JAR launch is a plain JVM with
+    # no Feature, so leaving it implicit gave the two launch kinds
+    # DIFFERENT socket families. Stating it means the argv says what the
+    # process will do, and the two mechanisms cannot disagree -- both
+    # derive from this one env var, and an explicit -D always wins over
+    # the baked value (measured both directions).
+    _ipv4 = (
+        "false" if _ipv4_only_disabled(os.environ.get(IPV4_ONLY_ENV)) else "true"
+    )
+    argv.append(f"-Djava.net.preferIPv4Stack={_ipv4}")
+    argv.extend(jvm_properties)
+    # nexus-lz3f2: optional max-heap bound for memory-constrained hosts
+    # (e.g. the migration-rehearsal container, where an unbounded native-image
+    # heap peak during bge-768 ONNX load + PG + the Python supervisor tripped
+    # the cgroup OOM killer — which SIGKILLed the *supervisor*, not the JVM,
+    # silently vanishing the lease). GraalVM native-image consumes -Xmx as a
+    # runtime option before the app sees argv. Unset by default → no change to
+    # production serving; set NX_SERVICE_MAX_HEAP (e.g. "1g") to bound it.
+    max_heap = os.environ.get("NX_SERVICE_MAX_HEAP", "").strip()
+    if max_heap:
+        # Validate before injection: a malformed -Xmx makes the native binary
+        # exit immediately, and the supervisor would then blame a /health
+        # timeout (pointing at the log, not the env var). Fail loud + actionable.
+        if not re.fullmatch(r"\d+[kKmMgG]", max_heap):
+            raise StorageServiceStartError(
+                f"NX_SERVICE_MAX_HEAP={max_heap!r} is not a valid JVM heap size "
+                "(expected e.g. '512m', '1g', '2048k')."
+            )
+        argv.append(f"-Xmx{max_heap}")
+    # JVM launch: the runnable artifact follows as `-jar <jar>` (after any
+    # -Xmx, which the JVM requires before -jar). Native: argv[0] is already
+    # the binary.
+    # nexus-o5xyx.2: a crashing JVM writes hs_err_pid<N>.log into ITS cwd
+    # unless told otherwise, and the supervisor's cwd is wherever the user
+    # ran `nx` from. Point it at the same logs directory the child's
+    # stdout/stderr already go to, so a crash report sits beside the log
+    # that names it. JVM-only: a native
+    # image has no hs_err and takes no -XX:ErrorFile, so the native launch
+    # is left alone. %p is expanded by the JVM to its own pid.
+    if kind == "jar":
+        argv += [
+            f"-XX:ErrorFile={config_dir / 'logs' / 'hs_err_%p.log'}",
+            "-jar",
+            str(artifact),
+        ]
+    return argv
+
+
+def local_engine_launcher(config_dir: Path) -> Callable[..., list[str]]:
+    """:func:`engine_launch_argv` bound to the artifact the supervisor would launch from *config_dir*.
+
+    Raises :class:`StorageServiceStartError` when there is none, so a caller learns it before starting anything.
+    """
+    artifact, kind = _resolve_launch_artifact(config_dir)
+    return functools.partial(engine_launch_argv, artifact, kind, config_dir=config_dir)
 
 
 def requested_launch_artifact_if_explicit(config_dir: Path) -> tuple[Path, str] | None:
@@ -1651,70 +1726,8 @@ class StorageServiceSupervisor:
         # dual-review finding M-2).
         # Use the stable token so clients don't get 401 after a restart.
         env["NX_SERVICE_TOKEN"] = self._service_token
-        # nexus-03bcg: arm the Java-side parent-death watchdog so the JVM exits if
-        # THIS supervisor dies — the portable (Linux + macOS) orphan-prevention
-        # complement to the Linux-only PR_SET_PDEATHSIG preexec below. Only the
-        # supervisor-spawned JVM gets this (standalone binary runs do not), so a
-        # dead supervisor never leaves an orphaned-but-serving service. NX_SERVICE_BIND
-        # (container bind override, default loopback) passes through via env inheritance.
-        env["NX_SERVICE_PARENT_DEATH_EXIT"] = "1"
-        # RDR-210 Phase 6 Step 2 (nexus-f98bg): this supervisor spawns the LOCAL engine, the only one that
-        # runs the cross-model re-embed job runner and answers its control routes. The managed (cloud) engine
-        # is not started here and never sees the variable, so it has no runner. Forced, not setdefault: an
-        # operator's inherited value must not turn a local engine's runner off by accident or a managed
-        # one's on. The engine reads the value 1, ignoring surrounding whitespace.
-        env["NX_ENGINE_LOCAL"] = "1"
-        # RDR-223 Phase 3 Step 2 (nexus-z0o2p.24): the engine treats an UNSET
-        # NX_OWNERLESS_WRITE_MODE as log-only (the first production deploy must not refuse
-        # anything until the would-refuse log has been read). A LOCAL install has no such
-        # soak: it runs the engine this client was built and gated with, so it enforces. Set
-        # explicitly, but never over an operator's own value (a log-only census run sets it).
-        # An EMPTY or blank value is "unset", not an operator's choice: the engine parses blank
-        # as log-only (OwnerlessWriteMode.parse), so setdefault, which keeps an empty string,
-        # would hand a local install a silently log-only engine.
-        if not env.get(OWNERLESS_WRITE_MODE_ENV, "").strip():
-            env[OWNERLESS_WRITE_MODE_ENV] = "enforce"
-        # RDR-236 Phase 4 Step 2c (nexus-6pfgb.66): the chunk-metadata allow-list runs log-only on a local
-        # launch (the 0.1.205 / 8.5.10 release posture, as on the managed service), set explicitly so the
-        # posture does not hang on the engine's own default. Enforce is opt-in: an operator's own non-blank
-        # value passes through. A blank value is "unset", not a choice. The enforce default flips later.
-        if not env.get(CHUNK_KEY_CHECK_MODE_ENV, "").strip():
-            env[CHUNK_KEY_CHECK_MODE_ENV] = "log-only"
-        # nexus-880-upgrade-floor-wait (Sam 2026-12-14, "Fast moves on local"): the RDR-229 stamp moves are
-        # registered at production pacing (the chunks move pauses 20 s per 100 rows, about 4.8 h on 86k rows),
-        # which is right for the shared cloud engine and far too slow for a one-user local store, where it holds
-        # the boot floor and every search behind it for hours. A local launch runs the moves without the pause;
-        # the cost is a burst of WAL while they run (about 2 GB on a store that size). Only THIS supervisor
-        # starts a local engine, so the managed engine keeps each move's own pacing. An operator's own value wins
-        # (a throttled run sets one); a blank value is "unset", as for the two settings above.
-        if not env.get(DATA_MOVE_SLEEP_ENV, "").strip():
-            env[DATA_MOVE_SLEEP_ENV] = "0"
-        # nexus-zzbtl: the chunk moves run on three dml_utils workers on a local store, not one (the stamp of
-        # nexus.chunks is about 615 s of a 728 s upgrade on 86k rows, 96% of it HNSW inserts that parallelise: 2.8x with
-        # four sessions). Three leaves max_worker_processes (8) room for the index builds' parallel workers. The engine
-        # clamps the value to 1-4 and reads it only beside the NX_ENGINE_LOCAL=1 set above, so a managed engine, which
-        # this supervisor never starts, keeps one worker. An operator's own value wins; a blank value is "unset".
-        if not env.get(DATA_MOVE_THREADS_ENV, "").strip():
-            env[DATA_MOVE_THREADS_ENV] = DATA_MOVE_THREADS_DEFAULT
-
-        # nexus-ogccs: pass the provisioner's resolved onnx_models root
-        # explicitly so supervisor and engine agree by construction. The
-        # engine's own fallback is user.home (the passwd entry), which
-        # diverges from the $HOME-derived path the provisioner writes under
-        # whenever HOME is overridden (containers, sandbox harnesses, CI) —
-        # green "model ready" then an engine crash at boot. Idempotent when
-        # the caller already set it: service_onnx_models_root() returns that
-        # same value.
-        env[ENV_MODEL_DIR] = str(service_onnx_models_root())
-        # RDR-224 guest walk: DJL extracts its tokenizer library under
-        # ~/.djl.ai by default, a directory nothing of ours removes. Point it
-        # under ~/.cache/nexus so `nx uninstall --remove-data` covers it.
-        apply_djl_cache_env(env)
-        # nexus-8ool4: ONNX Runtime's native libraries extract once into one
-        # per-version directory instead of ~16 MB into /tmp per start. The
-        # same root the engine would resolve, passed explicitly like the two
-        # above so a HOME override cannot split supervisor and engine.
-        apply_ort_native_env(env)
+        # What every local engine is launched with, shared with the PostgreSQL upgrade's private engine.
+        apply_local_engine_env(env)
         # A Python-only per-model override (NX_SERVICE_BGE_DIR /
         # NX_SERVICE_CROSSENCODER_DIR) pointed off the root re-creates the
         # same green-provision-then-crash shape on a second axis — the
@@ -1842,77 +1855,7 @@ class StorageServiceSupervisor:
             )
             env["NX_EMBED_PROFILE"] = "bge"
 
-        # Launch artifact: native binary (argv[0] = binary) or, when explicitly
-        # opted in via NEXUS_SERVICE_JAR, the JVM (argv = java -jar <jar>). The
-        # -Xmx option below is accepted by both GraalVM native-image and the JVM.
-        if self._launch_kind == "jar":
-            java_exe = _resolve_java_executable()
-            argv = [java_exe]
-        else:
-            argv = [str(self._binary_path)]
-        # nexus-9gaj7: defense-in-depth alongside Main.main's in-process
-        # TimeZone.setDefault(UTC) pin (SchemaMigrator.pinJvmTimeZoneToUtc,
-        # asserted at boot — a non-UTC zone here now fails the engine's own
-        # startup loudly rather than silently, but a launch-line pin still
-        # closes the window before that first line of Java runs). -D options
-        # are accepted at runtime by both GraalVM native-image and the JVM,
-        # the same as -Xmx below.
-        argv.append("-Duser.timezone=UTC")
-        # RDR-218 Gap 2 (nexus-ijue9.7): the native image bakes
-        # java.net.preferIPv4Stack=true (Ipv4StackFeature), because binding
-        # 127.0.0.1 on Linux otherwise yields a dual-stack AF_INET6 listener on
-        # ::ffff:127.0.0.1 that WSL2's localhost relay will not forward. That
-        # baked value is a DEFAULT, not a lock: this flag overrides it for a
-        # deployment that turns out to need a dual-stack listener. Not "for
-        # Voyage/EgressProxy", which is what this said until the citation was
-        # checked: EgressProxy.java:34 records the cloud egress proxy as IPv4.
-        # Measured both directions on GraalVM 25.
-        # The value is stated EXPLICITLY for both launch kinds rather than
-        # relying on the baked default, because the baked default exists only
-        # in the native image: a NEXUS_SERVICE_JAR launch is a plain JVM with
-        # no Feature, so leaving it implicit gave the two launch kinds
-        # DIFFERENT socket families. Stating it means the argv says what the
-        # process will do, and the two mechanisms cannot disagree -- both
-        # derive from this one env var, and an explicit -D always wins over
-        # the baked value (measured both directions).
-        _ipv4 = (
-            "false" if _ipv4_only_disabled(os.environ.get(IPV4_ONLY_ENV)) else "true"
-        )
-        argv.append(f"-Djava.net.preferIPv4Stack={_ipv4}")
-        # nexus-lz3f2: optional max-heap bound for memory-constrained hosts
-        # (e.g. the migration-rehearsal container, where an unbounded native-image
-        # heap peak during bge-768 ONNX load + PG + the Python supervisor tripped
-        # the cgroup OOM killer — which SIGKILLed the *supervisor*, not the JVM,
-        # silently vanishing the lease). GraalVM native-image consumes -Xmx as a
-        # runtime option before the app sees argv. Unset by default → no change to
-        # production serving; set NX_SERVICE_MAX_HEAP (e.g. "1g") to bound it.
-        max_heap = os.environ.get("NX_SERVICE_MAX_HEAP", "").strip()
-        if max_heap:
-            # Validate before injection: a malformed -Xmx makes the native binary
-            # exit immediately, and the supervisor would then blame a /health
-            # timeout (pointing at the log, not the env var). Fail loud + actionable.
-            if not re.fullmatch(r"\d+[kKmMgG]", max_heap):
-                raise StorageServiceStartError(
-                    f"NX_SERVICE_MAX_HEAP={max_heap!r} is not a valid JVM heap size "
-                    "(expected e.g. '512m', '1g', '2048k')."
-                )
-            argv.append(f"-Xmx{max_heap}")
-        # JVM launch: the runnable artifact follows as `-jar <jar>` (after any
-        # -Xmx, which the JVM requires before -jar). Native: argv[0] is already
-        # the binary.
-        # nexus-o5xyx.2: a crashing JVM writes hs_err_pid<N>.log into ITS cwd
-        # unless told otherwise, and the supervisor's cwd is wherever the user
-        # ran `nx` from. Point it at the same logs directory the child's
-        # stdout/stderr already go to (open_child_log_or_devnull below), so a
-        # crash report sits beside the log that names it. JVM-only: a native
-        # image has no hs_err and takes no -XX:ErrorFile, so the native launch
-        # is left alone. %p is expanded by the JVM to its own pid.
-        if self._launch_kind == "jar":
-            argv += [
-                f"-XX:ErrorFile={self._config_dir / 'logs' / 'hs_err_%p.log'}",
-                "-jar",
-                str(self._binary_path),
-            ]
+        argv = engine_launch_argv(self._binary_path, self._launch_kind, config_dir=self._config_dir)
         artifact = str(self._binary_path)
         # nexus-ovbr7: route both streams to one file so interleaved output keeps
         # its order; O_APPEND means a respawn never truncates the previous

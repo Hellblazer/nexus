@@ -17,6 +17,7 @@ import pytest
 from nexus.bounded_subprocess import run_bounded
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.db import pg_provision as pp
+from nexus.db.pg_upgrade import validate as v
 from nexus.db.pg_upgrade.engine_smoke import smoke_private
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner
 from tests._child_process import integration_pg_conf, java_executable, kill_group
@@ -40,7 +41,7 @@ _TEXT = "A restored knowledge collection with a searchable vector."
 
 def _seed_target(
     bins: pp.PgBinaries, pgdata: Path, workdir: Path, credentials: dict[str, str],
-) -> str:
+) -> tuple[str, v.SourceManifest]:
     """Use the engine's actual migration and collection registration before placing a deterministic vector."""
     pwfile = workdir / "pwfile"
     pwfile.write_text(credentials["NX_DB_ADMIN_PASS"] + "\n", encoding="utf-8")
@@ -96,12 +97,14 @@ def _seed_target(
                 catalog.write_manifest(str(doc), [{"position": 0, "chash": chash}], collection=_COLLECTION)
             finally:
                 catalog.close()
-            return version
         finally:
             kill_group(proc)
+        return version, v.take_manifest(runner)
 
 
-def test_smoke_searches_seeded_pg19_collection_and_stops_the_target(tmp_path: Path) -> None:
+def test_smoke_searches_seeded_pg19_collection_and_stops_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assert _SERVICE_JAR.is_file(), "build the stamped engine with scripts/build-gate-jar.sh"
     bins = _bins()
     pgdata = tmp_path / "postgres.next"
@@ -114,25 +117,41 @@ def test_smoke_searches_seeded_pg19_collection_and_stops_the_target(tmp_path: Pa
         "NX_DB_USER": "nexus_svc",
         "NX_DB_PASS": "nexus_svc_pass",
         "NX_SERVICE_TOKEN": _TOKEN,
+        pp.SUPERUSER_PASS_KEY: _PASSWORD,
     }
-    version = _seed_target(bins, pgdata, tmp_path, credentials)
+    # The engine the smoke launches is the one a supervisor would: the jar through its own opt-in, no Voyage key.
+    for name in ("NX_VOYAGE_API_KEY", "VOYAGE_API_KEY", "NX_SERVICE_TOKEN", "NEXUS_SERVICE_BIN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "config"))
+    version, manifest = _seed_target(bins, pgdata, tmp_path, credentials)
     assert (pgdata / "PG_VERSION").read_text().strip() == "19"
+    monkeypatch.setenv("NEXUS_SERVICE_JAR", str(_SERVICE_JAR))
+    monkeypatch.setenv("JAVA_HOME", str(Path(java_executable()).resolve().parent.parent))
+    verdict = v.validate_target(
+        bins, pgdata, manifest, user=credentials["NX_DB_ADMIN_USER"], password=_PASSWORD,
+        workdir=tmp_path / "validate",
+    )
+    assert verdict.ok, verdict.failures
 
     groups = smoke_private(
-        bins, pgdata, credentials=credentials, workdir=tmp_path / "smoke",
-        avoid_ports={old_port}, engine=_SERVICE_JAR, expected_version=version,
+        bins, pgdata, credentials=credentials, workdir=tmp_path / "smoke", avoid_ports={old_port},
+        config_dir=tmp_path / "config", expected_version=version, validation=(manifest, verdict),
     )
 
-    assert len(groups.searched) == 1
+    assert groups.searched == ("bge-base-en-v15-768",)
     assert not groups.omitted
     assert not (pgdata / "postmaster.pid").exists()
+    [log] = (tmp_path / "smoke").glob("engine-*.log")
+    booted = log.read_text(encoding="utf-8", errors="replace")
+    assert "event=reaper_not_scheduled" in booted and "event=reaper_scheduled" not in booted
 
     # A bad release must stop both services too. Reusing this data directory
     # also proves the successful check didn't leave its private engine running.
     with pytest.raises(RuntimeError, match="pinned version"):
         smoke_private(
             bins, pgdata, credentials=credentials, workdir=tmp_path / "wrong-version",
-            avoid_ports={old_port}, engine=_SERVICE_JAR, expected_version=version + "-unexpected",
+            avoid_ports={old_port}, config_dir=tmp_path / "config", expected_version=version + "-unexpected",
+            validation=(manifest, verdict),
         )
     assert not (pgdata / "postmaster.pid").exists()
     assert not (tmp_path / "postgres").exists()

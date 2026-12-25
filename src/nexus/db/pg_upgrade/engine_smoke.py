@@ -13,17 +13,43 @@ import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from nexus.daemon.storage_service_daemon import _resolve_java_executable
+import structlog
+
+from nexus.config import get_credential, local_embed_profile
+from nexus.daemon.local_engine_env import LOCAL_ENGINE_OPERATOR_ENVS, apply_local_engine_env
+from nexus.daemon.storage_service_daemon import local_engine_launcher
 from nexus.db import pg_provision as pp
-from nexus.db.onnx_model_root import service_onnx_models_root
+from nexus.db.onnx_model_root import ENV_MODEL_DIR, ENV_ORT_NATIVE_DIR, service_onnx_models_root
 from nexus.db.pg_upgrade.engine_requests import SmokeResult, check_engine
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, QueryRunner
-from nexus.db.pg_upgrade.validate import SourceManifest, ValidationVerdict
+from nexus.db.pg_upgrade.validate import SERVING_COLLECTION_SQL, SourceManifest, ValidationVerdict
+
+_log = structlog.get_logger(__name__)
 
 _REQUIRED: tuple[str, ...] = (
     "NX_DB_USER", "NX_DB_PASS", "NX_DB_ADMIN_USER", "NX_DB_ADMIN_PASS", "NX_SERVICE_TOKEN",
 )
 _BIND_SECONDS: int = 180
+_VOYAGE_KEY_ENV: str = "NX_VOYAGE_API_KEY"
+_TOKEN_ENV: str = "NX_SERVICE_TOKEN"
+#: The two files the engine's boot probes for before it builds the local embedder (``LocalModelProbe``).
+_BGE_FILES: tuple[str, str] = ("bge-base-en-v1.5/onnx/model.onnx", "bge-base-en-v1.5/onnx/tokenizer.json")
+
+#: The default tenant's embedding models that hold a live chunk in a live collection, read by the superuser from the
+#: engine's own liveness view. ``superseded_by`` is read through ``to_jsonb`` because the name column is dropped by
+#: a later data move and may or may not be there.
+#: Engine jobs that change the cluster and that no check here needs, switched off for the private boot only: the chunk
+#: reaper and the per-collection index builder. The re-embed runner has no switch of its own (NX_ENGINE_LOCAL starts it).
+_SMOKE_JOBS_OFF: Mapping[str, str] = {"NX_REAPER_ENABLED": "false", "NX_SEARCH_PCI": "0"}
+
+_POPULATED_SQL: str = (
+    "SELECT cc.embedding_model AS model, s.collection AS collection, EXISTS (SELECT 1 FROM nexus.catalog_documents d"
+    " WHERE d.tenant_id = s.tenant_id AND d.physical_collection_id = cc.collection_id AND d.deleted_at IS NULL)"
+    " AS has_documents FROM nexus.collection_vector_stats s JOIN nexus.catalog_collections cc"
+    " ON cc.tenant_id = s.tenant_id AND cc.collection_id = s.collection_id"
+    f" WHERE s.tenant_id = 'default' AND s.chunk_count > 0 AND {SERVING_COLLECTION_SQL}"
+    " ORDER BY 1, 3 DESC, 2"
+)
 
 
 def _wait_for_port(child: subprocess.Popen[bytes], port_file: Path, log: Path) -> int:
@@ -52,27 +78,53 @@ def _stop(child: subprocess.Popen[bytes]) -> None:
             child.wait(timeout=10)
 
 
+def _embedder_env() -> dict[str, str]:
+    """The private engine's embedder settings, as the supervisor sets them for the engine this client pins.
+
+    Raises when neither embedder can be built, before anything is booted: the engine would exit on the same ground.
+    """
+    try:
+        profile = local_embed_profile()
+    except Exception as exc:  # noqa: BLE001 - a malformed config.yml does not stop the supervisor's spawn either
+        _log.warning("pg_upgrade_embed_profile_unreadable", error=type(exc).__name__, fallback="bge")
+        profile = "bge"
+    env = {"NX_EMBED_PROFILE": profile}
+    # The pinned engine serves both families, so a key from the credential chain always reaches it.
+    key = os.environ.get(_VOYAGE_KEY_ENV) or get_credential("voyage_api_key")
+    if key:
+        env[_VOYAGE_KEY_ENV] = key
+    root = service_onnx_models_root().absolute()
+    missing = [name for name in _BGE_FILES if not (root / name).is_file()]
+    if missing and not key.strip():
+        raise RuntimeError(
+            "the private engine would have no embedder: no Voyage key is configured and the local bge model is not "
+            f"installed (missing under {root}: {', '.join(missing)}). Run `nx init --service` to install the model, "
+            "or set the key with `nx config set voyage_api_key`, then run the upgrade again"
+        )
+    return env
+
+
 def _engine_env(
-    credentials: Mapping[str, str], pgdata: Path, db_port: int, scratch: Path,
+    credentials: Mapping[str, str], pgdata: Path, db_port: int, scratch: Path, embedder: Mapping[str, str],
 ) -> dict[str, str]:
-    env = {k: os.environ[k] for k in ("PATH", "JAVA_HOME", "LANG", "HOME", "LC_ALL") if k in os.environ}
+    inherited = ("PATH", "JAVA_HOME", "LANG", "HOME", "LC_ALL", *LOCAL_ENGINE_OPERATOR_ENVS)
+    env = {k: os.environ[k] for k in inherited if k in os.environ}
     env.update({k: credentials[k] for k in _REQUIRED})
+    # The live token, not a one-off: the engine stores its hash as the cluster's root token row and rotates the row
+    # when a boot presents another, so a random one would be left in the copy that is swapped in.
+    if token := os.environ.get(_TOKEN_ENV, "").strip():
+        env[_TOKEN_ENV] = token
     jdbc = f"jdbc:postgresql://127.0.0.1:{db_port}/{pp.NEXUS_DB_NAME}"
     env.update(
         NX_DB_URL=jdbc, NX_DB_ADMIN_URL=jdbc, NX_PG_DATA_DIR=str(pgdata),
         NX_SERVICE_BIND="127.0.0.1", NX_SERVICE_PORT="0", NX_SERVICE_PORT_FILE=str(scratch / "port"),
-        NX_SERVICE_PARENT_DEATH_EXIT="1", NX_ONNX_MODEL_DIR=str(service_onnx_models_root().absolute()),
-        NX_ORT_NATIVE_DIR=str(scratch / "ort"), NX_EMBED_PROFILE="bge", NX_OWNERLESS_WRITE_MODE="enforce",
-        NX_CHUNK_KEY_CHECK_MODE="log-only", TMPDIR=str(scratch),
+        TMPDIR=str(scratch), **embedder,
     )
+    env[ENV_ORT_NATIVE_DIR] = str(scratch / "ort")
+    apply_local_engine_env(env)
+    env.update(_SMOKE_JOBS_OFF)
+    env[ENV_MODEL_DIR] = str(service_onnx_models_root().absolute())  # the engine's cwd is the scratch directory
     return env
-
-
-def _command(engine: Path, scratch: Path) -> list[str]:
-    flags = ["-Duser.timezone=UTC", "-Djava.net.preferIPv4Stack=true", f"-Djava.io.tmpdir={scratch}"]
-    if engine.suffix == ".jar":
-        return [_resolve_java_executable(), *flags, "-jar", str(engine.absolute())]
-    return [str(engine.absolute()), *flags]
 
 
 def _require_major(data: Path, major: int) -> None:
@@ -81,42 +133,44 @@ def _require_major(data: Path, major: int) -> None:
 
 
 def smoke_private(
-    bins: pp.PgBinaries, pgdata: Path, *, credentials: Mapping[str, str], engine: Path, expected_version: str,
-    workdir: Path, avoid_ports: Iterable[int] = (),
-    validation: tuple[SourceManifest, ValidationVerdict] | None = None,
+    bins: pp.PgBinaries, pgdata: Path, *, credentials: Mapping[str, str], config_dir: Path, expected_version: str,
+    workdir: Path, validation: tuple[SourceManifest, ValidationVerdict], avoid_ports: Iterable[int] = (),
 ) -> SmokeResult:
-    """Start the staged copy, check it through the pinned engine, stop both. Raises on any failure."""
+    """Start the staged copy, check it through the pinned engine, stop both. Raises on any failure.
+
+    The engine is the one the supervisor would launch from *config_dir*, with its command line.
+    """
     source = Path(credentials["PG_DATA"])
     if not source.is_absolute() or pgdata != source.with_name(source.name + ".next"):
         raise RuntimeError("private engine requires the staged PG_DATA.next directory")
     _require_major(pgdata, 19)
     if not expected_version or any(not credentials.get(key) for key in _REQUIRED):
         raise RuntimeError("missing engine version or provisioned database credentials")
-    if validation is not None and not validation[1].ok:
+    if not validation[1].ok:
         raise RuntimeError("cannot boot a private engine after failed target validation")
+    embedder = _embedder_env()
+    launch = local_engine_launcher(config_dir.absolute())  # the engine's cwd is the scratch directory
     avoid = {*avoid_ports, int(credentials["PG_PORT"])}
     workdir = workdir.absolute()
     workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
     with PrivateServer(bins, pgdata, workdir, avoid_ports=avoid) as pg:
         if pg.port in avoid:
             raise RuntimeError("private PostgreSQL port overlaps a reserved endpoint")
-        sql_groups: frozenset[str] = frozenset()
-        if validation is not None:
-            runner = PsqlRunner(bins.psql, port=pg.port, user=pp.bootstrap_superuser(),
-                                password=credentials[pp.SUPERUSER_PASS_KEY])
-            sql_groups = verified_sql_groups(*validation, runner)
+        runner = PsqlRunner(bins.psql, port=pg.port, user=pp.bootstrap_superuser(),
+                            password=credentials[pp.SUPERUSER_PASS_KEY])
+        sql_groups = verified_sql_groups(*validation, runner)
         with tempfile.TemporaryDirectory(prefix="smoke-", dir=workdir) as tmp:
             scratch = Path(tmp)
-            env = _engine_env(credentials, pgdata, pg.port, scratch)
+            env = _engine_env(credentials, pgdata, pg.port, scratch, embedder)
             with tempfile.NamedTemporaryFile(prefix="engine-", suffix=".log", dir=workdir, delete=False) as log:
                 child = subprocess.Popen(
-                    _command(engine, scratch), cwd=scratch, env=env, stdin=subprocess.DEVNULL,
-                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                    launch(jvm_properties=(f"-Djava.io.tmpdir={scratch}",)), cwd=scratch, env=env,
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 try:
                     port = _wait_for_port(child, scratch / "port", Path(log.name))
-                    result = check_engine(port, expected_version=expected_version,
-                                          token=env["NX_SERVICE_TOKEN"], sql_groups=sql_groups)
+                    result = check_engine(port, expected_version=expected_version, token=env[_TOKEN_ENV],
+                                          sql_groups=sql_groups, populated=lambda: populated_groups(runner))
                     if child.poll() is not None:
                         raise RuntimeError("private engine exited during the service check")
                     return result
@@ -125,7 +179,8 @@ def smoke_private(
 
 
 def smoke_live(
-    major: int, *, config_dir: Path, expected_version: str, sql_groups: frozenset[str] = frozenset(),
+    major: int, *, bins: pp.PgBinaries, config_dir: Path, expected_version: str,
+    sql_groups: frozenset[str] = frozenset(),
 ) -> SmokeResult:
     """For cutover.start_and_verify, after releasing the spawn lock."""
     from nexus.commands.daemon import ensure_storage_supervisor  # noqa: PLC0415 - CLI imports the migration job
@@ -137,8 +192,23 @@ def smoke_live(
     endpoint = ensure_storage_supervisor(config_dir).endpoint
     if endpoint.get("host") != "127.0.0.1" or not endpoint.get("token"):
         raise RuntimeError("the local engine did not publish an authenticated loopback endpoint")
+    creds = pp._read_credentials(config_dir / pp.CREDENTIALS_FILENAME)  # the start may have moved the cluster's port
+    runner = PsqlRunner(bins.psql, port=int(creds["PG_PORT"]), user=pp.bootstrap_superuser(),
+                        password=creds[pp.SUPERUSER_PASS_KEY])
     return check_engine(endpoint["port"], expected_version=expected_version, token=endpoint["token"],
-                        sql_groups=sql_groups)
+                        sql_groups=sql_groups, populated=lambda: populated_groups(runner))
+
+
+def populated_groups(runner: QueryRunner) -> dict[str, str | None]:
+    """The default tenant's populated embedding models, asked of the cluster and not of the engine under test.
+
+    Each model maps to one of its collections that has a live document, or ``None`` when none has.
+    """
+    groups: dict[str, str | None] = {}
+    for row in runner.rows(pp.NEXUS_DB_NAME, _POPULATED_SQL):
+        if groups.get(row["model"]) is None:
+            groups[row["model"]] = row["collection"] if row["has_documents"] else None
+    return groups
 
 
 def verified_sql_groups(
@@ -158,7 +228,7 @@ def verified_sql_groups(
     if not ids:
         return frozenset()
     rows = runner.rows(pp.NEXUS_DB_NAME, (
-        "SELECT collection_id::text AS id, embedding_model AS model FROM nexus.catalog_collections "
-        "WHERE tenant_id = 'default' AND lifecycle_state = 'live'"
+        "SELECT cc.collection_id::text AS id, cc.embedding_model AS model FROM nexus.catalog_collections cc"
+        f" WHERE cc.tenant_id = 'default' AND {SERVING_COLLECTION_SQL}"
     ))
     return frozenset(row["model"] for row in rows if row["id"] in ids and row["model"])

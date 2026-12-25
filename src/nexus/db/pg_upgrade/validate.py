@@ -9,13 +9,17 @@ and checks, in every database that accepts connections:
 * ``amcheck``: every btree index, and every GIN index where the server has ``gin_index_check``. An index it flags is
   rebuilt with ``REINDEX``, checked again and reported as repaired;
 * every table holds the source's row count, also per tenant and collection, and no valid index is missing;
-* exact nearest-neighbour search returns the source's results for query vectors drawn from stored embeddings;
+* exact nearest-neighbour search returns the source's results for query vectors drawn from stored embeddings, in the
+  largest (tenant, collection) groups and in the default tenant's largest group of every embedding model;
 * each HNSW index, the per-collection ones included, recalls at least :data:`HNSW_RECALL_THRESHOLD` of the exact
-  top :data:`RECALL_K`, and ``EXPLAIN`` shows the search going through an HNSW index.
+  top :data:`RECALL_K`, and ``EXPLAIN`` shows the search going through that index. One the planner passes over is
+  measured with the table's other HNSW indexes dropped inside a rolled-back transaction; one the search still does
+  not use fails as unmeasured.
 
 The verdict names every failure; the checks go on past the first. A check that had nothing to examine is a failure.
 Tables, vector columns and indexes are read from the catalog, not named here, so an engine layout change needs no
-change in this module. The only writes to the target are ``CREATE``/``DROP EXTENSION amcheck`` and ``REINDEX``.
+change in this module. The only writes to the target are ``CREATE``/``DROP EXTENSION amcheck`` and ``REINDEX``;
+the index drops above are never committed.
 """
 from __future__ import annotations
 
@@ -53,7 +57,16 @@ RECALL_K: int = 10
 HNSW_QUERIES_PER_INDEX: int = 20
 
 #: The exact-search comparison: the largest (tenant, collection) groups of each vector column, this many queries each.
+#: On a column that records each row's embedding model, :data:`EVIDENCE_TENANT`'s largest group of every model is
+#: compared too: the engine smoke needs that evidence for a model the running engine cannot embed.
 MAX_GROUPS_PER_COLUMN: int = 10
+EVIDENCE_TENANT: str = "default"
+#: A ``nexus.catalog_collections`` row (alias ``cc``) the engine serves: what its stats route lists. The superseded
+#: columns are read through ``to_jsonb`` because a source schema need not have them.
+SERVING_COLLECTION_SQL: str = (
+    "cc.lifecycle_state = 'live' AND COALESCE(to_jsonb(cc) ->> 'superseded_by', '') = ''"
+    " AND to_jsonb(cc) ->> 'superseded_by_id' IS NULL"
+)
 QUERIES_PER_GROUP: int = 5
 EXACT_K: int = 10
 #: Rows read past :data:`EXACT_K`, so a tie at the tenth place is seen whole.
@@ -288,7 +301,8 @@ def _indexes(runner: QueryRunner, database: str) -> list[tuple[str, str, str]]:
 def _vector_columns(runner: QueryRunner, database: str) -> list[dict[str, Any]]:
     return runner.rows(database, (
         f"{_tag('vector_columns')} SELECT {_RELATION} AS table_name, format('%I', a.attname) AS column_name,"
-        f" format('%I', tn.nspname) AS type_schema, {_COLLECTION_COLUMN} AS grouping"
+        f" format('%I', tn.nspname) AS type_schema, {_COLLECTION_COLUMN} AS grouping,"
+        f" {_HAS_COLUMN.format(name='embedding_model')} AS model_column"
         f" FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
         " JOIN pg_type ty ON ty.oid = a.atttypid JOIN pg_namespace tn ON tn.oid = ty.typnamespace"
         " WHERE ty.typname = 'vector' AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND a.attnum > 0"
@@ -377,10 +391,25 @@ def _vector_groups(runner: QueryRunner, database: str, column: Mapping[str, Any]
         "NULL::text AS tenant, NULL::text AS collection"
     )
     tail = "GROUP BY 1, 2" if grouping else "HAVING count(*) > 0"
-    return runner.rows(database, (
+    groups = runner.rows(database, (
         f"{_tag('vector_groups', f'{table}.{name}')} SELECT {select}, count(*) AS n FROM {table}"
         f" WHERE {_nonzero(schema, name)} {tail} ORDER BY 3 DESC, 1, 2 LIMIT {MAX_GROUPS_PER_COLUMN}"
     ))
+    if not grouping or not column.get("model_column"):
+        return groups
+    # For the chunks of a model to be evidence, the group sampled has to be a collection the engine serves.
+    serving = "" if (table, grouping) != ("nexus.chunks", "collection_id") else (
+        f" AND {grouping} IN (SELECT cc.collection_id FROM nexus.catalog_collections cc"
+        f" WHERE cc.tenant_id = {_sql_literal(EVIDENCE_TENANT)} AND {SERVING_COLLECTION_SQL})"
+    )
+    by_model = runner.rows(database, (
+        f"{_tag('model_groups', f'{table}.{name}')} SELECT DISTINCT ON (embedding_model) {select}, count(*) AS n"
+        f" FROM {table} WHERE {_nonzero(schema, name)} AND tenant_id = {_sql_literal(EVIDENCE_TENANT)}"
+        f" AND {grouping} IS NOT NULL{serving} GROUP BY embedding_model, tenant_id, {grouping}"
+        f" ORDER BY embedding_model, count(*) DESC, {grouping}"
+    ))
+    taken = {(g["tenant"], g["collection"]) for g in groups}
+    return groups + [g for g in by_model if (g["tenant"], g["collection"]) not in taken]
 
 
 def _query_cases(runner: QueryRunner, database: str) -> list[QueryCase]:
@@ -644,6 +673,18 @@ def _relname(qualified: str) -> str:
     return qualified.rsplit(".", 1)[-1].strip('"')
 
 
+def _drop_targets(runner: QueryRunner, database: str, indexes: Iterable[str]) -> tuple[str, ...]:
+    """What ``DROP INDEX`` has to name to take each of *indexes* away: a partition's index goes with its whole tree."""
+    targets: list[str] = []
+    for index in indexes:
+        oid = f"{_sql_literal(index)}::regclass"
+        targets.append(runner.rows(database, (
+            f"{_tag('hnsw_root', index)} SELECT {_RELATION} AS name FROM {_FROM_CLASS}"
+            f" WHERE c.oid = COALESCE(pg_partition_root({oid}), {oid})"
+        ))[0]["name"])
+    return tuple(dict.fromkeys(targets))
+
+
 def _probe(
     runner: QueryRunner, database: str, index: Mapping[str, Any], siblings: Mapping[str, str], report: _Report,
 ) -> int:
@@ -668,7 +709,8 @@ def _probe(
         f" ORDER BY md5({key}), 1 LIMIT {HNSW_QUERIES_PER_INDEX}"
     ))
     recalls: list[float] = []
-    used: str | None = None
+    dropped: tuple[str, ...] = ()  # the other HNSW indexes, when the planner would take one of them instead
+    ann = "hnsw_ann"
     for position, sample in enumerate(samples):
         distance = f"({column} OPERATOR({schema}.{_OPERATORS[opclass]}) {_vector(schema, sample['v'])})"
         select = f"SELECT {key} AS k, {distance}::float8 AS d FROM ONLY {table}"
@@ -678,8 +720,31 @@ def _probe(
         search = f"{select} WHERE {partial} ORDER BY {distance} LIMIT {RECALL_K + 1}"
         if position == 0:
             plan = runner.explain(database, f"{_tag('hnsw_explain', name)} {search}", _PROBE_SETTINGS)
-            used = _hnsw_index_in(plan, siblings)
-        found = _ranked(runner.rows(database, f"{_tag('hnsw_ann', name)} {search}", _PROBE_SETTINGS))
+            taken = _hnsw_index_in(plan, siblings)
+            if taken is None:
+                report.fail("explain", database, name, "the search plan uses no HNSW index; this one is unmeasured")
+                return 0
+            if taken != name:
+                dropped = _drop_targets(runner, database, (i for i in siblings.values() if i != name))
+                ann = "hnsw_isolated_ann"
+                alone = runner.explain(
+                    database, f"{_tag('hnsw_isolated_explain', name)} {search}", _PROBE_SETTINGS,
+                    without_indexes=dropped,
+                )
+                if _hnsw_index_in(alone, {_relname(name): name}) is None:
+                    report.fail(
+                        "hnsw_recall", database, name,
+                        f"unmeasured: the plan takes {taken}, and does not use this index with {', '.join(dropped)}"
+                        " dropped either",
+                    )
+                    return 0
+                report.notes.append(
+                    f"{database}: {name} measured with {', '.join(dropped)} dropped in a rolled-back transaction;"
+                    f" the planner takes {taken} otherwise"
+                )
+        found = _ranked(runner.rows(
+            database, f"{_tag(ann, name)} {search}", _PROBE_SETTINGS, without_indexes=dropped,
+        ))
         # The query is a stored row; finding itself says nothing about the index, unless it is the only row.
         if total > 1:
             exact = [r for r in exact if r[0] != sample["k"]]
@@ -694,20 +759,16 @@ def _probe(
         return 0
     recall = sum(recalls) / len(recalls)
     report.examined["hnsw_probed"] += 1
-    report.probes.append(Probe(database, name, used, total, len(recalls), recall))
+    report.probes.append(Probe(database, name, name, total, len(recalls), recall))
     _log.info(
-        "pg_validate_hnsw_probe", database=database, index=name, used_index=used, rows=total, queries=len(recalls),
-        recall=round(recall, 4),
+        "pg_validate_hnsw_probe", database=database, index=name, dropped=list(dropped), rows=total,
+        queries=len(recalls), recall=round(recall, 4),
     )
     if recall < HNSW_RECALL_THRESHOLD - 1e-9:
         report.fail(
             "hnsw_recall", database, name,
             f"recall@{RECALL_K} {recall:.4f} over {len(recalls)} queries, below {HNSW_RECALL_THRESHOLD}",
         )
-    if used is None:
-        report.fail("explain", database, name, "the search plan uses no HNSW index")
-    elif used != name:
-        report.notes.append(f"{database}: {name} was not used by the plan; the planner took {used}")
     return 1
 
 

@@ -29,6 +29,7 @@ from nexus.daemon.binary_install import PINNED_SERVICE_TAG
 from nexus.db import pg_provision as pp
 from nexus.db.pg_bundle import ensure_pg_bundle, extracted_bin_dir
 from nexus.db.pg_upgrade import validate as v
+from nexus.db.pg_upgrade.engine_smoke import verified_sql_groups
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner
 from tests._child_process import integration_pg_conf, pg_data_tempdir
 from tests.db._service_fixture import _install_pg_bundle_with_tuf_retry, substrate_cache_root
@@ -116,6 +117,11 @@ class Source:
     def ask(self, pgdata: Path, workdir: Path, sql: str) -> list[dict]:
         with PrivateServer(self.bins, pgdata, workdir) as server:
             return self.runner(server.port).rows("nexus", sql)
+
+    def manifest_of(self, pgdata: Path, workdir: Path) -> v.SourceManifest:
+        """The manifest of a changed copy, for a test whose source has to differ from the shared one."""
+        with PrivateServer(self.bins, pgdata, workdir) as server:
+            return v.take_manifest(self.runner(server.port))
 
     def runner(self, port: int) -> PsqlRunner:
         return PsqlRunner(self.bins.psql, port=port, user=self.user, password=PASSWORD)
@@ -258,3 +264,71 @@ def test_a_cluster_with_a_running_server_is_refused_and_left_running(source: Sou
 
         assert _checks(verdict) == {"server"} and "already running" in verdict.failures[0].detail
         assert source.runner(server.port).rows("nexus", "SELECT 1 AS one") == [{"one": 1}]
+
+
+#: A second embedding model, in the default tenant: eleven serving collections of one model, then a model whose
+#: largest collection is quarantined and whose serving one is too small for the ten largest groups.
+_TWO_MODELS = """
+ALTER TABLE nexus.chunks ADD COLUMN embedding_model text NOT NULL DEFAULT 'model-a';
+CREATE TABLE nexus.chunks_default PARTITION OF nexus.chunks FOR VALUES IN ('default');
+INSERT INTO nexus.chunks (tenant_id, collection_id, chash, chunk_text, embedding_384, embedding_model)
+SELECT 'default', c.id, sha256(convert_to('default' || c.id || '-' || g, 'UTF8')), 'chunk ' || g || ' of ' || c.id,
+       (SELECT array_agg(random() - 0.5)::real[] FROM generate_series(1, 384) d WHERE g > 0)::nexus.vector, c.model
+FROM (SELECT id, 'model-a' AS model, 30 AS n FROM generate_series(101, 111) id
+      UNION ALL VALUES (112, 'model-b', 5), (113, 'model-b', 20)) c, LATERAL generate_series(1, c.n) g;
+CREATE TABLE nexus.catalog_collections (
+    tenant_id text NOT NULL, collection_id bigint NOT NULL, embedding_model text NOT NULL,
+    lifecycle_state text NOT NULL, PRIMARY KEY (tenant_id, collection_id));
+INSERT INTO nexus.catalog_collections
+SELECT DISTINCT tenant_id, collection_id, embedding_model,
+       CASE WHEN collection_id = 113 THEN 'quarantine' ELSE 'live' END
+FROM nexus.chunks WHERE tenant_id = 'default';
+ANALYZE nexus.chunks;
+"""
+
+
+def test_every_embedding_model_of_the_default_tenant_has_exact_evidence(source: Source, tmp_path: Path) -> None:
+    target = source.copy("two-models")
+    source.change(target, tmp_path / "change", _TWO_MODELS)
+    manifest = source.manifest_of(target, tmp_path / "manifest")
+
+    verdict = v.validate_target(
+        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
+    )
+
+    assert verdict.ok, verdict.failures
+    sampled = {q.collection for q in manifest.databases["nexus"].queries if q.tenant == "default"}
+    assert "112" in sampled and "113" not in sampled, "model-b is sampled from the collection the engine serves"
+    with PrivateServer(source.bins, target, tmp_path / "ask") as server:
+        groups = verified_sql_groups(manifest, verdict, source.runner(server.port))
+    assert groups == {"model-a", "model-b"}
+
+
+def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, tmp_path: Path) -> None:
+    """Two identical partial indexes: the planner takes one, so the other is measured with its siblings dropped,
+    the leaf's partition of the parent index among them, in a transaction that is rolled back."""
+    target = source.copy("twin")
+    twin = PCI + "_twin"
+    source.change(
+        target, tmp_path / "change",
+        f"CREATE INDEX {twin.removeprefix('nexus.')} ON nexus.chunks_t1 USING hnsw"
+        " (embedding_384 nexus.vector_cosine_ops) WITH (m = 16, ef_construction = 200) WHERE collection_id = 1;\n"
+        "ANALYZE nexus.chunks;",
+    )
+    manifest = source.manifest_of(target, tmp_path / "manifest")
+
+    verdict = v.validate_target(
+        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
+    )
+
+    assert verdict.ok, verdict.failures
+    assert verdict.examined["hnsw_probed"] == 4
+    probes = {p.index: p for p in verdict.probes}
+    assert {PCI, twin} <= probes.keys()
+    assert all(p.used_index == p.index and p.recall >= v.HNSW_RECALL_THRESHOLD for p in verdict.probes)
+    assert any("rolled-back" in note for note in verdict.notes), "one of the twins had to be measured alone"
+    assert source.ask(
+        target, tmp_path / "ask",
+        "SELECT count(*) AS n FROM pg_class WHERE relname IN"
+        " ('pci_chunks_t1_1', 'pci_chunks_t1_1_twin', 'idx_chunks_embedding_384')",
+    ) == [{"n": 3}]

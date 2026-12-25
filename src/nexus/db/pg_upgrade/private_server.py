@@ -5,18 +5,24 @@ Validation of a migrated cluster runs on a server that nothing else is using: a 
 port 0 and never the live cluster's, a private socket directory, no autovacuum, and a cluster that must not already
 be running. :class:`PrivateServer` starts and stops it and keeps its log. :class:`PsqlRunner` is the
 :class:`QueryRunner` over it; the same runner reads the source cluster when the manifest is taken.
+
+**No server left behind.** A SIGTERM or SIGHUP stops the server and removes its socket directory before the signal
+is passed on (main thread only: elsewhere no handler can be set).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -74,13 +80,23 @@ class PrivateServerError(Exception):
 
 
 class QueryRunner(Protocol):
-    """What validation reads a cluster through. Each method runs in *database*, one session per call."""
+    """What validation reads a cluster through. Each method runs in *database*, one session per call.
 
-    def rows(self, database: str, sql: str, settings: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    *without_indexes* (quoted, qualified names) are dropped for the one statement, inside a transaction that is
+    rolled back, so the planner has to do without them and the cluster keeps them.
+    """
+
+    def rows(
+        self, database: str, sql: str, settings: Mapping[str, str] | None = None,
+        *, without_indexes: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
         """The rows of one ``SELECT``, in its order, each a column-name to value mapping."""
         ...
 
-    def explain(self, database: str, sql: str, settings: Mapping[str, str] | None = None) -> list[Any]:
+    def explain(
+        self, database: str, sql: str, settings: Mapping[str, str] | None = None,
+        *, without_indexes: Sequence[str] = (),
+    ) -> list[Any]:
         """The JSON plan of one ``SELECT``."""
         ...
 
@@ -119,17 +135,25 @@ class PsqlRunner:
         self._timeout = timeout
         self._run = run
 
-    def rows(self, database: str, sql: str, settings: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
-        out = self._script(database, f"SELECT row_to_json(_nxv) FROM (\n{sql}\n) _nxv", settings)
+    def rows(
+        self, database: str, sql: str, settings: Mapping[str, str] | None = None,
+        *, without_indexes: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        out = self._script(database, f"SELECT row_to_json(_nxv) FROM (\n{sql}\n) _nxv", settings, without_indexes)
         return [json.loads(line) for line in out.splitlines() if line.strip()]
 
-    def explain(self, database: str, sql: str, settings: Mapping[str, str] | None = None) -> list[Any]:
-        return json.loads(self._script(database, f"EXPLAIN (FORMAT JSON, COSTS OFF)\n{sql}", settings))
+    def explain(
+        self, database: str, sql: str, settings: Mapping[str, str] | None = None,
+        *, without_indexes: Sequence[str] = (),
+    ) -> list[Any]:
+        return json.loads(self._script(database, f"EXPLAIN (FORMAT JSON, COSTS OFF)\n{sql}", settings, without_indexes))
 
     def execute(self, database: str, sql: str) -> None:
         self._script(database, sql, None)
 
-    def _script(self, database: str, sql: str, settings: Mapping[str, str] | None) -> str:
+    def _script(
+        self, database: str, sql: str, settings: Mapping[str, str] | None, without_indexes: Sequence[str] = (),
+    ) -> str:
         argv = [
             str(self._psql), "-X", "-w", "-q", "-t", "-A", "-h", self._host, "-p", str(self._port),
             "-U", self._user, "-d", database, "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", "-",
@@ -137,7 +161,12 @@ class PsqlRunner:
         env = pg_provision._bundle_lib_env(argv, _clean_env({"PGPASSWORD": self._password, "PGCLIENTENCODING": "UTF8"}))
         session = {**_SESSION, **(settings or {})}
         preamble = "".join(f"SET {name} = {pg_provision._sql_literal(value)};\n" for name, value in session.items())
-        script = f"{preamble}{sql.rstrip().rstrip(';')};\n"
+        body = f"{sql.rstrip().rstrip(';')};\n"
+        if without_indexes:
+            # A statement refused inside it ends the session, which rolls the drop back too.
+            drops = "".join(f"DROP INDEX {name};\n" for name in without_indexes)
+            body = f"BEGIN;\n{drops}{body}ROLLBACK;\n"
+        script = f"{preamble}{body}"
         try:
             done = self._run(argv, env=env, input=script, timeout=self._timeout)
         except subprocess.TimeoutExpired:
@@ -155,6 +184,58 @@ class PsqlRunner:
                 raise SqlError(found.group(2).strip(), found.group(1))
             raise SqlError(stderr[-500:])
         raise RunnerError(f"psql exit {done.returncode}: {stderr[-500:]}")
+
+
+class _Terminated(KeyboardInterrupt):
+    """A SIGTERM or SIGHUP, raised so the private server is stopped on the way out."""
+
+
+class _StopSignals:
+    """SIGTERM and SIGHUP while a private server is up: raised as :class:`_Terminated`, or only noted inside
+    :meth:`held`. :meth:`release` puts the earlier handlers back and sends the signal again, so the process ends, or
+    its own handler runs, as it would have. An ignored signal stays ignored (``nohup``)."""
+
+    def __init__(self) -> None:
+        self.received: int | None = None
+        self._holds = 0
+        self._previous: dict[int, Any] = {}
+
+    def install(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for name in ("SIGTERM", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is not None and signal.getsignal(signum) != signal.SIG_IGN:
+                self._previous[signum] = signal.signal(signum, self._handle)
+
+    def _handle(self, signum: int, _frame: object) -> None:
+        if self.received is not None:
+            return  # the cleanup the first one began is not interrupted by a second
+        self.received = signum
+        if not self._holds:
+            raise _Terminated(signum)
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        self._holds += 1
+        try:
+            yield
+        finally:
+            self._holds -= 1
+
+    def deliver(self) -> None:
+        """Raise for a signal that arrived while held."""
+        if self.received is not None:
+            raise _Terminated(self.received)
+
+    def release(self) -> None:
+        previous, self._previous = self._previous, {}
+        for signum, handler in previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        received, self.received = self.received, None
+        if received is not None:
+            _log.warning("pg_validate_server_terminated", signum=received)
+            signal.raise_signal(received)
 
 
 class PrivateServer:
@@ -184,6 +265,7 @@ class PrivateServer:
         self.log_path = workdir / LOG_NAME
         self.port = 0
         self.socket_dir: Path | None = None
+        self._signals = _StopSignals()
 
     def __enter__(self) -> PrivateServer:
         if not (self._pgdata / "PG_VERSION").is_file():
@@ -195,6 +277,20 @@ class PrivateServer:
         if state != _NOT_RUNNING:
             raise PrivateServerError(f"pg_ctl status on {self._pgdata} returned {state}")
         self.port = self._free_port()
+        self._signals.install()
+        try:
+            self._start()
+        except BaseException:
+            try:
+                with self._signals.held():
+                    self.stop()
+            finally:
+                self._signals.release()
+            raise
+        _log.info("pg_validate_server_started", port=self.port, pgdata=str(self._pgdata))
+        return self
+
+    def _start(self) -> None:
         options = f"-p {self.port} -c listen_addresses=127.0.0.1 -c autovacuum=off -c logging_collector=off"
         if sys.platform != "win32":
             # A short directory: a unix socket path has about 100 bytes to fit in.
@@ -202,21 +298,22 @@ class PrivateServer:
             options += f" -c unix_socket_directories={shlex.quote(str(self.socket_dir))}"
         else:
             options += " -c unix_socket_directories="
-        try:
+        # Held: a start cut off part way can leave a postmaster that a stop does not yet see.
+        with self._signals.held():
             done = self._ctl("-l", str(self.log_path), "-o", options, "-w", "-t", str(_CTL_WAIT_S), "start")
-            if done.returncode != 0:
-                raise PrivateServerError(
-                    f"the private server did not start (pg_ctl exit {done.returncode}): "
-                    f"{(done.stderr or '').strip()[-300:]}\nLog {self.log_path}:\n{self._log_tail()}"
-                )
-        except BaseException:
-            self.stop()
-            raise
-        _log.info("pg_validate_server_started", port=self.port, pgdata=str(self._pgdata))
-        return self
+        self._signals.deliver()
+        if done.returncode != 0:
+            raise PrivateServerError(
+                f"the private server did not start (pg_ctl exit {done.returncode}): "
+                f"{(done.stderr or '').strip()[-300:]}\nLog {self.log_path}:\n{self._log_tail()}"
+            )
 
     def __exit__(self, *_exc: object) -> None:
-        self.stop()
+        try:
+            with self._signals.held():
+                self.stop()
+        finally:
+            self._signals.release()
 
     def stop(self) -> None:
         """Stop the server this object started: ``fast``, then ``immediate``. Raises when it is still running."""

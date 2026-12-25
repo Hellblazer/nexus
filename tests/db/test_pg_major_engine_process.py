@@ -6,20 +6,34 @@ from types import SimpleNamespace
 
 import pytest
 
+from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke as smoke
 from nexus.db.pg_upgrade.validate import DatabaseManifest, Failure, QueryCase, SourceManifest, ValidationVerdict
 
 
 @pytest.fixture
-def case(tmp_path):
+def case(tmp_path, monkeypatch):
+    for name in ("NEXUS_SERVICE_JAR", "NX_SERVICE_MAX_HEAP", "VOYAGE_API_KEY", "NX_VOYAGE_API_KEY", "NX_SERVICE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("NX_ONNX_MODEL_DIR", str(tmp_path / "models"))
+    model = tmp_path / "models" / "bge-base-en-v1.5" / "onnx"
+    model.mkdir(parents=True)
+    (model / "model.onnx").write_bytes(b"model")
+    (model / "tokenizer.json").write_bytes(b"tokenizer")
+    engine = tmp_path / "engine"
+    engine.write_text("#!/bin/sh\n")
+    engine.chmod(0o700)
+    monkeypatch.setenv("NEXUS_SERVICE_BIN", str(engine))
     data = tmp_path / "managed.next"
     data.mkdir()
     (data / "PG_VERSION").write_text("19\n")
     creds = dict(PG_DATA=str(tmp_path / "managed"), PG_PORT="12345", NX_DB_USER="svc", NX_DB_PASS="service",
                  NX_DB_ADMIN_USER="admin", NX_DB_ADMIN_PASS="admin-pass", NX_SERVICE_TOKEN="stable",
-                 NX_DB_URL="live", NX_DB_ADMIN_URL="live", NX_DB_SUPERUSER_PASS="never")
-    return dict(bins=object(), pgdata=data, credentials=creds, workdir=tmp_path / "logs",
-                engine=tmp_path / "engine", expected_version="1.0.3")
+                 NX_DB_URL="live", NX_DB_ADMIN_URL="live") | {pp.SUPERUSER_PASS_KEY: "never"}
+    return dict(bins=SimpleNamespace(psql=Path("/b/psql")), pgdata=data, credentials=creds, workdir=tmp_path / "logs",
+                config_dir=tmp_path / "config", expected_version="1.0.3",
+                validation=(SourceManifest({}), ValidationVerdict()))
 
 
 @pytest.mark.parametrize("problem", ["source", "wrong_major", "link", "wrong_dir", "missing_token"])
@@ -68,7 +82,7 @@ def test_isolated_child_stopped_on_success_and_failure(case, monkeypatch, fail):
             return False
         return True
 
-    def probe(port, *, expected_version, token, sql_groups):
+    def probe(port, *, expected_version, token, sql_groups, populated):
         assert (port, expected_version, token) == (32101, "1.0.3", "stable")
         assert alive()
         events.append("probe")
@@ -77,21 +91,22 @@ def test_isolated_child_stopped_on_success_and_failure(case, monkeypatch, fail):
         return 3
 
     monkeypatch.setattr(smoke, "PrivateServer", Server)
+    monkeypatch.setattr(smoke, "PsqlRunner", lambda *a, **kw: SimpleNamespace(rows=lambda database, sql: []))
     monkeypatch.setattr(smoke, "check_engine", probe)
-    monkeypatch.setenv("NX_VOYAGE_API_KEY", "never")
     monkeypatch.setenv("NX_SERVICE_URL", "live")
-    engine = case["engine"]
+    engine = case["config_dir"].parent / "engine"
     pidfile = engine.parent / "child.pid"
-    engine.write_text("""#!/bin/sh
+    engine.write_text(("""#!/bin/sh
 set -eu
 test "$NX_DB_ADMIN_URL" = "jdbc:postgresql://127.0.0.1:32100/nexus"
 test "$NX_DB_URL" = "$NX_DB_ADMIN_URL"
 test "$NX_SERVICE_BIND:$NX_SERVICE_PORT" = "127.0.0.1:0"
-test -z "${NX_SERVICE_URL-}${NX_VOYAGE_API_KEY-}${NX_DB_SUPERUSER_PASS-}"
+test -z "${NX_SERVICE_URL-}${NX_VOYAGE_API_KEY-}${%s-}"
+test "$NX_ENGINE_LOCAL" = 1
 echo $$ > "$(dirname "$0")/child.pid"
 echo 32101 > "$NX_SERVICE_PORT_FILE"
 exec sleep 30
-""")
+""") % pp.SUPERUSER_PASS_KEY)
     engine.chmod(0o700)
     if fail:
         with pytest.raises(RuntimeError, match="catalog"):
@@ -107,7 +122,7 @@ def test_live_starts_only_matching_generation(case, monkeypatch):
     data = Path(creds["PG_DATA"])
     data.mkdir()
     (data / "PG_VERSION").write_text("17")
-    (root / "pg_credentials").write_text(f"PG_DATA={data}\n")
+    (root / "pg_credentials").write_text(f"PG_DATA={data}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n")
     seen = []
 
     def start(config_dir):
@@ -117,10 +132,13 @@ def test_live_starts_only_matching_generation(case, monkeypatch):
     monkeypatch.setattr("nexus.commands.daemon.ensure_storage_supervisor", start)
     monkeypatch.setattr(smoke, "check_engine", lambda port, **kw: seen.append((port, kw)))
     with pytest.raises(RuntimeError):
-        smoke.smoke_live(19, config_dir=root, expected_version="1.0.3")
+        smoke.smoke_live(19, bins=case["bins"], config_dir=root, expected_version="1.0.3")
     assert seen == []
-    smoke.smoke_live(17, config_dir=root, expected_version="1.0.3")
-    assert seen == [root, (55555, dict(expected_version="1.0.3", token="published", sql_groups=frozenset()))]
+    smoke.smoke_live(17, bins=case["bins"], config_dir=root, expected_version="1.0.3")
+    assert seen[0] == root
+    port, asked = seen[1]
+    assert callable(asked.pop("populated"))
+    assert (port, asked) == (55555, dict(expected_version="1.0.3", token="published", sql_groups=frozenset()))
 
 
 @pytest.mark.parametrize("ok,total,expected", [(True, 3, {"voyage-code-3"}), (False, 3, set()), (True, 1, set())])
@@ -148,4 +166,4 @@ def test_failed_validation_never_boots_candidate(case, monkeypatch):
     monkeypatch.setattr(smoke, "PrivateServer", lambda *a, **kw: pytest.fail("booted invalid candidate"))
     failed = ValidationVerdict(failures=(Failure("check", "nexus", "x", "failed"),))
     with pytest.raises(RuntimeError, match="validation"):
-        smoke.smoke_private(**case, validation=(SourceManifest({}), failed))
+        smoke.smoke_private(**{**case, "validation": (SourceManifest({}), failed)})

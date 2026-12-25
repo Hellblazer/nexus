@@ -8,9 +8,12 @@ real PostgreSQL 19 is ``test_pg_major_validate_live.py``.
 from __future__ import annotations
 
 import copy
+import contextlib
 import json
 import re
+import signal
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -45,6 +48,7 @@ class Cluster:
         self.executed: list[tuple[str, str]] = []
         self.read: list[tuple[str, str, str]] = []
         self.settings: list[dict] = []
+        self.dropped: list[tuple[str, tuple[str, ...]]] = []
 
     def set(self, kind: str, value: Any, *, subject: str = "", database: str = DB) -> None:
         self.answers[(database, kind, subject)] = value
@@ -64,13 +68,19 @@ class Cluster:
                 return value
         raise AssertionError(f"the fake cluster has no answer for {database} {kind} {subject!r}")
 
-    def rows(self, database: str, sql: str, settings: dict | None = None) -> list[dict]:
+    def rows(self, database: str, sql: str, settings: dict | None = None, *, without_indexes: tuple = ()) -> list[dict]:
         self.settings.append(dict(settings or {}))
+        self._note_dropped(sql, without_indexes)
         return copy.deepcopy(self._answer(database, sql))
 
-    def explain(self, database: str, sql: str, settings: dict | None = None) -> list:
+    def explain(self, database: str, sql: str, settings: dict | None = None, *, without_indexes: tuple = ()) -> list:
         self.settings.append(dict(settings or {}))
+        self._note_dropped(sql, without_indexes)
         return copy.deepcopy(self._answer(database, sql))
+
+    def _note_dropped(self, sql: str, without_indexes: tuple) -> None:
+        if without_indexes:
+            self.dropped.append((_TAG.search(sql).group(1), tuple(without_indexes)))
 
     def execute(self, database: str, sql: str) -> None:
         self.executed.append((database, sql))
@@ -158,6 +168,21 @@ def test_manifest_records_counts_groups_indexes_and_exact_results(manifest: v.So
     assert set(db.indexes) == {(BTREE, TABLE, "btree"), (GIN, TABLE, "gin"), (HNSW, LEAF, "hnsw")}
     assert [q.query for q in db.queries] == ["[1,0]", "[0,1]"]
     assert db.queries[0].top[:2] == [("[0]", 0.0), ("[1]", 0.01)]
+
+
+def test_the_default_tenant_is_sampled_once_for_every_embedding_model() -> None:
+    c = healthy()
+    c.set("vector_columns", [{"table_name": TABLE, "column_name": EMB, "type_schema": "nexus",
+                              "grouping": "collection_id", "model_column": True}])
+    largest = [{"tenant": "default", "collection": str(i), "n": 100 - i} for i in range(v.MAX_GROUPS_PER_COLUMN)]
+    c.set("vector_groups", largest, subject=COLUMN)
+    c.set("model_groups", [largest[0], {"tenant": "default", "collection": "99", "n": 1}], subject=COLUMN)
+
+    queries = v.take_manifest(c).databases[DB].queries
+
+    sampled = [q.collection for q in queries]
+    assert set(sampled) == {str(i) for i in range(v.MAX_GROUPS_PER_COLUMN)} | {"99"}
+    assert len(sampled) == 2 * (v.MAX_GROUPS_PER_COLUMN + 1)  # the group in both lists is sampled once
 
 
 def test_manifest_survives_json(manifest: v.SourceManifest) -> None:
@@ -428,22 +453,53 @@ def test_a_plan_that_uses_no_hnsw_index_fails(manifest: v.SourceManifest) -> Non
     assert ("explain", HNSW) in _failed(v.validate(c, manifest))
 
 
-def test_a_partial_index_may_be_answered_by_the_other_hnsw_index_of_the_leaf(manifest: v.SourceManifest) -> None:
+def _planner_takes_the_sibling(alone: str, isolated_hits: int = 12) -> Cluster:
+    """A leaf with its parent's HNSW index and a per-collection one the planner passes over. *alone* is what the
+    plan uses once the sibling is dropped, and *isolated_hits* what a search then finds."""
     c = healthy()
-    both = [
+    c.set("hnsw_indexes", [
         {"name": HNSW, "table_name": LEAF, "column_name": EMB, "opclass": "vector_cosine_ops",
          "type_schema": "nexus", "predicate": None},
         {"name": PCI, "table_name": LEAF, "column_name": EMB, "opclass": "vector_cosine_ops",
          "type_schema": "nexus", "predicate": "(collection_id = '7'::bigint)"},
-    ]
-    c.set("hnsw_indexes", both)
+    ])
     for kind, value in (("hnsw_rows", [{"n": 12}]), ("hnsw_sample", [{"k": "[0]", "v": "[1,0]"}]),
-                        ("hnsw_exact", RANKED), ("hnsw_ann", RANKED), ("hnsw_explain", _plan(HNSW))):
+                        ("hnsw_exact", RANKED), ("hnsw_ann", RANKED), ("hnsw_explain", _plan(HNSW)),
+                        ("hnsw_isolated_explain", _plan(alone)), ("hnsw_isolated_ann", _ann(isolated_hits))):
         c.set(kind, value, subject=PCI)
+    c.set("hnsw_root", [{"name": "nexus.chunks_embedding_idx"}], subject=HNSW)
+    return c
+
+
+def test_an_index_the_planner_passes_over_is_measured_with_the_other_dropped(manifest: v.SourceManifest) -> None:
+    c = _planner_takes_the_sibling(PCI)
+
     verdict = v.validate(c, manifest)
+
     assert verdict.ok, verdict.failures
-    assert {p.index: p.used_index for p in verdict.probes} == {HNSW: HNSW, PCI: HNSW}
-    assert any(PCI in note for note in verdict.notes)
+    assert {p.index: p.used_index for p in verdict.probes} == {HNSW: HNSW, PCI: PCI}
+    # The sibling is a partition's index, so what is dropped is the root of its tree.
+    assert set(c.dropped) == {
+        ("hnsw_isolated_explain", ("nexus.chunks_embedding_idx",)),
+        ("hnsw_isolated_ann", ("nexus.chunks_embedding_idx",)),
+    }
+    assert any(PCI in note and "rolled-back" in note for note in verdict.notes)
+
+
+def test_a_passed_over_index_is_never_credited_with_its_siblings_recall(manifest: v.SourceManifest) -> None:
+    """The sibling answers perfectly; the index itself, searched alone, does not."""
+    verdict = v.validate(_planner_takes_the_sibling(PCI, isolated_hits=3), manifest)
+
+    assert _failed(verdict) == {("hnsw_recall", PCI)}
+    assert next(p for p in verdict.probes if p.index == PCI).recall < v.HNSW_RECALL_THRESHOLD
+
+
+def test_an_index_that_cannot_be_measured_fails_by_name(manifest: v.SourceManifest) -> None:
+    verdict = v.validate(_planner_takes_the_sibling(HNSW), manifest)
+
+    assert _failed(verdict) == {("hnsw_recall", PCI)}
+    assert "unmeasured" in verdict.failures[0].detail
+    assert [p.index for p in verdict.probes] == [HNSW] and verdict.examined["hnsw_probed"] == 1
 
 
 def test_an_empty_hnsw_index_is_counted_not_probed(manifest: v.SourceManifest) -> None:
@@ -642,3 +698,78 @@ def test_validate_target_returns_a_verdict_when_the_server_does_not_start(cluste
     )
     assert not verdict.ok and _checks(verdict) == {"server"}
     assert verdict.server_log == str(tmp_path / "work" / "private-server.log")
+
+
+# ── stopping on a signal ──────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def seen_by_the_earlier_handler(monkeypatch: pytest.MonkeyPatch):
+    """Install a SIGTERM/SIGHUP handler that records what it found, as the process's own would be found."""
+    found: list[tuple[int, bool, bool]] = []
+    state: dict[str, Any] = {}
+    previous = {}
+
+    def handler(signum: int, _frame: object) -> None:
+        found.append((signum, state["control"].running, state["server"].socket_dir.exists()))
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        previous[signum] = signal.signal(signum, handler)
+    yield found, state
+    for signum, old in previous.items():
+        signal.signal(signum, old)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP and the private server's socket directory are POSIX")
+@pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP"])
+@pytest.mark.parametrize("moment", ["start", "body", "stop"])
+def test_a_signal_stops_the_server_before_it_is_passed_on(
+    cluster_dir, tmp_path, seen_by_the_earlier_handler, signum: str, moment: str,
+) -> None:
+    found, state = seen_by_the_earlier_handler
+    number = getattr(signal, signum)
+    earlier = signal.getsignal(number)
+
+    class Signalled(Control):
+        def __call__(self, argv, **kw):
+            done = super().__call__(argv, **kw)
+            if moment in ("start", "stop") and moment in argv:
+                signal.raise_signal(number)
+            return done
+
+    control = state["control"] = Signalled()
+    server = state["server"] = _server(cluster_dir, tmp_path, control)
+
+    # A signal during the final stop interrupts nothing: it is only held until the server is gone.
+    with contextlib.nullcontext() if moment == "stop" else pytest.raises(KeyboardInterrupt):
+        with server:
+            if moment == "body":
+                signal.raise_signal(number)
+            assert moment != "start", "the start was signalled and must not reach the body"
+
+    assert found == [(number, False, False)], "the server and its socket directory go before the signal is passed on"
+    assert signal.getsignal(number) is earlier
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX")
+def test_an_ignored_hangup_stays_ignored(cluster_dir, tmp_path) -> None:
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        control = Control()
+        with _server(cluster_dir, tmp_path, control):
+            signal.raise_signal(signal.SIGHUP)
+            assert control.running
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+
+
+def test_a_statement_without_an_index_is_rolled_back() -> None:
+    scripts: list[str] = []
+
+    def run(argv, **kw):
+        scripts.append(kw["input"])
+        return _done(out='{"one": 1}\n')
+
+    assert _runner(run).rows("nexus", "SELECT 1 AS one", without_indexes=("nexus.a", "nexus.b")) == [{"one": 1}]
+    assert scripts[0].index("BEGIN;") < scripts[0].index("DROP INDEX nexus.a;\nDROP INDEX nexus.b;")
+    assert scripts[0].rstrip().endswith("ROLLBACK;")

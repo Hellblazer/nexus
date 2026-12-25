@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from time import monotonic, sleep
@@ -98,13 +98,14 @@ def _floor_ready(payload: Any) -> bool:
     return floor.get("held") is True
 
 
-def _catalog_list(port: int, token: str | None, collection: str | None = None) -> None:
+def _catalog_list(port: int, token: str | None, collection: str | None = None) -> list[Any]:
     query: dict[str, str] = {"limit": "1"}
     if collection is not None:
         query["collection"] = collection
     payload = _request(port, f"{_CATALOG}?{urlencode(query)}", token=token)
-    if not isinstance(payload, dict) or not isinstance(payload.get("documents"), list):
+    if not isinstance(payload, dict) or not isinstance(documents := payload.get("documents"), list):
         raise RuntimeError(f"private engine {_CATALOG} returned an invalid document list")
+    return documents
 
 
 def _collection_groups(port: int, token: str | None) -> dict[str, str]:
@@ -146,10 +147,14 @@ def _search(port: int, token: str | None, collection: str) -> None:
 
 
 def check_engine(
-    port: int, *, expected_version: str, token: str | None = None,
-    sql_groups: frozenset[str] = frozenset(),
+    port: int, *, expected_version: str, populated: Callable[[], Mapping[str, str | None]],
+    token: str | None = None, sql_groups: frozenset[str] = frozenset(),
 ) -> SmokeResult:
     """Probe the pinned engine over loopback after the database and boot floor become ready.
+
+    *populated* is asked of the cluster once the boot floor holds: each embedding model the database holds vectors
+    for, with one of its collections that has a document. The engine must list every one of them, so an engine that
+    lists nothing over a populated database fails.
 
     For a populated model group the running engine cannot embed, require its
     model token in the already-validated SQL evidence and read its catalog.
@@ -168,14 +173,26 @@ def check_engine(
     _wait_for(port, _STATUS, _floor_ready, deadline=deadline)
 
     _catalog_list(port, token)
+    expected = populated()
+    groups = _collection_groups(port, token)
+    if unlisted := sorted(set(expected) - set(groups)):
+        raise RuntimeError(
+            f"private engine {_STATS.partition('?')[0]} lists no populated collection for model group(s) "
+            f"{', '.join(unlisted)}, which the database holds vectors for"
+        )
     searched: list[str] = []
     omitted: list[str] = []
-    for model, collection in sorted(_collection_groups(port, token).items()):
+    for model, collection in sorted(groups.items()):
         if model in available:
             _search(port, token, collection)
             searched.append(model)
         elif model in sql_groups:
-            _catalog_list(port, token, collection)
+            documented = expected.get(model)
+            if not _catalog_list(port, token, documented or collection) and documented:
+                raise RuntimeError(
+                    f"private engine {_CATALOG} returned no document for a collection of model group {model}, "
+                    "which has documents"
+                )
             omitted.append(model)
         else:
             raise RuntimeError(f"private engine cannot search model group {model} and has no validated SQL evidence")
