@@ -98,4 +98,5 @@ monotonic. It is not the spawn lock and a holder of one never blocks the other.
 | `t1_handoff.py` | The T1 session-handoff marker (closes the aj564 split-brain; see root `docs/architecture.md`). |
 | `appliance_handoff.py` | The RDR-218 appliance handoff file: the endpoint a Windows client reads over UNC. |
 | `footprint.py` | What a long-lived nexus process costs: memory, CPU, threads. |
+| `draft_engine.py` | Gate-only: when `NX_ENGINE_FROM_DRAFT=<engine tag>` and `NX_ENGINE_DRAFT_DIR` are set, `binary_install._download` copies that one tag's assets from the directory `scripts/fetch_draft_engine.py` filled, because a draft release has no public URL. The callers' sha256 and signature gates still run; a directory marked for another tag, or without the asset, raises `DraftEngineError`. Nothing in the product sets the two variables. |
 | `pg_bundle_next.py` | Stages the pinned PostgreSQL 19 bundle beside the live 17 tree as `pg-bundle.next`, for the major-version migration: download to `service/pg19-pending/`, checks and a trial start, extraction marker last. It never swaps, stops or starts anything, and writes neither the 17 tree nor its recovery pair. |
