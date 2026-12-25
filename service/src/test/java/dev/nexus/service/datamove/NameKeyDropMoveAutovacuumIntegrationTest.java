@@ -5,6 +5,7 @@ package dev.nexus.service.datamove;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgCatalogProbes;
+import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.db.PciBuilders;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
@@ -21,6 +22,7 @@ import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -177,6 +179,55 @@ class NameKeyDropMoveAutovacuumIntegrationTest extends DataMoveIntegrationBase {
             .as("non-vacuity: the queued client was granted the leaf and still holds it").isTrue();
         assertThat(retries()).isEqualTo(1);
         assertThat(lastWasAutovacuum()).as("a %s queued behind the drop did not block it: %s", how, lastTransient()).isTrue();
+    }
+
+    /**
+     * The exception to the age filter: a manual VACUUM or a CONCURRENTLY command holds SHARE UPDATE EXCLUSIVE at session level, so a young
+     * transaction says nothing about how long the lock has been held.
+     */
+    @Test
+    @Order(3)
+    void aShareUpdateExclusiveHolder_countsWhateverItsTransactionsAge() throws Exception {
+        PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-objects.xml", "databasechangelog_test_objects_e2mid", Map.of());
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-sue", "namekey-sue");
+        var w = registeredDropWorker(new VerifyingFinisher());
+        AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
+        Connection late = client();
+        try (Connection poll = pg.createConnection("")) {
+            // the mode a manual VACUUM and the CONCURRENTLY commands hold, taken by a transaction that began during the drop's wait
+            var queued = AutovacuumTestSupport.onceADropWaits(poll, Duration.ofMillis(200), () -> PgContainerHelper.lockTable(late,
+                table("nexus", "topic_assignments"), PgContainerHelper.LockMode.SHARE_UPDATE_EXCLUSIVE));
+            w.runCycle();
+            queued.get(30, TimeUnit.SECONDS);
+        }
+
+        assertThat(clientHolds("topic_assignments", "ShareUpdateExclusiveLock")).as("non-vacuity: the client holds the lock").isTrue();
+        assertThat(retries()).isEqualTo(1);
+        assertThat(lastWasAutovacuum()).as("not read as autovacuum's: %s", lastTransient()).isFalse();
+    }
+
+    /**
+     * An autovacuum worker is read whatever its age. Its SHARE UPDATE EXCLUSIVE on the table passes the filter by its mode as well, so the
+     * exemption shows on the locks it takes in another mode: ROW EXCLUSIVE on the leaf's indexes.
+     */
+    @Test
+    @Order(3)
+    void anAutovacuumWorker_isReadWhateverItsTransactionsAge() throws Exception {
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, "namekey-av-young", "namekey-young");
+        assertThat(NameKeyDropMove.registerIfAbsent(latched(), ctx(), "9.9.9-namekey-av")).isTrue();
+        var move = DataMoveRegistry.reload(ctx(), LABEL_UNDER_TEST).orElseThrow();
+        List<String> indexes = ctx().select(DSL.field(DSL.name("indexname"), String.class))
+            .from(DSL.table(DSL.name("pg_catalog", "pg_indexes")))
+            .where(DSL.field(DSL.name("schemaname"), String.class).eq("nexus")).and(DSL.field(DSL.name("tablename"), String.class).eq(leaf))
+            .fetch(0, String.class);
+        assertThat(indexes).as("non-vacuity: the leaf is indexed").isNotEmpty();
+        AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
+
+        // a failure raised an hour ago: every transaction on the server, the worker's among them, is younger than the cutoff
+        var hold = AutovacuumBlockers.read(ctx(), move, System.nanoTime() - Duration.ofHours(1).toNanos());
+
+        assertThat(hold).isNotNull();
+        assertThat(hold.relations().split(",")).contains(leaf).containsAnyElementsOf(indexes);
     }
 
     private static void sleep(Duration d) {
