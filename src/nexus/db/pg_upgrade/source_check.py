@@ -8,7 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from nexus.bounded_subprocess import run_bounded
@@ -23,10 +23,12 @@ _SOURCE_CONTROL_VERSION: str = "1700"
 _STOPPED: int = 3
 _PORT: int = 5432  # The socket directory is unique and TCP is disabled.
 _CTL_WAIT: int = 120
+_VECTOR_VERSION_SQL: str = "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'vector'"
 _QUERY: str = (
     "SELECT pg_catalog.current_database(), "
     "pg_catalog.current_setting('server_version_num')::integer / 10000, "
-    "pg_catalog.current_setting('data_checksums'), pg_catalog.pg_is_in_recovery()"
+    "pg_catalog.current_setting('data_checksums'), pg_catalog.pg_is_in_recovery(), "
+    f"({_VECTOR_VERSION_SQL})"
 )
 
 
@@ -68,6 +70,14 @@ def verify_source(config_dir: Path, record: MigrationState) -> None:
                 _stop_source(bins, pgdata)
     except OSError:
         raise SourceVerificationError("could not prepare or clean up private PostgreSQL verification files") from None
+
+
+def source_vector_version(query: Callable[[str], Sequence[str]]) -> str:
+    """The ``vector`` extension's version in the nexus database that *query* reads, for ``state.begin``."""
+    rows = [row.strip() for row in query(_VECTOR_VERSION_SQL)]
+    if len(rows) != 1 or not rows[0]:
+        raise SourceVerificationError("could not read the source cluster's vector extension version")
+    return rows[0]
 
 
 def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
@@ -174,8 +184,13 @@ def _verify_connection(
     if result.returncode:
         raise SourceVerificationError(failure)
     checksums = "on" if record.data_checksums else "off"
-    if result.stdout.strip() != f"{pg_provision.NEXUS_DB_NAME}|{_SOURCE_MAJOR}|{checksums}|f":
+    properties, _, vector = result.stdout.strip().rpartition("|")
+    if properties != f"{pg_provision.NEXUS_DB_NAME}|{_SOURCE_MAJOR}|{checksums}|f":
         raise SourceVerificationError("the private PostgreSQL query returned unexpected source cluster properties")
+    if not record.source_vector_version or vector != record.source_vector_version:
+        raise SourceVerificationError(
+            "the restored cluster's vector extension version differs from the migration record"
+        )
 
 
 def _stop_source(bins: pg_provision.PgBinaries, pgdata: Path) -> None:

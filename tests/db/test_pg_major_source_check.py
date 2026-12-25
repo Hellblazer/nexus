@@ -26,7 +26,7 @@ class PgProcesses:
     """A fake at the executable boundary for the exceptional process outcomes."""
 
     record: MigrationState
-    return_row: str = "nexus|17|on|f\n"
+    return_row: str = "nexus|17|on|f|0.8.7\n"
     password: str = _PRIVATE
     control_version: str = "1700"
     system_identifier: str = _SYSTEM_ID
@@ -112,7 +112,9 @@ def processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PgProcesses:
         f"NX_DB_ADMIN_USER=nexus_admin\nNX_DB_ADMIN_PASS={_PRIVATE}\nPG_PORT=6432\n",
         encoding="ascii",
     )
-    record = MigrationState(Phase.ROLLING_BACK, _SYSTEM_ID, 17, 19, _DIGEST, data, tree, True)
+    record = MigrationState(
+        Phase.ROLLING_BACK, _SYSTEM_ID, 17, 19, _DIGEST, data, tree, True, source_vector_version="0.8.7",
+    )
     fake = PgProcesses(record)
     monkeypatch.setattr(source_check, "run_bounded", fake)
     monkeypatch.setattr(source_check, "_bundle_major", lambda _bin_dir: 17)
@@ -191,13 +193,47 @@ def test_probe_failure_stops_and_discards_private_output(
 
 
 def test_wrong_live_server_refuses_and_stops(tmp_path: Path, processes: PgProcesses) -> None:
-    processes.return_row = "nexus|19|on|f\n"
+    processes.return_row = "nexus|19|on|f|0.8.7\n"
 
     with pytest.raises(source_check.SourceVerificationError, match="private PostgreSQL query returned"):
         source_check.verify_source(tmp_path, processes.record)
 
     assert processes.actions == ["control", "start", "query", "fast"]
     assert not processes.running
+
+
+@pytest.mark.parametrize(
+    ("recorded", "found"),
+    [("0.8.7", "0.8.2"), ("0.8.7", ""), ("", "0.8.7"), ("", "")],
+    ids=["another-version", "no-extension", "not-recorded", "neither"],
+)
+def test_a_restored_cluster_with_another_vector_version_refuses_and_stops(
+    tmp_path: Path, processes: PgProcesses, recorded: str, found: str,
+) -> None:
+    processes.return_row = f"nexus|17|on|f|{found}\n"
+
+    with pytest.raises(source_check.SourceVerificationError, match="vector extension version"):
+        source_check.verify_source(tmp_path, replace(processes.record, source_vector_version=recorded))
+
+    assert processes.actions == ["control", "start", "query", "fast"]
+    assert not processes.running
+
+
+def test_the_version_recorded_at_begin_is_the_one_the_cluster_reports() -> None:
+    asked: list[str] = []
+
+    def query(sql: str) -> list[str]:
+        asked.append(sql)
+        return ["0.8.7"]
+
+    assert source_check.source_vector_version(query) == "0.8.7"
+    assert "pg_extension" in asked[0] and "'vector'" in asked[0]
+
+
+@pytest.mark.parametrize("rows", [[], [""], ["0.8.7", "0.8.2"]], ids=["none", "blank", "two"])
+def test_a_cluster_that_reports_no_single_vector_version_is_not_recorded(rows: list[str]) -> None:
+    with pytest.raises(source_check.SourceVerificationError, match="vector extension version"):
+        source_check.source_vector_version(lambda _sql: rows)
 
 
 def test_failed_shutdown_never_counts_as_verified(tmp_path: Path, processes: PgProcesses) -> None:

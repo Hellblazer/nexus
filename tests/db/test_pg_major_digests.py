@@ -29,7 +29,7 @@ FORMS = {"bare": "{}", "marker": "sha256={}\n"}
 def _begin(root: Path, digest: str) -> st.MigrationState:
     return st.begin(
         root, system_identifier=_SYSTEM_ID, source_major=17, target_major=19, source_tree_digest=digest,
-        data_path=root / "postgres", tree_path=root / "pg-bundle", data_checksums=True,
+        data_path=root / "postgres", tree_path=root / "pg-bundle", data_checksums=True, source_vector_version="0.8.7",
     )
 
 
@@ -67,7 +67,7 @@ def test_every_reader_takes_the_record_made_from_either_form(
 
     recovery_pair.preflight_pair(tmp_path, record)
 
-    probe = PgProcesses(record, return_row="nexus|17|on|f\n")
+    probe = PgProcesses(record, return_row="nexus|17|on|f|0.8.7\n")
     monkeypatch.setattr(source_check, "run_bounded", probe)
     monkeypatch.setattr(source_check, "_bundle_major", lambda _bin_dir: 17)
     source_check.verify_source(tmp_path, record)

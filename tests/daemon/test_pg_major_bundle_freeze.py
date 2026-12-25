@@ -72,7 +72,7 @@ class Install:
             (path / "PG_VERSION").write_text(f"{major}\n", encoding="ascii")
         st.begin(
             side, system_identifier="1", source_major=17, target_major=19, source_tree_digest="a" * 64,
-            data_path=data, tree_path=tree, data_checksums=False,
+            data_path=data, tree_path=tree, data_checksums=False, source_vector_version="0.8.7",
         )
         with job_lock(side):
             for step in st.PHASE_ORDER[1:st.PHASE_ORDER.index(phase) + 1]:

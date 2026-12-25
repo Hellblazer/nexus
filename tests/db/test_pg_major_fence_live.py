@@ -23,7 +23,8 @@ from nexus.daemon import storage_service_daemon as ssd
 from nexus.daemon.pg_bundle_source import install_pg_bundle
 from nexus.daemon.service_registry import StartFencedError, wait_for_exit
 from nexus.db import pg_bundle, pg_provision
-from nexus.db.pg_upgrade import start_fence
+from nexus.db.admin_sql import resolve_admin_credentials
+from nexus.db.pg_upgrade import prechecks, source_check, start_fence
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
 from tests._child_process import integration_pg_conf, pg_data_tempdir, stop_and_remove_cluster
@@ -91,11 +92,21 @@ class Install:
         ).stdout
         return next(line.split(":", 1)[1].strip() for line in out.splitlines() if line.startswith(field))
 
+    def read_vector_version(self) -> None:
+        """What the job records at begin, asked of the cluster while it runs."""
+        creds = resolve_admin_credentials(self.cfg / pg_provision.CREDENTIALS_FILENAME)
+        assert creds is not None
+        port = int(pg_provision._read_credentials(self.cfg / pg_provision.CREDENTIALS_FILENAME)["PG_PORT"])  # noqa: SLF001
+        self.vector = source_check.source_vector_version(prechecks.psql_query(
+            self.bins.psql, host="127.0.0.1", port=port, user=creds.user, password=creds.password,
+        ))
+
     def record(self, phase: Phase, *, system_identifier: str | None = None) -> None:
         st.begin(
             self.cfg, system_identifier=system_identifier or self.control("Database system identifier"),
             source_major=17, target_major=19, source_tree_digest=self.digest, data_path=self.data,
             tree_path=self.tree, data_checksums=self.control("Data page checksum version") != "0",
+            source_vector_version=self.vector,
         )
         found = st.read_state(self.cfg)
         with job_lock(self.cfg):
@@ -120,6 +131,7 @@ def install(tree17: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     made = Install(cfg, tree17)
     request.addfinalizer(lambda: stop_and_remove_cluster(made.bins.pg_ctl, made.data))
     pg_provision.provision(cfg)
+    made.read_vector_version()
     made.stop()
     with (made.data / "postgresql.conf").open("a", encoding="utf-8") as conf:
         conf.write(integration_pg_conf(str(made.data)))

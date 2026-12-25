@@ -58,7 +58,7 @@ def site(tmp_path, monkeypatch, held):
         (dest / "nexus-pg.meta.json").write_text(json.dumps({"asset": asset, "sha256": digests[-1]}))
     state.begin(root, system_identifier="123", source_major=17, target_major=19,
                 data_path=root / "postgres", tree_path=root / "pg-bundle",
-                data_checksums=True, source_tree_digest=digests[0])
+                data_checksums=True, source_tree_digest=digests[0], source_vector_version="0.8.7")
     for phase in (Phase.FENCED, Phase.STAGED, Phase.COPIED, Phase.VALIDATED):
         state.advance(root, phase, target_archive_digest=digests[1])
     state.record_smoke(root, omitted_groups=("voyage-code-3",), target_system_identifier="456")

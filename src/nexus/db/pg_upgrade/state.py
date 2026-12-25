@@ -44,6 +44,8 @@ STATE_FILENAME: str = "pg-major-migration.json"
 _STATE_SUBDIR: str = "service"
 #: The tier whose spawn lock the job holds, and every PostgreSQL starter takes.
 SPAWN_LOCK_TIER: str = "storage_service"
+#: An extension version as ``pg_extension.extversion`` reports it.
+_EXTENSION_VERSION_RE: re.Pattern[str] = re.compile(r"[0-9][0-9A-Za-z._-]{0,31}")
 #: The two forms a digest is taken in: bare, and as the bundle's extraction marker writes it.
 _DIGEST_RE: re.Pattern[str] = re.compile(r"sha256=([0-9a-f]{64})\n?|([0-9a-f]{64})")
 _COMMAND: str = "nx daemon service pg-upgrade"
@@ -177,6 +179,9 @@ class MigrationState:
     smoke_passed: bool = False
     smoke_omitted_groups: tuple[str, ...] = ()
     target_system_identifier: str | None = None
+    #: The ``vector`` extension's version in the source cluster at begin; the reversal check holds the restored
+    #: cluster to it.
+    source_vector_version: str = ""
 
     @property
     def admitted_at(self) -> float | None:
@@ -298,6 +303,10 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
     passed = row.get("smoke_passed", False)
     omitted = row.get("smoke_omitted_groups", [])
     target_identifier = row.get("target_system_identifier")
+    # Absent reads as "not recorded", which the source check refuses.
+    vector = row.get("source_vector_version", "")
+    if type(vector) is not str:
+        raise TypeError("source_vector_version is not a str")
     if type(passed) is not bool:
         raise TypeError("smoke_passed is not a bool")
     if type(omitted) is not list or any(type(group) is not str for group in omitted):
@@ -320,6 +329,7 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         smoke_passed=passed,
         smoke_omitted_groups=tuple(omitted),
         target_system_identifier=target_identifier,
+        source_vector_version=vector,
     )
 
 
@@ -337,6 +347,7 @@ def _write(config_dir: Path, state: MigrationState) -> MigrationState:
         finalize_started_at=state.finalize_started_at, smoke_passed=state.smoke_passed,
         smoke_omitted_groups=list(state.smoke_omitted_groups),
         target_system_identifier=state.target_system_identifier,
+        source_vector_version=state.source_vector_version,
     )
     _parse(row, state.phase)  # never write what read_state would refuse: that record blocks every start
     descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{STATE_FILENAME}.", suffix=".tmp")
@@ -376,6 +387,7 @@ def begin(
     data_path: Path,
     tree_path: Path,
     data_checksums: bool,
+    source_vector_version: str,
     now: float | None = None,
 ) -> MigrationState:
     """Record a new upgrade as ``planned``, replacing a record that has nothing left to resume."""
@@ -393,11 +405,14 @@ def begin(
                 f"{retained} already exists, and the swap renames {directory.name} to that name: move it aside and retry"
             )
     source_tree_digest = _bare_digest(source_tree_digest, "source_tree_digest")
+    if not _EXTENSION_VERSION_RE.fullmatch(source_vector_version):
+        raise ValueError("source_vector_version is not a version of the vector extension")
     stamp = time.time() if now is None else now
     state = MigrationState(
         phase=Phase.PLANNED, system_identifier=system_identifier, source_major=source_major,
         target_major=target_major, source_tree_digest=source_tree_digest, data_path=data_path,
         tree_path=tree_path, data_checksums=data_checksums, phase_times={Phase.PLANNED.value: stamp},
+        source_vector_version=source_vector_version,
     )
     _log.info("pg_major_phase", phase=Phase.PLANNED.value)
     return _write(config_dir, state)

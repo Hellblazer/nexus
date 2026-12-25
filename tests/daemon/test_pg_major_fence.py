@@ -76,7 +76,7 @@ def record(cfg: Path, phase: Phase | str | None) -> None:
     (cfg / "pg-bundle").mkdir()
     st.begin(
         cfg, system_identifier="7412345678901234567", source_major=17, target_major=19, source_tree_digest="a" * 64,
-        data_path=cfg / "postgres", tree_path=cfg / "pg-bundle", data_checksums=False,
+        data_path=cfg / "postgres", tree_path=cfg / "pg-bundle", data_checksums=False, source_vector_version="0.8.7",
     )
     if phase is Phase.PLANNED:
         return

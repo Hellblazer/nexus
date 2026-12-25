@@ -85,6 +85,7 @@ class World:
         args: dict = dict(
             system_identifier="7412345678901234567", source_major=17, target_major=19,
             source_tree_digest="a" * 64, data_path=self.data, tree_path=self.tree, data_checksums=False, now=100.0,
+            source_vector_version="0.8.7",
         )
         args.update(over)
         return st.begin(self.cfg, **args)
@@ -170,6 +171,7 @@ def test_round_trip_keeps_every_record(world: World) -> None:
     )
     assert (found.system_identifier, found.source_major, found.target_major) == ("7412345678901234567", 17, 19)
     assert (found.source_tree_digest, found.data_checksums) == ("a" * 64, True)
+    assert found.source_vector_version == "0.8.7"
     assert (found.data_path, found.tree_path) == (world.data, world.tree)
     assert found.data_next_path == world.cfg / "postgres.next"
     assert found.data_retained_path == world.cfg / "postgres.pg17"
@@ -303,7 +305,7 @@ def test_a_torn_or_foreign_file_refuses_and_is_never_overwritten(world: World, c
     dict(data_path="postgres"), dict(tree_path=7), dict(phase_times=[]), dict(phase_times={"planned": "x"}),
     dict(renames="retire_data"), dict(target_archive_digest=5), dict(finalize_started_at="soon"),
     dict(smoke_passed=1), dict(smoke_omitted_groups="bge-768"), dict(smoke_omitted_groups=[1]),
-    dict(target_system_identifier=7),
+    dict(target_system_identifier=7), dict(source_vector_version=8),
     dict(schema=...), dict(schema="1"),
 ], ids=lambda c: ",".join(f"{k}={'absent' if v is ... else v!r}" for k, v in c.items()))
 def test_a_wrong_or_missing_field_refuses(world: World, changes: dict) -> None:
@@ -661,6 +663,13 @@ def test_advance_without_a_state_file_is_refused(world: World) -> None:
 def test_begin_refuses_a_record_that_could_not_be_resumed(world: World, over: dict) -> None:
     with pytest.raises(ValueError):
         world.begin(**over)
+    assert not world.file().exists()
+
+
+@pytest.mark.parametrize("version", ["", " 0.8.7", "0.8.7\n", "vector", "0.8|7", "1" * 33])
+def test_begin_refuses_a_vector_version_no_cluster_reports(world: World, version: str) -> None:
+    with pytest.raises(ValueError, match="source_vector_version"):
+        world.begin(source_vector_version=version)
     assert not world.file().exists()
 
 
