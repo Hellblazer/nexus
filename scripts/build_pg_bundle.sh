@@ -433,6 +433,15 @@ verify_and_mark() {
     for b in initdb pg_ctl postgres psql createdb pg_config; do
         test -x "${BUNDLE_PREFIX}/bin/${b}" || { echo "missing ${BUNDLE_PREFIX}/bin/${b}"; exit 1; }
     done
+    # Binaries the PG 17 -> 19 migration job runs, checked in REPORT MODE: a missing one is named and
+    # the build goes on (the job refuses before its fence, so no user is exposed). Owner: the
+    # nexus-3rc7t epic's assignee, who moves them into the loop above at the next engine tag.
+    # Incident: neither builder's verify list required them (bead nexus-3rc7t.6, design of record
+    # section 1). Mirrors REPORT_ONLY_BINARIES in build_pg_bundle_windows.py.
+    for b in pg_upgrade vacuumdb pg_controldata; do
+        test -x "${BUNDLE_PREFIX}/bin/${b}" ||
+            echo "::warning::pg-bundle-upgrade-binaries: missing ${BUNDLE_PREFIX}/bin/${b} (report mode, nexus-3rc7t.6: does not fail the build)"
+    done
     if [ "$uname_s" = "Darwin" ]; then
         vector_lib="vector.dylib"; pgbg_lib="pg_background.dylib"
     else

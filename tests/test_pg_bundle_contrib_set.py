@@ -56,7 +56,7 @@ def _stage(root: Path) -> Path:
     ext = "dylib" if darwin else "so"
     for d in ("bin", "lib/postgresql", "share/postgresql/extension"):
         (root / d).mkdir(parents=True, exist_ok=True)
-    for b in ("initdb", "pg_ctl", "postgres", "psql", "createdb"):
+    for b in ("initdb", "pg_ctl", "postgres", "psql", "createdb", "pg_upgrade", "vacuumdb", "pg_controldata"):
         f = root / "bin" / b
         f.write_text('#!/bin/sh\necho "$0 (PostgreSQL) 17.5"\n')
         f.chmod(0o755)
