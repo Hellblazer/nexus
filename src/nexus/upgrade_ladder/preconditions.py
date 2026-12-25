@@ -30,6 +30,7 @@ reproduce production behavior.
 """
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,6 +279,27 @@ def _bundle_report(config_dir: Path, *, actions: tuple[str, ...] = ()) -> Precon
         detail=behind if gap else "the PostgreSQL bundle has pg_background (or is not nexus's own)",
         actions=actions,
     )
+
+
+def _pg_major_report(config_dir: Path) -> PreconditionReport:
+    """Offer only a new local 17 migration. Leave recovery to the explicit command."""
+    from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415
+    from nexus.db.pg_bundle import PgBundleSwapRefused, cluster_major  # noqa: PLC0415
+    from nexus.db.pg_upgrade import state  # noqa: PLC0415
+
+    command = pg_upgrade_command(17, config_dir)
+    try:
+        record, action = state.resume(config_dir)
+        if action.reason or (record and record.phase not in (state.Phase.ROLLED_BACK, state.Phase.FINALIZED)):
+            phase = record.phase.value if record else "unknown"
+            return PreconditionReport("pg-major", False, False, f"Recorded phase {phase}. Check {command} --status.")
+        if cluster_major(config_dir) != 17:
+            return PreconditionReport("pg-major", False, True)
+    except (OSError, ValueError, PgBundleSwapRefused, state.MigrationStateError) as exc:
+        return PreconditionReport("pg-major", False, False, f"{exc}. Check {command} --status.")
+    if sys.platform == "win32":
+        return PreconditionReport("pg-major", False, False, "Keep using PostgreSQL 17 until Windows support arrives.")
+    return PreconditionReport("pg-major", True, False, f"PostgreSQL 17 to 19. Preview with {command}.")
 
 
 def _version_key(version: str) -> tuple[int, ...] | None:

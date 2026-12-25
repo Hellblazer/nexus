@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``nx daemon service pg-upgrade``: upgrade a managed local cluster (nexus-j738q).
 
-The guided form of the runbook section "A local cluster older than PostgreSQL 17". The logic lives in
-:mod:`nexus.db.pg_cluster_upgrade`; this module is the Click surface and the one place that talks to the service.
+The explicit command and the attended upgrade share a plan and job interface.
+Pre-17 clusters use the separate pg_cluster_upgrade path.
 """
 from __future__ import annotations
 
@@ -10,14 +10,19 @@ import json
 import os
 import sys
 from importlib import import_module
-from types import ModuleType
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import click
+import structlog
+from yaml import YAMLError
 
 from nexus import config as _config
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands._help_links import link_epilog
+
+_log = structlog.get_logger(__name__)
 
 _SERVICE_VERB_TIMEOUT_S: float = 600.0
 
@@ -77,15 +82,7 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
             result = job.run(root, check_only=check_only, progress=click.echo)
         else:
             plan = job.plan(root)
-            sizes = plan.sizes
-            click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
-            click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}")
-            # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
-            scale = sizes.data_bytes / 918_000_000
-            click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")
-            for name, ok, detail in plan.prechecks:
-                click.echo(f"{name} {'OK' if ok else 'FAILED'}: {detail}")
-            click.echo(f"Next action: {plan.next_action}")
+            _show_plan(plan)
             if any(not ok for _, ok, _ in plan.prechecks):
                 raise click.ClickException("Prechecks failed")
             cmd = pg_upgrade_command(17, root)
@@ -94,11 +91,88 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
             return
     except job.PgUpgradeRefused as exc:
         raise click.ClickException(f"{exc.code}: {exc.message}") from None
+    _show_result(result)
+
+
+def _show_plan(plan: Any) -> None:
+    sizes = plan.sizes
+    click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
+    click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}")
+    # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
+    scale = sizes.data_bytes / 918_000_000
+    click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")
+    for name, ok, detail in plan.prechecks:
+        click.echo(f"{name} {'OK' if ok else 'FAILED'}: {detail}")
+    click.echo(f"Next action: {plan.next_action}")
+
+
+def _show_result(result: Any) -> None:
     if result.smoke_omitted_groups:
         click.echo("Smoke checks omitted: " + ", ".join(result.smoke_omitted_groups))
     if not result.ok:
         raise click.ClickException(f"{result.phase}: {result.message}")
     click.echo(f"{result.phase}: {result.message}")
+
+
+def _attended() -> bool:
+    return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes: bool) -> None:
+    """Run outside the best-effort precondition catch so migration failures stop the ladder."""
+    from nexus.daemon.pg_bundle_refresh import engine_busy_reason  # noqa: PLC0415
+    from nexus.upgrade_ladder.preconditions import _pg_major_report  # noqa: PLC0415
+    from nexus.upgrade_ladder.unattended import env_unattended, is_unattended  # noqa: PLC0415
+
+    def pending(detail: str) -> None:
+        if auto_mode:
+            _log.info("upgrade_precondition_pending", axis="pg-major", detail=detail)
+        else:
+            click.echo(f"Precondition [pg-major] pending: {detail}")
+
+    try:
+        if not _config.is_local_mode():
+            return
+        root = _config.nexus_config_dir()
+    except (OSError, ValueError, YAMLError):
+        _log.warning("pg_major_config_unavailable", exc_info=True)
+        return
+    report = _pg_major_report(root)
+    if report.current:
+        return
+    if (not report.applicable or auto_mode or dry_run or skip_t3 or assume_yes
+            or env_unattended() or is_unattended() or not _attended()):
+        pending(report.detail)
+        return
+    if busy := engine_busy_reason(root):
+        pending(f"{busy}. {report.detail}")
+        return
+    try:
+        job = _job()
+    except _Unavailable as exc:
+        pending(f"{exc}. {report.detail}")
+        return
+    try:
+        plan = job.plan(root)
+    except job.PgUpgradeRefused as exc:
+        pending(f"{exc}. {report.detail}")
+        return
+    if plan.current_major != 17 or plan.target_major != 19 or plan.state not in (None, "rolled_back"):
+        pending("Cluster state changed. Check nx daemon service pg-upgrade --status.")
+        return
+    _show_plan(plan)
+    if any(not ok for _, ok, _ in plan.prechecks):
+        pending(report.detail)
+        return
+    click.echo("Search and indexing stop during migration. The old cluster stays on disk until finalization.")
+    if not click.confirm("Upgrade PostgreSQL 17 to 19?", default=False):
+        pending(report.detail)
+        return
+    try:
+        result = job.run(root, progress=click.echo)
+    except job.PgUpgradeRefused as exc:
+        raise click.ClickException(str(exc)) from None
+    _show_result(result)
 
 
 @click.command(
