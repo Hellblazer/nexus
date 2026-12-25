@@ -8,7 +8,7 @@ import pytest
 
 from nexus.daemon.binary_install import pg_bundle_asset_name
 from nexus.db.pg_upgrade import cutover as job
-from nexus.db.pg_upgrade import state
+from nexus.db.pg_upgrade import source_check, state
 from nexus.db.pg_upgrade.state import IllegalTransition, Phase
 
 OK = SimpleNamespace(ok=True)
@@ -42,6 +42,12 @@ def site(tmp_path, monkeypatch):
         state.advance(root, phase, target_archive_digest=digests[1])
     state.record_smoke(root, omitted_groups=("voyage-code-3",), target_system_identifier="456")
     monkeypatch.setattr(job, "verify_source", lambda root, record: None)
+    def probe(argv, *, env, timeout, kill_on_interrupt):
+        assert argv == [str(root / "pg-bundle/bundle/bin/pg_controldata"), str(root / "postgres")]
+        assert env["LC_ALL"] == "C" and 0 < timeout <= 60
+        return SimpleNamespace(returncode=0, stderr="", stdout=control("456"))
+
+    monkeypatch.setattr(source_check, "run_bounded", probe)
     return root
 
 
@@ -211,10 +217,14 @@ def test_failed_smoke_never_authorizes_removal(site):
     assert (site / "postgres.pg17").is_dir()
 
 
-def finalize(root, **changes):
-    fields = dict(major=19, system_identifier="789", created_at=state.read_state(root).admitted_at + 1)
+def control(identifier):
+    return f"pg_control version number: 1905\nDatabase system identifier: {identifier}\n"
+
+
+def finalize(root, *, caller=None, **changes):
+    fields = dict(major=19, system_identifier="456", created_at=state.read_state(root).admitted_at + 1)
     fields.update(changes)
-    return job.finalize(root, archive=root / "backup", target_system_identifier="789",
+    return job.finalize(root, archive=root / "backup", target_system_identifier=caller,
                         verify_backup=lambda path: SimpleNamespace(**fields))
 
 
@@ -251,6 +261,13 @@ def test_finalize_resumes_after_deletion(site, monkeypatch, number):
         finalize(site)
     with pytest.raises(IllegalTransition):
         job.rollback(site, discard_writes=True)
+    with monkeypatch.context() as m, pytest.raises(IllegalTransition, match="live.*differs"):
+        result = SimpleNamespace(returncode=0, stderr="", stdout=control("789"))
+        m.setattr(source_check, "run_bounded", lambda *a, **kw: result)
+        job.finalize(site)
+    retained = ["postgres.pg17", "pg-bundle.pg17", "service/pg17-retained"]
+    assert all((site / path).exists() for path in retained[number:])
+    assert state.read_state(site).phase is Phase.RETAINED
     assert job.finalize(site).phase is Phase.FINALIZED
     assert live(site) == old
     for path in ("postgres.pg17", "pg-bundle.pg17", "service/pg17-retained"):
@@ -282,8 +299,8 @@ def test_backup_in_retained_tree_cannot_authorize_its_own_removal(site):
     archive = site / "postgres.pg17/backup"
     archive.write_bytes(b"dump")
     with pytest.raises(IllegalTransition):
-        job.finalize(site, archive=archive, target_system_identifier="789",
-                     verify_backup=lambda path: SimpleNamespace(major=19, system_identifier="789",
+        job.finalize(site, archive=archive, target_system_identifier="456",
+                     verify_backup=lambda path: SimpleNamespace(major=19, system_identifier="456",
                                                                created_at=state.read_state(site).admitted_at + 1))
     assert archive.exists()
     assert state.read_state(site).finalize_started_at is None
@@ -311,3 +328,50 @@ def test_mismatched_retained_major_refuses_deletion(site):
     with pytest.raises(IllegalTransition):
         finalize(site)
     assert state.read_state(site).finalize_started_at is None
+
+
+@pytest.mark.parametrize(("recorded", "current", "backup", "caller", "reason"), [
+    (None, "456", "456", "456", "missing.*smoke"),
+    ("789", "456", "456", "456", "smoke.*differs"),
+    ("456", "789", "456", "456", "live.*differs"),
+    ("456", "456", "789", "789", "backup.*differs"),
+    ("456", "456", "456", "789", "caller.*differs"),
+    ("456", "456", None, "456", "missing.*backup"),
+])
+def test_finalize_checks_each_identity(site, monkeypatch, recorded, current, backup, caller, reason):
+    retain(site)
+    path = state.state_path(site)
+    row = json.loads(path.read_text())
+    row["target_system_identifier"] = recorded
+    path.write_text(json.dumps(row))
+    result = SimpleNamespace(returncode=0, stderr="", stdout=control(current))
+    monkeypatch.setattr(source_check, "run_bounded", lambda *a, **kw: result)
+    with pytest.raises(IllegalTransition, match=reason):
+        finalize(site, caller=caller, system_identifier=backup)
+    assert state.read_state(site).finalize_started_at is None
+    job.rollback(site, discard_writes=True)
+
+
+@pytest.mark.parametrize(("out", "err", "code"), [
+    (control("456"), "CRC warning: private", 0),
+    (control("456"), "", 1),
+    (control("456").replace("1905", "1700"), "", 0),
+    (control("456") * 2, "", 0),
+    (control(""), "", 0),
+    (control("456x"), "", 0),
+])
+def test_finalize_refuses_untrustworthy_control_data(site, monkeypatch, out, err, code):
+    retain(site)
+    result = SimpleNamespace(returncode=code, stderr=err, stdout=out)
+    monkeypatch.setattr(source_check, "run_bounded", lambda *a, **kw: result)
+    with pytest.raises(IllegalTransition, match="control data") as exc:
+        finalize(site, caller="456")
+    assert "private" not in str(exc.value)
+    assert state.read_state(site).finalize_started_at is None
+    job.rollback(site, discard_writes=True)
+
+
+def test_finalize_with_matching_identities_needs_no_caller_id(site):
+    retain(site)
+    assert finalize(site).phase is Phase.FINALIZED
+    assert not (site / "postgres.pg17").exists()

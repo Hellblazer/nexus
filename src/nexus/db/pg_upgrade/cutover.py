@@ -18,7 +18,7 @@ from nexus.daemon.replace_guard import replace_with_retry
 from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials
 from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.recovery_pair import move_pair, preflight_pair, require_promoted_pair
-from nexus.db.pg_upgrade.source_check import verify_source
+from nexus.db.pg_upgrade.source_check import live_target_identifier, verify_source
 from nexus.db.pg_upgrade.state import Action, IllegalTransition, MigrationState, NextAction, Phase
 
 
@@ -155,32 +155,48 @@ def finalize(
 ) -> MigrationState:
     """Remove only the retained generation, after a successful scratch restore.
 
-    The caller supplies the current PG19 system identifier independently of
-    the backup manifest. MigrationState.system_identifier belongs to PG17.
-    A durable authorization survives partial deletion and process death.
+    Bind the backup to the smoke-tested and live target. A caller ID can
+    only veto removal. After interruption the durable authorization stands
+    for the verified backup, but the live target must still match.
     """
     root = config_dir.absolute()
     record, plan = _current(root)
     if plan.action is Action.DONE:
         return record
     retained = (record.data_retained_path, record.tree_retained_path, root / "service/pg17-retained")
+    if plan.action not in (Action.AWAIT_FINALIZE, Action.FINISH_FINALIZE):
+        raise IllegalTransition("finalize requires a successful service start on PostgreSQL 19")
+    target = record.target_system_identifier
+    if not record.smoke_passed or not target:
+        raise IllegalTransition("missing PostgreSQL 19 smoke target identifier")
+    backup: str | None = None
     if plan.action is Action.AWAIT_FINALIZE:
         admitted = record.admitted_at
-        if (archive is None or verify_backup is None or not target_system_identifier
+        if (archive is None or verify_backup is None
                 or admitted is None or not math.isfinite(admitted)):
             raise IllegalTransition("finalize requires a verified post-admission nx backup")
         if plan.reason or any(archive.resolve().is_relative_to(path.resolve()) for path in retained):
             raise IllegalTransition("finalize requires an intact retained copy and a backup outside it")
         proof = verify_backup(archive)
         if (proof is None or proof.major != record.target_major
-                or proof.system_identifier != target_system_identifier
                 or not math.isfinite(proof.created_at) or proof.created_at <= admitted):
             raise IllegalTransition("the verified backup is not from this post-admission PostgreSQL 19 cluster")
         if _current(root)[0] != record:
             raise IllegalTransition("upgrade changed during backup verification")
+        backup = getattr(proof, "system_identifier", None)
+        if not backup:
+            raise IllegalTransition("missing PostgreSQL 19 backup identifier")
+    live = live_target_identifier(record)
+    if live != target:
+        if live == backup:
+            raise IllegalTransition("smoke target identifier differs from the live cluster and backup")
+        raise IllegalTransition("live PostgreSQL 19 identifier differs from the smoke target")
+    if backup is not None and backup != target:
+        raise IllegalTransition("backup identifier differs from the smoke target and live cluster")
+    if target_system_identifier is not None and target_system_identifier != target:
+        raise IllegalTransition("caller identifier differs from the smoke target")
+    if plan.action is Action.AWAIT_FINALIZE:
         state.begin_finalize(root)
-    elif plan.action is not Action.FINISH_FINALIZE:
-        raise IllegalTransition("finalize requires a successful service start on PostgreSQL 19")
     for path in retained:
         try:
             path.lstat()

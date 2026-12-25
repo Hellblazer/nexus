@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Verify the restored PostgreSQL 17 pair while rollback still fences normal starts."""
+"""Verify the restored PostgreSQL 17 pair and read the live PostgreSQL 19 identity."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from nexus.bounded_subprocess import run_bounded
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.admin_sql import AdminCredentials, resolve_admin_credentials
 from nexus.db.pg_bundle import bundle_major as _bundle_major
-from nexus.db.pg_upgrade.state import MigrationState, MigrationStateError
+from nexus.db.pg_upgrade.state import IllegalTransition, MigrationState, MigrationStateError
 
 _SOURCE_MAJOR: int = 17
 # PG_CONTROL_VERSION in PostgreSQL 17's pg_control.h.
@@ -84,6 +84,29 @@ def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
     if _bundle_major(bins.bin_dir) != _SOURCE_MAJOR:
         raise SourceVerificationError("the restored PostgreSQL bundle did not report major version 17")
     return bins
+
+
+def live_target_identifier(record: MigrationState) -> str:
+    """Read the promoted cluster with its own bundle, under the same C locale as rollback."""
+    failure = "could not read trustworthy PostgreSQL 19 control data"
+    tool = pg_bundle.bundle_bin_dir(record.tree_path) / "pg_controldata"
+    try:
+        result = _run([str(tool), str(record.data_path)], failure=failure)
+    except (SourceVerificationError, UnicodeError):
+        raise IllegalTransition(failure) from None
+    # A bad CRC can still produce plausible fields. Reject warnings and ambiguous output.
+    if result.returncode or result.stderr.strip():
+        raise IllegalTransition(failure)
+    fields = [line.split(":", 1) for line in result.stdout.splitlines() if ":" in line]
+    versions = [value.strip() for key, value in fields if key == "pg_control version number"]
+    identifiers = [value.strip() for key, value in fields if key == "Database system identifier"]
+    # PG_CONTROL_VERSION in PostgreSQL 19's catalog/pg_control.h.
+    if versions != ["1905"] or len(identifiers) != 1:
+        raise IllegalTransition(failure)
+    identifier = identifiers[0]
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", identifier) or int(identifier) >= 2**64:
+        raise IllegalTransition(failure)
+    return identifier
 
 
 def _verify_control_data(bins: pg_provision.PgBinaries, record: MigrationState) -> None:
