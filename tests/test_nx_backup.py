@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import contextlib
+import getpass
 import os
 import re
 import shlex
@@ -28,6 +29,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from collections.abc import Callable, Iterator
 
 import pytest
 from click.testing import CliRunner
@@ -53,6 +55,7 @@ from nexus.backup.pg_backup import (
     run_dump,
     tool_path,
 )
+from tests import _engine_substrate as substrate
 from tests._module_seam import setattr_in
 from tests._changelog_entry import changelog_entry
 
@@ -922,3 +925,53 @@ def test_a_backup_restores_into_a_fresh_database_through_the_runbooks_own_comman
         for db in (restored, live, old):
             _psql(target, "postgres", f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
         _psql(target, target.dbname, f"DROP TABLE IF EXISTS public.{probe}")
+
+
+# -- the source server's version ---------------------------------------------------
+
+
+@pytest.fixture
+def plain_server() -> Iterator[tuple[BackupTarget, Callable[[str], None]]]:
+    """A throwaway cluster whose database sessions start with ``transaction_timeout = 1h``, and a psql for it."""
+    with substrate.throwaway_pg_cluster(prefix="nx_bkver_") as pgdata:
+        target = BackupTarget.from_bin_dir(
+            substrate._pg_bin(), host=str(pgdata), port=5432,  # noqa: SLF001 - the cluster's own bundle
+            user=getpass.getuser(), dbname="postgres",
+        )
+
+        def sql(statement: str) -> None:
+            pg_backup._run_script(target, statement)  # noqa: SLF001
+
+        sql("ALTER DATABASE postgres SET transaction_timeout = '1h';")
+        yield target, sql
+
+
+def _timeout_after_the_snapshot_script(target: BackupTarget) -> str:
+    script = pg_backup._SNAPSHOT_SCRIPT + "SHOW transaction_timeout;\n"  # noqa: SLF001
+    return pg_backup._run_script(target, script).split()[-1]  # noqa: SLF001
+
+
+@posix_only
+def test_the_snapshot_session_turns_off_the_transaction_timeout_from_17(
+    plain_server: tuple[BackupTarget, Callable[[str], None]],
+) -> None:
+    target, _sql = plain_server
+    assert _timeout_after_the_snapshot_script(target) == "0"
+
+
+@posix_only
+def test_a_16_server_is_not_asked_to_set_the_transaction_timeout(
+    plain_server: tuple[BackupTarget, Callable[[str], None]],
+) -> None:
+    """``transaction_timeout`` exists only from 17, and setting it on 16 is an error that fails the backup. The
+    server here answers 16 to ``current_setting('server_version_num')``; the setting it has stays as it was."""
+    target, sql = plain_server
+    sql(
+        "CREATE SCHEMA as16;\n"
+        "CREATE FUNCTION as16.current_setting(text) RETURNS text LANGUAGE sql AS $$ SELECT CASE $1 "
+        "WHEN 'server_version_num' THEN '160009' ELSE pg_catalog.current_setting($1) END $$;\n"
+        "ALTER DATABASE postgres SET search_path = as16, pg_catalog;\n"
+    )
+    with pg_backup.dump_snapshot(target) as snapshot:
+        assert snapshot.pg_major == 16
+    assert _timeout_after_the_snapshot_script(target) == "1h"

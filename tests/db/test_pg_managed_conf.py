@@ -11,7 +11,6 @@ It also holds what differs by PostgreSQL major: the managed
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +19,6 @@ import pytest
 from structlog.testing import capture_logs
 
 from nexus.db import pg_bundle, pg_managed_conf, pg_provision
-from tests._child_process import pg_data_tempdir
 
 _MOVED = (
     "_initdb_argv",
@@ -70,10 +68,12 @@ class _Reached(Exception):
     pass
 
 
-def test_a_patched_configure_cluster_on_pg_provision_reaches_provision(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_patched_configure_cluster_on_pg_provision_reaches_the_provisioning_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """``provision`` calls the name in pg_provision's own globals."""
+    """The provisioning code calls the name in pg_provision's own globals. ``_provision_impl`` is that code (the
+    public wrapper only adds the start fence and the password scope), and every step before the conf write is
+    patched, so no cluster is made and no cluster directory is needed."""
     seen: list[tuple[Path, int]] = []
 
     def _record(pgdata: Path, port: int) -> None:
@@ -89,16 +89,10 @@ def test_a_patched_configure_cluster_on_pg_provision_reaches_provision(
     monkeypatch.setattr(pg_provision, "_init_cluster", lambda *a, **kw: True)
     monkeypatch.setattr(pg_provision, "_configure_cluster", _record)
 
-    # No cluster is started (every step up to the conf write is patched); the
-    # helper-made dir is what every provision() call in tests takes.
-    config_dir = Path(pg_data_tempdir("nx_conf_seam_"))
-    try:
-        with pytest.raises(_Reached):
-            pg_provision.provision(config_dir)
-    finally:
-        shutil.rmtree(config_dir, ignore_errors=True)
+    with pytest.raises(_Reached):
+        pg_provision._provision_impl(tmp_path)
 
-    assert seen == [(config_dir / "postgres", 55432)]
+    assert seen == [(tmp_path / "postgres", 55432)]
 
 
 # ── max_locks_per_transaction by major (nexus-3rc7t.4) ────────────────────────

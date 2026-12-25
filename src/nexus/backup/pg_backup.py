@@ -362,9 +362,11 @@ def _run_script(target: BackupTarget, script: str) -> str:
     return proc.stdout
 
 
+#: ``transaction_timeout`` exists only from 17, and setting it on an older server is an error, so it is set
+#: behind the server's own version: the PostgreSQL 17 to 19 upgrade backs up a 16 cluster on its way there.
 _SNAPSHOT_SCRIPT = """SET statement_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
+DO $$ BEGIN IF current_setting('server_version_num')::int >= 170000 THEN SET transaction_timeout = 0; END IF; END $$;
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT jsonb_build_object(
   'snapshot', pg_export_snapshot(),

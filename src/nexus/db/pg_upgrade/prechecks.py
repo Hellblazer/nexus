@@ -21,7 +21,15 @@ import structlog
 
 from nexus.daemon.pg_bundle_source import PG17_VARIANT_VECTOR
 from nexus.db import pg_bundle
-from nexus.db.pg_provision import PgBinaries, _run
+from nexus.db.pg_provision import (
+    CREDENTIALS_FILENAME,
+    SUPERUSER_PASS_KEY,
+    PgBinaries,
+    _read_credentials,
+    _run,
+)
+from nexus.db.pg_upgrade.recovery_pair import preflight_pair
+from nexus.db.pg_upgrade.state import MigrationState, MigrationStateError, Phase
 
 _log = structlog.get_logger(__name__)
 
@@ -42,6 +50,9 @@ _TAG_RE = re.compile(r"engine-service-v(\d+)\.(\d+)\.(\d+)")
 _IDENTITY_RE = re.compile(r"sha256=[0-9a-f]{64}\n?")
 #: Needed in the 19 tree besides the four every cluster needs (:class:`PgBinaries`).
 _UPGRADE_TOOLS: tuple[str, ...] = ("pg_upgrade", "vacuumdb", "pg_controldata")
+#: The same for the 17 tree: what pg_upgrade checks its old binary directory for besides ``pg_ctl``, which the
+#: rollback's source check also runs (``postgres``, ``pg_controldata``). pg_upgrade and vacuumdb run from the 19 tree.
+_SOURCE_TOOLS: tuple[str, ...] = ("postgres", "pg_controldata", "pg_resetwal")
 _QUERY_TIMEOUT_S: float = 60.0
 _MOUNTINFO = Path("/proc/self/mountinfo")
 _MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
@@ -273,6 +284,31 @@ def _bundle_root_movable(inputs: PrecheckInputs) -> Refusal | None:
     return _movable(inputs, "bundle_root_movable", "the PostgreSQL bundle directory", root)
 
 
+def _absent_tools(bin_dir: Path, tools: Sequence[str], platform: str) -> list[str]:
+    suffix = PgBinaries.from_dir(bin_dir, platform=platform).pg_ctl.suffix
+    return [name for name in tools if not (bin_dir / f"{name}{suffix}").is_file()]
+
+
+def _marker_digest(tree: Path) -> str | None:
+    """The archive digest (bare hex) the extraction marker of *tree* records; ``None`` when it records none or
+    there is no marker."""
+    try:
+        identity = (tree / pg_bundle._EXTRACT_MARKER).read_text(encoding="utf-8")  # noqa: SLF001
+    except FileNotFoundError:
+        return None
+    return identity.removeprefix("sha256=").removesuffix("\n") if _IDENTITY_RE.fullmatch(identity) else None
+
+
+def _planned_record(inputs: PrecheckInputs, *, source: str = "", target: str | None = None) -> MigrationState:
+    """The record this migration would write, for the names and the check that take one. Nothing writes it."""
+    return MigrationState(
+        phase=Phase.PLANNED, system_identifier="", source_major=SOURCE_MAJOR, target_major=TARGET_MAJOR,
+        source_tree_digest=source, data_path=inputs.pgdata,
+        tree_path=pg_bundle.bundle_extract_root(inputs.config_dir), data_checksums=False,
+        target_archive_digest=target,
+    )
+
+
 def _source_tree(inputs: PrecheckInputs) -> Refusal | None:
     root = pg_bundle.bundle_extract_root(inputs.config_dir)
     tag = inputs.pinned_tag or "<engine tag>"
@@ -290,13 +326,14 @@ def _source_tree(inputs: PrecheckInputs) -> Refusal | None:
             f"no complete PostgreSQL {SOURCE_MAJOR} bundle is extracted at {root}, and pg_upgrade needs it",
             f"download and extract it with {install}",
         )
-    major = inputs.bin_major(pg_bundle.bundle_bin_dir(root))
+    anew = f"move {shlex.quote(str(root))} aside, then download and extract the bundle with {install}"
+    bin_dir = pg_bundle.bundle_bin_dir(root)
+    if missing := _absent_tools(bin_dir, _SOURCE_TOOLS, inputs.platform):
+        return refused(f"the bundle at {root} is incomplete: it has no {', '.join(missing)}", anew)
+    major = inputs.bin_major(bin_dir)
     if major != SOURCE_MAJOR:
         found = "reports no version" if major is None else f"is PostgreSQL {major}"
-        return refused(
-            f"the bundle at {root} {found}, not PostgreSQL {SOURCE_MAJOR}",
-            f"move {shlex.quote(str(root))} aside, then download and extract the bundle with {install}",
-        )
+        return refused(f"the bundle at {root} {found}, not PostgreSQL {SOURCE_MAJOR}", anew)
     vector = pg_bundle._vector_default(root)  # noqa: SLF001 - the swap guard's own reading
     if vector != PG17_VARIANT_VECTOR:
         older = bool(vector) and pg_bundle._keeps_vector_line(vector, PG17_VARIANT_VECTOR)  # noqa: SLF001
@@ -364,10 +401,8 @@ def _target_tree(inputs: PrecheckInputs) -> Refusal | None:
     if not _IDENTITY_RE.fullmatch(identity):
         return refused(f"the bundle at {tree} is not verified: its marker records no archive digest")
     bin_dir = pg_bundle.bundle_bin_dir(tree)
-    binaries = PgBinaries.from_dir(bin_dir, platform=inputs.platform)
-    missing = binaries.missing_names() + [
-        name for name in _UPGRADE_TOOLS if not (bin_dir / f"{name}{binaries.initdb.suffix}").is_file()
-    ]
+    missing = PgBinaries.from_dir(bin_dir, platform=inputs.platform).missing_names()
+    missing += _absent_tools(bin_dir, _UPGRADE_TOOLS, inputs.platform)
     if not any(p.with_name("amcheck.control").is_file() for p in pg_bundle.pg_background_control_files(tree)):
         missing.append("amcheck")
     if missing:
@@ -379,18 +414,97 @@ def _target_tree(inputs: PrecheckInputs) -> Refusal | None:
     return None
 
 
+def _retained_copies(inputs: PrecheckInputs) -> Refusal | None:
+    """The swap renames the 17 data directory and tree to these names, and a rename onto one fails half way."""
+    record = _planned_record(inputs)
+    held: list[str] = []
+    for path in (record.data_retained_path, record.tree_retained_path):
+        try:
+            inputs.stat_path(path, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        held.append(str(path))
+    if not held:
+        return None
+    names = " and ".join(held)
+    return Refusal(
+        "retained_copy",
+        f"{names} already exists, and the upgrade renames the PostgreSQL {SOURCE_MAJOR} copy to that name",
+        f"move {names} somewhere else (it may hold an earlier PostgreSQL {SOURCE_MAJOR} copy, so keep it until you "
+        "know what it is), then run this again.",
+    )
+
+
+def _superuser_password(inputs: PrecheckInputs) -> Refusal | None:
+    path = inputs.config_dir / CREDENTIALS_FILENAME
+    try:
+        recorded = _read_credentials(path).get(SUPERUSER_PASS_KEY)
+    except FileNotFoundError:
+        recorded = None
+    if recorded:
+        return None
+    return Refusal(
+        "superuser_password",
+        f"{path} records no {SUPERUSER_PASS_KEY}, and the new cluster is initialized with that password",
+        "run `nx init`, which records one for a cluster that still trusts local connections; if it says the cluster "
+        "already requires a password, follow what it says. Then run this again.",
+    )
+
+
+def _recovery_pair(inputs: PrecheckInputs) -> Refusal | None:
+    """The cutover's own check of both recovery pairs (:func:`~nexus.db.pg_upgrade.recovery_pair.preflight_pair`),
+    run now: after the copy, its failure throws the copy away. With no 19 tree staged or no 17 tree extracted there
+    is nothing to match them to, and ``target_tree`` or ``source_tree`` refuses."""
+    root = pg_bundle.bundle_extract_root(inputs.config_dir)
+    target = _marker_digest(inputs.next_tree)
+    if target is None or not pg_bundle.is_bundle_extracted(root):
+        return None
+    install = (
+        f"`nx daemon service install-binary {inputs.pinned_tag or '<engine tag>'} "
+        f"--config-dir {shlex.quote(str(inputs.config_dir))}`"
+    )
+    if inputs.config_dir.is_symlink():
+        remedy = (
+            f"replace the link {inputs.config_dir} with the directory it points to, "
+            f"{os.path.realpath(inputs.config_dir)}, then run this again."
+        )
+    else:
+        remedy = (
+            f"put the PostgreSQL {SOURCE_MAJOR} recovery pair back with {install}, then run this again, which "
+            f"stages the {TARGET_MAJOR} pair anew."
+        )
+    source = _marker_digest(root)
+    if source is None:
+        return Refusal(
+            "recovery_pair",
+            f"the bundle at {root} records no archive digest, so its recovery archive cannot be matched to it",
+            f"move {shlex.quote(str(root))} aside, extract the bundle with {install}, then run this again.",
+        )
+    try:
+        preflight_pair(inputs.config_dir, _planned_record(inputs, source=source, target=target))
+    except MigrationStateError as exc:
+        return Refusal("recovery_pair", str(exc), remedy)
+    return None
+
+
 def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
+    """What is still to be written: the copy, and the 19 tree only while it is not staged."""
     data = inputs.tree_bytes(inputs.pgdata)
-    tree = inputs.tree_bytes(inputs.next_tree)
-    need = (data * 11 + 9) // 10 + tree + DATA_HEADROOM_BYTES
+    need = (data * 11 + 9) // 10 + DATA_HEADROOM_BYTES
+    parts = f"1.1 times the data ({_gib(data)}) and {_gib(DATA_HEADROOM_BYTES)}"
+    if _marker_digest(inputs.next_tree) is None:
+        tree = inputs.tree_bytes(pg_bundle.bundle_extract_root(inputs.config_dir))
+        need += tree
+        parts += (
+            f", plus the PostgreSQL {TARGET_MAJOR} bundle, not yet unpacked (about {_gib(tree)}, "
+            f"the size of the {SOURCE_MAJOR} one)"
+        )
     where = inputs.pgdata.parent  # the new data directory is written beside the old one
     free = inputs.free_bytes(where)
     if free >= need:
         return None
     return Refusal(
-        "disk_data",
-        f"{_gib(free)} is free on the filesystem of {where} and {_gib(need)} is needed: 1.1 times the data "
-        f"({_gib(data)}), the PostgreSQL {TARGET_MAJOR} bundle ({_gib(tree)}) and {_gib(DATA_HEADROOM_BYTES)}",
+        "disk_data", f"{_gib(free)} is free on the filesystem of {where} and {_gib(need)} is needed: {parts}",
         f"free at least {_gib(need - free)} there, then run this again.",
     )
 
@@ -421,11 +535,14 @@ _CHECKS: tuple[tuple[str, _Check, str, str], ...] = (
     ("data_dir_movable", _data_dir_movable, "the data directory", _AGAIN),
     ("source_tree", _source_tree, f"the PostgreSQL {SOURCE_MAJOR} bundle", _AGAIN),
     ("bundle_root_movable", _bundle_root_movable, "the PostgreSQL bundle directory", _AGAIN),
+    ("retained_copy", _retained_copies, f"whether a PostgreSQL {SOURCE_MAJOR} copy is already set aside", _AGAIN),
+    ("superuser_password", _superuser_password, "the recorded superuser password", _AGAIN),
     ("tablespaces", _tablespaces, "the cluster's tablespaces", _AGAIN),
     ("prepared_transactions", _prepared_transactions, "prepared transactions", _START),
     ("replication_slots", _replication_slots, "replication slots", _START),
     ("engine_idle", _engine_idle, "whether the engine is idle", _AGAIN),
     ("target_tree", _target_tree, f"the PostgreSQL {TARGET_MAJOR} bundle", _AGAIN),
+    ("recovery_pair", _recovery_pair, "the PostgreSQL recovery pair", _AGAIN),
     ("disk_data", _disk_data, "the free disk space", _AGAIN),
     ("disk_logs", _disk_logs, "the free space for logs", _AGAIN),
 )

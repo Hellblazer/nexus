@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus.daemon.binary_install import pg_bundle_asset_name, pg_bundle_dest
 from nexus.db import pg_provision
 from nexus.db.pg_upgrade import prechecks as pc
 from tests import _engine_substrate as substrate
@@ -28,8 +31,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 GIB = 1024**3
-_SHA = "sha256=" + "a" * 64 + "\n"
 _UPGRADE_TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
+#: What pg_upgrade and the source check run out of the 17 tree beyond the four every bundle has.
+_SOURCE_TOOLS = ("postgres", "pg_controldata", "pg_resetwal")
+_ARCHIVE_17 = b"recovery archive 17"
+_ARCHIVE_19 = b"recovery archive 19"
 
 
 _ROOT_MOUNT = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
@@ -44,7 +50,19 @@ def _mount_table(*targets: Path) -> str:
     )
 
 
-def _tree(root: Path, extensions: dict[str, str], *, more_tools: tuple[str, ...] = ()) -> Path:
+def _digest(archive: bytes) -> str:
+    return hashlib.sha256(archive).hexdigest()
+
+
+def _pair(directory: Path, archive: bytes) -> None:
+    """A recovery archive and its receipt in *directory*, as ``install-binary`` and the 19 staging leave them."""
+    directory.mkdir(parents=True, exist_ok=True)
+    name = pg_bundle_asset_name()
+    (directory / name).write_bytes(archive)
+    (directory / "nexus-pg.meta.json").write_text(json.dumps({"asset": name, "sha256": _digest(archive)}))
+
+
+def _tree(root: Path, extensions: dict[str, str], *, archive: bytes, more_tools: tuple[str, ...] = ()) -> Path:
     """An extracted bundle tree, as ``pg_bundle`` recognises one: marker, binaries and control files."""
     bin_dir = root / "bundle" / "bin"
     bin_dir.mkdir(parents=True)
@@ -55,7 +73,7 @@ def _tree(root: Path, extensions: dict[str, str], *, more_tools: tuple[str, ...]
     share.mkdir(parents=True)
     for name, version in extensions.items():
         (share / f"{name}.control").write_text(f"default_version = '{version}'\n")
-    (root / ".nx_bundle_extracted").write_text(_SHA)
+    (root / ".nx_bundle_extracted").write_text(f"sha256={_digest(archive)}\n")
     return root
 
 
@@ -66,10 +84,15 @@ def world(tmp_path: Path) -> pc.PrecheckInputs:
     pgdata = config_dir / "postgres"
     (pgdata / "pg_tblspc").mkdir(parents=True)
     (pgdata / "PG_VERSION").write_text("17\n")
-    _tree(config_dir / "pg-bundle", {"vector": "0.8.7", "pg_background": "2.0"})
+    _tree(config_dir / "pg-bundle", {"vector": "0.8.7", "pg_background": "2.0"}, archive=_ARCHIVE_17,
+          more_tools=_SOURCE_TOOLS)
     next_tree = _tree(
-        config_dir / "pg-bundle.next", {"vector": "1.0.0", "amcheck": "1.5"}, more_tools=_UPGRADE_TOOLS,
+        config_dir / "pg-bundle.next", {"vector": "1.0.0", "amcheck": "1.5"}, archive=_ARCHIVE_19,
+        more_tools=_UPGRADE_TOOLS,
     )
+    _pair(config_dir / "service", _ARCHIVE_17)
+    _pair(config_dir / "service" / "pg19-pending", _ARCHIVE_19)
+    (config_dir / "pg_credentials").write_text("PG_PORT=55432\nPG_SUPERUSER_PASS=recorded\n")
     work = tmp_path / "work"
     work.mkdir()
     return pc.PrecheckInputs(
@@ -247,23 +270,34 @@ def test_an_incomplete_19_bundle_is_refused_by_name(world: pc.PrecheckInputs, mi
     assert missing in _refused(world, "target_tree").reason
 
 
-def test_free_disk_must_hold_the_copy_the_19_tree_and_a_gibibyte(world: pc.PrecheckInputs) -> None:
-    data, tree = 10 * GIB, 300 * 1024**2
-    need = 11 * GIB + tree + GIB
-    sizes = {world.pgdata: data, world.next_tree: tree}
+def _disk_inputs(world: pc.PrecheckInputs, free: int, measured: list[Path]) -> pc.PrecheckInputs:
+    """A 10 GiB cluster, a 300 MiB 17 tree and a 400 MiB staged 19 tree, with *free* on the data filesystem."""
+    sizes = {world.pgdata: 10 * GIB, world.config_dir / "pg-bundle": 300 * 1024**2, world.next_tree: 400 * 1024**2}
+
+    def free_bytes(path: Path) -> int:
+        measured.append(path)
+        return free if path == world.pgdata.parent else 100 * GIB
+
+    return _with(world, tree_bytes=sizes.__getitem__, free_bytes=free_bytes)
+
+
+def test_free_disk_must_hold_the_copy_and_a_gibibyte_when_the_19_tree_is_staged(world: pc.PrecheckInputs) -> None:
+    need = 11 * GIB + GIB  # the staged tree is on disk already, so free space no longer includes it
     measured: list[Path] = []
-
-    def inputs(free: int) -> pc.PrecheckInputs:
-        def free_bytes(path: Path) -> int:
-            measured.append(path)
-            return free if path == world.pgdata.parent else 100 * GIB
-
-        return _with(world, tree_bytes=sizes.__getitem__, free_bytes=free_bytes)
-
-    assert pc.run_prechecks(inputs(need)) == ()
-    refusal = _refused(inputs(need - 1), "disk_data")
+    assert pc.run_prechecks(_disk_inputs(world, need, measured)) == ()
+    refusal = _refused(_disk_inputs(world, need - 1, measured), "disk_data")
     assert str(world.pgdata.parent) in refusal.reason
     assert world.pgdata.parent in measured  # where postgres.next is written
+
+
+def test_free_disk_must_also_hold_the_19_tree_while_it_is_not_staged(world: pc.PrecheckInputs) -> None:
+    (world.next_tree / ".nx_bundle_extracted").unlink()
+    need = 11 * GIB + 300 * 1024**2 + GIB  # still to be unpacked, taken to be the size of the 17 tree
+    measured: list[Path] = []
+    assert [r.check for r in pc.run_prechecks(_disk_inputs(world, need, measured))] == ["target_tree"]
+    refusals = pc.run_prechecks(_disk_inputs(world, need - 1, measured))
+    assert [r.check for r in refusals] == ["target_tree", "disk_data"]
+    assert "not yet unpacked" in refusals[1].reason
 
 
 def test_the_copy_margin_rounds_up(world: pc.PrecheckInputs) -> None:
@@ -378,19 +412,93 @@ def test_the_real_mount_table_lists_the_root() -> None:
     assert "/" in pc.mount_targets(pc.read_mountinfo())
 
 
-def test_a_symlinked_config_directory_is_not_refused(world: pc.PrecheckInputs, tmp_path: Path) -> None:
-    """Only the renamed name matters: a link above it moves nothing."""
+def test_a_symlinked_config_directory_is_refused_for_the_recovery_pair_alone(
+    world: pc.PrecheckInputs, tmp_path: Path,
+) -> None:
+    """A link above the renamed names moves nothing, but the cutover's recovery pair moves need a regular
+    directory, so it is refused here and not after the copy."""
     link = tmp_path / "config-link"
     link.symlink_to(world.config_dir, target_is_directory=True)
     inputs = _with(
         world, config_dir=link, pgdata=link / "postgres", next_tree=link / "pg-bundle.next",
     )
-    assert pc.run_prechecks(inputs) == ()
+    refusal = _refused(inputs, "recovery_pair")
+    assert "regular directory" in refusal.reason and str(link) in refusal.reason
+    assert str(world.config_dir.resolve()) in refusal.remedy
 
 
 def test_an_absent_directory_is_left_to_the_checks_that_read_it(world: pc.PrecheckInputs) -> None:
     shutil.rmtree(world.config_dir / "pg-bundle")
     assert [r.check for r in pc.run_prechecks(world)] == ["source_tree"]
+
+
+# ── what the cutover needs, checked before the fence ─────────────────────────
+
+
+@pytest.mark.parametrize("missing", _SOURCE_TOOLS)
+def test_a_17_bundle_without_a_tool_the_migration_runs_from_it_is_refused(
+    world: pc.PrecheckInputs, missing: str,
+) -> None:
+    (world.config_dir / "pg-bundle" / "bundle" / "bin" / missing).unlink()
+    refusal = _refused(world, "source_tree")
+    assert missing in refusal.reason
+    assert "install-binary engine-service-v1.0.3" in refusal.remedy
+
+
+def _recovery_file(config: Path, which: str, kind: str) -> Path:
+    active = pg_bundle_dest(config)
+    directory = active.parent if which == "17" else active.parent / "pg19-pending"
+    return directory / (active.name if kind == "archive" else "nexus-pg.meta.json")
+
+
+@pytest.mark.parametrize("damage", ["missing", "other bytes"])
+@pytest.mark.parametrize("kind", ["archive", "receipt"])
+@pytest.mark.parametrize("which", ["17", "19"])
+def test_a_recovery_pair_the_cutover_cannot_move_is_refused(
+    world: pc.PrecheckInputs, which: str, kind: str, damage: str,
+) -> None:
+    path = _recovery_file(world.config_dir, which, kind)
+    if damage == "missing":
+        path.unlink()
+    elif kind == "archive":
+        path.write_bytes(b"another archive")
+    else:
+        path.write_text(json.dumps({"asset": pg_bundle_asset_name(), "sha256": "c" * 64}))
+    refusal = _refused(world, "recovery_pair")
+    assert str(path.parent) in refusal.reason
+    assert "install-binary engine-service-v1.0.3" in refusal.remedy
+
+
+def test_a_17_bundle_whose_marker_records_no_digest_cannot_be_matched_to_its_archive(
+    world: pc.PrecheckInputs,
+) -> None:
+    (world.config_dir / "pg-bundle" / ".nx_bundle_extracted").write_text("name=nexus-pg.txz\nsize=1\n")
+    assert "digest" in _refused(world, "recovery_pair").reason
+
+
+@pytest.mark.parametrize("credentials", [None, "PG_PORT=55432\n", "PG_PORT=55432\nPG_SUPERUSER_PASS=\n"])
+def test_no_recorded_superuser_password_is_refused(world: pc.PrecheckInputs, credentials: str | None) -> None:
+    path = world.config_dir / "pg_credentials"
+    path.unlink() if credentials is None else path.write_text(credentials)
+    refusal = _refused(world, "superuser_password")
+    assert "PG_SUPERUSER_PASS" in refusal.reason and str(path) in refusal.reason
+    assert "nx init" in refusal.remedy
+
+
+@pytest.mark.parametrize("name", ["postgres.pg17", "pg-bundle.pg17"])
+@pytest.mark.parametrize("kind", ["directory", "file", "dangling link"])
+def test_an_occupied_retained_copy_name_is_refused_by_path(
+    world: pc.PrecheckInputs, tmp_path: Path, name: str, kind: str,
+) -> None:
+    path = world.config_dir / name
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "file":
+        path.write_text("")
+    else:
+        path.symlink_to(tmp_path / "gone")
+    refusal = _refused(world, "retained_copy")
+    assert str(path) in refusal.reason and str(path) in refusal.remedy
 
 
 # ── against a real cluster ───────────────────────────────────────────────────

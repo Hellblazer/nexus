@@ -158,5 +158,28 @@ Modules the key-modules table does not describe, one line each (the module docst
 | HTTP transport | `pooled_http.py` (persistent-connection transport), `edge_refusal.py` (edge/WAF refusal rendering), `gateway_backoff.py`, `gateway_hold.py` (a gateway 503 holds every client of one config dir), `request_gate.py` (per-process request interval and count) |
 | Engine clients | `http_scratch_store.py` (T1), `http_pipeline_client.py` and `inmemory_pipeline.py` (streaming-PDF buffer and its test twin; it refuses what the engine's tables refuse, and the dry run waives the collection registry by passing `ANY_COLLECTION`), `fake_engine/` (the `ConstraintLedger` a fake that stores rows declares: each engine constraint enforced and probed, or waived with a reason; `tests/db/test_fake_engine_constraint_parity.py` reads the changelogs against it), `http_engine_status.py` (`GET /v1/status` embed counters), `t2_reads.py` (narrow T2 reads for callers outside the facade) |
 | Collections and chunks | `collection_purge.py` (the canonical collection-delete cascade), `collection_state.py` (three-state existence probe), `chash_tables.py` (the chash-bearing tables), `reconcile.py` (model/dimension routing, chunk pagers) |
-| Local Postgres | `pg_provision.py` (local cluster provisioner), `pg_bundle.py` (first-run bundle extraction), `pg_auth.py` (`pg_hba.conf`), `pg_upgrade/floor.py` (the oldest PostgreSQL the engine boots on: the start refusal and the doctor row), `pg_cluster_upgrade.py` (`pg_upgrade` of older clusters), `admin_sql.py` (the local admin SQL runner), `diag_connection.py` (the only product path to a `nexus_diag` session), `svc_monitor.py` (`pg_monitor` queries), `note_uri_pairs.py` (the RDR-231 pair query) |
+| Local Postgres | `pg_provision.py` (local cluster provisioner), `pg_managed_conf/` (the `initdb` command line, with its data-checksum flag, and the nexus-managed `postgresql.conf` block, with `max_locks_per_transaction` by major; `pg_provision` re-exports every name), `pg_bundle.py` (first-run bundle extraction), `pg_auth.py` (`pg_hba.conf`), `pg_upgrade/floor.py` (the oldest PostgreSQL the engine boots on: the start refusal and the doctor row), `pg_cluster_upgrade.py` (`pg_upgrade` of older clusters), `admin_sql.py` (the local admin SQL runner), `diag_connection.py` (the only product path to a `nexus_diag` session), `svc_monitor.py` (`pg_monitor` queries), `note_uri_pairs.py` (the RDR-231 pair query) |
 | Local models | `service_bge_model.py`, `service_crossencoder_model.py`, `onnx_model_root.py` (provisioning of the engine's ONNX models), `minilm_direct.py` (MiniLM embedding function for tests and `--dry-run`) |
+
+## PostgreSQL 17 to 19 upgrade (`pg_upgrade/`, RDR-272)
+
+The job that drives these moves a local 17 cluster to 19 in one hop. The source data directory and the 17 tree are
+not moved or written until the final swap.
+
+| File | Purpose |
+|---|---|
+| `pg_upgrade/prechecks.py` | What is refused before anything is stopped. Every check runs and reports together; a check that cannot look refuses. |
+| `pg_upgrade/state.py` | The durable record `service/pg-major-migration.json`: phase, direction of the swap, digests, and `next_action` after an interruption. |
+| `pg_upgrade/start_fence.py` | The fence every PostgreSQL starter runs in (`pg_start`): refuses a start during an unfinished upgrade, and abandons a run that died before the swap. |
+| `pg_upgrade/private_server.py` | A PostgreSQL server of the job's own (own port and socket directory) and the psql runner it is read with. |
+| `pg_upgrade/validate.py` | The source manifest, and the checks the migrated cluster must pass against it before the swap. |
+| `pg_upgrade/engine_smoke.py` | Boots the pinned engine against the migrated copy before cutover, and checks the local service after it. |
+| `pg_upgrade/engine_requests.py` | The readiness and serving requests `engine_smoke` sends the engine. |
+| `pg_upgrade/cutover.py` | The swap, admission, rollback and finalize. |
+| `pg_upgrade/recovery_pair.py` | Moves the recovery archive and receipt: 17 to `service/pg17-retained/`, the staged 19 pair into `service/`. |
+| `pg_upgrade/source_check.py` | Verifies the restored 17 tree and cluster after a rollback, while normal starts are still fenced. |
+
+Two modules in `src/nexus/backup/` (which has no `AGENTS.md`) serve its finalize step: `manifest.py` (what an
+`nx backup` archive holds: its digest and every table's row count at the dump's snapshot) and `verify.py`
+(`verify_backup`: restores an archive into a throwaway cluster and holds it to the manifest). Finalize takes the
+verifier as an argument and deletes the 17 copy only on a backup it passes.
