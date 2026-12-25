@@ -179,6 +179,9 @@ def row_a_server_whose_identity_was_removed_binds_a_new_one_on_its_next_heartbea
     assert world.indexed("sid-1")["identity"] == second
     world.now += HEARTBEAT_S
     assert lease.tick().renewed
+    assert world.hook(100, "clear", "sid-2").identity == second, "it is an ordinary identity: a /clear keeps it"
+    world.now += HEARTBEAT_S
+    assert lease.tick().renewed and lease.identity == second and world.events(second)[-1] == "clear"
 
 
 def row_a_process_owned_lease_whose_identity_was_removed_binds_a_new_one_and_a_codex_look_does_not(world: World) -> None:
