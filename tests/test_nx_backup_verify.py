@@ -14,8 +14,11 @@ import dataclasses
 import hashlib
 import json
 import os
+import shutil
+import signal
 import stat
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -32,6 +35,7 @@ from nexus.backup.verify import BackupVerificationError, VerifiedBackup, verify_
 from nexus.cli import main
 from nexus.commands import backup_cmd
 from nexus.config import nexus_config_dir
+from nexus.daemon.service_registry import pid_running
 
 posix_mode = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 
@@ -483,3 +487,198 @@ def test_a_manifest_already_at_the_destination_is_refused_and_left_alone(
         run_dump(target, dest, poll_s=0.05)
     assert manifest_path(dest).read_text(encoding="utf-8") == "someone's manifest"
     assert {p.name for p in dest.parent.iterdir()} == {"x.dump.manifest.json"}
+
+
+# -- a verifier that is stopped, or killed, leaves no server behind -------------
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+
+#: A real verifier in a process of its own, held at one phase. ``restore``: waits, to be signalled from outside, with
+#: the scratch cluster up. ``start`` / ``stop``: signals itself just after the cluster started, or as the cleanup
+#: begins. Once the cluster is up it writes its data directory and socket directory to the marker file.
+_CHILD = """
+import os, signal, sys, time
+from pathlib import Path
+from nexus.backup import verify
+
+phase, archive, work, marker = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+real_start, real_stop = verify._ScratchCluster.start, verify._ScratchCluster.stop
+
+def start(self):
+    real_start(self)
+    marker.with_suffix(".tmp").write_text(f"{self.pgdata}\\n{self.socket_dir}\\n")
+    marker.with_suffix(".tmp").rename(marker)
+    if phase == "start":
+        os.kill(os.getpid(), signal.SIGTERM)
+
+def stop(self):
+    if phase == "stop":
+        os.kill(os.getpid(), signal.SIGTERM)
+    return real_stop(self)
+
+def wait_to_be_signalled(cluster, *args):
+    time.sleep(300)
+
+verify._ScratchCluster.start, verify._ScratchCluster.stop = start, stop
+if phase == "restore":
+    verify._restore_and_count = wait_to_be_signalled
+verify.verify_backup(archive, work_dir=work)
+print("the verification returned")
+"""
+
+
+@pytest.fixture
+def archive_of_source(source: tuple[BackupTarget, str], tmp_path: Path) -> Path:
+    target, _role = source
+    dest = tmp_path / "out" / "x.dump"
+    run_dump(target, dest, poll_s=0.05)
+    return dest
+
+
+def _child(phase: str, archive: Path, work: Path, tmp_path: Path) -> tuple[subprocess.Popen[bytes], Path]:
+    marker = tmp_path / "marker"
+    with (tmp_path / "child.log").open("wb") as out:
+        child = subprocess.Popen(  # noqa: S603 - this interpreter, a script from this file
+            [sys.executable, "-c", _CHILD, phase, str(archive), str(work), str(marker)],
+            stdout=out, stderr=subprocess.STDOUT,
+        )
+    return child, marker
+
+
+def _child_log(tmp_path: Path) -> str:
+    return (tmp_path / "child.log").read_text(encoding="utf-8", errors="replace")[-3000:]
+
+
+def _wait_for_cluster(child: subprocess.Popen[bytes], marker: Path, tmp_path: Path) -> tuple[Path, Path, int]:
+    """The child's scratch data directory, socket directory and postmaster pid."""
+    deadline = time.monotonic() + 120
+    while not marker.exists():
+        assert child.poll() is None and time.monotonic() < deadline, f"no scratch cluster: {_child_log(tmp_path)}"
+        time.sleep(0.05)
+    pgdata, sockets = (Path(line) for line in marker.read_text().splitlines())
+    return pgdata, sockets, int((pgdata / "postmaster.pid").read_text().splitlines()[0])
+
+
+def _server_still_recorded(marker: Path) -> int | None:
+    """The pid in the child's scratch ``postmaster.pid``, if the file is still there."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        return int((Path(marker.read_text().splitlines()[0]) / "postmaster.pid").read_text().splitlines()[0])
+    return None
+
+
+def _reap(child: subprocess.Popen[bytes], postmaster: int | None) -> None:
+    """A red run must not leave its child or its server behind."""
+    if child.poll() is None:
+        child.kill()
+        child.wait(30)
+    if postmaster is not None and pid_running(postmaster):
+        os.kill(postmaster, signal.SIGQUIT)
+
+
+@posix_only
+def test_a_sigterm_stops_the_scratch_postmaster_and_still_ends_the_verifier(
+    archive_of_source: Path, tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    child, marker = _child("restore", archive_of_source, work, tmp_path)
+    postmaster = None
+    try:
+        pgdata, sockets, postmaster = _wait_for_cluster(child, marker, tmp_path)
+        assert pid_running(postmaster) and sockets.is_dir()
+        child.send_signal(signal.SIGTERM)
+        assert child.wait(60) == -signal.SIGTERM, f"the signal was not passed on: {_child_log(tmp_path)}"
+        assert not pid_running(postmaster)
+        assert not sockets.exists() and list(work.iterdir()) == []
+    finally:
+        _reap(child, postmaster)
+
+
+@posix_only
+@pytest.mark.parametrize("phase", ["start", "stop"])
+def test_a_sigterm_during_the_start_or_the_cleanup_is_held_until_the_server_is_stopped(
+    phase: str, archive_of_source: Path, tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    child, marker = _child(phase, archive_of_source, work, tmp_path)
+    try:
+        assert child.wait(120) == -signal.SIGTERM, _child_log(tmp_path)
+        _pgdata, sockets = (Path(line) for line in marker.read_text().splitlines())
+        assert not sockets.exists() and list(work.iterdir()) == []
+        assert "the verification returned" not in _child_log(tmp_path)
+    finally:
+        _reap(child, _server_still_recorded(marker))
+
+
+@posix_only
+def test_the_next_verification_removes_what_a_killed_verifier_left_running(
+    archive_of_source: Path, tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    child, marker = _child("restore", archive_of_source, work, tmp_path)
+    postmaster = None
+    try:
+        pgdata, sockets, postmaster = _wait_for_cluster(child, marker, tmp_path)
+        child.kill()
+        child.wait(60)
+        assert pid_running(postmaster), "the control: SIGKILL alone leaves the server running"
+        assert pgdata.is_dir() and sockets.is_dir()
+
+        verify_backup(archive_of_source, work_dir=work)
+
+        assert not pid_running(postmaster)
+        assert not sockets.exists() and list(work.iterdir()) == []
+    finally:
+        _reap(child, postmaster)
+
+
+def _dead_pid() -> int:
+    done = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603
+    done.wait(60)
+    return done.pid
+
+
+def _leftover(work: Path, owner: int, server_pid: int, datadir: Path | None = None) -> Path:
+    root = work / f"backup-verify-{owner}-abc123"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "postmaster.pid").write_text(f"{server_pid}\n{datadir or root / 'data'}\n")
+    return root
+
+
+@pytest.fixture
+def bystander() -> Iterator[subprocess.Popen[bytes]]:
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])  # noqa: S603
+    try:
+        yield proc
+    finally:
+        proc.kill()
+        proc.wait(30)
+
+
+@posix_only
+def test_a_leftover_pid_that_is_now_another_process_is_never_signalled(
+    tmp_path: Path, bystander: subprocess.Popen[bytes],
+) -> None:
+    """``postmaster.pid`` outlives its server, and the pid can be given to anything."""
+    root = _leftover(tmp_path / "work", _dead_pid(), bystander.pid)
+    _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+    assert bystander.poll() is None
+    assert not root.exists(), "a directory with no server of its own is removed"
+
+
+@posix_only
+def test_a_leftover_that_names_another_data_directory_is_left_alone(
+    tmp_path: Path, bystander: subprocess.Popen[bytes],
+) -> None:
+    root = _leftover(tmp_path / "work", _dead_pid(), bystander.pid, datadir=tmp_path)
+    _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+    assert bystander.poll() is None and root.is_dir()
+
+
+def test_a_scratch_directory_whose_verifier_is_alive_is_left_alone(tmp_path: Path) -> None:
+    live = _leftover(tmp_path / "work", os.getpid(), 0)
+    dead = _leftover(tmp_path / "work", _dead_pid(), 0)
+    other = tmp_path / "work" / "backup-verify-not-ours"
+    other.mkdir()
+    _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+    assert live.is_dir() and other.is_dir() and not dead.exists()
+    shutil.rmtree(live)

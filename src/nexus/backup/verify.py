@@ -10,6 +10,10 @@ and every table's row count. It never touches a running cluster: all it reads is
 unforeseen error included, raises :class:`BackupVerificationError` naming every failure. Only an interrupt
 propagates as itself (the scratch cluster is stopped first).
 
+**No server left behind.** The scratch cluster holds a copy of the data. A SIGTERM or SIGHUP stops and removes it
+before the signal is passed on (main thread only: elsewhere no handler can be set). A verifier that was killed
+outright leaves it running, and the next :func:`verify_backup` with the same work directory stops and removes it.
+
 It runs no backup, and does not import the module that does.
 """
 
@@ -20,9 +24,11 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import tempfile
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +59,14 @@ _STOP_TIMEOUT_S = 120.0
 #: Start attempts: the port is free when chosen and may be taken before the server binds it.
 _START_ATTEMPTS = 3
 _SOCKET_ROOT = Path("/tmp")
+_SOCKET_PREFIX = "nxbv."
+#: In the scratch directory: where its socket directory is, for whoever removes it.
+_SOCKET_RECORD = "socket_dir"
+_SCRATCH_PREFIX = "backup-verify-"
+#: A scratch directory's name carries the pid of the verifier that owns it, from the moment it exists.
+_SCRATCH_NAME = re.compile(r"backup-verify-(\d+)-\w+")
+#: A postmaster's command line, as ``pg_ctl`` starts it.
+_POSTMASTER = re.compile(r'(?:^|/)postgres(?:\.exe)?"?\s+-D\s')
 #: A cluster that is thrown away needs no durability.
 _SCRATCH_CONF = """
 listen_addresses = '127.0.0.1'
@@ -130,6 +144,7 @@ class _ScratchCluster:
 
     def __init__(self, bins: object, root: Path) -> None:
         self.bins = bins
+        self.root = root
         self.pgdata = root / "data"
         self.port = 0
         self.socket_dir: Path | None = None
@@ -142,7 +157,10 @@ class _ScratchCluster:
         sockets = ""
         if os.name != "nt":
             # short: a unix socket path has about 100 bytes to fit in
-            self.socket_dir = Path(tempfile.mkdtemp(prefix="nxbv.", dir=_SOCKET_ROOT if _SOCKET_ROOT.is_dir() else None))
+            self.socket_dir = Path(tempfile.mkdtemp(
+                prefix=_SOCKET_PREFIX, dir=_SOCKET_ROOT if _SOCKET_ROOT.is_dir() else None,
+            ))
+            (self.root / _SOCKET_RECORD).write_text(str(self.socket_dir), encoding="utf-8")
             sockets = str(self.socket_dir).replace("'", "''")
         conf = self.pgdata / "postgresql.conf"
         base = conf.read_text(encoding="utf-8")
@@ -185,26 +203,134 @@ class _ScratchCluster:
         return proc.stdout
 
     def stop(self) -> str | None:
-        """Stop the server and remove the sockets. None when it is stopped, else why it may still be running."""
-        from nexus.db import pg_provision as pgp  # noqa: PLC0415 - as above
+        """Stop the server and remove its directories. None when done, else what was left and why."""
+        return _remove_scratch(self.root)
 
-        if not (self.pgdata / "PG_VERSION").is_file():
-            self._drop_sockets()
-            return None
-        ctl = [str(self.bins.pg_ctl), "-D", str(self.pgdata)]
-        try:
-            pgp._run([*ctl, "-m", "immediate", "-w", "stop"], check=False, timeout=_STOP_TIMEOUT_S)  # noqa: SLF001
-            status = pgp._run([*ctl, "status"], check=False, timeout=_STOP_TIMEOUT_S).returncode  # noqa: SLF001
-        except (OSError, subprocess.SubprocessError) as exc:
-            return f"pg_ctl could not stop the scratch cluster at {self.pgdata}: {type(exc).__name__}"
-        if status != 3:  # 3: no server is running
-            return f"the scratch cluster at {self.pgdata} (port {self.port}) is still running after a stop"
-        self._drop_sockets()
+
+def _stop_postmaster(pgdata: Path) -> str | None:
+    """Stop the postmaster serving *pgdata*, by the pid in its ``postmaster.pid``. That pid is signalled only when
+    the file names this data directory and the process is a postmaster started on it. None when none is running,
+    else why one may be."""
+    from nexus.daemon import service_registry as registry  # noqa: PLC0415 - deferred: heavy import
+
+    try:
+        lines = (pgdata / "postmaster.pid").read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        return f"cannot read {pgdata / 'postmaster.pid'}: {type(exc).__name__}"
+    try:
+        pid, datadir = int(lines[0]), Path(lines[1])
+    except (IndexError, ValueError):
+        return None
+    if pid <= 0 or not registry.pid_running(pid):
+        return None
+    if datadir.resolve() != pgdata.resolve():
+        return f"{pgdata / 'postmaster.pid'} names another data directory ({datadir}); pid {pid} was left alone"
+    command = registry.process_command(pid).replace("\\", "/")
+    if not command:
+        if not registry.pid_running(pid):
+            return None
+        return f"the command line of pid {pid} cannot be read; it was left alone"
+    # the scratch directory's own name is unique, however the path to it is spelled
+    if _POSTMASTER.search(command) is None or pgdata.parent.name not in command:
+        return None  # the postmaster is gone and its pid has been given to another process
+    try:
+        if os.name != "nt":
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGQUIT)  # PostgreSQL's immediate shutdown
+            if not registry.wait_for_exit([pid], timeout_s=_STOP_TIMEOUT_S):
+                return None
+        registry.hard_kill_pid(pid)
+    except OSError as exc:
+        return f"the postmaster pid {pid} of {pgdata} cannot be signalled: {type(exc).__name__}"
+    if registry.wait_for_exit([pid], timeout_s=_STOP_TIMEOUT_S):
+        return f"the postmaster pid {pid} of {pgdata} is still running"
+    return None
 
-    def _drop_sockets(self) -> None:
-        if self.socket_dir is not None:
-            shutil.rmtree(self.socket_dir, ignore_errors=True)
+
+def _remove_scratch(root: Path) -> str | None:
+    """Stop the server of the scratch directory *root* and remove it and its socket directory. None when done, else
+    what was left and why; a directory whose server may still run stays."""
+    left = _stop_postmaster(root / "data")
+    if left is not None:
+        return left
+    with contextlib.suppress(OSError):
+        sockets = Path((root / _SOCKET_RECORD).read_text(encoding="utf-8").strip())
+        if sockets.name.startswith(_SOCKET_PREFIX) and not sockets.is_symlink():
+            shutil.rmtree(sockets)
+    with contextlib.suppress(OSError):
+        shutil.rmtree(root)
+    return f"{root} could not be removed" if root.exists() else None
+
+
+def _sweep_dead_scratch(base: Path) -> None:
+    """Remove what a verifier that was killed left under *base*: a scratch directory whose owning pid is not running."""
+    from nexus.daemon.service_registry import pid_running  # noqa: PLC0415 - as above
+
+    for root in sorted(base.glob(f"{_SCRATCH_PREFIX}*")):
+        named = _SCRATCH_NAME.fullmatch(root.name)
+        if named is None or root.is_symlink() or not root.is_dir() or pid_running(int(named[1])):
+            continue
+        left = _remove_scratch(root)
+        if left is None:
+            _log.info("backup_verify_leftover_removed", root=str(root))
+        else:
+            _log.warning("backup_verify_leftover_kept", detail=left)
+
+
+class _Terminated(KeyboardInterrupt):
+    """A SIGTERM or SIGHUP, raised so the scratch cluster is stopped on the way out."""
+
+
+class _ScratchSignals:
+    """What the handlers of :func:`_scratch_signals` saw. Inside :meth:`held` a signal is only noted."""
+
+    def __init__(self) -> None:
+        self.received: int | None = None
+        self._holds = 0
+
+    def handle(self, signum: int, _frame: object) -> None:
+        if self.received is not None:
+            return  # the cleanup the first one began is not interrupted by a second
+        self.received = signum
+        if not self._holds:
+            raise _Terminated(signum)
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        self._holds += 1
+        try:
+            yield
+        finally:
+            self._holds -= 1
+
+    def deliver(self) -> None:
+        """Raise for a signal that arrived while held."""
+        if self.received is not None:
+            raise _Terminated(self.received)
+
+
+@contextlib.contextmanager
+def _scratch_signals() -> Iterator[_ScratchSignals]:
+    """SIGTERM and SIGHUP raise (or are held) while inside; on the way out the earlier handlers are put back and the
+    signal is sent again, so the process ends, or its own handler runs, as it would have. An ignored signal stays
+    ignored (``nohup``)."""
+    signals = _ScratchSignals()
+    previous: dict[int, object] = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is not None and signal.getsignal(signum) != signal.SIG_IGN:
+                previous[signum] = signal.signal(signum, signals.handle)
+    try:
+        yield signals
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        if signals.received is not None:
+            _log.warning("backup_verify_terminated", signum=signals.received)
+            signal.raise_signal(signals.received)
 
 
 def _run_pg_restore_info(pg_restore: Path, *args: str) -> str:
@@ -298,9 +424,11 @@ def verify_backup(archive: Path, *, config_dir: Path | None = None, work_dir: Pa
     failures: list[Failure] = []
     verified: VerifiedBackup | None = None
     try:
+        base = _scratch_base(config_dir, work_dir)
+        _sweep_dead_scratch(base)
         manifest = _read(archive)
         bins, pg_restore = _find_tools(config_dir, archive.resolve(), manifest)
-        restored = _in_scratch_cluster(bins, pg_restore, archive.resolve(), manifest, config_dir, work_dir, failures)
+        restored = _in_scratch_cluster(bins, pg_restore, archive.resolve(), manifest, base, failures)
         failures += _compare(manifest, restored)
         verified = VerifiedBackup(
             major=manifest.pg_major, system_identifier=manifest.system_identifier,
@@ -344,36 +472,41 @@ def _read(archive: Path) -> BackupManifest:
     return manifest
 
 
-def _in_scratch_cluster(
-    bins: object, pg_restore: Path, archive: Path, manifest: BackupManifest,
-    config_dir: Path | None, work_dir: Path | None, failures: list[Failure],
-) -> dict[str, int]:
-    """Make the scratch cluster, restore and count in it, and drop it whatever happened. A cluster that could not
-    be dropped is added to *failures* and its directory left in place."""
+def _scratch_base(config_dir: Path | None, work_dir: Path | None) -> Path:
+    """Where scratch clusters are made: *work_dir*, else the config directory."""
+    if work_dir is not None:
+        return work_dir
     from nexus import config as _config  # noqa: PLC0415 - read through the module, so a test's env is seen
 
-    base = work_dir if work_dir is not None else (config_dir if config_dir is not None else _config.nexus_config_dir())
-    try:
-        base.mkdir(parents=True, exist_ok=True)
-        root = Path(tempfile.mkdtemp(prefix="backup-verify-", dir=base))
-    except OSError as exc:
-        raise _Stop("scratch_cluster_failed", f"cannot make a directory under {base}: {exc}") from None
-    cluster = _ScratchCluster(bins, root)
-    try:
+    return config_dir if config_dir is not None else _config.nexus_config_dir()
+
+
+def _in_scratch_cluster(
+    bins: object, pg_restore: Path, archive: Path, manifest: BackupManifest, base: Path, failures: list[Failure],
+) -> dict[str, int]:
+    """Make the scratch cluster under *base*, restore and count in it, and drop it whatever happened. A cluster that
+    could not be dropped is added to *failures* and its directory left in place."""
+    with _scratch_signals() as signals:
         try:
-            cluster.start()
-        except Exception as exc:  # noqa: BLE001 - initdb or start, whatever way it failed
-            raise _Stop(
-                "scratch_cluster_failed", redact_credentials(f"{exc} {_tail(getattr(exc, 'stderr', None))}".strip()),
-            ) from None
-        return _restore_and_count(cluster, pg_restore, archive, manifest)
-    finally:
-        left_running = cluster.stop()
-        if left_running is None:
-            with contextlib.suppress(OSError):
-                shutil.rmtree(root)
-            if root.exists():
-                left_running = f"{root} could not be removed"
-        if left_running is not None:
-            _log.warning("backup_verify_scratch_left", detail=left_running)
-            failures.append(Failure("scratch_cleanup_failed", left_running))
+            base.mkdir(parents=True, exist_ok=True)
+            root = Path(tempfile.mkdtemp(prefix=f"{_SCRATCH_PREFIX}{os.getpid()}-", dir=base))
+        except OSError as exc:
+            raise _Stop("scratch_cluster_failed", f"cannot make a directory under {base}: {exc}") from None
+        cluster = _ScratchCluster(bins, root)
+        try:
+            try:
+                # held: a signal taken in the middle of initdb or pg_ctl would leave a server whose pid is not
+                # yet written anywhere
+                with signals.held():
+                    cluster.start()
+            except Exception as exc:  # noqa: BLE001 - initdb or start, whatever way it failed
+                detail = f"{exc} {_tail(getattr(exc, 'stderr', None))}".strip()
+                raise _Stop("scratch_cluster_failed", redact_credentials(detail)) from None
+            signals.deliver()
+            return _restore_and_count(cluster, pg_restore, archive, manifest)
+        finally:
+            with signals.held():
+                left_running = cluster.stop()
+                if left_running is not None:
+                    _log.warning("backup_verify_scratch_left", detail=left_running)
+                    failures.append(Failure("scratch_cleanup_failed", left_running))
