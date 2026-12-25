@@ -476,7 +476,12 @@ up again with its mailbox. A process exit leaves the identity open. It reads
 `lapsed` after 300 seconds and is never ended, mail sent to it queues for the
 resume, and the sender gets no signal. The Claude SessionStart sweep records
 the server's process gone for all its thread identities, and runs only when a
-Claude session starts on that host. A closed thread inside a live server stays
+Claude session starts on that host. None of this is for good: retention removes
+an identity that nothing has taken up, 30 days after its lapse (after the gone
+verdict when that is recorded later) or 30 days after its release. Its queued
+mail is deleted, a send to the old id is refused, and the thread gets a new
+address at its next tool call (RDR-253, amended 2026-12-24 and 2026-12-25;
+nexus-fban1). A closed thread inside a live server stays
 live while it is among the 16 most recent or has a call in flight. One evicted and returning to the
 same process takes its own identity up again; eviction releases the identity, so
 another process takes it up at once; and a second live process for one thread
@@ -912,7 +917,8 @@ rebind fails under the managed data credential.
 - **Risk**: A server process that exits leaves its identity open and its mail
   queued. A thread served by two live processes could bind a second identity.
   **Mitigation**: The resumable lease lets a later process take the identity up
-  again (Session context and mail). A second live process for the thread waits
+  again within 30 days; after that retention has removed it and its mail
+  (Session context and mail). A second live process for the thread waits
   for the holder instead of minting a second identity, and a thread let go for
   the cap is released, so another process takes it up at once (Step 8, option
   C, nexus-c6t9v.2.16; Sam, board ask `rdr268-held-thread`); a failed release
@@ -1139,7 +1145,9 @@ option 2). A process that lets a thread go at the cap hands the thread's lease t
 a background worker, so no serving call waits on the engine. The worker sends
 `release` for the thread's ephemeral identity, which goes to `unheld` at the same
 generation with its address, mail and session index kept; another process that
-serves the thread then resumes the same identity at once. The worker retries an
+serves the thread then resumes the same identity at once. They are kept for 30
+days: an identity that nothing takes up in that time is removed with all three,
+and a send to its id is refused (Sam, 2026-12-25, nexus-fban1; RDR-253). The worker retries an
 engine outage, a 5xx or a token the lease can mint again (1, 2, 5, 15, then every
 30 seconds), and the lease keeps renewing, so the identity stays held, not
 lapsed, until the release lands. A thread that returns to the first process
@@ -1163,8 +1171,9 @@ That adds no power: the tenant credential can already `end` any identity and
 take one over, which yields its token, and RDR-253 records that a forged
 `holder_gone` verdict lets a data-credential `resume` take a held identity. A
 released identity is resumable by any bearer of either credential in the tenant,
-with no verdict, until the thread's next server resumes it; a seat behaves the
-same after its release. Keeping the address and the mail is the client's doing:
+with no verdict, until the thread's next server resumes it or retention removes
+it 30 days after the release (nexus-fban1); a seat behaves the same after its
+release, and is never removed. Keeping the address and the mail is the client's doing:
 the engine would also resume an ended identity. Seat release and the RDR-253
 verdict rules are unchanged. Java tests: `IdentityDataReleaseTest`; real-engine
 rows for the data and the tenant (local install) credential, and for an engine
@@ -1455,7 +1464,8 @@ wrong-target check, and it is advisory, not enforced.
   (268-research-17). If the data-credential rebind fails, the fallback is to
   forward pending mail to the successor. Rejected: a named seat per thread
   (Alternative 6). Under `nx-mcp-codex` a later process for the same thread
-  already takes the identity up again with its mailbox, and a process exit leaves
+  already takes the identity up again with its mailbox (for 30 days,
+  nexus-fban1), and a process exit leaves
   the identity open (Session context and mail): `_resume_process`
   (`identity_lease.py:614-640`) binds with event `resume`, and
   `tests/identity/test_codex_thread_identity.py:118` pins the same address with a
@@ -1868,3 +1878,4 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-20 | Amended after the close (status stays closed): the Codex Git guard is built and denies a delegated agent's destructive Git commands only (Sam, nexus-e7rm4), so Gap 2, Agents and enforcement, Consequences, Step 17 and the Close Record say so; the push-attribution question is decided (Sam, nexus-o5x5r), not built. |
 | 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |
 | 2026-12-24 | Amended after the close (status stays closed): the prompt's mail check never creates an identity (nexus-fban1). A thread gets one on its first nexus tool call, so a thread that has only taken prompts cannot be mailed (Session context and mail, Step 6, Idle delivery, Consequences). The review round added: the heartbeat creates nothing after a peek finds nothing, and threads with no identity take no cache slot (Session context and mail); the Minimum Viable Validation and its Test Plan scenario start from a thread that has made one nexus tool call. `docs/mcp-hosts.md` (the `mailbox_peek` contract), `docs/codex.md` (Identity and mail) and the Codex skill guidance say the same. |
+| 2026-12-25 | Amended after the close (status stays closed): retention removes a released or lapsed ephemeral identity after 30 days (Sam's rulings of 2026-12-24 and 2026-12-25, nexus-fban1; RDR-253 history), so Session context and mail, Risks, Step 8 and Open Question 1 say that a thread's identity, address and queued mail are kept for 30 days and not for good. |

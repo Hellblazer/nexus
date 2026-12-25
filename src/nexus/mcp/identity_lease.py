@@ -26,7 +26,7 @@ server, which is the one process that outlives every ``/clear``:
 * **release.** A resumable lease whose thread is let go while the process runs (a Codex thread evicted for the cap) is
   closed by :meth:`release_identity`, which the registry (``thread_identity``) drives from a worker of its own: one attempt
   sends ``release`` of the ephemeral identity (a data credential with its own token, the tenant credential with the
-  process alone), so another process serving the thread takes the same identity up at once (RDR-268 Step 8). The attempt
+  process alone), so another serving the thread takes it up at once, within 30 days (RDR-268 Step 8). The attempt
   says whether it landed, must be tried again (an engine that cannot be reached, a 5xx, 408, 429, a token that a refresh cures) or was
   refused for good (an engine before the route, a promoted seat, another holder), and the registry keeps the lease renewing
   between attempts. A refused release leaves the identity open and held by this process until it exits.

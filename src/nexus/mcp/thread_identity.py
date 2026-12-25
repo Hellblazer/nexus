@@ -13,7 +13,8 @@ is a look and not such a call (nexus-fban1): it takes up the identity the thread
 * the lease for it is *resumable* (:attr:`ProcessSession.resumable`): the first process binds a new ephemeral identity,
   a later process for the same thread takes that identity up again, with its mailbox, once the old process is gone;
   an exit leaves the identity open for it, and a thread let go for the cap while the process runs releases it
-  (:class:`_Release`, on a worker of its own), so another process takes it up at once;
+  (:class:`_Release`, on a worker of its own), so another process takes it up at once. Retention removes an identity
+  nothing has taken up for 30 days, with its mail; the thread then gets a new one (nexus-fban1);
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
   carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
   of that thread. Lease notifications are process-wide and move no call's mailbox;
@@ -63,7 +64,8 @@ _THREAD_ID = thread_session.THREAD_ID
 #: Leases that hold an identity kept at once, and as many again that hold none (a thread only looked at, nexus-fban1); the
 #: least recently used of each is let go. A let-go lease's ephemeral identity is RELEASED (RDR-268 Step 8, Sam 2026-12-18),
 #: so another process that serves the thread takes the same identity up at once, and a thread that comes back to this process
-#: takes it up again (one ``started_at`` per session). The release runs on a worker of its own, never on the thread that
+#: takes it up again (one ``started_at`` per session), both for 30 days: retention then removes it, mail included
+#: (nexus-fban1). The release runs on a worker of its own, never on the thread that
 #: serves a call (:class:`_Release`): the evicted lease keeps renewing until the release is settled, an attempt that cannot
 #: reach the engine, meets a 5xx, 408 or 429, or lacks a live token is tried again with back-off (:data:`RELEASE_RETRY_S`), and an answer
 #: that no retry can change (an engine before the route, a promoted seat, another holder) leaves the identity open and held by

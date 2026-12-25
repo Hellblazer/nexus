@@ -744,7 +744,8 @@ public final class IdentityRepository {
      * the process that holds the identity lets it go while it keeps running (a Codex MCP server that evicts a thread for its
      * cap), so another process serving the thread binds the same identity at once instead of waiting for this one to exit. The
      * identity is left {@code unheld} at the same generation, with its mailbox and its session index as they were; a later
-     * {@code resume} finds nothing held and needs no verdict.
+     * {@code resume} finds nothing held and needs no verdict. That lasts 30 days: retention then removes an identity
+     * nothing has taken up, its mailbox and session index with it ({@link IdentityRetention}; Sam 2026-12-25, nexus-fban1).
      *
      * <p>The request must name the holder's own process, for either credential: {@code 400 missing_evidence} when it names
      * none, {@code 403 other_host} when its host is not the one that holds the identity, {@code 409 held} when it names another

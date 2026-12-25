@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
  * The exception is keyed on the target and is for a write with no token; a token that names another identity is
  * still refused, since a caller that can prove who it is has no claim on a fence it cannot satisfy. A send to a
  * mailbox is not a fenced operation: it is open to any caller, token or none, and no state of the target refuses it
- * (an ended or unheld identity keeps its waiting mail). It has one check, of the target alone
+ * (an ended or unheld identity keeps its waiting mail until retention removes it). It has one check, of the target alone
  * ({@link #mailboxTarget}, nexus-7zu1h): a send to {@code mailbox/i<digits>} when the engine has no record of that
  * identity is {@code 404 unknown_identity}, since nobody could ever claim the row. Reads are never checked, with one
  * exception: the owner-only mailbox peek ({@link #requireMailboxReader}, RDR-268 Step 3), whose result only the
@@ -214,7 +214,7 @@ public final class IdentityFence {
      * {@code ack}): refuses {@code 404 unknown_identity} when {@code subspace} is {@code mailbox/i<digits>} and the
      * tenant has no record of that identity, the same refusal a claim on it gets. It refuses by absence only: the
      * identity's state is never read, so an ended, released or unbound identity still accepts mail, which waits
-     * for it. Every other address (an agent id, a seat name, a session id) passes.
+     * for it while retention keeps the identity. Every other address (an agent id, a seat name, a session id) passes.
      */
     public void mailboxTarget(String tenant, String subspace) {
         String id = mailboxOwner(subspace);

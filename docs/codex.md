@@ -283,7 +283,12 @@ prompt creates neither, so a thread that has only taken prompts cannot be
 mailed yet. To give a thread its identity, ask Codex to call
 `tuple_subscriptions`; the `mailbox/i…` entry it returns is the thread's
 address. The same thread gets the same identity and mailbox back after Codex
-restarts. Threads that share one server process keep their identities apart.
+restarts, for 30 days. An identity that nobody has held for 30 days (Codex
+stayed closed, or the server let the thread go at its thread cap) is removed:
+at its next Nexus tool call the thread gets a new address, mail queued at the
+old one is deleted, and a send to the old id is refused. A thread promoted to
+a seat keeps its address. Threads that share one server process keep their
+identities apart.
 Address mail to a thread's identity (`i` and digits), as for a Claude session.
 The mailbox skill describes how.
 

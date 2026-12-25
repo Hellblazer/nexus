@@ -497,7 +497,7 @@ identity and scratch scope per process; use separate processes when
 conversations must be isolated.
 
 The server obtains an ephemeral identity from the engine, renews its lease
-and ends it at clean shutdown. A Codex thread resumes its identity after a restart; another host's reconnect can change the reply address.
+and ends it at clean shutdown. A Codex thread resumes its identity after a restart, unless nobody has held it for 30 days (below); another host's reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
 expire during sleep, the server starts the identity again, and a new one replaces it if the engine refuses. The prompt's mail check never creates an identity. Check the address with `tuple_subscriptions` before sending.
 While binding is pending or expired, `mailbox_send` returns an error.
@@ -525,7 +525,10 @@ live holder leaves the binding pending. A released seat or one moved to
 another session cannot be reclaimed through the old thread. The old
 thread gets a fresh address once the engine verifies the old mapping.
 An unnamed thread normally keeps its address after eviction from the
-16-thread cache. If its identity ended, it gets a new address. Check the mailbox before sending. A lapsed remote
+16-thread cache. If its identity ended, it gets a new address. An unnamed
+thread's identity that nobody has held for 30 days, after eviction or after its
+server stopped, is removed: the thread gets a new address, mail queued at the
+old one is deleted, and a send to the old id is refused. Check the mailbox before sending. A lapsed remote
 holder can resume elsewhere once its reservation expires. If the old
 process cannot be verified as gone, have the operator inspect the
 binding before deciding whether to release it.
