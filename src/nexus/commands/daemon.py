@@ -652,7 +652,7 @@ def _refuse_cluster_below_floor_before_start(config_dir: Path) -> None:
     if port.isdigit() and _ssd._port_accepting(_ssd._SERVICE_HOST, int(port)):
         return  # a running cluster is the engine's to refuse, as in the supervisor (nexus-hck2c)
     try:
-        refuse_cluster_below_floor(Path(pg_data))
+        refuse_cluster_below_floor(Path(pg_data), config_dir)
     except PgClusterBelowFloorError as exc:
         raise _ssd.StorageServiceStartError(str(exc)) from exc
 

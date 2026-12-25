@@ -129,6 +129,11 @@ from nexus.db.pg_auth import (
     hba_path,
 )
 from nexus.redact import redact_credentials
+from nexus.db.pg_upgrade.floor import (  # noqa: F401 — moved out at the size ceiling; re-exported
+    PG_VERSION_MARKER,
+    PgClusterBelowFloorError,
+    refuse_cluster_below_floor,
+)
 
 _log = structlog.get_logger(__name__)
 
@@ -138,7 +143,7 @@ _log = structlog.get_logger(__name__)
 NEXUS_DB_NAME: str = "nexus"
 
 #: Marker file written by initdb; used to detect an existing cluster.
-_PG_VERSION_MARKER: str = "PG_VERSION"
+_PG_VERSION_MARKER: str = PG_VERSION_MARKER
 
 #: Name of the credentials env-file written under the config directory.
 CREDENTIALS_FILENAME: str = "pg_credentials"
@@ -1572,40 +1577,6 @@ class PgStartError(RuntimeError):
     file and carries the tail of both, so the failure reads at the point it is
     raised instead of sending the user to find a file (RDR-224, nexus-f9bgu.18).
     """
-
-
-class PgClusterBelowFloorError(RuntimeError):
-    """The data directory was created by a PostgreSQL major below the engine's floor (nexus-hck2c).
-
-    Raised by :func:`_start_cluster` before ``pg_ctl start``, so the user reads the version, the floor and
-    the upgrade instead of pg_ctl's "database files are incompatible with server".
-    """
-
-
-def refuse_cluster_below_floor(pgdata: Path) -> None:
-    """Raise :class:`PgClusterBelowFloorError` when ``pgdata/PG_VERSION`` names a major below the floor.
-
-    A missing or unreadable marker is not refused here: initdb has not run, or pg_ctl will report what is
-    wrong itself. The floor is the doctor's ``PG_VERSION_FLOOR`` (one constant, pinned to the engine's).
-    """
-    from nexus.health import PG_VERSION_FLOOR  # noqa: PLC0415 — deferred, heavy module; cold-start path only
-
-    try:
-        text = (pgdata / _PG_VERSION_MARKER).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return
-    head = text.split(".", 1)[0]
-    if not (head.isascii() and head.isdigit()) or int(head) >= PG_VERSION_FLOOR:
-        return
-    # The remedy comes before the path: the supervisor's last-error line is cut at 600 characters.
-    raise PgClusterBelowFloorError(
-        f"the local PostgreSQL cluster was created by PostgreSQL {text} and nexus needs {PG_VERSION_FLOOR} or "
-        f"newer, so it was not started. Upgrade it with 'nx daemon service pg-upgrade --old-bin <bin dir>' "
-        "(pg_upgrade), or move it aside and re-run nx init if you "
-        "do not need its data: see 'A local cluster older than PostgreSQL 17' in "
-        "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md . "
-        f"Data directory: {pgdata}"
-    )
 
 
 class StartInterruptedError(Exception):

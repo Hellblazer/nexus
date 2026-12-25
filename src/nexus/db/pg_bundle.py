@@ -343,7 +343,7 @@ def binaries_for_start(config_dir: Path, pgdata: Path) -> PgBinaries:
     """Validate the selected binaries against the actual data path before changing its config."""
     from nexus.db.pg_provision import discover_pg_binaries, refuse_cluster_below_floor  # noqa: PLC0415 - deferred import
 
-    refuse_cluster_below_floor(pgdata)
+    refuse_cluster_below_floor(pgdata, config_dir)
     version = _data_major(pgdata)
     if version is None:
         return discover_pg_binaries()

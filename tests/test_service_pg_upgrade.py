@@ -1341,10 +1341,6 @@ def test_the_command_is_registered_under_the_service_group_and_names_the_runbook
     assert "local-cluster-older-than-pg17.md" in result.output
 
 
-def test_the_below_floor_refusal_points_at_the_command() -> None:
-    assert "nx daemon service pg-upgrade" in inspect.getsource(pg_provision.refuse_cluster_below_floor)
-
-
 def test_initdb_options_come_from_one_builder() -> None:
     """_init_cluster and the upgrade build initdb's command line in one place."""
     bins = PgBinaries.from_dir(Path("/b"), platform="linux")

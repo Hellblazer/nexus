@@ -22,6 +22,10 @@ from nexus._log_safe_url import log_endpoint
 from nexus.bounded_subprocess import run_bounded
 from nexus.config import default_db_path
 from nexus.db.t2.bearer_transport import probe_httpx_kwargs  # nexus-ec37o: a trusted probe reads no proxy or CA from the environment
+from nexus.db.pg_upgrade.floor import (  # moved out at the size ceiling; re-exported, run_health_checks calls it
+    PG_VERSION_FLOOR as PG_VERSION_FLOOR,
+    check_local_pg_version as _check_local_pg_version,
+)
 from nexus.db.t2.shared_ssl import get_shared_ssl_context
 from nexus.doctor_tuple_unclaimed import (  # noqa: F401 — moved out at the size ceiling; re-exported, run_health_checks calls it
     _TUPLE_UNCLAIMED_LABEL,
@@ -6257,73 +6261,6 @@ def _check_local_pg_auth(config_dir: Path | None = None) -> list[HealthResult]:
     return [HealthResult(
         label=label, ok=True,
         detail="pg_hba.conf has no trust line (operator-managed methods)",
-    )]
-
-
-#: The lowest PostgreSQL major the engine boots on: service PgVersionFloor.MIN_SERVER_VERSION_NUM is this
-#: times 10000 (pinned equal by tests/test_doctor_local_pg_version.py).
-PG_VERSION_FLOOR: int = 17
-
-
-def _check_local_pg_version(config_dir: Path | None = None) -> list[HealthResult]:
-    """nexus-90flw: was the nx-managed local cluster created by a PostgreSQL the engine boots on?
-
-    The engine refuses PostgreSQL below 17 (``event=pg_version_below_floor`` when an older server is already
-    running), and an established cluster keeps whatever PostgreSQL created it; started cold from the bundle,
-    ``nx`` refuses such a data directory before ``pg_ctl start`` (``pg_provision.refuse_cluster_below_floor``).
-    This row reads the data directory's ``PG_VERSION`` marker (no connection), names the version and the
-    floor, and points at the upgrade.
-
-    Not applicable (no row) where there is no bundled cluster: a virgin box, a managed Postgres (no
-    ``PG_DATA``), or a data directory initdb has not filled. A marker that cannot be read gets a failing row,
-    since "could not look" must not read as "fine".
-    """
-    try:
-        if config_dir is None:
-            import nexus.config as _config  # noqa: PLC0415 — deferred to avoid circular import
-
-            config_dir = _config.nexus_config_dir()
-        from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials  # noqa: PLC0415 — deferred, heavy module
-
-        creds_path = config_dir / CREDENTIALS_FILENAME
-        if not creds_path.is_file():
-            return []
-        pg_data = _read_credentials(creds_path).get("PG_DATA", "").strip()
-        if not pg_data:
-            return []
-        marker = Path(pg_data) / "PG_VERSION"
-    except Exception as exc:  # noqa: BLE001 — best-effort: failure logged, must not crash `nx doctor`
-        _log.debug("doctor_local_pg_version_check_failed", error=str(exc))
-        return []
-    label = "Local PostgreSQL version"
-    try:
-        # exists() too: a data directory that cannot be searched raises here, and that is "could not look".
-        if not marker.exists():
-            return []
-        text = marker.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        return [HealthResult(label=label, ok=False, detail=f"the cluster's PG_VERSION marker could not be read ({exc})")]
-    head = text.split(".", 1)[0]
-    if not head.isdigit():
-        return [HealthResult(
-            label=label, ok=False,
-            detail=f"the cluster's PG_VERSION marker could not be read ({text[:40]!r}) at {marker}",
-        )]
-    if int(head) >= PG_VERSION_FLOOR:
-        return [HealthResult(label=label, ok=True, detail=f"PostgreSQL {text} (the engine needs {PG_VERSION_FLOOR} or newer)")]
-    return [HealthResult(
-        label=label, ok=False,
-        detail=(
-            f"the bundled cluster at {pg_data} was created by PostgreSQL {text}, and a cluster keeps the version "
-            f"that created it; the engine refuses below PostgreSQL {PG_VERSION_FLOOR} "
-            "(event=pg_version_below_floor in the service log, or, started cold, a refusal before pg_ctl runs)"
-        ),
-        fix_suggestions=[
-            f"upgrade the cluster to the bundle's PostgreSQL {PG_VERSION_FLOOR} (Linux and macOS): "
-            "`nx daemon service pg-upgrade --old-bin <bin dir of the PostgreSQL that made it>` (a dry run; "
-            "--apply upgrades), or by hand: "
-            "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md",
-        ],
     )]
 
 

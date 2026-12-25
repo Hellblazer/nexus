@@ -81,12 +81,18 @@ def _release_identity(tag: str) -> str:
     return workflow + re.escape(tag)
 
 
+def pg_upgrade_command(major: int | str, config_dir: Path | None) -> str:
+    """The dry-run command for the data directory under *config_dir*, of PostgreSQL *major*. ``None`` names no
+    directory, so the command takes its default."""
+    named = "" if config_dir is None else f" --config-dir {shlex.quote(str(config_dir))}"
+    return f"nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}>{named}"
+
+
 def pg_upgrade_text(major: int, config_dir: Path) -> str:
     """What moves the data directory under *config_dir*, of PostgreSQL *major* below 17, off it."""
     return (
         f"the data directory is PostgreSQL {major}, which the engine does not run on: "
-        f"`nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}> "
-        f"--config-dir {shlex.quote(str(config_dir))}` (a dry run; --apply upgrades) moves it to PostgreSQL 17"
+        f"`{pg_upgrade_command(major, config_dir)}` (a dry run; --apply upgrades) moves it to PostgreSQL 17"
     )
 
 
