@@ -84,6 +84,7 @@ nexus-0aibx.1
 nexus-0ajjm
 nexus-0asrr
 nexus-0ax54
+nexus-0bcjx
 nexus-0bd1n
 nexus-0bd1n.1
 nexus-0bg
@@ -3713,6 +3714,7 @@ nexus-e1no
 nexus-e1ti4
 nexus-e1ti4.1
 nexus-e25tj
+nexus-e2mid
 nexus-e2sim
 nexus-e2sim.1
 nexus-e3mak
@@ -4892,6 +4894,7 @@ nexus-i1oh4
 nexus-i24r4
 nexus-i24r4.1
 nexus-i28l6
+nexus-i2pxh
 nexus-i35j
 nexus-i3a9f
 nexus-i3gmn
@@ -5793,6 +5796,7 @@ nexus-llo7w
 nexus-lme1s
 nexus-lmyig
 nexus-lmyig.1
+nexus-ln91z
 nexus-ln9y5
 nexus-lnlm
 nexus-lnlm.1
@@ -7954,6 +7958,7 @@ nexus-t7wfx
 nexus-t8abd
 nexus-t8abd.1
 nexus-t8c1s
+nexus-t8e3k
 nexus-t952k
 nexus-t952k.1
 nexus-t99tw
