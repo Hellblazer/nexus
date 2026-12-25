@@ -718,11 +718,7 @@ def _pending(config_dir: Path, tag: str, why: str) -> BundleRefresh:
     if not swaps:
         return BundleRefresh(problem=words)  # no later run would swap it either
     if below := _below_17(config_dir):  # only an unproven tree can still be swapped there, and nothing runs on it
-        return BundleRefresh(needs_human=(
-            f"the swapped-in PostgreSQL bundle is not proven yet, and settling it was held back: {why}. Only an "
-            f"attended `nx upgrade` on an idle engine settles it; the data move comes after: "
-            f"{pg_upgrade_text(below, config_dir)}."
-        ))
+        return BundleRefresh(needs_human=_unsettled_below_17(config_dir, below, why))
     return BundleRefresh(
         problem=f"held back: {why}",
         next_step=(
@@ -741,6 +737,15 @@ def _below_17(config_dir: Path) -> int | None:
     except pg_bundle.PgBundleSwapRefused:
         return None
     return major if major is not None and major < 17 else None
+
+
+def _unsettled_below_17(config_dir: Path, major: int, why: str) -> str:
+    """What to say of an unproven tree beside a data directory of PostgreSQL *major*, below 17, held back for *why*."""
+    return (
+        f"the swapped-in PostgreSQL bundle is not proven yet, and settling it was held back: {why}. Only an "
+        f"attended `nx upgrade` on an idle engine settles it; the data move comes after: "
+        f"{pg_upgrade_text(major, config_dir)}."
+    )
 
 
 # -- the idle gate of the converged-engine leg ---------------------------------------------------------
@@ -900,6 +905,8 @@ def refresh_outdated_bundle(
     if busy:
         if not swaps:
             return [blocked]
+        if below := _below_17(config_dir):  # an unproven tree: install-binary would not settle it
+            return [f"NEEDS HUMAN: {_unsettled_below_17(config_dir, below, busy)}"]
         return [
             f"NOTE: {behind}; replacing it is deferred: {busy}. Replacing it "
             f"restarts PostgreSQL, which stops that work. Run `nx upgrade` again when the engine is idle, or "

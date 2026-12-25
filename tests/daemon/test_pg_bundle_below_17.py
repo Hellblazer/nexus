@@ -297,6 +297,20 @@ def test_an_unproven_tree_beside_a_below_17_cluster_is_held_like_any_other(world
     assert _command(said, "pg-upgrade")[-2:] == ["--config-dir", str(world.cfg)], said
 
 
+def test_the_converged_leg_does_not_offer_install_binary_for_that_tree_on_a_busy_engine(world, monkeypatch):
+    tag = _pin(monkeypatch, _HELD)
+    _era_tree(world, background=True)
+    (world.root / pg_bundle._UNPROVEN_FLAG).write_text("", encoding="utf-8")
+    _release(world)
+    world.busy = "an index build is running"
+
+    said = "\n".join(_leg(tag, world))
+
+    assert pg_bundle.swap_is_unproven(world.root) and world.stops == [], world.events
+    assert "install-binary" not in said and "attended `nx upgrade`" in said, said
+    assert _command(said, "pg-upgrade")[-2:] == ["--config-dir", str(world.cfg)], said
+
+
 def test_a_corrupt_pg_version_beside_an_unproven_tree_does_not_stop_the_engine_change(world, monkeypatch):
     _pin(monkeypatch, _HELD)
     _era_tree(world, background=True)
