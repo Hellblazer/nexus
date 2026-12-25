@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from nexus.daemon import storage_service_daemon as ssd
-from nexus.daemon.local_engine_env import apply_local_engine_env
+from nexus.daemon.local_engine_env import SEARCH_PCI_ENVS, apply_local_engine_env
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke
 from nexus.db.pg_upgrade import validate as v
@@ -27,6 +27,7 @@ _LIVE_TOKEN = "live-root-token"
 _UNSET = (
     "NEXUS_SERVICE_JAR", "NX_SERVICE_MAX_HEAP", "VOYAGE_API_KEY", "NX_VOYAGE_API_KEY", "NX_SERVICE_TOKEN", "NX_DATA_MOVE_SLEEP_MS", "NX_DATA_MOVE_THREADS",
     "NX_OWNERLESS_WRITE_MODE", "NX_CHUNK_KEY_CHECK_MODE", "NX_ENGINE_LOCAL", "DJL_CACHE_DIR", "ENGINE_CACHE_DIR",
+    *SEARCH_PCI_ENVS,
 )
 
 
@@ -168,6 +169,20 @@ def test_an_operators_own_pacing_reaches_the_private_engine(private, bge, monkey
     smoke()
 
     assert launch.env["NX_DATA_MOVE_SLEEP_MS"] == "250"
+
+
+def test_an_operators_index_settings_reach_the_private_engine(private, bge, monkeypatch) -> None:
+    """The supervisor hands the live engine its whole environment; the private one must index as that one does."""
+    launch, smoke = private
+    settings = {
+        "NX_SEARCH_PCI": "0", "NX_SEARCH_PCI_BUILD_MEM_MB": "512", "NX_SEARCH_PCI_BUILD_MIN_ROWS": "1000",
+        "NX_SEARCH_PCI_MAX_PER_LEAF": "4", "NX_SEARCH_PCI_REINDEX": "0", "NX_SEARCH_PCI_SWEEP_SECONDS": "60",
+    }
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    smoke()
+
+    assert {name: launch.env.get(name) for name in settings} == settings
 
 
 @pytest.mark.parametrize("opted_in", [False, True])

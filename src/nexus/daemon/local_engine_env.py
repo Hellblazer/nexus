@@ -36,6 +36,16 @@ DATA_MOVE_SLEEP_ENV = "NX_DATA_MOVE_SLEEP_MS"
 DATA_MOVE_THREADS_ENV = "NX_DATA_MOVE_THREADS"
 DATA_MOVE_THREADS_DEFAULT = "3"
 
+#: The engine's per-collection index settings (RDR-227, ``PgSession``). No local launch sets one; an operator may.
+SEARCH_PCI_ENVS: tuple[str, ...] = (
+    "NX_SEARCH_PCI",
+    "NX_SEARCH_PCI_BUILD_MEM_MB",
+    "NX_SEARCH_PCI_BUILD_MIN_ROWS",
+    "NX_SEARCH_PCI_MAX_PER_LEAF",
+    "NX_SEARCH_PCI_REINDEX",
+    "NX_SEARCH_PCI_SWEEP_SECONDS",
+)
+
 #: The variables :func:`apply_local_engine_env` leaves alone when an operator has set them. A launcher that
 #: builds its environment from scratch copies these from its own environment first.
 LOCAL_ENGINE_OPERATOR_ENVS: tuple[str, ...] = (
@@ -46,6 +56,7 @@ LOCAL_ENGINE_OPERATOR_ENVS: tuple[str, ...] = (
     ENV_DJL_CACHE_DIR,
     ENV_DJL_ENGINE_CACHE_DIR,
     ENV_ORT_NATIVE_DIR,
+    *SEARCH_PCI_ENVS,
 )
 
 

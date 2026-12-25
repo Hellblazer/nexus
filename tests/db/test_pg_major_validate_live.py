@@ -11,6 +11,9 @@ The bundle is the pinned engine tag's once that tag's default is PostgreSQL 19, 
 downloaded once through the product's signed-download seam into the per-tag test cache. A bundle that cannot be
 provisioned, or is not PostgreSQL 19, is an ERROR here and never a skip: with a skip this file would pass having
 examined nothing.
+
+The migration's source is PostgreSQL 17, so one case takes a manifest on a real 17 cluster, built from the 17.12
+variant that :data:`~nexus.daemon.pg_bundle_source.PG17_SOURCE_TAG` publishes.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import pytest
 from nexus._locking import lock_file, unlock_file
 from nexus.bounded_subprocess import run_bounded
 from nexus.daemon.binary_install import PINNED_SERVICE_TAG
+from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG
 from nexus.db import pg_provision as pp
 from nexus.db.pg_bundle import ensure_pg_bundle, extracted_bin_dir
 from nexus.db.pg_upgrade import validate as v
@@ -147,32 +151,57 @@ def _pg19_bin_dir() -> Path:
             unlock_file(lock_fh)
 
 
-def _bins() -> pp.PgBinaries:
-    bins = pp.PgBinaries.from_dir(_pg19_bin_dir())
+def _pg17_bin_dir() -> Path:
+    """The 17.12 variant, taken the way an install with a PostgreSQL 17 data directory takes it."""
+    cache_dir = substrate_cache_root() / f"{PG17_SOURCE_TAG}-pg17"
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    with (cache_dir.parent / f"{cache_dir.name}.provision.lock").open("a+") as lock_fh:
+        lock_file(lock_fh, blocking=True)
+        try:
+            if (cached := extracted_bin_dir(cache_dir)) is not None:
+                return cached
+            (cache_dir / "service").mkdir(parents=True, exist_ok=True)
+            # What makes the product's own rule pick the variant over the release's PostgreSQL 19 default.
+            (cache_dir / "postgres").mkdir(exist_ok=True)
+            (cache_dir / "postgres" / "PG_VERSION").write_text("17\n", encoding="ascii")
+            _install_pg_bundle_with_tuf_retry(PG17_SOURCE_TAG, cache_dir)
+            return ensure_pg_bundle(cache_dir, search_dirs=[cache_dir / "service"])
+        finally:
+            unlock_file(lock_fh)
+
+
+def _bins(bin_dir: Path, release: str) -> pp.PgBinaries:
+    """The binaries under *bin_dir*, which must be PostgreSQL *release* (a version prefix)."""
+    bins = pp.PgBinaries.from_dir(bin_dir)
     if not bins.all_present():
         pytest.fail(f"no PostgreSQL bundle: {bins.missing_names()} missing under {bins.bin_dir}")
     done = run_bounded(
         [str(bins.pg_ctl), "--version"], env=pp._bundle_lib_env([str(bins.pg_ctl)], None), timeout=60,
     )
     version = done.stdout.strip()
-    if done.returncode != 0 or not version.rsplit(" ", 1)[-1].startswith("19."):
-        pytest.fail(f"this test needs the PostgreSQL 19 bundle, found {version!r} under {bins.bin_dir}")
+    if done.returncode != 0 or not version.rsplit(" ", 1)[-1].startswith(release):
+        pytest.fail(f"this test needs the PostgreSQL {release} bundle, found {version!r} under {bins.bin_dir}")
     return bins
+
+
+def _new_cluster(bins: pp.PgBinaries, root: Path, user: str) -> Path:
+    pgdata, pwfile = root / "source", root / "pwfile"
+    pwfile.write_text(PASSWORD + "\n", encoding="utf-8")
+    argv = pp._initdb_argv(bins, pgdata, user, auth="scram-sha-256", pwfile=str(pwfile))
+    done = run_bounded(argv, env=pp._bundle_lib_env(argv, None), timeout=180)
+    assert done.returncode == 0, done.stderr
+    with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
+        conf.write("\n" + integration_pg_conf(str(pgdata)))
+    return pgdata
 
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
-    bins = _bins()
+    bins = _bins(_pg19_bin_dir(), "19.")
     root = Path(pg_data_tempdir("nexus_pg_validate_"))
     try:
-        pgdata, user = root / "source", pp.bootstrap_superuser()
-        pwfile = root / "pwfile"
-        pwfile.write_text(PASSWORD + "\n", encoding="utf-8")
-        argv = pp._initdb_argv(bins, pgdata, user, auth="scram-sha-256", pwfile=str(pwfile))
-        done = run_bounded(argv, env=pp._bundle_lib_env(argv, None), timeout=180)
-        assert done.returncode == 0, done.stderr
-        with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
-            conf.write("\n" + integration_pg_conf(str(pgdata)))
+        user = pp.bootstrap_superuser()
+        pgdata = _new_cluster(bins, root, user)
 
         with PrivateServer(bins, pgdata, tmp_path_factory.mktemp("source-server")) as server:
             runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
@@ -338,3 +367,43 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
         "SELECT count(*) AS n FROM pg_class WHERE relname IN"
         " ('pci_chunks_t1_1', 'pci_chunks_t1_1_twin', 'idx_chunks_embedding_384')",
     ) == [{"n": 3}]
+
+
+#: The transaction id the next write would get: every write takes one, a rolled-back DDL statement included.
+_NEXT_XID = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS xid"
+
+
+def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(tmp_path: Path) -> None:
+    bins = _bins(_pg17_bin_dir(), "17.12")
+    root = Path(pg_data_tempdir("nexus_pg17_manifest_"))
+    try:
+        user = pp.bootstrap_superuser()
+        pgdata = _new_cluster(bins, root, user)
+        with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
+            conf.write("autovacuum = off\n")  # its ANALYZE takes transaction ids of its own
+        with PrivateServer(bins, pgdata, tmp_path / "server") as server:
+            runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
+            runner.execute("postgres", "CREATE DATABASE nexus")
+            runner.execute("nexus", _SCHEMA)
+            def next_xid() -> str:
+                return runner.rows("nexus", _NEXT_XID)[0]["xid"]
+
+            before = next_xid()
+
+            manifest = v.take_manifest(runner)
+
+            assert next_xid() == before, "taking the manifest ran a transaction that wrote"
+            # The check can see one: a drop that is rolled back takes an id.
+            runner.rows("nexus", "SELECT 1 AS one", without_indexes=(PCI,))
+            assert next_xid() != before
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    db = manifest.databases["nexus"]
+    assert db.tables["nexus.chunks_t1"] == db.tables["nexus.chunks_t2"] == LEAF_ROWS
+    assert len(db.queries) == len(TENANTS) * 3 * v.QUERIES_PER_GROUP
+    assert all(len(q.top) == v.EXACT_K + v.EXACT_MARGIN and abs(q.top[0][1]) < 1e-6 for q in db.queries)
+    hnsw = {name for name, _, method in db.indexes if method == "hnsw" and "_t" in name}
+    assert len(hnsw) == 3 and set(db.recall) == hnsw, "a baseline for both leaf indexes and the per-collection one"
+    assert all(r >= v.HNSW_RECALL_THRESHOLD for r in db.recall.values())
+    assert v.SourceManifest.from_dict(manifest.to_dict()) == manifest
