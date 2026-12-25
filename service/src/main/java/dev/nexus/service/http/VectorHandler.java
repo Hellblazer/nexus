@@ -876,7 +876,7 @@ public final class VectorHandler implements HttpHandler {
      * values are {@code dimension_mismatch}, {@code unsupported_dimension},
      * {@code statement_timeout} (the collection's statement hit the search bound) and
      * {@code fanout_budget_exhausted} (the fan-out's aggregate wall budget,
-     * {@code NX_SEARCH_FANOUT_BUDGET_MS}, default 20 s, was spent before or while it ran);
+     * {@code NX_SEARCH_FANOUT_BUDGET_MS}, default 25 s, was spent before or while it ran);
      * {@code error} and {@code error_kind} are both {@code null} for a collection that answered. Pool or admission exhaustion, an expired
      * request budget and any other transient database failure fail the whole request with 503.
      *

@@ -1576,7 +1576,7 @@ def _procfs_enumerate() -> list[tuple[int, int, str]]:
         pid = int(entry.name)
         try:
             raw_cmdline = (entry / "cmdline").read_bytes()
-            stat = (entry / "stat").read_text(encoding="utf-8")
+            stat = (entry / "stat").read_bytes()  # comm is raw bytes, not always UTF-8
         except (OSError, ValueError):
             continue  # exited mid-scan, or not ours to read
         # Kernel threads have an empty cmdline — never a conexus process.
@@ -1589,7 +1589,7 @@ def _procfs_enumerate() -> list[tuple[int, int, str]]:
         # ')', so index from the LAST ')': the remainder starts at field 3,
         # making starttime (field 22) index 19.
         try:
-            after = stat[stat.rindex(")") + 1:].split()
+            after = stat[stat.rindex(b")") + 1:].split()
             start_ticks = float(after[19])
         except (ValueError, IndexError):
             continue
@@ -1926,11 +1926,11 @@ def process_state(pid: int, *, platform: str | None = None) -> str | None:
         return None
     if _procfs_available():
         try:
-            stat = (PROCFS_ROOT / str(pid) / "stat").read_text(encoding="utf-8")
+            stat = (PROCFS_ROOT / str(pid) / "stat").read_bytes()  # comm is raw bytes, not always UTF-8
         except OSError:
             return None
         try:
-            return stat[stat.rindex(")") + 1:].split()[0]
+            return stat[stat.rindex(b")") + 1:].split()[0].decode("ascii", "replace")
         except (ValueError, IndexError):
             return None
     try:

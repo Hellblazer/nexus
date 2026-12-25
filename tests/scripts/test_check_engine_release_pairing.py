@@ -234,7 +234,7 @@ def test_nothing_else_in_the_release_workflow_runs_the_check() -> None:
     assert text.count("check_engine_release_pairing.py") == 1
     jobs = yaml.safe_load(text)["jobs"]
     assert [n for n, j in jobs.items() if "check_engine_release_pairing.py" in yaml.safe_dump(j)] == ["create-release"]
-    assert jobs["create-release"]["if"] == "startsWith(github.ref, 'refs/tags/engine-service-v')"
+    assert jobs["create-release"]["if"] == "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/engine-service-v')"
 
 
 def test_create_release_selects_tag_policy_before_release_checks() -> None:

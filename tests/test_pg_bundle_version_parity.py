@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """nexus-m8au7 (review finding): PG_VERSION / PGVECTOR_VERSION are pinned in
-FOUR places — ci.yml (two jobs), engine-service-release.yml, and
-pg-bundle-cache-seed.yml — and the cache handshake between the release
+nine jobs across five workflows — and the cache handshake between the release
 workflow and the seed workflow depends on the pins (and the whole cache KEY
 line) being identical. A version bump applied to one file but not the others
 would mean permanent cache misses at best (silent compile-per-tag
@@ -11,15 +10,24 @@ select the version, so the pins are what must agree.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
+
+import build_pg_bundle_windows as bw
+import pg_bundle_windows_smoke as sm
 
 WORKFLOWS = Path(__file__).parent.parent / ".github" / "workflows"
 
-PINNED_FILES = [
+PINNED_FILES: list[str] = [
     "ci.yml",
+    "local-service-gate-nightly.yml",
+    "windows-pg-bundle-rehearsal.yml",
     "engine-service-release.yml",
     "pg-bundle-cache-seed.yml",
 ]
@@ -180,3 +188,66 @@ def test_macosx_deployment_target_matches_ca3_bundle_test_floor() -> None:
         f"workflow MACOSX_DEPLOYMENT_TARGET={workflow_pin!r} disagrees with "
         f"MACOS_MIN_FLOOR={ca3_floor!r} in {CA3_BUNDLE_TEST}"
     )
+
+
+def _shell_pins(env: dict[str, str]) -> tuple[str, str]:
+    """The PG and pgvector versions scripts/build_pg_bundle.sh resolves under ``env``: its own assignment lines,
+    executed by bash (the rest of the script builds PostgreSQL and is not run)."""
+    sh = (WORKFLOWS.parents[1] / "scripts" / "build_pg_bundle.sh").read_text(encoding="utf-8")
+    lines = [ln for ln in sh.splitlines() if re.match(r"(PG|PGVECTOR)_VERSION=", ln)]
+    assert len(lines) == 2, f"expected the two version assignments, found {lines}"
+    out = subprocess.run(
+        ["bash", "-c", "\n".join(lines) + '\nprintf "%s %s" "$PG_VERSION" "$PGVECTOR_VERSION"'],
+        capture_output=True, text=True, check=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
+    )
+    pg, pgvector = out.stdout.split()
+    return pg, pgvector
+
+
+def _env_blocks_naming_the_pins(node: object, found: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Every mapping in a parsed workflow that sets PG_VERSION or PGVECTOR_VERSION (an ``env:`` block)."""
+    if isinstance(node, dict):
+        if "PG_VERSION" in node or "PGVECTOR_VERSION" in node:
+            found.append({k: str(v) for k, v in node.items() if k in ("PG_VERSION", "PGVECTOR_VERSION")})
+        for value in node.values():
+            _env_blocks_naming_the_pins(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _env_blocks_naming_the_pins(value, found)
+    return found
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS (as in tests/test_pg_bundle_contrib_set.py)")
+def test_the_windows_and_the_shell_builders_resolve_the_same_pins_under_every_workflow_env() -> None:
+    """A PG or pgvector version that differs between the Linux/macOS build script and the Windows builder ships
+    different bundles per platform. Run both resolutions: with no environment (their defaults), and under each
+    ``PG_VERSION``/``PGVECTOR_VERSION`` environment the workflows hand them."""
+    defaults = bw.pins_from_env({})
+    assert _shell_pins({}) == (defaults.pg_version, defaults.pgvector_version)
+    seen = 0
+    for wf in PINNED_FILES:
+        for env in _env_blocks_naming_the_pins(yaml.safe_load((WORKFLOWS / wf).read_text(encoding="utf-8")), []):
+            windows = bw.pins_from_env(env)
+            assert _shell_pins(env) == (windows.pg_version, windows.pgvector_version), (wf, env)
+            assert env == {"PG_VERSION": defaults.pg_version, "PGVECTOR_VERSION": defaults.pgvector_version}, (
+                f"{wf} pins {env}, but the builders default to {defaults}: a workflow build would differ from "
+                "the bundle a default build makes")
+            seen += 1
+    assert seen >= 9, "expected all nine bundle jobs to pin the versions"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS")
+@pytest.mark.parametrize("vector", ["v0.8.7", "v1.0.0"])
+def test_explicit_pg17_pairs_still_override_both_builders(vector: str) -> None:
+    env = {"PG_VERSION": "17.12", "PGVECTOR_VERSION": vector}
+    assert _shell_pins(env) == ("17.12", vector)
+    assert bw.pins_from_env(env) == bw.Pins("17.12", vector, "v2.0.5")
+
+
+@pytest.mark.parametrize("override", [None, "0.8.7"])
+def test_windows_smoke_defaults_to_bundled_vector(monkeypatch: pytest.MonkeyPatch, override: str | None) -> None:
+    observed: dict[str, object] = {}
+    monkeypatch.setattr(sm, "run", lambda **kwargs: observed.update(kwargs))
+    args = ["--expect-vector", override] if override else []
+    assert sm.main(args) == 0
+    assert observed["expect_vector"] == (override or bw.pins_from_env({}).pgvector_version.removeprefix("v"))

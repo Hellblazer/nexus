@@ -15,6 +15,7 @@ postgresql.conf.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import build_pg_bundle_windows as bw
-from tests.test_pg_bundle_windows import stage_bundle
+from tests.test_pg_bundle_windows import LISTING_20, FakeSmokeRunner, _smoke, sm, stage_bundle
 
 REPO = Path(__file__).resolve().parent.parent
 SH = REPO / "scripts" / "build_pg_bundle.sh"
@@ -78,10 +79,10 @@ def _stage(root: Path) -> Path:
     return root
 
 
-def _verify(root: Path) -> subprocess.CompletedProcess[str]:
+def _verify(root: Path, pg_version: str = "17.5") -> subprocess.CompletedProcess[str]:
     script = (
         "set -euo pipefail\n"
-        f'BUNDLE_PREFIX="{root}"\nuname_s="$(uname -s)"\nlog() {{ echo "=== $* ==="; }}\n'
+        f'PG_VERSION="{pg_version}"\nBUNDLE_PREFIX="{root}"\nuname_s="$(uname -s)"\nlog() {{ echo "=== $* ==="; }}\n'
         + _function(SH.read_text(), "control_default_version")
         + _function(SH.read_text(), "has_default_script")
         + _function(SH.read_text(), "verify_and_mark")
@@ -188,21 +189,25 @@ def test_no_workflow_overrides_the_pg_background_pin() -> None:
     ``hashFiles('scripts/build_pg_bundle.sh')``) and the ``-pgbg`` segment (Windows ``cache-key``). A workflow
     env that set it would move the build without moving the shell key."""
     for wf in WORKFLOWS.glob("*.yml"):
-        assert "PG_BACKGROUND_VERSION" not in wf.read_text(), wf.name
+        text = wf.read_text()
+        if wf.name == "engine-service-release.yml":
+            text = text.replace("${{ matrix.variant != 'default' && '-e PG_BACKGROUND_VERSION' || '' }}", "")
+        assert "PG_BACKGROUND_VERSION" not in text, wf.name
     keyed = [
         line
-        for name in ("engine-service-release.yml", "pg-bundle-cache-seed.yml", "ci.yml")
+        for name in ("engine-service-release.yml", "pg-bundle-cache-seed.yml", "ci.yml", "local-service-gate-nightly.yml")
         for line in (WORKFLOWS / name).read_text().splitlines()
         if line.strip().startswith("key: pg-bundle-") and "-pgvector" in line
     ]
-    assert keyed, "non-vacuity: shell-bundle cache keys exist"
+    assert len(keyed) == 6
+    assert all(f"-pgbg{bw.DEFAULT_PG_BACKGROUND_VERSION}-" in k for k in keyed)
     assert all("hashFiles('scripts/build_pg_bundle.sh')" in k for k in keyed), keyed
 
 
 def test_the_windows_cache_key_moves_with_the_pg_background_version() -> None:
-    old = bw.cache_key(bw.Pins("17.5", "v0.8.2", "v2.0.3"), "r", "ab" * 32)
-    new = bw.cache_key(bw.Pins("17.5", "v0.8.2"), "r", "ab" * 32)
-    assert old != new and "-pgbgv2.0.4-" in new
+    old = bw.cache_key(bw.Pins("19.0", "v1.0.0", "v2.0.4"), "r", "ab" * 32)
+    new = bw.cache_key(bw.pins_from_env({}), "r", "ab" * 32)
+    assert old != new and "-pgbgv2.0.5-" in new
 
 
 def test_the_windows_pg_background_command_compiles_both_files_with_the_random_shim() -> None:
@@ -255,8 +260,8 @@ def test_a_tag_that_resolves_to_another_commit_is_refused_before_make(tmp_path: 
 
 @_needs_bash
 def test_a_version_without_a_pin_is_refused_before_it_is_cloned(tmp_path: Path) -> None:
-    proc = _run_build_pg_background(tmp_path, "v2.0.5", PINNED_HEAD)
-    assert proc.returncode == 1 and "no pinned commit for pg_background v2.0.5" in proc.stderr
+    proc = _run_build_pg_background(tmp_path, "v0.0.0", PINNED_HEAD)
+    assert proc.returncode == 1 and "no pinned commit for pg_background v0.0.0" in proc.stderr
     assert not (tmp_path / "work" / "pg_background").exists(), "nothing was cloned"
 
 
@@ -268,3 +273,156 @@ def test_an_upgrade_script_ending_at_the_default_version_is_enough(tmp_path: Pat
     (ext / "pg_trgm--3.1.sql").rename(ext / "pg_trgm--3.0--3.1.sql")
     proc = _verify(root)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@_needs_bash
+def test_qualification_worker_builds_only_from_the_reviewed_commit(tmp_path: Path) -> None:
+    commit = "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93"
+    result = _run_build_pg_background(tmp_path, "v2.0.5", commit)
+    assert result.returncode == 0, result.stderr
+    assert "install" in result.stdout
+    assert bw.PINNED_PG_BACKGROUND_COMMITS["v2.0.5"] == commit
+
+
+@_needs_bash
+@pytest.mark.parametrize("component", ["pg", "pgvector"])
+@pytest.mark.parametrize("trusted", [True, False])
+def test_only_trusted_sources_reach_extract_or_compile(tmp_path: Path, component: str, trusted: bool) -> None:
+    text = SH.read_text()
+    script = """set -euo pipefail
+WORK_DIR="$PWD"
+BUNDLE_PREFIX="$PWD/install"
+PG_VERSION=17.12
+PGVECTOR_VERSION=v1.0.0
+uname_s=Linux
+log() { :; }
+curl() { echo fixture >pg.tar.bz2; }
+tar() { echo EXTRACTED; exit 73; }
+git() { case "$1" in clone) mkdir pgvector ;; rev-parse) echo "$FAKE_HEAD" ;; esac; }
+make() { echo COMPILED; exit 74; }
+"""
+    head = bw.PINNED_PGVECTOR_COMMITS["v1.0.0"] if trusted else "f" * 40
+    script += f"FAKE_HEAD={head}\n"
+    lookup = _function(text, "source_pin")
+    if trusted and component == "pg":
+        # Exercise the real file hash without downloading a PostgreSQL tarball in a unit test.
+        lookup = lookup.replace(bw.PINNED_PG_SHA256["17.12"], hashlib.sha256(b"fixture\n").hexdigest())
+    script += lookup
+    script += _function(text, "build_" + component) + "build_" + component
+    proc = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+    if trusted:
+        code, marker = (73, "EXTRACTED") if component == "pg" else (74, "COMPILED")
+        assert proc.returncode == code and marker in proc.stdout, proc.stderr
+        return
+    assert proc.returncode == 1 and "source mismatch" in proc.stderr
+    assert "EXTRACTED" not in proc.stdout and "COMPILED" not in proc.stdout
+
+
+def test_qualification_sources_match_measured_upstream_bytes() -> None:
+    assert bw.PINNED_PG_SHA256["17.12"] == "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55"
+    assert bw.PINNED_PG_SHA256["19.0"] == "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d"
+    assert bw.PINNED_PGVECTOR_COMMITS["v1.0.0"] == "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc"
+
+
+@_needs_bash
+def test_both_builders_select_the_same_sources() -> None:
+    lookup = _function(SH.read_text(), "source_pin") + 'source_pin "$1"'
+    for name, pins in (("pg", bw.PINNED_PG_SHA256), ("pgvector", bw.PINNED_PGVECTOR_COMMITS)):
+        for version, pin in pins.items():
+            proc = subprocess.run(["bash", "-c", lookup, "--", f"{name}:{version}"],
+                                  capture_output=True, text=True, timeout=10, check=True)
+            assert proc.stdout.strip() == pin
+
+
+def test_pg19_serializes_both_plan_advice_generators() -> None:
+    additions = ["contrib/pg_plan_advice/pgpa_scanner.c", "contrib/pg_plan_advice/pgpa_parser.c"]
+    listing = LISTING_20 + "".join(f"\n{name}: CUSTOM_COMMAND" for name in additions)
+    targets = bw.generated_targets(listing, "19.0")
+    assert len(targets) == 22 and targets[-2:] == additions
+    for version in ("17.5", "17.12"):
+        assert len(bw.generated_targets(LISTING_20, version)) == 20
+        with pytest.raises(bw.BuildError):
+            bw.generated_targets(listing, version)
+    for name in additions:
+        with pytest.raises(bw.BuildError):
+            bw.generated_targets(listing.replace(name, "other/extra_scan.c"), "19.0")
+    with pytest.raises(bw.BuildError):
+        bw.generated_targets(LISTING_20, "19.0")
+
+
+@pytest.mark.parametrize("version", ["17.5", "17.12", "19.0"])
+def test_same_count_grammar_substitution_refused(version: str) -> None:
+    listing = LISTING_20
+    if version == "19.0":
+        for suffix in ("scanner", "parser"):
+            listing += f"\ncontrib/pg_plan_advice/pgpa_{suffix}.c: CUSTOM_COMMAND"
+    with pytest.raises(bw.BuildError, match="src/backend/parser/gram.c"):
+        bw.generated_targets(listing.replace("src/backend/parser/gram.c", "other/extra_scan.c"), version)
+
+
+@pytest.mark.parametrize("version", ["17.5", "17.12", "19.0"])
+def test_worker_compilation_matches_postgres_c_standard(version: str) -> None:
+    dirs = {"includedir": "I", "includedir-server": "S", "libdir": "L"}
+    cmd = bw.pg_background_cl_cmd(Path("worker"), dirs, version)
+    assert ("/std:c11" in cmd[:cmd.index("/link")]) == (version == "19.0")
+    if version == "19.0":
+        assert cmd == bw.pg_background_cl_cmd(Path("worker"), dirs)
+
+
+@_needs_bash
+def test_pg19_refuses_missing_gin_checker(tmp_path: Path) -> None:
+    root = _stage(tmp_path / "bundle")
+    assert _verify(root).returncode == 0
+    missing = _verify(root, "19.0")
+    assert missing.returncode != 0 and "amcheck" in missing.stdout + missing.stderr
+    lib = "amcheck.dylib" if sys.platform == "darwin" else "amcheck.so"
+    (root / "lib/postgresql" / lib).write_bytes(b"checker")
+    ext = root / "share/postgresql/extension"
+    (ext / "amcheck.control").write_text("default_version = '1.5'\n")
+    (ext / "amcheck--1.0.sql").write_text("base")
+    for i in range(5):
+        (ext / f"amcheck--1.{i}--1.{i+1}.sql").write_text("upgrade")
+    assert _verify(root, "19.0").returncode == 0
+    (ext / "amcheck--1.2--1.3.sql").unlink()
+    assert _verify(root, "19.0").returncode != 0
+
+
+@pytest.mark.parametrize("broken", ["", "error", "empty"])
+def test_windows_pg19_checks_physical_gin(tmp_path: Path, broken: str) -> None:
+    class Pg19(FakeSmokeRunner):
+        def capture(self, argv, *, env):
+            if "SELECT version()" in argv[-1]:
+                return 0, "PostgreSQL 19.0, compiled by Visual C++"
+            if "gin_index_check" in argv[-1] and broken != "error":
+                return 0, "" if broken else "gin_index_check passed"
+            return super().capture(argv, env=env)
+
+    runner = Pg19(fail_query="gin_index_check" if broken == "error" else None)
+    if broken:
+        with pytest.raises(sm.SmokeError, match="gin_index_check"):
+            _smoke(tmp_path, runner, windows=False)
+    else:
+        assert any("gin_index_check" in line for line in _smoke(tmp_path, runner, windows=False))
+
+
+@pytest.mark.parametrize("actual", ["170012", "190001", "", "unknown", "190000"])
+def test_windows_held_job_checks_running_version(tmp_path: Path, actual: str) -> None:
+    class Server(FakeSmokeRunner):
+        def capture(self, argv, *, env):
+            if argv[-1] == "SHOW server_version_num":
+                return 0, actual
+            if "gin_index_check" in argv[-1]:
+                return 0, "gin_index_check passed"
+            return super().capture(argv, env=env)
+
+    def run() -> list[str]:
+        out = []
+        sm.smoke(tmp_path, tmp_path / "work", port=5999, expect_vector="0.8.2", expect_pg="19.0",
+                 platform=sm.Platform(windows=False), runner=Server(), base_env={}, emit=out.append)
+        return out
+
+    if actual == "190000":
+        assert any("gin_index_check" in line for line in run())
+    else:
+        with pytest.raises(sm.SmokeError, match="server_version_num"):
+            run()

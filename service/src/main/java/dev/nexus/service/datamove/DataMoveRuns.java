@@ -45,6 +45,60 @@ public final class DataMoveRuns {
     /** What a move's active runs add up to. {@code total} grows as each run is created, so the fraction can fall. */
     public record Progress(long done, long total) { }
 
+    /**
+     * Check before reading the run. Its creator commits autonomously and may not have
+     * published a run id yet. The engine serializes migration calls on its admin role.
+     * Treat any of that role's pg_background workers as potentially still committing,
+     * including workers with no label. Also fence a coordinator left by a lost socket.
+     */
+    static boolean drained(DSLContext admin, String callName) {
+        var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
+        var type = DSL.field(DSL.name("backend_type"), String.class);
+        var name = DSL.field(DSL.name("application_name"), String.class);
+        var state = DSL.field(DSL.name("state"), String.class);
+        var tracking = DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("track_activities"));
+        var caller = name.eq(callName).or(name.startsWith(DataMoveWorker.APPLICATION_NAME_PREFIX).and(name.endsWith("-call")));
+        var busy = type.isNull().or(type.eq("pg_background"))
+            .or(caller.and(state.isNull().or(state.ne("idle"))));
+        return Boolean.TRUE.equals(admin.select(tracking.eq("on").andNotExists(
+            admin.selectOne().from(activity).where(DataMoveOrphans.ours()).and(busy))).fetchSingle().value1());
+    }
+
+    /**
+     * Re-read this run and all boundaries in one snapshot. A nonempty run has contiguous
+     * numbers 0..N. Only N (the terminal high-water mark) must remain unprocessed.
+     * Empty sources have no boundaries. The primary key prevents duplicate numbers.
+     */
+    static boolean reconciled(DSLContext admin, long runId) {
+        return reconciled(admin, runId, false);
+    }
+
+    static boolean reconciled(DSLContext admin, long runId, boolean legacy) {
+        // The deferred 9196f4b schema tracks boundary completions but has no row totals.
+        // Keep all boundary checks there. Only the modern library can reconcile affected rows.
+        var boundaries = DSL.table(DSL.name("dml_utils_data", "migration_boundary"));
+        var affected = DSL.field(DSL.name("rows_affected"), Long.class);
+        var number = DSL.field(DSL.name("boundary_no"), Long.class);
+        var completed = DSL.field(DSL.name("migration_boundary", "completed_at"), OffsetDateTime.class);
+        var reported = DSL.field(DSL.name("total_rows_affected"), Long.class);
+        var r = admin.select(TOTAL, DONE, legacy ? DSL.castNull(Long.class) : DSL.max(reported),
+                DSL.count(number), DSL.count(completed),
+                legacy ? DSL.castNull(Integer.class) : DSL.count(affected), DSL.max(number), DSL.max(number).filterWhere(completed.isNotNull()),
+                legacy ? DSL.castNull(java.math.BigDecimal.class) : DSL.coalesce(DSL.sum(affected), java.math.BigDecimal.ZERO))
+            .from(RUN.leftJoin(boundaries).using(RUN_ID))
+            .where(RUN_ID.eq(runId)).and(ARCHIVED_AT.isNull())
+            .and(DSL.field(DSL.name("migration_run", "completed_at")).isNotNull())
+            .and(DSL.field(DSL.name("migration_run", "cancelled_at")).isNull())
+            .groupBy(TOTAL, DONE).fetchOne();
+        if (r == null) {
+            return false;
+        }
+        long n = r.value1();
+        return r.value2() == n && r.value5() == n
+            && (n == 0 ? r.value4() == 0 : r.value4() == n + 1 && r.value7() == n && r.value8() == n - 1)
+            && (legacy || (r.value6() == n && r.value9().compareTo(java.math.BigDecimal.valueOf(r.value3())) == 0));
+    }
+
     /** The active run of one run label; {@code threads} is the worker count it stores, which a resumed CALL uses. */
     public record ActiveRun(long runId, int sleepMs, OffsetDateTime completedAt, OffsetDateTime cancelledAt,
                             boolean partitionWise, long done, long total, int threads) {

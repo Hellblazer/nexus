@@ -193,14 +193,14 @@ class MainBootEnvValidationIntegrationTest {
         assertRefusedAtValidation(boot("NX_SEARCH_PARTITION", "disabled"), "NX_SEARCH_PARTITION must be on or off");
     }
 
-    /** The boot logs the switch in force: off when unset (the default since nexus-w47y6.16), off when set off, on only when set on. */
+    /** The boot logs the switch in force: on when unset (the default again since nexus-w47y6.19), off when set off, on when set on. */
     @Test
     void theBootLogsTheValueOfTheNxSearchPartitionSwitch() throws Exception {
         Boot unset = boot(null, null);
         Boot off = boot("NX_SEARCH_PARTITION", "off");
         Boot on = boot("NX_SEARCH_PARTITION", "ON");
 
-        assertThat(unset.output()).contains("event=search_partition enabled=false env=NX_SEARCH_PARTITION");
+        assertThat(unset.output()).contains("event=search_partition enabled=true env=NX_SEARCH_PARTITION");
         assertThat(off.reachedMigration()).as(off.output()).isTrue();
         assertThat(off.output()).contains("event=search_partition enabled=false env=NX_SEARCH_PARTITION")
             .doesNotContain("event=pg_session_env_invalid");
@@ -233,7 +233,7 @@ class MainBootEnvValidationIntegrationTest {
             {"NX_EXPORT_PAGE_BYTES", "5", "NX_EXPORT_PAGE_BYTES must be between"},
             {"NX_EXPORT_PAGE_BYTES", "25000000", "NX_EXPORT_PAGE_BYTES must be between"},
             {"NX_EXPORT_MAX_SESSIONS", "9999999999", "NX_EXPORT_MAX_SESSIONS must be between"},
-            {"NX_EXPORT_MAX_SESSIONS", "6", "needs NX_POOL_SIZE of at least 12"},
+            {"NX_EXPORT_MAX_SESSIONS", "7", "needs NX_POOL_SIZE of at least 14"},
         };
         for (String[] c : cases) {
             Boot boot = boot(c[0], c[1]);
@@ -246,8 +246,8 @@ class MainBootEnvValidationIntegrationTest {
             assertThat(boot.output()).as("not an escaped exception").doesNotContain("event=uncaught_exception");
         }
         // the same pool carries a smaller cap
-        Boot ok = bootWith(java.util.Map.of("NX_EXPORT_MAX_SESSIONS", "5"), MIGRATION_START);
-        assertThat(ok.reachedMigration()).as("5 sessions fit the default pool of 10:\n" + ok.output()).isTrue();
+        Boot ok = bootWith(java.util.Map.of("NX_EXPORT_MAX_SESSIONS", "6"), MIGRATION_START);
+        assertThat(ok.reachedMigration()).as("6 sessions fit the default pool of 12:\n" + ok.output()).isTrue();
     }
 
     /**

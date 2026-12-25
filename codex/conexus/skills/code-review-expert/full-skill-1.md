@@ -56,9 +56,9 @@ This package registers no hook at the start of a dispatched agent (whether the t
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
-its. It has its own identity and mailbox. Scratch is for the session. You write nothing to it: your parent keeps anything that has to outlast it.
-A scratch session ID alone cannot receive mail. Check for a bound identity
-with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+its. It has its own identity and mailbox from its first Nexus tool call. Scratch is for the session. You write nothing to it: your parent keeps anything that has to outlast it.
+A scratch session ID alone cannot receive mail, and a thread has no mailbox before its first Nexus tool call. Call
+`mcp__nexus__tuple_subscriptions` to get your identity and address before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
@@ -71,7 +71,7 @@ You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, 
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
-Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__ci_owner_ack`, `mcp__nexus__ci_push_claim`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__ci_owner_ack`, `mcp__nexus__ci_push_claim`, `mcp__nexus__identity_promote`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
 both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other action is not). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
 it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a

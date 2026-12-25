@@ -1,12 +1,12 @@
 ---
 allowed-tools: Bash
-description: Write a handoff document under /tmp capturing session state, branch, beads, T2 entries, and next-step pointers. Chat response is `cat PATH`; user copies it and pastes after /clear to bootstrap the next session.
+description: Write a handoff document under the nexus config directory capturing session state, branch, beads, T2 entries, and next-step pointers. Chat response is `cat PATH`; user copies it and pastes after /clear to bootstrap the next session.
 argument-hint: [topic-or-arc-slug] (optional; defaults to current branch)
 ---
 
 # Continuation prompt builder
 
-Generates a handoff document under `/tmp/` that a future Claude Code session can read to pick up cold. Stores under `/tmp` (purged on reboot by macOS) so we don't accumulate stale handoffs in `~/.cache`. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes.
+Generates a handoff document that a future Claude Code session can read to pick up cold. It is stored at `<nexus config>/continuations/<identity>/<nonce>.md` (`~/.config/nexus` unless `NEXUS_CONFIG_DIR` says otherwise), mode 0600, so it survives a reboot; files over 7 days old are removed when a new one is named. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes.
 
 !`nx command-context continuation`
 
@@ -23,7 +23,7 @@ Any tripped threshold files a bead for its cause (`bd create`), never just a han
 
 ### Step 1: write the full handoff to `<Target file>`
 
-Compose a 9-section handoff document. Each section is load-bearing for a cold pickup; skipping one loses information the next session needs.
+Compose a 9-section handoff document. Each section is load-bearing for a cold pickup; skipping one loses information the next session needs. The file opens with the four header lines of the `### Continuation file` block above, then the title, then sections 2 to 9 as `## ` headings named exactly as below, each with something under it (write "none" where there is nothing), and ends with that block's last line. Then run its `chmod 600`. A restart that hands this file to a fresh session accepts it only when all of that is there. Keep the file under 8,500 characters: a fresh session's startup check can put 9,000 of it into its context, and it has to read any rest from the file.
 
 1. **Title** (`# Continuation: <topic> (YYYY-MM-DD)`) matching the working-state topic line.
 
@@ -59,13 +59,13 @@ The entire chat response is:
 
 Three lines: a one-line hint reminding the user what the command is for, a blank separator, and the bare `cat` command on its own line. The blank line matters: it isolates the command so triple-click selects only the command, not the hint.
 
-Where `<Target file>` is the absolute path from the working-state block. No fence, no backticks, no bullet, no bold around the command. Nothing after the third line.
+Where `<Target file>` is the absolute path on the `**Target file:**` line. No fence, no backticks, no bullet, no bold around the command. Nothing after the third line.
 
 Example complete chat response:
 
     Paste this in the next session after /clear:
 
-    cat /tmp/<project>-continuation-<topic>-<date>.md
+    cat /home/me/.config/nexus/continuations/i12/3f9c0d0e5a7b4c1d9e2f8a6b4c2d0e1f.md
 
 The user selects the third line (mouse drag or triple-click), copies (`cmd-C` or terminal-specific binding), `/clear`s, pastes, hits return. The next session sees `cat <path>` as its first user message, reads the handoff, resumes.
 

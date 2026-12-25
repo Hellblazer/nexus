@@ -19,6 +19,7 @@ import structlog
 from nexus import call_deadline
 from nexus.collection_route import listing_content_type, row_content_type
 from nexus.config import TuningConfig, get_telemetry_config, is_local_mode, load_config
+from nexus.dt_pages import DT_PDF_FACT, DT_PDF_KEY
 from nexus.sensitive_output import tumbler_order_key
 from nexus.sensitivity import ReadSensitivity
 from nexus.context_annotations import (  # noqa: F401 — owner_titles is re-exported: callers import it from here
@@ -605,6 +606,8 @@ def _attach_display_paths(
         )
         if bib := {k: attributed[k] for k in _BIB_FACT_KEYS if k in attributed}:
             r.metadata[OWNER_BIB_KEY] = bib
+        if attributed.get(DT_PDF_FACT):
+            r.metadata[DT_PDF_KEY] = did
         quality_pool = (
             [facts.get(o, {}) for o in live_owners] if r.metadata.get(DOC_ID_INFERRED_KEY) else [attributed]
         )

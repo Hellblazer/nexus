@@ -267,7 +267,7 @@ public final class ValidateConstraintsJobs {
     static EngineJobs.Outcome failure(EngineJobs.Job<Progress> job, Throwable thrown) {
         log.warn("event=chash_validate_failed cause={}", thrown.toString(), thrown);
         if (thrown instanceof AdminDdlSession.Refused r
-                && ("57P01".equals(r.sqlState()) || (r.sqlState() != null && r.sqlState().startsWith("08")))) {
+                && dev.nexus.service.db.LostConnectionRetry.isLostConnectionState(r.sqlState())) {
             // the backend was ended under the job (the schema walk terminates a validator, or the server restarted)
             return failed(503, "connection_lost", "the job's database session was ended (a schema migration or a server "
                 + "restart); a constraint already validated stays validated and a rerun resumes at the next one");

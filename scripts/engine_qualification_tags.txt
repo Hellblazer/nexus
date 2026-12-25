@@ -1,1 +1,11 @@
 # One engine-service-vX.Y.Z per line. Register RDR-272 candidates before tagging.
+# A comment takes a whole line. Keep the line of a failed candidate: its tag exists and must stay held.
+#
+# v1.0.0 (4e5b01d70c, draft 495265374) failed qualification on engine bugs and will never be published.
+# Evidence: T2 nexus memory 64692 and 64670. Superseded by v1.0.1. See docs/engine-qualifications/README.md.
+engine-service-v1.0.0
+# v1.0.1 (5a5f81b64f, draft 495715358) failed qualification: the session-token mint replayed an upsert after a lost
+# commit acknowledgement (nexus-lyfv5). It will never be published. Superseded by v1.0.2.
+engine-service-v1.0.1
+# Successor of v1.0.1, cut from a commit that carries the mint fix (a7432a5ac4 or later). Listing it authorizes no tag.
+engine-service-v1.0.2

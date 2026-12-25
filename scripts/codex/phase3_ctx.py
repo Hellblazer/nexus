@@ -495,7 +495,7 @@ def nexus_server_config(cmd: list[str] | str, env: dict[str, str], enabled_tools
     (the throwaway home's own ``env`` plus only the keys that point at the engine). ``enabled_tools`` restricts the model to
     those tools of the server; the hook is not a model tool and is unaffected."""
     keys = ("NX_MCP_HOST", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_STORAGE_BACKEND", "NX_ALLOW_PROD_WRITE",
-            "NEXUS_CONFIG_DIR", "HOME", "TMPDIR")
+            "NEXUS_CONFIG_DIR", "HOME", "TMPDIR", "NX_NO_TELEMETRY")
     parts = [cmd] if isinstance(cmd, str) else list(cmd)
     keys = keys + tuple(k for k in env if k.startswith("STUB_"))
     lines = "".join(f"{k} = {json.dumps(env[k])}\n" for k in keys if k in env)
@@ -583,8 +583,21 @@ def only_identity(engine: StubIdentityEngine, who: str, since_s: float, what: st
     return len(reads)
 
 
+def bind_thread(ctx: Ctx, app: Any, thread: str, engine: StubIdentityEngine) -> None:
+    """Make the thread's first nexus tool call, a read of a mailbox nobody sends to. A thread binds its identity on such a
+    call and never on the prompt hook's mail check (RDR-268), so a check that mails a thread binds it first. A bind that
+    failed leaves the call itself answering, so the sign of one is that the engine issued no token. The pause keeps this
+    call's requests out of the next prompt's window."""
+    args = {"subspace": "mailbox/i999", "keys_pattern": {"to": "i999"}, "n": 1}
+    issued = len(engine.issued)
+    call = app.rpc("mcpServer/tool/call", {"threadId": thread, "server": "nexus", "tool": "tuple_rd", "arguments": args}, seconds=60)
+    if len(engine.issued) == issued:
+        raise AssertionError(f"the engine issued no identity token for the thread's first tool call: {str(call)[:200]}")
+    ctx.sleep(0.1)
+
+
 def codex_identity(engine: StubIdentityEngine) -> str:
-    """The identity the Codex thread's server bound: the first the stand-in minted (the thread's prompt runs before the peer)."""
+    """The identity the Codex thread's server bound: the first the stand-in minted (the thread is bound before the peer is made)."""
     if not engine.issued:
         raise NotImplementedPart("the Codex thread's server never reached the stand-in engine, so there is no identity to mail")
     return engine.issued[0].identity

@@ -76,8 +76,8 @@ jobs:
     env:
       # Pinned for determinism — MUST match ci.yml's CA-3 job so the cache
       # key resolves the bundle pg-bundle-cache-seed.yml seeds on main.
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       MANYLINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
@@ -156,13 +156,13 @@ jobs:
       - name: Restore compiled PG bundle cache
         # Same key as ci.yml's CA-3 job / pg-bundle-cache-seed.yml (main-seeded
         # caches are restorable from every branch). The bundle provides
-        # PG17 + pgvector for the throwaway cluster AND unlocks the CA-3
+        # PG19 + pgvector for the throwaway cluster AND unlocks the CA-3
         # bundle test family inside the gate run.
         id: pg-bundle-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
-          key: pg-bundle-linux-amd64-ubuntu-latest-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-${{ env.MANYLINUX_IMAGE }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-linux-amd64-ubuntu-latest-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ env.MANYLINUX_IMAGE }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build PG + pgvector bundle from source (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
@@ -379,8 +379,8 @@ jobs:
     # 2026-11-03..11 and setup before it about 5; 40 is about twice that.
     timeout-minutes: 40
     env:
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       MANYLINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
@@ -459,13 +459,13 @@ jobs:
       - name: Restore compiled PG bundle cache
         # Same key as ci.yml's CA-3 job / pg-bundle-cache-seed.yml (main-seeded
         # caches are restorable from every branch). The bundle provides
-        # PG17 + pgvector for the throwaway cluster AND unlocks the CA-3
+        # PG19 + pgvector for the throwaway cluster AND unlocks the CA-3
         # bundle test family inside the gate run.
         id: pg-bundle-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
-          key: pg-bundle-linux-amd64-ubuntu-latest-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-${{ env.MANYLINUX_IMAGE }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-linux-amd64-ubuntu-latest-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ env.MANYLINUX_IMAGE }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build PG + pgvector bundle from source (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'

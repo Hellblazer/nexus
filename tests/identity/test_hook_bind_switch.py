@@ -42,7 +42,7 @@ def _hook(tmp_path: Path, env: dict[str, str]):
 def test_the_switch_binds_nothing_says_so_and_builds_no_client(tmp_path: Path, built: _Calls) -> None:
     got = _hook(tmp_path, {"NX_IDENTITY_BIND": "0"})
     assert built.built == 0, "no IdentityClient is constructed, so no engine call is possible"
-    assert got.outcome is None and got.sweep is None
+    assert got.outcome is None and got.sweep_request is None
     assert len(got.notices) == 1 and "NX_IDENTITY_BIND=0" in got.notices[0] and "binds nothing" in got.notices[0]
     assert not (tmp_path / "config").exists(), "no pending file or token file is written either"
 

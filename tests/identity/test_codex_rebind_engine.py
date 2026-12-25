@@ -29,7 +29,7 @@ from structlog.testing import capture_logs
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus import mcp_infra
 from nexus.identity import token_header
-from nexus.identity.bind_client import IdentityUnavailableError
+from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.mcp import identity_lease, subscriptions, thread_identity
 from nexus.mcp import mail_peek as mp
 from nexus.mcp.identity_lease import TOKEN_LAPSED_NOTICE, IdentityLease, ProcessSession
@@ -54,7 +54,7 @@ class _Flaky:
         self.release_error: Exception | None = None
         self.release_outages = 0     # release attempts the engine cannot be reached for before it answers again
 
-    def bind(self, identity, event, *args, **kwargs):
+    def bind_ephemeral_thread(self, identity, event, *args, **kwargs):
         if event == "release" and self.release_error is not None:
             raise self.release_error
         if event == "release" and self.release_outages > 0:
@@ -64,7 +64,7 @@ class _Flaky:
             self.starts += 1
             if self.down:
                 raise IdentityUnavailableError("the engine cannot be reached")
-        return self._client.bind(identity, event, *args, **kwargs)
+        return self._client.bind_ephemeral_thread(identity, event, *args, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self._client, name)
@@ -99,7 +99,8 @@ class _Codex:
         deps = mp.Deps(scope=lambda: f"thread:{thread_identity.current_thread()}", token=token_header.verified_current,
                        capability=lambda timeout: True,
                        read=self._read,
-                       identity_of=lambda: (lambda session: ""), held_by=thread_identity.held_by)
+                       identity_of=lambda: (lambda session: ""), held_by=thread_identity.held_by,
+                       no_identity=thread_identity.no_identity)
         server = MCPServer("probe")
 
         @server.tool()
@@ -360,7 +361,31 @@ def row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prom
         assert codex.who(server)["identity"] == before["identity"] and codex.leases[0].bound
 
 
+def row_a_prompt_makes_no_identity_and_takes_up_the_one_a_tool_call_made(world: World) -> None:
+    """nexus-fban1: the prompt's mail look on a thread the engine has never seen leaves the session index empty; the first
+    tool call binds; after a restart a look, before any tool call, takes the identity up and reads its mail."""
+    with _codex(world) as codex:
+        sid = thread_identity.thread_session_id(codex.thread)
+        first = codex.process(4801)
+        assert [codex.peek(first), codex.peek(first)] == ["", ""]
+        with pytest.raises(IdentityApiError) as unknown:
+            world.client.session(sid)
+        assert unknown.value.status == 404, "the looks made nothing"
+
+        identity = codex.who(first)["identity"]
+        assert identity and world.client.session(sid)["identity"] == identity
+        sent = codex.send(identity, "after-the-first-call")
+        codex.exit(4801)
+
+        second = codex.process(4802)
+        shown = codex.peek(second)
+        assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, shown
+        assert codex.who(second)["identity"] == identity
+        assert world.events(identity).count("start") == 1, "taken up again, not bound anew"
+
+
 ROWS = (
+    row_a_prompt_makes_no_identity_and_takes_up_the_one_a_tool_call_made,
     row_mail_left_at_a_threads_address_before_a_restart_is_reached_after_the_rebind,
     row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the_rebind,
     row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_delivers_the_mail_sent_during_the_lapse,

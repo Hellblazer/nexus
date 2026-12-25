@@ -437,15 +437,18 @@ class PciBuilderSessionIntegrationTest {
         PciCatalog.Leaf leaf = leaf(M1024, T1);
         PciBuilderSession first = adminSession();
         PciBuilderSession second = adminSession();
+        assertThat(second.decided()).as("before its first pass the state is the default, not a finding (the rebuild route says unknown)").isFalse();
 
         try (PciBuilderSession.Pass holder = first.open()) {
             assertThat(holder.state()).isEqualTo(BuilderState.OK);
+            assertThat(first.decided()).isTrue();
             assertThat(holdersOf(PciBuilderSession.PCI_BUILDER_ADVISORY_LOCK_KEY))
                 .as("the pass holds the builder lock for its whole length").isEqualTo(1);
 
             try (PciBuilderSession.Pass peer = second.open()) {
                 assertThat(peer.state()).isEqualTo(BuilderState.STANDBY);
                 assertThat(second.state()).isEqualTo(BuilderState.STANDBY);
+                assertThat(second.decided()).isTrue();
                 assertThat(peer.build(leaf, 1024, collection)).isEqualTo(DdlOutcome.INACTIVE);
             }
             assertThat(indexOn(M1024, T1, PciCatalog.indexName(M1024, T1, collection)))

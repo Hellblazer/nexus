@@ -23,6 +23,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from nexus.hooks.identity_bind import bind_at_session_start
+from nexus.hooks.identity_sweep_child import run_sweep
 from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError
 from nexus.identity.delegated import (
     check_dispatcher, clean_delegated_files, clean_delegated_tmp, delegated_dir, delegated_token_path,
@@ -647,10 +648,10 @@ def test_the_sweep_records_gone_for_a_dead_dispatchers_delegated_identity_and_le
         assert box.engine.bound(ident)["state"] == "lapsed" and box.engine.bound(ident)["gone_at"]
         assert box.events(ident) == ["gone"]
     assert box.engine.bound(alive)["state"] == "live" and box.engine.bound(remote)["state"] == "live"
-    # a second sweep records nothing more: the engine answers recorded:false and the sweep reports none
+    # a second sweep records nothing more: a row already recorded gone is sent nothing
     again = sweep_delegated(box.engine, box.procs, sweep_host(box.engine, box.procs, host=HOST, own=None,
                                                               identity_dir=box.identity_dir).delegated_views, host=HOST)
-    assert again == []
+    assert again == [] and len(box.engine.ids_called("gone")) == 2
 
 
 def test_a_credential_that_may_not_report_gone_ends_the_delegated_sweep_quietly(box: Machine) -> None:
@@ -689,6 +690,15 @@ def test_stale_temp_files_in_the_delegated_directory_are_removed_and_fresh_ones_
     assert clean_delegated_tmp(box.identity_dir / "missing") == []
 
 
+def _start(box: Machine) -> Any:
+    """One SessionStart: the hook's identity leg, then the sweep its detached child runs."""
+    result = bind_at_session_start("sid-500", "startup", env={}, claude_pid=500, procs=box.procs, client=box.engine,
+                                   config_dir=box.config, clock=lambda: 1_000.0, sleep=lambda s: None)
+    assert result.sweep_request is not None, "the leg asked for a sweep"
+    run_sweep(box.engine, box.procs, result.sweep_request, now=lambda: 1_000.0, start_at=lambda n: 0)
+    return result
+
+
 def test_the_hook_removes_stale_delegated_temp_files_but_not_after_a_403(box: Machine) -> None:
     box.procs.start(500, T1, session_id="sid-500", name="", started_at=500_000)
     box.procs.procs[100] = T0
@@ -698,26 +708,23 @@ def test_the_hook_removes_stale_delegated_temp_files_but_not_after_a_403(box: Ma
     stale.write_text("x", encoding="utf-8")
     os.utime(stale, (time.time() - 700, time.time() - 700))
     dead = _delegated(box, 301)
-    hook = lambda: bind_at_session_start("sid-500", "startup", env={}, claude_pid=500, procs=box.procs, client=box.engine,  # noqa: E731
-                                         config_dir=box.config, clock=lambda: 1_000.0, sleep=lambda s: None)
     _forbid_gone(box)
-    hook()
+    _start(box)
     assert stale.exists() and delegated_token_path(box.identity_dir, dead).exists(), "a sweep that ended on a 403 cleans nothing"
     del box.engine.gone                                                       # the real route again
-    hook()
+    _start(box)
     assert not stale.exists() and not delegated_token_path(box.identity_dir, dead).exists()
 
 
 def test_the_session_start_hook_runs_both_for_a_dead_dispatcher(box: Machine, tmp_path: Path) -> None:
-    """The hook leg end to end: its own bind, then the sweep, then the delegated sweep and the file cleanup."""
+    """SessionStart end to end: the hook's own bind, then the sweep, the delegated sweep and the file cleanup."""
     box.procs.start(500, T1, session_id="sid-500", name="", started_at=500_000)
     box.procs.procs[300] = T1
     box.procs.procs[100] = T0                                                # the parent seat's holder runs (no registry file)
     alive = _delegated(box, 300)
     dead = _delegated(box, 301)
 
-    result = bind_at_session_start("sid-500", "startup", env={}, claude_pid=500, procs=box.procs, client=box.engine,
-                                   config_dir=box.config, clock=lambda: 1_000.0, sleep=lambda s: None)
+    result = _start(box)
 
     assert result.outcome is not None and result.outcome.action == "ephemeral"
     assert [c[0] for c in box.engine.ids_called("gone")] == [dead]
@@ -743,8 +750,7 @@ def test_a_hook_sweep_that_ended_on_a_403_deletes_no_delegated_token_file(box: M
         box.engine.stage(kind="seat", name="crashed", state="live", generation=1,
                          holder={"host": HOST, "pid": 700, "started_at": 700_000, "proc_start": T0, "session_id": "x"})
     _forbid_gone(box)
-    bind_at_session_start("sid-500", "startup", env={}, claude_pid=500, procs=box.procs, client=box.engine,
-                          config_dir=box.config, clock=lambda: 1_000.0, sleep=lambda s: None)
+    _start(box)
     assert delegated_token_path(box.identity_dir, dead).exists()
     assert box.engine.bound(dead)["state"] == "live"
 

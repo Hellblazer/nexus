@@ -240,8 +240,8 @@ jobs:
       run:
         shell: pwsh
     env:
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       PG_BUNDLE_RUNNER: win-release
       NX_TEST_T2_SUBSTRATE: none
     steps:
@@ -275,7 +275,7 @@ jobs:
         run: |
           # The smoke refuses to run while the recorded build prefix still exists.
           Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP 'rehearsal-bundle')
-          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive (Join-Path $env:RUNNER_TEMP 'rehearsal-dist\nexus-pg-windows-x64.txz')
+          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive (Join-Path $env:RUNNER_TEMP 'rehearsal-dist\nexus-pg-windows-x64.txz') --expect-pg $env:PG_VERSION --expect-vector ($env:PGVECTOR_VERSION.Substring(1))
 
       - name: Keep the archive for the engine job
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -482,9 +482,17 @@ jobs:
       # --durations=40) and count its spawns (about 70 ms each on native Windows); a spawn-heavy file goes in
       # git-guard-windows or a job of its own. The three git-guard files (about 17,000 spawns, 1753 s serially)
       # pushed this job past its limit on six develop runs before they moved.
+      # tests/hooks/test_nx_setup_dead_run.py and tests/daemon/test_proc_enumeration_non_utf8_posix.py (nexus-lyfv5) read
+      # Linux /proc zombie state and the /proc enumeration, so each module skips on win32 (3 and 1 skips). Run here they
+      # pushed the count to 215 against the ceiling of 211 (0 failed, develop f2f7ee2b00, run 51524946762). The state
+      # reader's case that runs everywhere stays in the set (tests/daemon/test_proc_stat_non_utf8.py).
+      # tests/hooks/test_hook_launcher_cwd.py (nexus-7t5q1) skips its whole module on win32 (its planted interpreters are POSIX
+      # shell scripts) and parametrizes over every uv-launched hook entry, so each new hook added a skip: nexus-7t5q1's
+      # SessionStart entry and its three POSIX-only tests took the count to 215 against 211 (develop 758ae6a94d, run
+      # 51663864071). Its Windows evidence is tests/hooks/test_hook_launcher_cwd_real_windows.py, which stays in the set.
       - name: Windows test set
         run: |
-          uv run --python 3.13 --frozen pytest --ignore=tests/daemon/test_service_stop_mineru.py --ignore=tests/daemon/test_stop_flagless_start_real_processes.py --ignore=tests/daemon/test_spawn_lock_hold.py --ignore=tests/daemon/test_storage_service_running.py --ignore=tests/hooks/test_session_facts_posix.py --ignore=tests/daemon/test_legacy_chash_guard_real_pg.py --ignore=tests/daemon/test_storage_stop_invisible.py --ignore=tests/daemon/test_stop_real_processes_posix.py --ignore=tests/hooks/test_compact_outcome_harness_posix.py --ignore=tests/hooks/test_codex_git_guard_posix.py --ignore=tests/hooks/test_session_state_post.py --ignore=tests/hooks/test_session_state_post_tmux.py --ignore=tests/hooks/test_session_state_post_process.py --ignore=tests/hooks/test_interpreter_same_base.py --ignore=tests/hooks/test_mailbox_drain_reexec_gate.py tests/daemon/ tests/test_process_group_safety.py tests/test_session_sweep_orphan_trackers.py tests/test_win_console.py tests/test_winsec.py tests/test_winproc_core.py tests/test_append_atomic.py tests/test_install_generation_real_windows.py tests/test_install_lease_windows.py tests/test_session_end_real_windows.py tests/test_mcp_win_stdin.py tests/test_mcp_win_stdin_real_windows.py tests/test_os_trust_store.py tests/test_mcpb_bootstrap.py tests/test_mcpb_launcher_venv.py tests/test_pg_ctl_console_isolation_real_windows.py tests/test_off_cwd_resolver_real_windows.py tests/hooks/ tests/test_install_ps1.py tests/test_install_ps1_iex_and_registry.py tests/test_install_source.py tests/test_pdf_stack.py tests/test_installer_rebuild.py tests/test_mineru_cmd.py tests/test_mineru_spawn_windows_flags.py tests/test_context.py::TestSubagentHookInjection tests/test_context.py::TestSessionHookInjection -p no:cacheprovider -q -rs --junitxml=windows-tests-junit.xml
+          uv run --python 3.13 --frozen pytest --ignore=tests/daemon/test_service_stop_mineru.py --ignore=tests/daemon/test_stop_flagless_start_real_processes.py --ignore=tests/daemon/test_spawn_lock_hold.py --ignore=tests/daemon/test_storage_service_running.py --ignore=tests/hooks/test_session_facts_posix.py --ignore=tests/daemon/test_legacy_chash_guard_real_pg.py --ignore=tests/daemon/test_storage_stop_invisible.py --ignore=tests/daemon/test_stop_real_processes_posix.py --ignore=tests/hooks/test_compact_outcome_harness_posix.py --ignore=tests/hooks/test_codex_git_guard_posix.py --ignore=tests/hooks/test_session_state_post.py --ignore=tests/hooks/test_session_state_post_tmux.py --ignore=tests/hooks/test_session_state_post_process.py --ignore=tests/hooks/test_interpreter_same_base.py --ignore=tests/hooks/test_mailbox_drain_reexec_gate.py --ignore=tests/hooks/test_nx_setup_dead_run.py --ignore=tests/daemon/test_proc_enumeration_non_utf8_posix.py --ignore=tests/hooks/test_hook_launcher_cwd.py tests/daemon/ tests/test_process_group_safety.py tests/test_session_sweep_orphan_trackers.py tests/test_win_console.py tests/test_winsec.py tests/test_winproc_core.py tests/test_append_atomic.py tests/test_install_generation_real_windows.py tests/test_install_lease_windows.py tests/test_session_end_real_windows.py tests/test_mcp_win_stdin.py tests/test_mcp_win_stdin_real_windows.py tests/test_os_trust_store.py tests/test_mcpb_bootstrap.py tests/test_mcpb_launcher_venv.py tests/test_pg_ctl_console_isolation_real_windows.py tests/test_off_cwd_resolver_real_windows.py tests/hooks/ tests/test_install_ps1.py tests/test_install_ps1_iex_and_registry.py tests/test_install_source.py tests/test_pdf_stack.py tests/test_installer_rebuild.py tests/test_mineru_cmd.py tests/test_mineru_spawn_windows_flags.py tests/test_context.py::TestSubagentHookInjection tests/test_context.py::TestSessionHookInjection -p no:cacheprovider -q -rs --junitxml=windows-tests-junit.xml
 
       # A run that skipped itself on Windows would pass having proved nothing. The
       # floor is sized from the measured run above: junit counts an xfail as a skip,

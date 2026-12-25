@@ -28,6 +28,7 @@ COMMANDS_DIR = Path(__file__).parent.parent / "src" / "nexus" / "commands"
 _NOT_COMMANDS = {
     "_helpers.py", "_provision.py", "__init__.py", "__pycache__", "service_pg_upgrade.py", "service_note_uri_pairs.py",
     "preflight_doctor.py", "claude_md_language.py", "pdf_process_preamble.py", "commit_scope_block.py",
+    "continuation_target.py",  # helper for command_context continuation --target (nexus-7t5q1)
 }
 
 

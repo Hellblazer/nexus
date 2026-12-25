@@ -4,7 +4,9 @@
 Codex never hands its thread id to a stdio server: ``CODEX_THREAD_ID`` is a shell-tool variable and is not in the
 environment of an MCP child. What Codex does send is ``_meta.threadId`` (and ``_meta.sessionId``) on every ``tools/call``
 (``mcp_tool_call.rs`` at rust-v0.177.4). Under ``NX_MCP_HOST=codex`` this module reads it and binds a session identity
-from it, on the first call of each thread:
+from it, on the first nexus tool call of each thread. ``mailbox_peek``, which the prompt hook calls before every prompt,
+is a look and not such a call (nexus-fban1): it takes up the identity the thread already has, live, and creates none
+(:func:`identity_lease.resume_only`), so a thread that only takes prompts has no identity and no mailbox. The binding:
 
 * the session id is derived from the thread id (:func:`thread_session_id`), so the same thread has the same session id
   in every process that serves it;
@@ -24,8 +26,8 @@ from it, on the first call of each thread:
   ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
   no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
 * a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held
-  (its identity is released, see :data:`MAX_THREADS`);
-  never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
+  (its identity is released, see :data:`MAX_THREADS`); leases that hold no identity are counted apart and push out none
+  that does; never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
   keeps one identity from its first token lookup to its last;
 * a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
   at shutdown. Its flagged rows are written to T2 first (:func:`_drain_store`), so ``scratch_manage flag`` is kept past
@@ -58,7 +60,8 @@ _log = structlog.get_logger(__name__)
 
 _NAMESPACE = thread_session.NAMESPACE
 _THREAD_ID = thread_session.THREAD_ID
-#: Leases kept at once; the least recently used is let go and its ephemeral identity RELEASED (RDR-268 Step 8, Sam 2026-12-18),
+#: Leases that hold an identity kept at once, and as many again that hold none (a thread only looked at, nexus-fban1); the
+#: least recently used of each is let go. A let-go lease's ephemeral identity is RELEASED (RDR-268 Step 8, Sam 2026-12-18),
 #: so another process that serves the thread takes the same identity up at once, and a thread that comes back to this process
 #: takes it up again (one ``started_at`` per session). The release runs on a worker of its own, never on the thread that
 #: serves a call (:class:`_Release`): the evicted lease keeps renewing until the release is settled, an attempt that cannot
@@ -152,6 +155,12 @@ def _call_lease() -> Any | None:
     thread_id, identities = _THREAD.get(), _IDENTITIES
     return (identity_lease.current() if _NO_THREAD_CALL.get()
             else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+
+
+def no_identity() -> bool:
+    """Whether the call's own thread has no identity to look at: its lease asked, found none to take up, and made none
+    because only a look had asked (:func:`identity_lease.resume_only`)."""
+    return bool(getattr(_call_lease(), "nothing_to_take_up", False))
 
 
 def suspect_current(held: str | None = None) -> None:
@@ -335,16 +344,20 @@ class ThreadIdentities:
             return self._leases.get(thread_id)
 
     def ensure(self, thread_id: str) -> Any | None:
-        """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed. A thread
-        let go to keep the cap has its lease shut down and its subscription set dropped; never the thread just served and
-        never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller on the event loop runs it in a
-        thread. The lease is made outside the registry lock, which :meth:`pin` and :meth:`unpin` take on the event loop:
-        the first caller for a thread reserves the slot and builds, any other caller for it waits for that build."""
+        """The lease of *thread_id*, made on first use and made ready for the work at hand: bound, or recovered when its
+        token lapsed; under :func:`identity_lease.resume_only` it takes up the thread's identity and creates none. A thread
+        let go to keep the cap (:meth:`_over_threads_locked`) has its lease shut down and its subscription set dropped;
+        never the thread just served and never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller
+        on the event loop runs it in a thread. The lease is made outside the registry lock, which :meth:`pin` and
+        :meth:`unpin` take on the event loop: the first caller for a thread reserves the slot and builds, any other caller
+        for it waits for that build."""
         with self._lock:
             if self._closed:
                 return None
-            self._served[thread_id] = None
-            self._served.move_to_end(thread_id)
+            # a look loads no subscription set, so a thread only ever looked at takes none of the set slots
+            if thread_id in self._served or not identity_lease.looking():
+                self._served[thread_id] = None
+                self._served.move_to_end(thread_id)
             lease = self._leases.get(thread_id) if self._build is not None else None
             making = None
             owner = False
@@ -363,11 +376,12 @@ class ThreadIdentities:
         with self._lock:
             if lease is not None and self._leases.get(thread_id) is lease:
                 self._leases.move_to_end(thread_id)
-            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
+        if lease is not None:
+            lease.ensure_live()
+        # after the bind: a thread takes an identity slot by holding an identity
+        with self._lock:
+            forgotten, dropped = self._over_threads_locked(thread_id) if not self._closed else ([], [])
         self._release(forgotten, dropped)
-        if lease is None:
-            return None
-        lease.ensure_live()
         return lease
 
     async def ensure_for_call(self, thread_id: str, deadline: float | None) -> bool:
@@ -462,25 +476,32 @@ class ThreadIdentities:
             forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
         self._release(forgotten, dropped, background=True)
 
-    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, _Release]]]:
-        """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
-        used one, and never a thread with a call in flight: it is let go when its last call ends. Only the registry's own
-        books are touched here: the subscription cache is reached by :meth:`_release`, with this lock released, because a
-        set that is loading holds the cache lock and reaches :meth:`lease` for the token header."""
-        forgotten = self._least_used(self._served)
+    def _over_threads_locked(self, serving: str | None = None) -> tuple[list[str], list[tuple[str, _Release]]]:
+        """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Leases that hold an
+        identity and leases that hold none (a thread only looked at, a bind that has not succeeded) are counted apart, so
+        the second kind never pushes out the first. Never the most recently used one or *serving*, and never a thread with
+        a call in flight: it is let go when its last call ends. Only the registry's own books are touched here: the
+        subscription cache is reached by :meth:`_release`, with this lock released, because a set that is loading holds the
+        cache lock and reaches :meth:`lease` for the token header."""
+        forgotten = self._least_used(list(self._served), (serving, next(reversed(self._served), None)))
         for thread_id in forgotten:
             del self._served[thread_id]
-        dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in self._least_used(self._leases)]
+        holding = [t for t, lease in self._leases.items() if getattr(lease, "identity", None) is not None]
+        held = set(holding)
+        empty = [t for t in self._leases if t not in held]
+        keep = (serving, next(reversed(self._leases), None))
+        victims = self._least_used(holding, keep) + self._least_used(empty, keep)
+        dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in victims]
         for t, release in dropped:
             self._releases.setdefault(t, []).append(release)
         return forgotten, dropped
 
-    def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
+    def _least_used(self, held: list[str], keep: tuple[str | None, ...]) -> list[str]:
         victims: list[str] = []
-        for candidate in list(held)[:-1]:
+        for candidate in held:
             if len(held) - len(victims) <= MAX_THREADS:
                 break
-            if not self._busy.get(candidate):
+            if candidate not in keep and not self._busy.get(candidate):
                 victims.append(candidate)
         return victims
 
@@ -710,6 +731,56 @@ def call_session_id() -> str | None:
     return None if thread_id is None or _IDENTITIES is None else thread_session_id(thread_id)
 
 
+def identity_promote(name: str) -> str:
+    """Give this Codex thread's temporary identity a permanent seat name, keeping its mailbox. Use only at the user's
+    explicit request. Choose a unique name of up to 64 letters, digits, dots, underscores or hyphens starting with
+    a letter or digit. Identity IDs are reserved.
+    """
+    from contextlib import closing  # noqa: PLC0415
+
+    from mcp.server.mcpserver.exceptions import ToolError  # noqa: PLC0415
+
+    from nexus.identity import token_contract  # noqa: PLC0415
+    from nexus.identity.bind_client import IdentityApiError, IdentityClient  # noqa: PLC0415
+
+    # The pinned lease is the only source of authority. No launcher, token file, tree root or caller-supplied target.
+    sid = call_session_id()
+    record = _IDENTITIES.record() if sid and _IDENTITIES is not None else None
+    if not sid or record is None or record.session_id != sid or not token_contract.usable(record.token, record.expires_at):
+        raise ToolError("This Codex thread has no live Nexus binding. Check tuple_subscriptions.")
+    try:
+        with closing(IdentityClient.from_config()) as client:
+            # Check the index even on a local engine whose tenant credential alone would authorize promotion.
+            indexed = client.session(sid)
+            if (indexed.get("identity") != record.identity or indexed.get("state") != "live"
+                    or indexed.get("generation") != record.generation or indexed.get("current_generation") != record.generation):
+                raise ToolError("This thread's binding changed. Check tuple_subscriptions before trying again.")
+            if indexed.get("kind") != "ephemeral":
+                raise ToolError("Only a temporary identity can be promoted.")
+            # The index retains older sessions even when the same process changed session without a generation bump.
+            current = client.show(record.identity)
+            holder = current.get("holder") or {}
+            if (current.get("state") != "live" or current.get("generation") != record.generation
+                    or any(holder.get(key) != getattr(record, key) for key in ("host", "pid", "started_at", "session_id"))
+                    or not token_contract.usable(record.token, record.expires_at)):
+                raise ToolError("This thread no longer holds the binding. Check tuple_subscriptions.")
+            view = client.promote_thread(record, name)
+    except ToolError:
+        raise
+    except IdentityApiError as exc:
+        if exc.status == 404:
+            raise ToolError("Nexus could not find the guarded promotion route or identity. Check the engine version.") from None
+        reason = {"name_taken": "That seat name is taken.", "reserved_name": "Identity IDs are reserved.",
+                  "bad_name": "Invalid seat name.", "not_ephemeral": "Only a temporary identity can be promoted."}
+        raise ToolError(reason.get(exc.code, "Nexus refused promotion. Check this thread's binding.")) from None
+    except Exception:  # noqa: BLE001 — never serialize a credential provider's exception to the caller
+        raise ToolError("Nexus could not confirm promotion. Check the identity before retrying.") from None
+    if view.get("id") != record.identity or view.get("kind") != "seat" or view.get("name") != name:
+        raise ToolError("The engine did not confirm the requested seat.")
+    note = " The board title was already taken and stayed unchanged." if view.get("board_retitle") == "title_taken" else ""
+    return f"{record.identity} is now the seat {name}. Mailbox: mailbox/{record.identity}.{note}"
+
+
 def call_tree_session_id() -> str | None:
     """The session id of the call's thread tree (the root thread's, for a spawned child), which T1 scratch and the
     tier-write telemetry are scoped by; None where :func:`call_session_id` is."""
@@ -803,10 +874,16 @@ def _build_lease(host: str) -> Callable[[str], Any]:
 
 async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
     """A ``tools/call`` under the identity of its thread and the T1 scope of its tree."""
+    if isinstance(ctx.params, Mapping) and ctx.params.get("name") == "identity_promote":
+        # The SDK otherwise silently drops unknown keys. Reject an attempted target override before any binding.
+        args = ctx.params.get("arguments")
+        if not isinstance(args, Mapping) or set(args) != {"name"}:
+            from mcp.types import CallToolResult, TextContent  # noqa: PLC0415
+
+            error = TextContent(type="text", text="identity_promote accepts only the seat name.")
+            return CallToolResult(content=[error], is_error=True)
     thread_id = thread_of(ctx.params)
     if thread_id is None:
-        from nexus.mcp import identity_lease  # noqa: PLC0415
-
         launcher = identity_lease.current()
         if launcher is not None:
             await asyncio.to_thread(launcher.ensure_live)
@@ -816,10 +893,13 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         finally:
             _NO_THREAD_CALL.reset(flag)
     tree_id = tree_of(ctx.params) or thread_id
-    budget = mail_peek.read_budget() if ctx.params.get("name") == "mailbox_peek" else nullcontext()
+    look = ctx.params.get("name") == "mailbox_peek"
+    budget = mail_peek.read_budget() if look else nullcontext()
+    # The whole look, the bind and a rebind from the read included: none of it may create an identity (nexus-fban1).
+    asking = identity_lease.resume_only() if look else nullcontext()
     identities.pin(thread_id)  # before the lease is made: nothing can let the thread go between its bind and its call
     try:
-        with budget as deadline:
+        with asking, budget as deadline:
             skipping = deadline is not None and mail_peek.breaker_open()
             if skipping:
                 deadline = time.monotonic()  # the peek will not ask the engine: start or join the bind, do not wait on it

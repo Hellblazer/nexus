@@ -96,6 +96,18 @@ class _StorageBackendGuardGroup(click.Group):
     contract and never swallows any other exception class.
     """
 
+    def resolve_command(
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        name, command, rest = super().resolve_command(ctx, args)
+        # Capture Click's actual invocation before the root callback runs, including embedded callers.
+        # Each nested group can consume its own option terminator.
+        route = [arg for arg in rest if arg != "--"] if name == "daemon" else []
+        ctx.meta["offline_pg_status"] = (
+            route[:2] == ["service", "pg-upgrade"] and "--status" in route[2:]
+        )
+        return name, command, rest
+
     def invoke(self, ctx: click.Context):
         import urllib.error  # noqa: PLC0415 — deferred: keep CLI import surface light
 
@@ -226,6 +238,11 @@ def main(ctx: click.Context, verbose: bool) -> None:
 
     _correlation_token = bind(new_correlation_id())
     ctx.call_on_close(lambda: reset(_correlation_token))
+
+    # The operator may be inspecting a half-copied cluster. Even the first
+    # invocation after a client update must leave the service alone.
+    if ctx.meta.get("offline_pg_status"):
+        return
 
     # nexus-75w5d: an UNATTENDED run is one nobody is watching: `nx upgrade --auto`, or any `nx` run with
     # NX_UPGRADE_UNATTENDED=1 in its environment (the lockstep action's detached PLAIN `nx upgrade` carries

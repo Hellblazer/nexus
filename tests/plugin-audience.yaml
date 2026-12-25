@@ -10,7 +10,8 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, restart_continuation_check,
+#                              advice_block, preflight, ci_wait, commit_scope_audit,
 #                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
 #                              subagent_rules_agents
 #             REMOVE           never
@@ -176,6 +177,20 @@ registrations:
   target_state: as is
   phase: '-'
   decision: D5
+- key: SessionStart hooks/scripts/nx_hook_shim.py continuation-check
+  event: SessionStart
+  matcher: startup
+  argv:
+  - hooks/scripts/nx_hook_shim.py
+  - continuation-check
+  modules:
+  - hooks/scripts/nx_hook_shim.py
+  - nexus.hooks.continuation_verify
+  audience: EVERY-USER
+  gate: none
+  evidence: 'nexus-7t5q1: a restarted session is given its verified continuation; says nothing and reads no file unless restart_continuation_check is set or a restart script launched it (rule below)'
+  target_state: as is
+  phase: '-'
 - key: SessionStart hooks/scripts/compact_checkpoint.py inject
   event: SessionStart
   matcher: compact
@@ -482,6 +497,10 @@ modules:
   nexus.hooks.identity_bind:
     wrapper: none
     predicates: []
+  nexus.hooks.continuation_verify:
+    wrapper: local_try
+    predicates:
+    - restart_continuation_check_enabled
   nexus.hooks.rdr_verb:
     wrapper: none
     predicates: []
@@ -1014,6 +1033,13 @@ constants:
   target_state: as is
   phase: '-'
 rules:
+- id: restart-continuation-check
+  module: nexus.hooks.continuation_verify
+  audience: SETTING:restart_continuation_check
+  gate: setting
+  evidence: 'nexus-7t5q1: SessionStart says continuation verified or REFUSED for a session launched on a restart continuation prompt only when the user sets restart_continuation_check; off, nothing is read and nothing printed'
+  target_state: as is
+  phase: '-'
 - id: U1b
   module: hooks/scripts/routing/_user_git_seatbelt.py
   audience: EVERY-USER

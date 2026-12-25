@@ -57,6 +57,7 @@ from nexus.sensitive_output import (
     stub_line as _stub_line,
     withheld_note as _withheld_note,
 )
+from nexus.dt_pages import DT_PDF_KEY, is_dt_pdf, pages_line, pages_lines_for_rows
 from nexus.filters import parse_where_str as _parse_where_str
 from nexus.config import load_config
 from nexus.hook_registry import HookRegistry as _HookRegistry, LockedHookRegistry as _LockedHookRegistry, install_default_hooks as _install_default_hooks
@@ -914,88 +915,18 @@ def _retry_deferred_t1_mint() -> None:
 
 
 async def _t1_session_refresh_loop(session_id: str, interval: float) -> None:
-    """Periodically re-mint Branch 0's OWN SERVICE-backed T1 session token.
+    """Re-mint Branch 0's own T1 session token every *interval* seconds until cancelled (nexus-ngcpo).
 
-    nexus-ngcpo Finding 1: Branch 0 previously minted a session token ONCE
-    at MCP startup (``HttpTokenStore.start_session``) and never again. The
-    server's default token TTL is 24h (``SessionTokenHandler.
-    DEFAULT_TTL_SECONDS``); any session alive past that wall-clock boundary
-    -- a long dev session, a scheduled/cron agent (the ``schedule`` skill),
-    a laptop-sleep-preserved session -- would have every subsequent T1
-    put/get/search/list start 401ing for the rest of the process, with no
-    self-heal on this path (contrast the CLI-dedicated path's
-    ``_CliDedicatedScratchStore``, which retries once on a 401). This loop
-    is the fix: mirrors Branch 3's ``_t1_heartbeat_loop`` re-assert pattern
-    (RDR-149 P4), adapted to a token mint instead of a lease re-stamp.
-
-    Re-minting is safe here SPECIFICALLY because this loop only ever
-    re-mints the session id THIS process itself minted and recorded into
-    ``_OWNED_T1_SESSION`` (started immediately after that mint, in the
-    caller) -- never a borrowed/inherited session id. Re-minting a session
-    id this process does NOT own would rotate (``HttpTokenStore.
-    start_session`` is ``ON CONFLICT DO UPDATE``) another owner's live
-    token out from under it -- exactly the hazard the nexus-5daww
-    commentary elsewhere in this module documents at length. A borrow-path
-    reader (the lease self-check below) does not start this loop AT
-    STARTUP, both because it does not own the session and because two
-    processes independently re-minting the SAME session id would race each
-    other's mint.
-
-    nexus-k9sec: a borrower whose owner exited becomes the owner
-    (:func:`_recover_t1_session`) and starts this loop then, from the
-    recovery's own mint under the mint flock; at that point ``_OWNED_T1_SESSION``
-    names the id and the paragraph above holds for it too. Every token this
-    loop mints is recorded in ``_OWNED_T1_MINTED`` so teardown can tell the
-    lease is still this process's.
-
-    Also republishes the lease file with the fresh token + a fresh expiry
-    (nexus-ngcpo Finding 2/3) so sibling/detached readers -- the SessionEnd
-    hook, a nested MCP that resolves the same session id -- keep seeing a
-    live, borrowable lease for as long as this owner keeps refreshing. The
-    "recovery" case (Finding 3: a lease nobody is refreshing any more) is
-    therefore only ever reached once refreshing has ACTUALLY stopped, i.e.
-    this owner process has died -- see ``read_t1_session_lease``'s
-    freshness check and the borrow-path commentary below for how a
-    subsequent reader detects that and mints fresh instead of borrowing a
-    lease no one is maintaining.
-
-    A tick that raises (a transient mint failure / network blip) is logged
-    at warning and the loop continues -- one missed refresh still leaves
-    roughly half the TTL as a safety margin before the OLD token actually
-    expires. Only cancellation (clean shutdown, see
-    ``_cancel_t1_session_refresh_task``) stops the loop.
+    The loop, and why re-minting is safe only for a session this process minted, is in
+    :func:`nexus.mcp.t1_refresh.refresh_session_token`. A re-mint the engine applied but never
+    answered has already killed the previous token; the next T1 401 then recovers through
+    :func:`_recover_t1_session`.
     """
-    import asyncio  # noqa: PLC0415 — rare/branch-local path; stdlib import deferred to call site
+    from nexus.mcp.t1_refresh import refresh_session_token  # noqa: PLC0415 — deferred for startup cost
 
-    import structlog  # noqa: PLC0415 — branch-local logging in fallback/best-effort path
-    _rf_log = structlog.get_logger("nexus.mcp.core")
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            from nexus.db.t2.http_token_store import HttpTokenStore  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
-            with HttpTokenStore(prefer_data_token=True) as _ts:  # nexus-maf9l: armed boxes mint sessions with the data token
-                _minted = _ts.start_session(session_id)
-            _os.environ["NX_T1_SESSION"] = _minted["session_token"]
-            _note_t1_minted(session_id, _minted["session_token"])
-            try:
-                from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
-                from nexus.db.t1 import publish_t1_session_lease  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
-                publish_t1_session_lease(
-                    session_id,
-                    _minted["session_token"],
-                    nexus_config_dir(),
-                    ttl_seconds=float(
-                        _minted.get("expires_in_seconds") or _T1_SESSION_DEFAULT_TTL_SECONDS
-                    ),
-                )
-            except Exception as _exc:  # noqa: BLE001 — boundary catch; best-effort lease republish, must not crash the refresh loop
-                _rf_log.warning(
-                    "t1_session_refresh_lease_publish_failed",
-                    session_id=session_id, error=str(_exc),
-                )
-            _rf_log.info("t1_session_token_refreshed", session_id=session_id)
-        except Exception as exc:  # noqa: BLE001 — never let a transient refresh failure kill the loop
-            _rf_log.warning("t1_session_refresh_failed", session_id=session_id, error=str(exc))
+    await refresh_session_token(
+        session_id, interval, note_minted=_note_t1_minted, default_ttl_s=_T1_SESSION_DEFAULT_TTL_SECONDS,
+    )
 
 
 async def _cancel_t1_session_refresh_task() -> None:
@@ -3851,6 +3782,7 @@ def _search_render(
         lines: list[str] = [reader_instruction(sensitive_shown=posture.shown_sensitive)]
         current_cluster: str | None = None
         _tainted_headers = _headers_naming_withheld_rows(page, posture)
+        _pages_named: set[str] = set()  # nexus-1gmnm: one route line per DEVONthink PDF
         for _idx, r in enumerate(page):
             if posture.withheld(_idx):
                 # RDR-243 Phase 3: the hit's slot holds one line and nothing else of it (no cluster label, title,
@@ -3896,6 +3828,11 @@ def _search_render(
             if r.metadata.get("also_in"):  # GH #1524: the same chunk, in the other collections
                 note_line += f"\n  also in: {', '.join(r.metadata['also_in'])}"
             badge = f" {_SENSITIVE_BADGE}" if posture.flagged(_idx) else ""
+            _doc = r.metadata.get(DT_PDF_KEY, "")
+            if _doc and not posture.flagged(_idx) and _doc not in _pages_named:
+                _pages_named.add(_doc)
+                if _pages := pages_line(_doc):
+                    note_line += f"\n  {_pages}"
             # nexus-2k66t.6 (1a): a short chunk id store_get_many resolves, so the hit is fetchable without a
             # structured re-run.
             # The row id is what store_get_many looks up; the metadata chash only when the id is not a full chash.
@@ -5710,6 +5647,8 @@ def query(
                     lines_svc.append(f"   {_note_svc}")
                 if chunk_count_svc:
                     lines_svc.append(f"   [{chunk_count_svc} chunks]")
+                if is_dt_pdf(entry_svc) and not posture_svc.flagged(i - 1) and (_pages := pages_line(tumbler_str)):
+                    lines_svc.append(f"   {_pages}")
                 lines_svc.append(f"   {collection_svc}")
                 if row.get("also_in"):
                     _ids_svc = row.get("also_in_ids") or []
@@ -5927,6 +5866,7 @@ def query(
                     "also_in": list(meta.get("also_in", [])),
                     "also_in_ids": list(meta.get("also_in_ids", [])),
                     "marks": [],
+                    "pages_of": meta.get(DT_PDF_KEY, ""),
                 }
             elif r.hybrid_score > docs[doc_key]["hybrid_score"]:
                 # Better matching chunk — update snippet
@@ -6000,6 +5940,8 @@ def query(
                 lines.append(f"   {_note}")
             if tech_parts:
                 lines.append(f"   [{' · '.join(tech_parts)}]")
+            if not posture_q.flagged(i - 1) and (_pages := pages_line(d["pages_of"])):
+                lines.append(f"   {_pages}")
             lines.append(f"   {d['collection']}")
             if d.get("also_in"):
                 _ids = d.get("also_in_ids") or []
@@ -6212,6 +6154,10 @@ def _sensitive_reader_clause() -> str:
 def _scoped_rows_text(rows: list[dict], posture: _OutputPosture, tool: str) -> str:
     """The text render shared by the four combined-query tools: one block per row, a withheld row as its stub."""
     blocks: list[str] = []
+    pages = pages_lines_for_rows(  # nexus-1gmnm: never beside a sensitive row
+        ["" if posture.withheld(i) or posture.flagged(i) else str(r.get("id", "")) for i, r in enumerate(rows)],
+        _get_catalog,
+    )
     for i, r in enumerate(rows):
         if posture.withheld(i):
             blocks.append(posture.stub(i))
@@ -6219,7 +6165,8 @@ def _scoped_rows_text(rows: list[dict], posture: _OutputPosture, tool: str) -> s
         badge = f" {_SENSITIVE_BADGE}" if posture.flagged(i) else ""
         blocks.append(
             f"[{r.get('collection', '')}] {r.get('id', '')} (dist={r.get('distance', 0.0):.4f}){badge}"
-            f"\n{r.get('content') or ''}"
+            + (f"\n{pages[i]}" if pages[i] else "")
+            + f"\n{r.get('content') or ''}"
         )
     if posture.shown_sensitive:
         blocks.insert(0, _sensitive_reader_clause())

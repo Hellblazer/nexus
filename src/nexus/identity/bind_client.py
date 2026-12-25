@@ -331,11 +331,15 @@ class IdentityClient:
         """The session index: ``identity``, ``generation``, ``current_generation``, ``state``; 404 when unindexed."""
         return self._request("GET", f"/sessions/{session_id}")
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
-        """The live and lapsed holders on *host* (optionally one pid), each the identity view with its ``holder``."""
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
+        """The live and lapsed holders on *host* (optionally one pid), each the identity view with its ``holder``. A newer
+        engine leaves a holder already recorded gone out of the host-wide answer unless *include_gone* asks for it (a pid
+        lookup returns it either way); an older one always lists it and ignores the parameter (nexus-fban1)."""
         params: dict[str, Any] = {"host": host}
         if pid is not None:
             params["pid"] = pid
+        if include_gone:
+            params["include_gone"] = 1
         return list(self._request("GET", "/bindings", params=params).get("bindings") or [])
 
     def history(self, host: str, pid: int, proc_start: str) -> list[dict[str, Any]]:
@@ -387,6 +391,41 @@ class IdentityClient:
         if display_name:
             body["display_name"] = display_name
         return self._request("POST", "/delegated", json=body, token=token)
+
+    def promote_thread(self, record: TokenFile, name: str) -> dict[str, Any]:
+        """Promote only this live binding. An older engine must refuse rather than ignore the precondition."""
+        holder = evidence_body(session_id=record.session_id, host=record.host, pid=record.pid,
+                               started_at=record.started_at, proc_start=record.proc_start)
+        return self._request("POST", f"/{record.identity}/promote-thread", token=record, json={
+            "name": name, "expected_generation": record.generation, "expected_holder": holder})
+
+    def resume_thread(self, identity: str, generation: int, holder: Mapping[str, Any],
+                      evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Resume a seat only if its holder and session index are still the ones we inspected."""
+        return self._request("POST", f"/{identity}/resume-thread", json={
+            **evidence, "expected_generation": generation, "expected_holder": dict(holder)})
+
+    def create_thread(self, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Create the first binding only if the session is still unindexed."""
+        return self._request("POST", "", json={"kind": "thread_initial", "created_by": "session",
+                             "display_name": name, "bind": dict(evidence)})
+
+    def bind_ephemeral_thread(self, identity: str, event: str, generation: int,
+                              evidence: Mapping[str, Any], *, token: str | TokenFile | None = None,
+                              timeout: float | None = None) -> dict[str, Any]:
+        """Resume, recover or evict only while the session still indexes this ephemeral binding."""
+        if event == "release":
+            return self._request("POST", f"/{identity}/release-thread", json={
+                **evidence, "event": event, "expected_generation": generation},
+                token=token if self._scope == SCOPE_DATA else None, timeout=timeout)
+        return self._request("POST", f"/{identity}/bind-ephemeral-thread", json={
+            **evidence, "event": event, "expected_generation": generation})
+
+    def replace_thread(self, identity: str, generation: int, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        """Replace an obsolete session index entry without displacing a concurrent owner."""
+        return self._request("POST", "", json={"kind": "thread_replacement", "previous_identity": identity,
+                             "previous_generation": generation, "created_by": "session", "display_name": name,
+                             "bind": dict(evidence)})
 
     def promote(self, identity: str, name: str, *, token: str | TokenFile | None = None) -> dict[str, Any]:
         """Make an ephemeral identity a seat named *name* (tenant credential, or the data credential with *token*,

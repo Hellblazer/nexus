@@ -14,7 +14,7 @@ no-automatic-backup pin (``tests/test_nx_backup_pin.py``) refuses in ``scripts/`
 What it does, in order:
 
 1. initdb and start a PostgreSQL (``max_connections`` stays 100, the server default; reported), then the engine jar
-   with ``NX_POOL_SIZE`` (default 10, the engine's own default) and every ``NX_EXPORT_*`` setting at its default.
+   with ``NX_POOL_SIZE`` (default 12, the engine's own default) and every ``NX_EXPORT_*`` setting at its default.
 2. Create a tenant through ``POST /v1/tenants/create`` with the bootstrap root token, which returns a tenant-scoped
    token: the routes refuse the root token.
 3. Seed that tenant by SQL as the superuser: N bge-768 chunks (distinct vectors, ~1 KB of text, jsonb metadata), a
@@ -477,7 +477,7 @@ def _decode_key(cursor: str) -> list[str]:
               help="Rows a small tenant owns in the id-keyed table, spread evenly over it (0: none). Exported and timed after the big tenant.")
 @click.option("--share-tenants", default="", show_default=True,
               help=f"Comma-separated percents of the id-keyed table to give a tenant each, from {', '.join(_SHARES)}; each is exported and its memory pages timed.")
-@click.option("--pool-size", default=10, show_default=True, help="NX_POOL_SIZE (the engine's default is 10).")
+@click.option("--pool-size", default=12, show_default=True, help="NX_POOL_SIZE (the engine's default is 12).")
 @click.option("--out-dir", type=click.Path(path_type=Path), required=True, help="Where the results go.")
 @click.option("--keep-file/--no-keep-file", default=False, help="Keep the exported .nxtenant file (about 2 GB at 500,000 chunks).")
 def main(chunks: int, memory_rows: int, small_tenant_rows: int, share_tenants: str, pool_size: int, out_dir: Path,

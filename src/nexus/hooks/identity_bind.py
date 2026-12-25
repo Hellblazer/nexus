@@ -3,8 +3,9 @@
 """The SessionStart hook's identity leg (RDR-253 Step 3, nexus-hczdo.1.4).
 
 :func:`bind_at_session_start` gathers what the process knows about itself (its Claude pid, OS start time, registry
-file, launch name), applies the policy table (:class:`nexus.identity.binder.SessionBinder`), runs the host sweep and
-the local file cleanup, and returns what the hook should say and what the T1 handoff marker should carry. It never
+file, launch name), applies the policy table (:class:`nexus.identity.binder.SessionBinder`), and returns what the hook
+should say, what the T1 handoff marker should carry and what the detached host sweep needs
+(:mod:`nexus.hooks.identity_sweep_child`; the hook itself sends no sweep request, nexus-fban1). It never
 raises: a SessionStart hook must not fail a session over identity, so an engine that cannot be reached, or a bug
 here, becomes one line saying the session is unbound.
 
@@ -33,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nexus.hooks.identity_sweep_child import SweepRequest
 from nexus.identity.binder import HANDOFF_SOURCES, NX_SEAT_ENV, BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.holder import Processes, epoch_seconds, this_host
 
@@ -49,7 +51,8 @@ _PENDING_NOTICE = ("identity: not bound yet. The Claude registry file did not ap
 class IdentityResult:
     outcome: BindOutcome | None = None
     notices: list[str] = field(default_factory=list)
-    sweep: Any = None
+    #: what the host sweep needs, when the bind calls for one; the hook starts the sweep detached after its markers
+    sweep_request: SweepRequest | None = None
 
     def text(self) -> str:
         return "\n".join(self.notices)
@@ -149,18 +152,19 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
         return
     try:
-        _bind_and_sweep(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
+        _bind(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
     finally:
         if client is None:
             engine.close()
 
 
-def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
-                    procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
-                    session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
-    from nexus.identity.delegated import clean_delegated_files, clean_delegated_tmp, sweep_delegated  # noqa: PLC0415
+def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
+          procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
+          session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
+    from nexus.identity.bind_client import SCOPE_DATA  # noqa: PLC0415
     from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
-    from nexus.identity.sweep import clean_local_files, live_token, stop_reason, sweep_host  # noqa: PLC0415
+    from nexus.identity.sweep import clean_local_files  # noqa: PLC0415
+    from nexus.identity.token_file import token_path  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
@@ -187,30 +191,16 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
     result.notices.extend(outcome.notices)
     if outcome.action in ("unbound",):
         return
-    try:
-        # A data credential records a gone verdict through the live token this very bind wrote (Sam 2026-12-08, ask
-        # i256-gone-scope option 1); a tenant credential drops it, and the sweep's own 403 handling covers an engine
-        # that does not admit the data credential.
-        token = live_token(outcome.token_file, now=clock())
-        report = sweep_host(engine, procs, host=host, own=(claude_pid, facts.started_at), identity_dir=directory,
-                            token=token)
-        clean_local_files(directory, procs, host=host, own_token=outcome.token_file, report=report)
-        result.sweep = report
-        # Step 4 (nexus-hczdo.1.5): a delegated identity's holder is its dispatcher process; a dead one is recorded
-        # gone here, and the token files it left in identity/delegated/ are removed.
-        # A sweep that ended on a 403 (a credential that may not report gone) deletes no token file (RDR "Retention").
-        if not report.forbidden:
-            sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
-                            token=token)
-        if report.forbidden:
-            # The sweep ended before it finished and cleaned nothing: say why, so the hook does not end silently.
-            _log().info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
-                        code=report.stop_code, reason=stop_reason(report))
-        if not report.forbidden:
-            clean_delegated_files(directory, procs, host=host)
-            clean_delegated_tmp(directory)
-    except Exception as exc:  # noqa: BLE001 — the sweep is housekeeping; the bind above already stands
-        _log().warning("identity_sweep_failed", error=f"{type(exc).__name__}: {exc}")
+
+    token_file = outcome.token_file
+    if token_file is None and facts.started_at is not None:   # a compaction binds nothing; the session's file is still there
+        own = token_path(directory, claude_pid, facts.started_at)
+        token_file = own if own.exists() else None
+    if token_file is None and getattr(engine, "scope", None) == SCOPE_DATA:
+        _log().info("identity_sweep_not_requested", reason="no token file for a data credential", claude_pid=claude_pid)
+        return
+    result.sweep_request = SweepRequest(identity_dir=directory, claude_pid=claude_pid, started_at=facts.started_at,
+                                        token_file=token_file)
 
 
 def handoff_fields(result: IdentityResult, source: str | None) -> dict[str, Any]:

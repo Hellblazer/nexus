@@ -88,7 +88,8 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
     example = skill_text(delivered_skills / "mailbox/SKILL.md").split("```json\n", 1)[1].split("```", 1)[0]
 
     async def exercise() -> None:
-        async with asyncio.timeout(60), stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        # errlog: the default is whatever sys.stderr was at mcp's first import, which under CliRunner has no fileno.
+        async with asyncio.timeout(60), stdio_client(params, errlog=sys.__stderr__) as (read, write), ClientSession(read, write) as client:
             await client.initialize()
 
             async def call(thread: str, name: str, **args: object) -> list[str]:

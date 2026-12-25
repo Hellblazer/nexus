@@ -195,12 +195,31 @@ final class DataMoveFailureClassifier {
             case PROBE, PASS -> raised != null && transientRaised(raised.getSQLState())
                 ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail);
             case CALL -> recorded.isEmpty()
-                ? (raised != null && transientRaised(raised.getSQLState())
+                ? (raised != null && (transientRaised(raised.getSQLState()) || lostCoordinatorHandle(raised))
                     ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail))
                 : byRecorded(recorded);
             // the CALL returned, so the next pass resumes the run: transient, unless a chunk recorded a fault of its own
             case INCOMPLETE -> recorded.isEmpty() ? Verdict.transientFailure(detail) : byRecorded(recorded);
         };
+    }
+
+    /**
+     * The backported coordinator rethrows the native wait error after bounded cleanup.
+     * Match the server's origin fields, since the same SQLSTATE can be a permanent error
+     * elsewhere in a CALL. Recorded chunk errors still take precedence.
+     */
+    private static boolean lostCoordinatorHandle(SQLException raised) {
+        if (!(raised instanceof org.postgresql.util.PSQLException pg)
+            || !("55000".equals(raised.getSQLState()) || "42704".equals(raised.getSQLState()))) {
+            return false;
+        }
+        var error = pg.getServerErrorMessage();
+        return error != null && "pg_background.c".equals(error.getFile())
+            && "pg_background_wait".equals(error.getRoutine()) && error.getWhere() != null
+            && error.getWhere().lines().findFirst()
+                // PostgreSQL translates the words around the qualified function name.
+                .filter(frame -> frame.matches("[^(]*\\bdml_utils_lib\\.coordinate_migration_chunks\\(.*"))
+                .isPresent();
     }
 
     private static Verdict byRecorded(List<DataMoveRuns.RunError> recorded) {

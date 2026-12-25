@@ -28,6 +28,8 @@ final class PartitionedSearchKeyedStateTable {
             "SearchPartitionPlanner.Plan.arms",
             "SearchPartitionDecision.outcome",
             "PartitionedSearch.Divert.pci",
+            "PciPartitionIndexSet.delegate",
+            "SearchPartitionDecision.gated",
             "PartitionedSearch.Divert.tenant",
             "PartitionedSearch.Divert.selection",
             "PartitionedSearch.Divert.plan",
@@ -40,6 +42,14 @@ final class PartitionedSearchKeyedStateTable {
             "PciReconciler.Tally.required")) {
             notKeyed.put(f, pciOff);
         }
+        // nexus-w47y6.19: the operator's index rebuild job. One report for the whole engine, keyed by index name (a name embeds a tenant hash,
+        // which is why the route is the operator's); it is in memory, forgotten at a restart, and is not tenant state a reset could leave behind.
+        notKeyed.put("PciRebuildJob.seen", "the operator job's report: the index names it listed, one job for the whole engine, not per-tenant state");
+        notKeyed.put("PciRebuildJob.byIndex", "the operator job's report: the latest outcome per index name, one job for the whole engine, in memory");
+        notKeyed.put("PciRebuildJob.expiry", "how long a request waits for a pass: a duration set once at boot, not per-tenant state");
+        notKeyed.put("PciReindexPhase.rebuildPassBudget", "the most one pass spends on the operator job: a duration, a test seam, not per-tenant state");
+        notKeyed.put("NexusService.pciRebuildJob", "the reconciler's one operator job, bound once at boot; the operator route reads it");
+        notKeyed.put("NexusService.pciBuilderState", "a supplier of this engine's builder state, bound once at boot");
         notKeyed.put("PciRequiredSetStore.TENANT", "a jOOQ column handle for the required-set table's tenant_id, a constant; it holds no state");
     }
 }

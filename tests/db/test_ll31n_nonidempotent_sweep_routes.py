@@ -210,16 +210,26 @@ class TestCatalogClientReadTimeoutOverRealTransport:
                 client.ghost_sweep(dry_run=True)
             assert len(srv.posts) == 2, srv.posts
 
-    def test_control_idempotent_post_does_retry(
+    def test_control_read_post_does_retry(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Non-vacuity: the same server and client DO see two POSTs for a
-        default (idempotent) call, so a count of 1 above means the flag
+        read (``mutates=False``), so a count of 1 above means the flag
         worked, not that retries cannot be observed here."""
         with _StallingPostServer() as srv, self._client(srv, monkeypatch) as client:
             with pytest.raises(httpx.ReadTimeout):
-                client._post("/update", {"tumbler": "1.1.1"})
+                client._post("/update", {"tumbler": "1.1.1"}, mutates=False)
             assert len(srv.posts) == 2, srv.posts
+
+    def test_a_default_write_is_sent_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """nexus-lyfv5: a write whose reply is lost is never sent again, even
+        when it is idempotent by its own contract."""
+        with _StallingPostServer() as srv, self._client(srv, monkeypatch) as client:
+            with pytest.raises(httpx.ReadTimeout):
+                client._post("/update", {"tumbler": "1.1.1"})
+            assert len(srv.posts) == 1, srv.posts
 
 
 class TestCentroidStoreSweeps:

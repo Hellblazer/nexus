@@ -39,6 +39,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from nexus.db.pg_upgrade.status import Observation
+
 if TYPE_CHECKING:
     from nexus.daemon.service_registry import SpawnLockHold
 
@@ -321,8 +323,32 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
         new_bins = discover_pg_binaries(config_dir)  # the bundle beside the cluster, not the process's default dir
         if not new_bins.bin_dir.is_absolute():  # review r2: a relative NEXUS_PG_BIN would break once cwd moves
             new_bins = type(new_bins).from_dir(_absolute(new_bins.bin_dir))
-    except PgBinaryNotFoundError as exc:
-        raise PgUpgradeRefused(f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {exc}") from None
+    except PgBinaryNotFoundError:
+        from nexus.daemon.binary_install import resolve_service_tag  # noqa: PLC0415 — deferred, heavy; this refusal only
+
+        # Not the discovery's own text: it offers `nx init`, which downloads nothing over a data directory.
+        override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        why = (
+            f"NEXUS_PG_BIN is set to {override}, which does not hold the required binaries. Unset NEXUS_PG_BIN."
+            if override else f"none is extracted under {config_dir}."
+        )
+        get = "If no bundle is extracted yet, download" if override else "Download"
+        raise PgUpgradeRefused(
+            f"the bundled PostgreSQL {PG_VERSION_FLOOR} is not available: {why}\n"
+            f"`nx init` downloads nothing over an existing data directory. {get} and extract the bundle with "
+            f"`nx daemon service install-binary {resolve_service_tag()} --config-dir {shlex.quote(str(config_dir))}`, "
+            "then run this again."
+        ) from None
+    new_major = _tool_major(new_bins.pg_ctl)
+    if new_major != PG_VERSION_FLOOR:
+        found = "reports no PostgreSQL version" if new_major is None else f"is PostgreSQL {new_major}"
+        override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        raise PgUpgradeRefused(
+            f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
+            f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
+            if override else
+            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}"
+        )
     for name in ("pg_upgrade", "vacuumdb"):
         if not (new_bins.bin_dir / name).is_file():
             raise PgUpgradeRefused(f"the bundle at {new_bins.bin_dir} has no {name}")
@@ -376,7 +402,7 @@ def plan_lines(plan: UpgradePlan) -> list[str]:
         "  5. pg_upgrade --check, then the real pg_upgrade (the password, "
         + ("from pg_credentials, " if plan.password else "none recorded, ")
         + "goes in the child's environment only)",
-        f"     any failure from step 3 on: stop the child and any server it started, remove the new {plan.pgdata}, "
+        f"     on copy failure: confirm shutdown and preserve logs or set aside the new {plan.pgdata} before "
         f"mv {plan.pgdata_old} back",
         "  6. nx daemon service start",
         "  7. psql -f update_extensions.sql (when pg_upgrade wrote one; it says whether it found one), then "
@@ -413,6 +439,8 @@ class ClusterUpgrade:
         find_service: Callable[[UpgradePlan], list[str]] | None = None,
     ) -> None:
         self.plan = plan
+        self._restored = False
+        self._obs = Observation(plan.config_dir, plan.cluster_major, None)
         self.say = say
         self.service = service
         self._hold_lock = hold_lock
@@ -621,7 +649,10 @@ class ClusterUpgrade:
                         raise PgUpgradeRefused(
                             f"could not make a work directory under {SHORT_TMP_ROOT} ({exc.strerror}): nothing was changed"
                         ) from None
-                self._apply(workdir)
+                try:
+                    self._apply(workdir)
+                finally:
+                    self._obs.close()
             finally:
                 self._release_lock()
 
@@ -661,14 +692,16 @@ class ClusterUpgrade:
             problems = [f"the follow-up steps stopped on {type(exc).__name__}"]
         except BaseException as exc:
             self.say(f"interrupted ({exc}). {self._in_place_text(workdir)}\n"
-                     "Start the service (`nx daemon service start`) and run vacuumdb --all --analyze-in-stages by hand.")
+                     "Check service state and reconcile writes and extension updates before resuming maintenance.")
             raise
         if problems:
+            self._obs.publish("followup_failed", evidence=workdir)
             raise PgUpgradeFailed(
                 f"{self._in_place_text(workdir)}\nA follow-up step failed:\n" + "\n".join(problems)
             )
         shutil.rmtree(workdir, ignore_errors=True)
         self.say("")
+        self._obs.publish("complete")
         self.say(f"Upgraded {p.pgdata} to the bundle's PostgreSQL.")
         self.say("Verify with `nx doctor`: 'Local PostgreSQL version' passes and "
                  "'Local PostgreSQL authentication' shows scram-sha-256.")
@@ -704,6 +737,11 @@ class ClusterUpgrade:
         if os.path.lexists(p.pgdata_old):
             raise PgUpgradeRefused(f"{_old_dir_text(p.pgdata, p.pgdata_old)}\n{_NOT_MOVED}")
         try:
+            self.say(f"Operation ID: {self._obs.operation}. Ignore status for any other operation.")
+            with _signals_blocked():
+                self._obs.start()
+            if self._obs.unavailable:
+                self.say("Upgrade status unavailable. An older observation may remain. Keep both roots until verified.")
             os.rename(p.pgdata, p.pgdata_old)
         except OSError as exc:
             raise PgUpgradeFailed(f"could not move {p.pgdata} to {p.pgdata_old} ({exc.strerror}). {_NOT_MOVED}") from None
@@ -712,11 +750,17 @@ class ClusterUpgrade:
 
     def _upgrade(self, workdir: Path) -> None:
         p = self.plan
+        self._obs.publish("initdb")
         self.say("creating the new cluster (initdb, --auth=trust for the upgrade)")
         self._initdb(p.pgdata, workdir)
+        target = None
+        with contextlib.suppress(OSError, ValueError):
+            target = _major((p.pgdata / "PG_VERSION").read_text(encoding="ascii"))
+        self._obs.publish("check", target=target)
         self.say("pg_upgrade --check")
         self._step("pg_upgrade --check", self._upgrade_argv(p.pgdata_old, p.pgdata, check=True),
                    timeout=_PG_UPGRADE_TIMEOUT_S, cwd=workdir, secret=True)
+        self._obs.publish("copy")
         self.say("pg_upgrade (this takes a while on a large cluster)")
         self._step("pg_upgrade", self._upgrade_argv(p.pgdata_old, p.pgdata, check=False),
                    timeout=_PG_UPGRADE_TIMEOUT_S, cwd=workdir, secret=True)
@@ -727,10 +771,14 @@ class ClusterUpgrade:
         Signals are ignored for the duration: a rollback cut in half is worse than one that finishes.
         """
         with _interrupts_held():
-            return self._rollback_held(workdir)
+            outcome = self._rollback_held(workdir)
+            if not self._restored:
+                self._obs.publish("rollback_incomplete")
+            return outcome
 
     def _rollback_held(self, workdir: Path) -> str:
         p = self.plan
+        self._obs.publish("rollback", evidence=workdir)
         self.say("failed: rolling back")
         # A failed pg_upgrade can leave a server it started. Stop it before the directory goes: the new one with
         # `immediate` (it is discarded), the ORIGINAL with `fast` (`immediate` leaves it needing crash recovery).
@@ -742,19 +790,43 @@ class ClusterUpgrade:
                 running.append((pg_ctl, data))
         # pg_upgrade keeps its logs inside the new directory (PostgreSQL 15 and later); save them first.
         logs = p.pgdata / "pg_upgrade_output.d"
-        with contextlib.suppress(OSError, shutil.Error):
-            if logs.is_dir():
-                shutil.copytree(logs, workdir / "pg_upgrade_output.d")
-        kept = f" The work directory with pg_upgrade's logs is kept: {workdir}\n{_WORKDIR_HASH_NOTE}"
+        kept = f" Work directory kept: {workdir}\n{_WORKDIR_HASH_NOTE}"
         if running:
+            self._obs.publish("rollback", evidence=p.pgdata)
             stops = "; ".join(f"`{ctl} -D {data} -m fast stop`" for ctl, data in running)
             where = " and ".join(str(data) for _, data in running)
             return (
                 f"ROLLBACK INCOMPLETE: a server may still be running on {where} (it did not stop, or `pg_ctl status` "
                 f"could not confirm it is down), so nothing was removed or moved back. Your original cluster is at "
-                f"{p.pgdata_old}. Stop the server ({stops}), remove the new {p.pgdata}, then "
+                f"{p.pgdata_old}. Stop the server ({stops}), preserve the new {p.pgdata} privately elsewhere, then "
                 f"`mv {p.pgdata_old} {p.pgdata}`.{kept}"
             )
+        removed = "removed"
+        try:
+            try:
+                logs.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if logs.is_symlink() or not logs.is_dir():
+                    raise OSError("unexpected log directory")
+                shutil.copytree(logs, workdir / logs.name, symlinks=True)
+        except OSError:
+            # A full work volume must never cost the only copy. Keep the entire
+            # stopped target on its own filesystem behind a private directory.
+            try:
+                box = Path(tempfile.mkdtemp(prefix=".pg-failed-", dir=p.pgdata.parent))
+                target = box / "target"
+                os.rename(p.pgdata, target)
+            except OSError:
+                self._obs.publish("rollback", evidence=p.pgdata)
+                return (
+                    f"ROLLBACK INCOMPLETE: log copy failed. Keep the failed target at {p.pgdata} "
+                    f"and the original at {p.pgdata_old}. Preserve both privately before recovery.{kept}"
+                )
+            self._obs.publish("rollback", evidence=target)
+            kept = f" Warning: log copy failed. Failed target retained privately at {target}.{kept}"
+            removed = "set aside"
         try:
             if os.path.lexists(p.pgdata):
                 shutil.rmtree(p.pgdata)
@@ -767,11 +839,13 @@ class ClusterUpgrade:
             os.rename(p.pgdata_old, p.pgdata)
         except OSError as exc:
             return (
-                f"ROLLBACK INCOMPLETE: the new directory is removed but {p.pgdata_old} could not be moved back "
+                f"ROLLBACK INCOMPLETE: the new directory is {removed} but {p.pgdata_old} could not be moved back "
                 f"({exc.strerror}). Your original cluster is intact there: `mv {p.pgdata_old} {p.pgdata}`.{kept}"
             )
+        self._restored = True
+        self._obs.publish("restored")
         return (
-            f"Rolled back: the new directory was removed and the original cluster is back at {p.pgdata}, intact (an interrupted old server needs crash recovery on its next start; its files were not changed). "
+            f"Rolled back: the new directory was {removed} and the original cluster is back at {p.pgdata}, intact (an interrupted old server needs crash recovery on its next start; its files were not changed). "
             f"The service is stopped and cannot start a PostgreSQL below 17; fix the cause and run this again.{kept}"
         )
 
@@ -799,6 +873,7 @@ class ClusterUpgrade:
         psql_argv = [str(p.new_bins.psql), "-w", *host, "-d", "postgres", "-f", str(update)] if update else None
         vacuum_argv = [str(p.vacuumdb), "-w", *host, "--all", "--analyze-in-stages"]
         # The password lives only in each child's env below; the service starts from a clean one.
+        self._obs.publish("starting_service", evidence=workdir)
         self.say("starting the storage service")
         if self._service("start") != 0:
             by_hand = [shlex.join(a) for a in (psql_argv, vacuum_argv) if a]
@@ -807,6 +882,7 @@ class ClusterUpgrade:
                 "superuser password from pg_credentials (set it without printing it):\n  " + "\n  ".join(by_hand)
             )
         if psql_argv:
+            self._obs.publish("extensions")
             self.say(f"pg_upgrade wrote {update}: running it")
             try:
                 self._step("psql update_extensions.sql", psql_argv, timeout=_PSQL_FOLLOWUP_TIMEOUT_S, cwd=workdir, secret=True)
@@ -815,6 +891,7 @@ class ClusterUpgrade:
         else:
             self.say(f"pg_upgrade wrote no update_extensions.sql (looked in {workdir} and {p.pgdata}/pg_upgrade_output.d): "
                      "if a later query fails on an extension function, run ALTER EXTENSION <name> UPDATE in that database")
+        self._obs.publish("analyze")
         self.say("vacuumdb --all --analyze-in-stages")
         try:
             self._step("vacuumdb", vacuum_argv, timeout=_VACUUMDB_TIMEOUT_S, cwd=workdir, secret=True)

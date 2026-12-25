@@ -53,7 +53,7 @@ import java.util.Set;
  * predicate) after it connects and again before every statement. If the migrator holds it the pass ends its DDL,
  * logs {@code event=pci_ddl_skipped reason=migration_in_progress} and closes. A migration that starts between the
  * check and the statement terminates the builder backend once it holds its lock ({@code SchemaMigrator.migrate},
- * nexus-43ulx.17): the next statement fails with {@code 57P01} or {@code 08xxx}, which ends the pass
+ * nexus-43ulx.17): the next statement fails with a lost-connection state ({@code LostConnectionRetry#isLostConnectionState}), which ends the pass
  * ({@link DdlOutcome#FAILED}), so no later build in it starts. The shutdown hook does not end the backend
  * (nexus-f3yqd): a build in flight finishes in Postgres, and its session keeps the builder lock until it does.
  *
@@ -224,7 +224,7 @@ public final class PciBuilderSession {
         /** The statement, or a check before it, failed; see the log. A failed build may leave an INVALID index. */
         FAILED,
         /**
-         * The builder's backend was ended or the connection was lost ({@code 57P01}: a schema migration terminated
+         * The builder's backend was ended or the connection was lost ({@code 57P0x}: a schema migration or a server shutdown terminated
          * it; {@code 08xxx}: the network, or the engine's process going away). The pass is over. Unlike {@link #FAILED} this
          * says nothing about the statement: the same build may succeed on the next pass, so a caller that backs off
          * failing builds must not charge it.
@@ -249,6 +249,8 @@ public final class PciBuilderSession {
     /** Set once a parallel build ran out of shared memory (see {@code Pass#build}): later builds run serially. */
     private volatile boolean serialBuilds;
     private volatile BuilderState state = BuilderState.OK;
+    /** True once a pass has been opened: before that {@link #state} is the default, not a finding. */
+    private volatile boolean decided;
     private volatile boolean noPrivilegeLogged;
 
     /**
@@ -311,6 +313,11 @@ public final class PciBuilderSession {
         return state;
     }
 
+    /** Whether a pass has been opened since this session was made, so {@link #state} reports what it found. */
+    public boolean decided() {
+        return decided;
+    }
+
     /**
      * Start a pass. Returns a pass in {@link BuilderState#OFF}, {@link BuilderState#AUTH_FAILED} or
      * {@link BuilderState#STANDBY} that refuses all DDL, or an active one. The caller closes it.
@@ -321,6 +328,7 @@ public final class PciBuilderSession {
     public Pass open() {
         if (!settings.enabled()) {
             state = BuilderState.OFF;
+            decided = true;
             return Pass.inactive(this, BuilderState.OFF);
         }
         Connection conn;
@@ -330,6 +338,7 @@ public final class PciBuilderSession {
             String sqlState = e.getSQLState();
             if (INVALID_PASSWORD.equals(sqlState) || INVALID_AUTHORIZATION.equals(sqlState)) {
                 state = BuilderState.AUTH_FAILED;
+                decided = true;
                 log.warn("event=pci_builder_auth_failed sqlstate={} user={} cause=\"{}\" hint=\"NX_DB_ADMIN_* are read "
                     + "once at boot; restart the engine after rotating the admin password\"", sqlState, user,
                     scrub(e.getMessage()));
@@ -345,12 +354,14 @@ public final class PciBuilderSession {
                     DSL.val(PCI_BUILDER_ADVISORY_LOCK_KEY))).fetchOne(0, Boolean.class))) {
                 closeQuietly(conn);
                 state = BuilderState.STANDBY;
+                decided = true;
                 log.debug("event=pci_builder_standby reason=peer_holds_lock key={}", PCI_BUILDER_ADVISORY_LOCK_KEY);
                 return Pass.inactive(this, BuilderState.STANDBY);
             }
             if (state != BuilderState.NO_PRIVILEGE) {
                 state = BuilderState.OK;
             }
+            decided = true;
             pass = new Pass(this, conn, ctx);
             if (pass.migrationHolds()) {
                 pass.endForMigration();
@@ -601,14 +612,9 @@ public final class PciBuilderSession {
             }
         }
 
-        /** True for the SQLSTATEs of a connection that is gone: {@code 08xxx}, and {@code 57P01} (terminated). */
-        static boolean isConnectionLoss(String sqlState) {
-            return sqlState != null && (sqlState.startsWith("08") || "57P01".equals(sqlState));
-        }
-
         /** Ends the pass when {@code sqlState} says the connection is gone; returns whether it did. */
         private boolean connectionLost(String sqlState) {
-            if (isConnectionLoss(sqlState)) {
+            if (dev.nexus.service.db.LostConnectionRetry.isLostConnectionState(sqlState)) {
                 end(DdlOutcome.CONNECTION_LOST);
                 return true;
             }

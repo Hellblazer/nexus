@@ -111,11 +111,17 @@ abstract class PartitionSearchFixture {
     static final class StubPci implements PciIndexSet {
         final Set<Long> valid = ConcurrentHashMap.newKeySet();
         final Map<Long, PciCatalog.Anchor> anchors = new ConcurrentHashMap<>();
+        /** The build the anchor of a valid index records (nexus-w47y6.19's gate reads it); an index not named here is a 16/200 build. */
+        final Map<Long, PciCatalog.BuildParams> builds = new ConcurrentHashMap<>();
+        /** Valid indexes whose anchor records no build: a legacy index. */
+        final Set<Long> unrecorded = ConcurrentHashMap.newKeySet();
         volatile Optional<LeafRequiredSet> snapshot = Optional.empty();
 
         void reset() {
             valid.clear();
             anchors.clear();
+            builds.clear();
+            unrecorded.clear();
             snapshot = Optional.empty();
         }
 
@@ -128,7 +134,15 @@ abstract class PartitionSearchFixture {
         }
 
         @Override public Optional<PciCatalog.Anchor> anchorById(String model, String tenant, long collectionId) {
-            return Optional.ofNullable(anchors.get(collectionId));
+            PciCatalog.Anchor anchor = anchors.get(collectionId);
+            if (!valid.contains(collectionId)) {
+                return Optional.ofNullable(anchor);
+            }
+            if (anchor == null) {
+                anchor = new PciCatalog.Anchor(NOW, 0, 0, PciCatalog.ORIGIN_BUILT);
+            }
+            return Optional.of(anchor.withBuildParams(unrecorded.contains(collectionId) ? null
+                : builds.getOrDefault(collectionId, new PciCatalog.BuildParams(16, 200))));
         }
 
         @Override public Optional<LeafRequiredSet> requiredSet(String model, String tenant) {
@@ -181,8 +195,8 @@ abstract class PartitionSearchFixture {
         PgSession.overrideSearchExactMaxRowsForTests(T);
         PgVectorRepository.resetSearchBoundMsForTests();
         SearchPartitionSettings.resetForTests();
-        // nexus-w47y6.16: the engine's default is off, so a partition test turns the switch on the way NX_SEARCH_PARTITION=on does;
-        // a test of the off route overrides it back to false.
+        // The engine's default is on (nexus-w47y6.19); a partition test pins it on anyway so the test does not follow the default,
+        // and a test of the off route overrides it back to false.
         SearchPartitionSettings.overrideEnabledForTests(true);
         repo.overrideFanoutBudgetMsForTests(0);
         scope.replaceFanoutArmGateForTests(5);

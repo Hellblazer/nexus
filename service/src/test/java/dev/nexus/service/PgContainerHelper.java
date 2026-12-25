@@ -60,7 +60,7 @@ import static dev.nexus.service.jooq.nexus.Tables.SERVICE_TOKENS;
  * service test suite.  Each test class creates its own container via {@link #start()}
  * (PER_CLASS lifecycle mirrors the previous EmbeddedPostgres.builder().start() pattern).
  *
- * <p>The image is {@code pgvector/pgvector:pg17} declared compatible with {@code postgres},
+ * <p>The image is the pinned PostgreSQL 17 base from {@link PgContainerRecipe#IMAGE} declared compatible with {@code postgres},
  * which allows PostgreSQLContainer to perform its normal wait-strategy and connection
  * checks.  The container runs stock PostgreSQL 17 with the pgvector extension available
  * but not yet loaded — {@code CREATE EXTENSION vector} lands in a later bead (nexus-mf447).
@@ -1955,6 +1955,19 @@ public final class PgContainerHelper {
         requireTestIdentifier(index);
         runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-reindex-index-concurrently.xml",
             "databasechangelog_test_reindex_concurrently", Map.of("schema", schema, "index", index));
+    }
+
+    /**
+     * {@code ALTER INDEX schema.index SET (m = m, ef_construction = ef)} (nexus-w47y6.19), through
+     * {@code db.changelog-test-alter-index-hnsw-options.xml}: the options change and the graph stays as it was, which is what a rebuild
+     * whose REINDEX failed leaves. Both names go through {@link #requireTestIdentifier}; the two numbers are ints.
+     */
+    public static void alterIndexHnswOptions(Connection su, String schema, String index, int m, int efConstruction) throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(index);
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-alter-index-hnsw-options.xml",
+            "databasechangelog_test_alter_index_hnsw_options",
+            Map.of("schema", schema, "index", index, "m", Integer.toString(m), "ef", Integer.toString(efConstruction)));
     }
 
     /**

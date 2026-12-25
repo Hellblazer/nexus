@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +21,6 @@ import time
 from pathlib import Path
 
 import pytest
-import yaml
 
 import build_pg_bundle_windows as bw
 import pg_bundle_windows_smoke as sm
@@ -31,7 +29,6 @@ from tests._module_seam import setattr_in
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "build_pg_bundle_windows.py"
-WORKFLOWS = REPO / ".github" / "workflows"
 
 #: The real reader, kept before the fixture below replaces it, so one test can prove that off
 #: Windows it refuses rather than passes.
@@ -56,64 +53,18 @@ def _runtime_dlls_are_signed(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _shell_pins(env: dict[str, str]) -> tuple[str, str]:
-    """The PG and pgvector versions scripts/build_pg_bundle.sh resolves under ``env``: its own assignment lines,
-    executed by bash (the rest of the script builds PostgreSQL and is not run)."""
-    sh = (REPO / "scripts" / "build_pg_bundle.sh").read_text(encoding="utf-8")
-    lines = [ln for ln in sh.splitlines() if re.match(r"(PG|PGVECTOR)_VERSION=", ln)]
-    assert len(lines) == 2, f"expected the two version assignments, found {lines}"
-    out = subprocess.run(
-        ["bash", "-c", "\n".join(lines) + '\nprintf "%s %s" "$PG_VERSION" "$PGVECTOR_VERSION"'],
-        capture_output=True, text=True, check=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
-    )
-    pg, pgvector = out.stdout.split()
-    return pg, pgvector
-
-
-def _env_blocks_naming_the_pins(node: object, found: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Every mapping in a parsed workflow that sets PG_VERSION or PGVECTOR_VERSION (an ``env:`` block)."""
-    if isinstance(node, dict):
-        if "PG_VERSION" in node or "PGVECTOR_VERSION" in node:
-            found.append({k: str(v) for k, v in node.items() if k in ("PG_VERSION", "PGVECTOR_VERSION")})
-        for value in node.values():
-            _env_blocks_naming_the_pins(value, found)
-    elif isinstance(node, list):
-        for value in node:
-            _env_blocks_naming_the_pins(value, found)
-    return found
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS (as in tests/test_pg_bundle_contrib_set.py)")
-def test_the_windows_and_the_shell_builders_resolve_the_same_pins_under_every_workflow_env() -> None:
-    """A PG or pgvector version that differs between the Linux/macOS build script and the Windows builder ships
-    different bundles per platform. Run both resolutions: with no environment (their defaults), and under each
-    ``PG_VERSION``/``PGVECTOR_VERSION`` environment the release and cache-seed workflows hand them."""
-    defaults = bw.pins_from_env({})
-    assert _shell_pins({}) == (defaults.pg_version, defaults.pgvector_version)
-    seen = 0
-    for wf in ("engine-service-release.yml", "pg-bundle-cache-seed.yml"):
-        for env in _env_blocks_naming_the_pins(yaml.safe_load((WORKFLOWS / wf).read_text(encoding="utf-8")), []):
-            windows = bw.pins_from_env(env)
-            assert _shell_pins(env) == (windows.pg_version, windows.pgvector_version), (wf, env)
-            assert env == {"PG_VERSION": defaults.pg_version, "PGVECTOR_VERSION": defaults.pgvector_version}, (
-                f"{wf} pins {env}, but the builders default to {defaults}: a workflow build would differ from "
-                "the bundle a default build makes")
-            seen += 1
-    assert seen >= 3, "non-vacuity: expected the release job and both cache-seed jobs to pin the versions"
-
-
 def test_pins_from_env_overrides_and_falls_back() -> None:
-    assert bw.pins_from_env({}) == bw.Pins("17.5", "v0.8.7")
+    assert bw.pins_from_env({}) == bw.Pins("19.0", "v1.0.0", "v2.0.5")
     assert bw.pins_from_env({"PG_VERSION": "17.6", "PGVECTOR_VERSION": "v0.9.0"}) == bw.Pins(
         "17.6", "v0.9.0"
     )
-    assert bw.pins_from_env({"PG_VERSION": ""}).pg_version == "17.5"
+    assert bw.pins_from_env({"PG_VERSION": ""}).pg_version == "19.0"
 
 
 def test_cache_key_has_the_shape_of_the_other_bundles() -> None:
-    key = bw.cache_key(bw.Pins("17.5", "v0.8.2"), "qwentescence", "ab" * 32)
+    key = bw.cache_key(bw.Pins("17.5", "v0.8.7", "v2.0.4"), "qwentescence", "ab" * 32)
     assert key == (
-        "pg-bundle-windows-x64-qwentescence-pg17.5-pgvectorv0.8.2-pgbgv2.0.4-img-native-" + "ab" * 32
+        "pg-bundle-windows-x64-qwentescence-pg17.5-pgvectorv0.8.7-pgbgv2.0.4-img-native-" + "ab" * 32
     )
 
 
@@ -122,14 +73,14 @@ def test_cache_key_has_the_shape_of_the_other_bundles() -> None:
     [
         lambda p, r, h: (bw.Pins("17.6", p.pgvector_version), r, h),
         lambda p, r, h: (bw.Pins(p.pg_version, "v0.9.0"), r, h),
-        lambda p, r, h: (bw.Pins(p.pg_version, p.pgvector_version, "v2.0.5"), r, h),
+        lambda p, r, h: (bw.Pins(p.pg_version, p.pgvector_version, "v2.0.4"), r, h),
         lambda p, r, h: (p, "windows-latest", h),
         lambda p, r, h: (p, r, "cd" * 32),
     ],
     ids=["pg-pin", "pgvector-pin", "pg-background-pin", "runner", "script-hash"],
 )
 def test_every_input_changes_the_key(mutate) -> None:
-    base = (bw.Pins("17.5", "v0.8.2"), "qwentescence", "ab" * 32)
+    base = (bw.pins_from_env({}), "qwentescence", "ab" * 32)
     assert bw.cache_key(*mutate(*base)) != bw.cache_key(*base)
 
 
@@ -146,7 +97,7 @@ def test_cache_key_cli_hashes_this_very_script(capsys: pytest.CaptureFixture[str
     assert rc == 0
     digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     assert capsys.readouterr().out.strip() == (
-        f"pg-bundle-windows-x64-qwentescence-pg17.5-pgvectorv0.8.7-pgbgv2.0.4-img-native-{digest}"
+        f"pg-bundle-windows-x64-qwentescence-pg19.0-pgvectorv1.0.0-pgbgv2.0.5-img-native-{digest}"
     )
 
 
@@ -184,7 +135,7 @@ NOISE = "src/backend/postgres.exe: c_LINKER\nsrc/common/foo.c: c_COMPILER\nall: 
 
 
 def test_generated_targets_picks_the_20_and_ignores_the_rest() -> None:
-    got = bw.generated_targets(NOISE + LISTING_20 + "\n" + NOISE)
+    got = bw.generated_targets(NOISE + LISTING_20 + "\n" + NOISE, "17.5")
     assert len(got) == 20
     assert "src/backend/parser/gram.c" in got and "contrib/seg/segparse.c" in got
     assert not any("postgres.exe" in t or t.endswith("foo.c") for t in got)
@@ -193,13 +144,13 @@ def test_generated_targets_picks_the_20_and_ignores_the_rest() -> None:
 def test_generated_targets_refuses_a_drifted_count() -> None:
     short = "\n".join(LISTING_20.splitlines()[:-1])
     with pytest.raises(bw.BuildError, match="expected 20.*found 19"):
-        bw.generated_targets(short)
+        bw.generated_targets(short, "17.5")
     with pytest.raises(bw.BuildError):
-        bw.generated_targets("")
+        bw.generated_targets("", "17.5")
 
 
 def test_generation_is_one_ninja_at_a_time_with_j1() -> None:
-    targets = bw.generated_targets(LISTING_20)
+    targets = bw.generated_targets(LISTING_20, "17.5")
     cmds = bw.ninja_generate_cmds(Path("B"), targets)
     assert len(cmds) == 20
     assert all(c[:2] == ["ninja", "-j1"] and c[-1] in targets for c in cmds)
@@ -586,7 +537,7 @@ def _build(tmp_path: Path, **kw):
     )
     kw.get("runners", []).append(runner)
     bw.build(
-        prefix=kw.get("prefix", prefix), work=work, pins=kw.get("pins", bw.Pins("17.5", "v0.8.2")), jobs=6,
+        prefix=kw.get("prefix", prefix), work=work, pins=kw.get("pins", bw.Pins("17.5", "v0.8.2", "v2.0.4")), jobs=6,
         env={}, vs_env=vs_env, flex_bison_dir=flex, redist=redist,
         host=_host(runner, corrupt=kw.get("corrupt", False), pg_pin=kw.get("pg_pin")),
     )
@@ -1232,8 +1183,8 @@ def test_refresh_refuses_an_unsigned_runtime_and_writes_no_notice(tmp_path: Path
 
 def test_the_pins_are_the_measured_literals() -> None:
     # PG 17.5's sha256 measured 2026-10-05; pgvector v0.8.7's commit by git ls-remote 2026-11-15 (nexus-4lnn1.1.10)
-    assert bw.PINNED_PG_SHA256 == {"17.5": "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8"}
-    assert bw.PINNED_PGVECTOR_COMMITS == {"v0.8.7": "f37c13f68b57d2c3472b2214fbcff699d6d34876"}
+    assert bw.PINNED_PG_SHA256["17.5"] == "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8"
+    assert bw.PINNED_PGVECTOR_COMMITS["v0.8.7"] == "f37c13f68b57d2c3472b2214fbcff699d6d34876"
     assert bw.DEFAULT_PG_VERSION in bw.PINNED_PG_SHA256 and bw.DEFAULT_PGVECTOR_VERSION in bw.PINNED_PGVECTOR_COMMITS
     host = bw.Host(runner=bw.Runner())
     assert host.pg_sha256_pins == bw.PINNED_PG_SHA256 and host.pgvector_commit_pins == bw.PINNED_PGVECTOR_COMMITS

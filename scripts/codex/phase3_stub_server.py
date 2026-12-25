@@ -92,8 +92,10 @@ class Server:
         finally:
             conn.close()
 
-    def bind(self, thread: str, timeout: float) -> tuple[str, str]:
-        """The identity and token of ``thread``: minted on its first call (a new one every time with ``STUB_REMINT``)."""
+    def bind(self, thread: str, timeout: float, *, look: bool = False) -> tuple[str, str] | None:
+        """The identity and token of ``thread``: minted on its first tool call (a new one every time with ``STUB_REMINT``). A
+        ``look`` (the prompt's mail check) takes up the identity on record and mints none, as the product does: None when there
+        is none. An engine that cannot say is an error, not None."""
         with self.lock:
             known = self.threads.get(thread)
         with self.state:
@@ -107,20 +109,29 @@ class Server:
             sid = thread_session.thread_session_id(thread)
             try:
                 found = self.call("GET", f"/v1/identity/sessions/{sid}", None, None, timeout)
-                # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names it
-                # gone. The generation the bind expects is the identity's current one, which the session lookup reports as well.
-                prior = found.get("holder")
-                gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
-                body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
-                        **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
-                                        proc_start=PROC_START, holder_gone=gone)}
-                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
-                bound = (str(resumed["id"]), str(resumed["identity_token"]))
-                with self.lock:
-                    self.threads[thread] = bound
-                return bound
-            except RuntimeError:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
-                pass
+                if found.get("state") == "ended":
+                    # As the product: an ended identity is not resumed. A look has nothing to take up; a tool call mints below.
+                    # (A released one is unheld and ephemeral, which the product resumes; the stand-in has no seats.)
+                    if look:
+                        return None
+                else:
+                    # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names
+                    # it gone. The generation the bind expects is the identity's current one, which the lookup reports too.
+                    prior = found.get("holder")
+                    gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
+                    body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
+                            **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
+                                            proc_start=PROC_START, holder_gone=gone)}
+                    resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
+                    bound = (str(resumed["id"]), str(resumed["identity_token"]))
+                    with self.lock:
+                        self.threads[thread] = bound
+                    return bound
+            except RuntimeError as exc:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
+                if look:
+                    if str(exc) == "HTTP 404":
+                        return None
+                    raise
         from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
         from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
 
@@ -146,7 +157,12 @@ class Server:
         if not thread:
             return response(NOTICE_UNCHECKED)
         try:
-            identity, token = self.bind(thread, self.deadline)
+            bound = self.bind(thread, self.deadline, look=True)
+            if bound is None:  # no identity, so no mailbox: nothing to say, and the engine answered, so no run of failures
+                with self.state:
+                    self.failures, self.open_until = 0, 0.0
+                return ""
+            identity, token = bound
             with self.state:
                 supported = self.capability
             if supported is None:
@@ -208,7 +224,9 @@ class Server:
         if not thread:
             return json.dumps({"error": "No active MCP session identity. Check tuple_subscriptions"}), True
         try:
-            identity, token = self.bind(thread, 10)
+            bound = self.bind(thread, 10)
+            assert bound is not None, "only a look is answered None"
+            identity, token = bound
             if name == "mailbox_send":
                 to = str(args["to"])
                 out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},

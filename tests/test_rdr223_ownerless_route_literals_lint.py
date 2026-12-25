@@ -54,6 +54,7 @@ _ALLOWED: dict[str, str] = {
     "tests/db/test_xzeml_mint_armed_no_static_token.py": _OWNED + " (seed_chunks_direct + give_chunks_a_live_owner)",
     "tests/db/test_write_seam_gate_integration.py": _OWNED + " (_seed_owned_chunks into the hermetic container)",
     "tests/db/test_http_vector_client.py": _STUBBED,
+    "tests/db/test_lyfv5_write_not_resent.py": _STUBBED + " (a server that records the request and drops it unanswered; counts the client's resends, no engine)",
     "tests/db/test_production_write_guard.py": "asserts the production-write guard fires on a write-shaped path; the guard is patched to raise before any request",
     "service/native-smoke.sh": _OWNED + " (re-posts chashes the same script owned through write_many), and probes the retired store-put route for its 410 (nexus-nt76j)",
     "tests/e2e/local-service-gate.sh": _OWNED + " (re-posts a chash its own write_many owned), sends ONE deliberate ownerless upsert-chunks as the nexus-z0o2p.24 negative control, and carries fixture text that tests the gate's own log parsing",

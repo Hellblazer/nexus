@@ -100,8 +100,9 @@ def _require_uv() -> None:
 
 
 def test_the_walk_finds_the_launcher_entries() -> None:
-    """Non-vacuity: twenty-two entries launch through uv: six scripts, three through
-    the shim (the third is the SubagentStop T1 nudge, nexus-mtheb.3; the PermissionRequest
+    """Non-vacuity: twenty-three entries launch through uv: six scripts, four through
+    the shim (the third is the SubagentStop T1 nudge, nexus-mtheb.3; the fourth the SessionStart continuation check,
+    nexus-7t5q1; the PermissionRequest
     auto-approve entry is gone, nexus-sby49.5) and seven
     through the launcher (RDR-228, nexus-sv2wx.8), and four through
     ``compact_checkpoint.py`` (nexus-3lqxv; the fourth is the SessionEnd ``end`` mode, RDR-253 Step 6); the sixth script is the Stop wake guard
@@ -109,7 +110,7 @@ def test_the_walk_finds_the_launcher_entries() -> None:
     advise-mode PreToolUse guard on ``Bash|Edit|Write|MultiEdit``. The twenty-second is the
     ``settings_notice.py`` (nexus-sby49.12, RDR-259), a UserPromptSubmit entry."""
     entries = _launcher_entries()
-    assert len(entries) == 22, [(e, _script(h)) for e, h in entries]
+    assert len(entries) == 23, [(e, _script(h)) for e, h in entries]
     assert sum(1 for _, h in entries if _script(h) == "nx_launch.py") == 7
     assert {_script(h) for _, h in entries} == {
         "nx_launch.py",
@@ -175,7 +176,7 @@ def _run_auto_approve_entry(event: str, tmp_path: Path) -> subprocess.CompletedP
 def test_auto_approve_pretooluse_allows_through_uv_and_the_shim(tmp_path: Path) -> None:
     proc = _run_auto_approve_entry("PreToolUse", tmp_path)
     assert proc.returncode == 0, proc.stderr
-    assert "allow" in proc.stdout, proc.stdout
+    assert "allow" in proc.stdout, (proc.stdout, proc.stderr)
 
 
 def test_the_hook_env_is_posix_minimal_and_windows_keeps_what_uv_needs() -> None:

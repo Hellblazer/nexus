@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 from tests._codex_skills import skill_text
+from mcp.server.mcpserver import MCPServer
 
 from nexus.mcp import catalog, codex_profile, core
 from tests import _codex_loopback as lb
@@ -119,8 +120,11 @@ def _rule_block(text: str) -> str:
 
 def _live_write_tools() -> set[str]:
     """Every tool the Codex-served Nexus servers do not mark read-only, from the live tool list (the annotations a Codex host is shown)."""
+    # Pick up Codex-exclusive tools without mutating the default registries that other tests share.
+    exclusive = MCPServer("nexus")
+    codex_profile.apply_codex_profile(exclusive)
     out: set[str] = set()
-    for server in (core.mcp, catalog.mcp):
+    for server in (core.mcp, catalog.mcp, exclusive):
         for tool in server._tool_manager.list_tools():
             if tool.name in codex_profile.DROPPED_TOOLS:
                 continue

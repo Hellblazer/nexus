@@ -28,7 +28,7 @@ import org.slf4j.LoggerFactory;
  *   <li>{@code NX_DB_URL} — JDBC URL (e.g. {@code jdbc:postgresql://localhost/nexus})</li>
  *   <li>{@code NX_DB_USER} — database user (application / DML role)</li>
  *   <li>{@code NX_DB_PASS} — database password</li>
- *   <li>{@code NX_POOL_SIZE} — HikariCP pool size (default 10)</li>
+ *   <li>{@code NX_POOL_SIZE} — HikariCP pool size (default 12, {@link TenantScope#DEFAULT_POOL_SIZE})</li>
  *   <li>{@code NX_DB_ADMIN_URL} — optional JDBC URL for schema migration (defaults to
  *       {@code NX_DB_URL}). Useful when the application role is {@code nexus_svc}
  *       (NOSUPERUSER NOBYPASSRLS) and a separate schema-owner role runs DDL.</li>
@@ -141,7 +141,7 @@ public final class Main {
         } catch (Throwable t) {
             log.warn("event=log_masking_not_installed cause=\"{}\"", dev.nexus.service.log.SecretMask.mask(t.toString()));
         }
-        int poolSize  = intEnv("NX_POOL_SIZE", 10);
+        int poolSize  = intEnv("NX_POOL_SIZE", TenantScope.DEFAULT_POOL_SIZE);
         // RDR-248 (nexus-csayy.2): the export session tunables, checked before any pool or listener exists, like the
         // other environment values: a bad one is one clean line and exit 1, never a stack trace out of the service's
         // constructor. A session cap the operator SET that the pool cannot carry is refused here too; a cap left unset
@@ -740,6 +740,9 @@ public final class Main {
         // nexus-i827c: the same cache, named, on the operator-only GET /v1/admin/chunks-leaves.
         // RDR-230 Phase 1 (Sam, 2026-11-06): plus the recall canary's per-index list, which GET /v1/status does not carry.
         service.chunksLeaves(leafBloatSweep::status, leafBloatSweep::periodSeconds, pciReconciler::maintenance);
+        // nexus-w47y6.19: the operator's rebuild of the indexes the partitioned search's build gate leaves out. Bound, never started: the pass runs it when POST /v1/admin/pci-rebuild asks.
+        pciReconciler.rebuildJob().expireAfter(java.time.Duration.ofSeconds(3L * pciReconciler.status().sweepSeconds()));   // a request no pass takes in three periods expires
+        service.pciRebuild(pciReconciler.rebuildJob(), pciReconciler::rebuildBuilderState);
         // nexus-6pfgb.43: the chunk CHECK add/validate routes run DDL on the admin connection; nothing calls them.
         service.chunkConstraintAdmin(new dev.nexus.service.vectors.ChunkConstraintAdmin(adminConnection, gate3));
         // nexus-6pfgb.44: the same for the catalog TTL CHECK census/add/validate routes; nothing calls them.

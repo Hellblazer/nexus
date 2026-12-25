@@ -1489,10 +1489,28 @@ class TestReadTimeoutSelfHeal:
 
         monkeypatch.setattr(store, "_request_once", _flaky_request_once)
 
-        result = store.echo_post("rt")
+        result = store._post("/v1/echo", {"value": "rt"}, mutates=False)
 
         assert result == {"echo": {"value": "rt"}}
         assert len(calls) == 2
+
+    def test_read_timeout_on_a_write_is_not_sent_again(
+        self, fake_service, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """nexus-lyfv5: the engine may have applied it."""
+        store = _make_echo_store()
+        calls: list[str] = []
+
+        def _always_timeout(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append(method)
+            raise httpx.ReadTimeout("hang mid-read")
+
+        monkeypatch.setattr(store, "_request_once", _always_timeout)
+
+        with pytest.raises(httpx.ReadTimeout):
+            store.echo_post("rt")
+
+        assert len(calls) == 1
 
 
 class TestReadTimeoutRetryOptOut:
@@ -1542,7 +1560,7 @@ class TestReadTimeoutRetryOptOut:
 
         monkeypatch.setattr(store, "_request_once", _flaky)
 
-        result = store._post("/v1/echo", {"value": "rt"}, retry_read_timeout=False)
+        result = store._post("/v1/echo", {"value": "rt"}, retry_read_timeout=False, mutates=False)
 
         assert result == {"echo": {"value": "rt"}}
         assert len(calls) == 2
@@ -1566,7 +1584,7 @@ class TestReadTimeoutRetryOptOut:
 
         monkeypatch.setattr(store, "_request_once", _flaky)
 
-        result = store._post("/v1/echo", {"value": "rt"})
+        result = store._post("/v1/echo", {"value": "rt"}, mutates=False)
 
         assert result == {"echo": {"value": "rt"}}
         assert len(calls) == 2
@@ -2392,7 +2410,7 @@ class TestSharedClient:
             assert passed == _SHARED_CLIENT_LIMITS
             assert passed.max_connections == 16
             assert passed.max_keepalive_connections == 8
-            assert passed.keepalive_expiry == 30.0
+            assert passed.keepalive_expiry == 20.0  # below the engine's 30 s idle reaper
             # The whole point: pinned, not whatever httpx ships as default.
             assert passed != httpx.Limits()
         finally:

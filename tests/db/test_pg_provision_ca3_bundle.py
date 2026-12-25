@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""CA-3 live test: complete PG17 tree + pgvector (RDR-157 P1, bead nexus-vwvv5.2).
+"""CA-3 live test: complete PG19 tree + pgvector (RDR-157 P1, bead nexus-vwvv5.2).
 
 RDR-157 Critical Assumption 3 (CA-3): the *assemble* strategy works end to end —
-a complete PG17 binary tree, with a CI-built ``vector.so`` in its
+a complete PG19 binary tree, with a CI-built ``vector.so`` in its
 ``pkglibdir``/``sharedir``, can be driven by ``nx``'s own provisioner to a
 running cluster that loads pgvector, with the binaries' glibc floor pinned.
 
@@ -23,7 +23,7 @@ a pre-materialized bundle so they stay deterministic and hermetic. The CI job
 ``ca3-pgvector-bundle`` (``.github/workflows/ci.yml``) performs the
 side-effecting work inside a **manylinux_2_28 (glibc 2.28)** container:
 
-  1. ``./configure --prefix=<bundle> && make && make install`` PostgreSQL 17
+  1. ``./configure --prefix=<bundle> && make && make install`` PostgreSQL 19
      from source — a complete tree (initdb, pg_ctl, postgres, psql, createdb,
      pg_config, headers, pgxs),
   2. build ``pgvector`` against that ``pg_config`` and ``make install`` it,
@@ -100,7 +100,7 @@ MACOS_MIN_FLOOR: tuple[int, int] = (13, 0)  # macOS 13 Ventura — a defensible 
 # ── Bundle discovery / skip gate ───────────────────────────────────────────────
 
 def _bundle_root() -> Path | None:
-    """The PG17 bundle root, or None when not materialized.
+    """The PG19 bundle root, or None when not materialized.
 
     Set by the CI ``ca3-pgvector-bundle`` job. Absent locally → tests skip.
     """
@@ -121,7 +121,7 @@ pytestmark = [
     pytest.mark.skipif(
         _BUNDLE is None,
         reason=(
-            "skipped: no CA-3 bundle — set NEXUS_CA3_BUNDLE to a complete PG17 "
+            "skipped: no CA-3 bundle — set NEXUS_CA3_BUNDLE to a complete PG19 "
             "tree with pgvector (provided by the ci.yml "
             "'ca3-pgvector-bundle' job)"
         ),
@@ -231,18 +231,18 @@ def provisioned(bins: PgBinaries):
         stop_and_remove_cluster(bins.pg_ctl, config_dir / "postgres", remove_dir=config_dir)
 
 
-# ── Test 1: the bundle ships a complete PG17 with consistent paths ──────────────
+# ── Test 1: the bundle ships a complete PG19 with consistent paths ──────────────
 
-class TestCompletePg17Bundle:
+class TestCompletePg19Bundle:
     def test_binaries_discovered_via_env_seam(self, bins):
         assert bins.all_present(), "bundle missing one of initdb/pg_ctl/psql/createdb"
 
-    def test_reports_postgres_17(self, bins):
+    def test_reports_postgres_19(self, bins):
         out = subprocess.run(
             [str(bins.bin_dir / "initdb"), "--version"],
             capture_output=True, text=True, check=True,
         ).stdout
-        assert "17." in out, f"expected PostgreSQL 17.x, got: {out.strip()!r}"
+        assert out.split()[-2:] == ["(PostgreSQL)", "19.0"], f"expected PostgreSQL 19.0, got: {out.strip()!r}"
 
     def test_sharedir_resolves_inside_bundle(self, bins):
         """pg_config --sharedir resolves UNDER the bundle root (the bundle is
@@ -407,6 +407,9 @@ class TestCreateExtensionLive:
             "CREATE EXTENSION vector failed — pgvector did not load from the "
             f"bundle (dlopen/ABI failure):\n{proc.stderr}"
         )
+        version = self._query(bins, result.port, "SELECT extversion FROM pg_extension WHERE extname='vector'")
+        assert version.returncode == 0, version.stderr
+        assert version.stdout.strip() == "1.0.0"
 
     def test_vector_type_usable(self, provisioned, bins):
         result, _ = provisioned

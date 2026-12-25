@@ -33,8 +33,9 @@ import java.util.function.Predicate;
  * <p>An index's anchor is its PostgreSQL comment. A valid parsed index whose comment does not parse is <b>adopted</b>
  * (the current rows and bytes, the time as {@code built_at}, {@code origin=adopted}). One whose anchor has a
  * {@code relfilenode} that is not the index's now was <b>rebuilt</b> by someone else ({@code REINDEX CONCURRENTLY} keeps
- * the comment): it is anchored as built now (current rows and bytes, {@code built_at} now, {@code origin=built}) and
- * logged as {@code event=pci_anchor_rebuilt_detected}. One whose anchor has no relfilenode (written before the field
+ * the comment): it is anchored as built now (current rows and bytes, {@code built_at} now, {@code origin=built}, and the build its
+ * reloptions say, by {@link #carry(PciCatalog.Anchor, PciCatalog.Anchor, PciCatalog.BuildParams)}) and logged as
+ * {@code event=pci_anchor_rebuilt_detected}. One whose anchor has no relfilenode (written before the field
  * existed) is <b>stamped</b> once: the same {@code built_at}, rows, bytes and origin, plus the relfilenode now
  * ({@code event=pci_anchor_relfilenode_stamped}); a stamp is not a rebuild and moves no floor. An index whose REINDEX
  * finished and whose fresh anchor is still owed is neither rebuilt nor stamped: the engine did that rebuild, and the
@@ -61,6 +62,8 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
      * @param anchor          the anchor read (a stamp writes it again with the relfilenode); null for the others
      * @param oldRelfilenode  the anchor's, for a rebuild
      * @param relfilenode     the index's when read: the write is refused if it has changed
+     * @param build           the pair the index's reloptions said when read, for an adoption or a rebuild; null when they say no pair
+     *                        pgvector takes
      */
     record Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
                  Long oldRelfilenode, Long relfilenode, PciCatalog.BuildParams build) {
@@ -138,7 +141,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
             if (anchor.isEmpty()) {
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.ADOPT, facts.comment() == null ? "missing" : "unparsable", rows,
-                    facts.bytes(), null, null, null, PciRedRemedy.recordable(facts.build())));
+                    facts.bytes(), null, null, null, facts.build()));
                 continue;
             }
             PciCatalog.Anchor a = anchor.get();
@@ -148,7 +151,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
                 // no reading this pass: the next one reads the new anchor.
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.REBUILT, "rebuilt", rows, facts.bytes(), a, a.relfilenode(),
-                    facts.relfilenode()));
+                    facts.relfilenode(), facts.build()));
                 continue;
             }
             if (!mine && a.relfilenode() == null && facts.relfilenode() != null && a.writable()) {
@@ -262,6 +265,12 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
         };
     }
 
+    /** The engine's reading of the index: its last look's, or that of an anchor this pass wrote (an adoption, a rebuild seen); null for none. */
+    @Override
+    public IndexReading reading(Leaf leaf, String indexName) {
+        return readings.get(new Key(PciReconciler.leafId(leaf), indexName));
+    }
+
     /** The anchor the engine holds for the index: the one its last write or look read, or null. */
     @Override
     public PciCatalog.Anchor anchor(Leaf leaf, String indexName) {
@@ -299,11 +308,28 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
     /**
      * The remedy's own marks a REINDEX does not change (nexus-enew7): the build parameters its rebuild recorded. A REINDEX keeps the
      * index's reloptions, so {@code fresh}, the anchor the REINDEX is about to write, carries them from {@code previous}, the
-     * anchor the engine held before it (null: nothing to carry). Nothing is read from the index's reloptions, so an index
-     * someone else built or adopted at other parameters is recorded as it always was.
+     * anchor the engine held before it (null: nothing to carry). Nothing is read from the index's reloptions here: the engine's own REINDEX
+     * notes the pair it set ({@link #noteBuild}) before the write. A rebuild by someone else goes through
+     * {@link #carry(PciCatalog.Anchor, PciCatalog.Anchor, PciCatalog.BuildParams)}, which reads them.
      */
     PciCatalog.Anchor carry(PciCatalog.Anchor previous, PciCatalog.Anchor fresh) {
         return previous == null ? fresh : fresh.withBuildParams(previous.buildParams()).withPriorBuild(previous.priorBuild());
+    }
+
+    /**
+     * The anchor of an index someone else rebuilt (a new relfilenode the engine did not write, nexus-w47y6.19): the {@link #carry} from
+     * {@code previous} while the index's reloptions ({@code read}; null: they say no pair pgvector takes) say the build {@code previous}
+     * records, else the build they say ({@link PciRedRemedy#stamped}). A REINDEX builds the graph at the reloptions the index has, so after
+     * one they are the build. They differ from the anchor after an {@code ALTER INDEX ... SET} whose rebuild the engine did not see finish
+     * (the operator's rebuild reported failed after its ALTER and REINDEX ran) or one by hand: carrying the anchor then would record a build
+     * the index does not have, and the build gate would judge it on that.
+     */
+    PciCatalog.Anchor carry(PciCatalog.Anchor previous, PciCatalog.Anchor fresh, PciCatalog.BuildParams read) {
+        PciCatalog.BuildParams has = PciRedRemedy.recordable(read);
+        if (previous != null && (read == null || java.util.Objects.equals(has, PciRedRemedy.recordable(previous.buildParams())))) {
+            return carry(previous, fresh);
+        }
+        return PciRedRemedy.stamped(fresh, has);
     }
 
     /**
@@ -382,13 +408,15 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
         String id = PciReconciler.leafId(leaf);
         PciCatalog.Anchor anchor = switch (w.kind()) {
             case STAMP -> w.anchor();
-            case REBUILT -> carry(w.anchor(), new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT));
+            case REBUILT -> carry(w.anchor(), new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT),
+                w.build());
             case ADOPT -> PciRedRemedy.stamped(
-                new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED), w.build());
+                new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED), PciRedRemedy.recordable(w.build()));
         };
         if (w.kind() == Kind.REBUILT) {
             log.info("event=pci_anchor_rebuilt_detected index={} leaf={} old_relfilenode={} new_relfilenode={} rows={} "
-                + "bytes={}", index.name(), id, w.oldRelfilenode(), w.relfilenode(), w.rows(), w.bytes());
+                + "bytes={} build={}", index.name(), id, w.oldRelfilenode(), w.relfilenode(), w.rows(), w.bytes(),
+                PciBuildGate.describe(Optional.of(anchor)));
         }
         var written = pass.write(leaf, index, anchor, w.relfilenode());
         if (written.outcome() != DdlOutcome.DONE) {

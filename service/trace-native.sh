@@ -85,7 +85,7 @@ PGPORT=$(python3 -c "import socket;s=socket.socket();s.bind(('',0));print(s.gets
 SVCPORT=$(python3 -c "import socket;s=socket.socket();s.bind(('',0));print(s.getsockname()[1]);s.close()")
 echo "PGPORT=$PGPORT SVCPORT=$SVCPORT TRACE_DIR=$TRACE_DIR"
 _bounded 60 docker rm -f lp2qo-pg >/dev/null 2>&1 || true
-_bounded 600 docker run -d --name lp2qo-pg -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus -e POSTGRES_PASSWORD=nexus -p ${PGPORT}:5432 pgvector/pgvector:pg17 >/dev/null
+_bounded 600 docker run -d --name lp2qo-pg -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus -e POSTGRES_PASSWORD=nexus -p ${PGPORT}:5432 pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd >/dev/null
 # 90 attempts: 90 s when docker answers, about 9 min at most when every exec hangs to its 5 s bound.
 for _ in $(seq 1 90); do _bounded 5 docker exec lp2qo-pg pg_isready -U nexus >/dev/null 2>&1 && break; sleep 1; done
 _bounded 5 docker exec lp2qo-pg pg_isready -U nexus >/dev/null 2>&1 \

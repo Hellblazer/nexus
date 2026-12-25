@@ -118,8 +118,20 @@ class AutovacuumBlockersTest {
         assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("chunks")))).isTrue();
         assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.ADOPT_LABEL))).isTrue();
         assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.LEAF_LABEL_PREFIX + "chunks_bge_000"))).isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(NameKeyDropMove.LABEL))).as("the name-key drop: ACCESS EXCLUSIVE on the chunks tree").isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(P41DropMove.LABEL))).as("P4.1's drop: the same lock").isTrue();
         assertThat(AutovacuumBlockers.lockTarget(moveOn("rdr229-p41-idnn-topic_assignments", "nexus", "topic_assignments"))).isFalse();
         assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("topic_assignments")))).isFalse();
+    }
+
+    @Test
+    void onlyTheDropMovesReadMoreThanTheChunkTree() {
+        for (String label : List.of(LeafIndexPass.swapLabel("chunks"), Rdr229ChunksFk.ADOPT_LABEL, Rdr229ChunksFk.LEAF_LABEL_PREFIX + "chunks_bge_000")) {
+            assertThat(AutovacuumBlockers.exclusiveRelations(move(label))).as("%s counts no reader and no other table", label).isEmpty();
+        }
+        assertThat(AutovacuumBlockers.exclusiveRelations(move(NameKeyDropMove.LABEL))).contains("catalog_collections", "topic_assignments");
+        assertThat(AutovacuumBlockers.exclusiveRelations(move(P41DropMove.LABEL))).contains("catalog_document_chunks", "live_chunks")
+            .doesNotContain("catalog_collections");
     }
 
     private static final DSLContext NO_SERVER = DSL.using(SQLDialect.POSTGRES);
@@ -166,17 +178,17 @@ class AutovacuumBlockersTest {
         };
         var move = move(LeafIndexPass.swapLabel("chunks"));
 
-        assertThat(finisher.autovacuumHolders(NO_SERVER, move, lockTimeout("canceling statement due to lock timeout"))).isNotNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, lockTimeout("canceling statement due to lock timeout"), System.nanoTime())).isNotNull();
         assertThat(reads).hasValue(1);
 
         assertThat(finisher.autovacuumHolders(NO_SERVER, move,
-            lockTimeout("on_complete of m" + MoveRetryPolicy.MOVE_REFUSAL_MARKER + "a precondition the move's own text raised"))).as("the refusal marker").isNull();
-        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("canceling statement due to statement timeout", "57014")))
+            lockTimeout("on_complete of m" + MoveRetryPolicy.MOVE_REFUSAL_MARKER + "a precondition the move's own text raised"), System.nanoTime())).as("the refusal marker").isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("canceling statement due to statement timeout", "57014"), System.nanoTime()))
             .as("a statement timeout").isNull();
-        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("deadlock detected", "40P01"))).isNull();
-        assertThat(finisher.autovacuumHolders(NO_SERVER, move, null)).as("no SQL error").isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("deadlock detected", "40P01"), System.nanoTime())).isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, null, System.nanoTime())).as("no SQL error").isNull();
         assertThat(finisher.autovacuumHolders(NO_SERVER, moveOn("some-other-move", "nexus", "topic_assignments"),
-            lockTimeout("canceling statement due to lock timeout"))).as("a move that is not a lock target").isNull();
+            lockTimeout("canceling statement due to lock timeout"), System.nanoTime())).as("a move that is not a lock target").isNull();
         assertThat(reads).as("none of the refused ones read").hasValue(1);
     }
 }

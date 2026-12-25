@@ -1,4 +1,5 @@
 name: Engine Service Native Release
+run-name: ${{ inputs.rehearse_held && 'Held PG rehearsal' || 'Engine Service Native Release' }} · ${{ github.ref_name }}
 
 # RDR-157 P2 / beads nexus-vwvv5.6 + nexus-6o0bc.
 #
@@ -51,6 +52,11 @@ name: Engine Service Native Release
 on:
   workflow_dispatch:
     inputs:
+      rehearse_held:
+        description: Build held PG packages on develop with ephemeral keys and no publication
+        type: boolean
+        required: false
+        default: false
       mac_runner:
         description: >-
           Runner label for the mac-arm64 legs. Default is lab-mac-m, the lab
@@ -82,6 +88,7 @@ jobs:
   # artifact with -Pprebuilt-jooq and need no Docker — which unblocks mac-arm64
   # (GH macOS runners have no Docker). nexus-f6j31.
   jooq-codegen:
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') }}
     name: jOOQ codegen (linux, Docker)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -148,7 +155,7 @@ jobs:
     outputs:
       mode: ${{ steps.policy.outputs.mode }}
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/engine-service-v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/engine-service-v')
     timeout-minutes: 10
     steps:
       # nexus-3wh8d.28: a tag whose tree carries a changeset listed in scripts/release-holds.txt gets no release,
@@ -1049,7 +1056,7 @@ jobs:
   # hellmini (pg-bundle-cache-seed run 36491497942, 2026-09-28) then compiled PG
   # + pgvector and passed. SKIP_PREREQS now gates only the Linux branch.
   build-publish-pg-bundle:
-    name: Build + sign + publish PG bundle (${{ matrix.target.arch }})
+    name: Build + sign + publish PG bundle ${{ matrix.variant }} (${{ matrix.target.arch }})
     runs-on: ${{ matrix.target.runner }}
     # nexus-84ki0: needs the dedicated create-release job directly, NOT
     # build-publish. This artifact is fully independent of the native-binary
@@ -1064,11 +1071,12 @@ jobs:
     # the Actions-artifact dev path); if it fails outright, this job's `if:`
     # below blocks rather than uploading into a void.
     needs: create-release
-    if: ${{ !cancelled() && needs.create-release.result != 'failure' }}
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') && !cancelled() && needs.create-release.result != 'failure' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
         target:
           - { arch: linux-amd64, runner: ubuntu-latest,    image: "quay.io/pypa/manylinux_2_28_x86_64" }
           # linux-arm64: built + published; full relocation proof is deferred to
@@ -1081,9 +1089,9 @@ jobs:
           - { arch: mac-arm64,   runner: "${{ inputs.mac_runner || 'lab-mac-m' }}", image: "" }
     env:
       # Pinned identically to ci.yml's CA-3 job (single source of truth is the
-      # build script; these select versions). PG17 aligns with the deployed stack.
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      # build script; these select versions).
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       ASSET: nexus-pg-${{ matrix.target.arch }}
       # nexus-280ei: pin explicitly rather than relying on build_pg_bundle.sh's
       # own 13.0 default (which honours an inherited env value — so an
@@ -1100,7 +1108,8 @@ jobs:
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
       #   bash git curl tar shasum: checkout, source fetch, digests
       #   make cc and the Homebrew bison/flex kegs: scripts/build_pg_bundle.sh
-      - name: Host binaries present (labrun-owz)
+      - &held-mac-probe
+        name: Host binaries present (labrun-owz)
         if: runner.environment == 'self-hosted'
         shell: bash
         env:
@@ -1133,8 +1142,14 @@ jobs:
       # restored (tags only read default-branch caches), so a save here is
       # pure quota waste against the repo's 10GB budget and can evict the
       # legit main-scoped entries. Only pg-bundle-cache-seed.yml saves.
+      - name: Choose isolated held candidate inputs
+        if: matrix.variant != 'default'
+        run: |
+          python3 scripts/held_pg.py configure ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
       - name: Restore compiled PG bundle cache
         id: pg-bundle-cache
+        if: matrix.variant == 'default'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
@@ -1144,13 +1159,13 @@ jobs:
           # workflow's header), or a future divergence restores nothing here
           # (graceful cache miss, not silent corruption) rather than the
           # inverse (a stale-floor bundle restoring with no signal).
-          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ matrix.target.image || 'native' }}-macfloor${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build PG + pgvector bundle (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
         env:
           MANYLINUX_IMAGE: ${{ matrix.target.image }}
-        run: |
+        run: &held-unix-build |
           set -euo pipefail
           bundle="$GITHUB_WORKSPACE/bundle"
           mkdir -p "$bundle"
@@ -1158,7 +1173,7 @@ jobs:
             # linux: build inside manylinux_2_28 so the binaries' glibc floor is
             # 2.28 (broad compatibility), exactly as ci.yml's CA-3 gate builds them.
             docker run --rm \
-              -e PG_VERSION -e PGVECTOR_VERSION -e BUNDLE_PREFIX="$bundle" \
+              -e PG_VERSION -e PGVECTOR_VERSION ${{ matrix.variant != 'default' && '-e PG_BACKGROUND_VERSION' || '' }} -e BUNDLE_PREFIX="$bundle" \
               -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
               "$MANYLINUX_IMAGE" /bin/bash -c '
                 set -eux
@@ -1171,7 +1186,7 @@ jobs:
           fi
 
       - name: Package .txz
-        run: |
+        run: &held-unix-package |
           set -euo pipefail
           bundle="$GITHUB_WORKSPACE/bundle"
           mkdir -p dist
@@ -1197,7 +1212,7 @@ jobs:
           done
           # -C parent + basename preserves the relative bin/ lib/ share/ layout
           # relocation depends on (identical to ci.yml packaging).
-          tar -cJf "dist/$ASSET.txz" -C "$(dirname "$bundle")" "$(basename "$bundle")"
+          COPYFILE_DISABLE=1 tar -cJf "dist/$ASSET.txz" -C "$(dirname "$bundle")" "$(basename "$bundle")"
           sz=$(wc -c < "dist/$ASSET.txz")
           echo "bundle .txz size: $sz bytes"
           # CA-2 ship-alongside size tripwire (mirrors ci.yml): the verdict rests
@@ -1256,7 +1271,7 @@ jobs:
           cleanup() { "$root/bin/pg_ctl" -D "$data" stop -m fast >/dev/null 2>&1 || true; rm -rf "$sock" "$reloc"; }
           trap cleanup EXIT
           env -u LD_LIBRARY_PATH "$root/bin/initdb" --no-locale -D "$data" -U "$(id -un)" >/dev/null
-          env -u LD_LIBRARY_PATH "$root/bin/pg_ctl" -D "$data" -o "-p 59987 -k $sock" -l "$reloc/pg.log" start
+          env -u LD_LIBRARY_PATH "$root/bin/pg_ctl" -D "$data" -o "-h '' -p 59987 -k $sock" -l "$reloc/pg.log" start
           # Two SEPARATE psql calls, not one semicolon-joined -tAc: psql echoes
           # each statement's own output (a DDL's completion tag AND a SELECT's
           # row) concatenated into one combined -tAc stream, which is NOT the
@@ -1267,6 +1282,14 @@ jobs:
           # cache-hit path has no other executable proof of the contrib set.
           env -u LD_LIBRARY_PATH "$root/bin/psql" -h "$sock" -p 59987 -U "$(id -un)" -d postgres -c \
             "CREATE EXTENSION IF NOT EXISTS pg_trgm" >/dev/null
+          actual_pg="$(env -u LD_LIBRARY_PATH "$root/bin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$sock" -p 59987 -U "$(id -un)" -d postgres -c 'SHOW server_version_num')"
+          expected_pg=$(( ${PG_VERSION%%.*} * 10000 + ${PG_VERSION#*.} ))
+          [ "$actual_pg" = "$expected_pg" ] || { echo "::error::expected PostgreSQL $PG_VERSION, got $actual_pg"; exit 1; }
+          if [ "${PG_VERSION%%.*}" = 19 ]; then
+            gin_result="$(env -u LD_LIBRARY_PATH "$root/bin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$sock" -p 59987 -U "$(id -un)" -d postgres \
+              -f "$GITHUB_WORKSPACE/scripts/pg19_gin_probe.sql")"
+            [ "$gin_result" = "gin_index_check passed" ] || { echo "::error::physical GIN check missing"; exit 1; }
+          fi
           # nexus-f3yqd.2: the same for pg_background (dml_utils runs its chunks in a
           # background worker). CREATE FUNCTION ... LANGUAGE C dlopens the module, so
           # this fails on a missing or unloadable pg_background library.
@@ -1305,10 +1328,17 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
           echo "cosign signature verified for $ASSET.txz (.sigstore.json)"
 
+      - name: Sign and verify candidate inventory
+        if: matrix.variant != 'default'
+        env:
+          COSIGN_YES: "true"
+        run: |
+          python3 scripts/held_pg.py sign ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
       - name: Upload Actions artifact (always — dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.ASSET }}
+          name: ${{ env.PG_ARTIFACT || env.ASSET }}
           path: dist/*
           retention-days: 14
           if-no-files-found: error
@@ -1322,8 +1352,16 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           # The release already exists (this job `needs` create-release). Attach
           # the PG-bundle assets. Only ordinary tags may replace assets.
+          files=("dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json")
+          if [ "${{ matrix.variant }}" != default ]; then
+            files+=("dist/$ASSET.txz.manifest.json" "dist/$ASSET.txz.manifest.json.sigstore.json")
+          fi
+          if [ "${{ matrix.variant }}" = "19.0/1.0.0" ]; then
+            base="dist/nexus-pg-${{ matrix.target.arch }}.txz"
+            files+=("$base" "$base.sha256" "$base.sigstore.json")
+          fi
           gh release upload "$tag" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} \
-            "dist/$ASSET.txz" "dist/$ASSET.txz.sha256" "dist/$ASSET.txz.sigstore.json"
+            "${files[@]}"
 
   # nexus-f9bgu.14 (RDR-224 P2.2): the windows-x64 PG bundle. A job of its own,
   # not a matrix entry: the runner, the shell and every build step differ from
@@ -1370,18 +1408,22 @@ jobs:
   # win_flex_bison, meson, ninja, Strawberry Perl, git, gh, PowerShell 7 (pwsh)
   # and the Windows tar on PATH for the service account.
   build-publish-pg-bundle-windows:
-    name: Build + sign + publish PG bundle (windows-x64)
+    name: Build + sign + publish PG bundle ${{ matrix.variant }} (windows-x64)
     runs-on: win-release
     needs: create-release
-    if: ${{ !cancelled() && github.actor == 'Hellblazer' && needs.create-release.result != 'failure' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
+    if: ${{ !inputs.rehearse_held && (github.event_name == 'push' || github.ref_type == 'branch') && !cancelled() && github.actor == 'Hellblazer' && needs.create-release.result != 'failure' && vars.NX_WINDOWS_RELEASE_LEGS == 'on' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.create-release.outputs.mode == 'held' && '["17.12/0.8.7","17.12/1.0.0","19.0/1.0.0"]' || '["default"]') }}
     timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     env:
       # Pinned identically to the other PG-bundle jobs (tests/test_pg_bundle_version_parity.py).
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # Runner label segment of the cache key; must equal pg-bundle-cache-seed.yml's seed-windows.
       PG_BUNDLE_RUNNER: win-release
       ASSET: nexus-pg-windows-x64
@@ -1390,6 +1432,11 @@ jobs:
 
       - name: Resolve Python
         uses: ./.github/actions/resolve-windows-python
+
+      - name: Choose isolated held candidate inputs
+        if: matrix.variant != 'default'
+        run: |
+          & $env:PYTHON scripts/held_pg.py configure windows-x64 "${{ matrix.variant }}"
 
       - name: Compute the cache key
         id: key
@@ -1413,6 +1460,7 @@ jobs:
 
       - name: Restore compiled PG bundle cache
         id: pg-bundle-cache
+        if: matrix.variant == 'default'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
@@ -1420,7 +1468,7 @@ jobs:
 
       - name: Build PG + pgvector bundle (cache miss only)
         if: steps.pg-bundle-cache.outputs.cache-hit != 'true'
-        run: |
+        run: &held-win-build |
           & $env:PYTHON scripts\build_pg_bundle_windows.py build --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Refresh the VC++ runtime from the current redist (cache hit only)
@@ -1429,12 +1477,17 @@ jobs:
           & $env:PYTHON scripts\build_pg_bundle_windows.py refresh-runtime --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Verify the bundle layout
-        run: |
+        run: &held-win-verify |
           & $env:PYTHON scripts\build_pg_bundle_windows.py verify --prefix "$env:GITHUB_WORKSPACE\bundle"
 
       - name: Package .txz
-        run: |
+        run: &held-win-package |
           & $env:PYTHON scripts\build_pg_bundle_windows.py package --prefix "$env:GITHUB_WORKSPACE\bundle" --out-dir dist
+
+      - name: Give the candidate a distinct archive and checksum
+        if: matrix.variant != 'default'
+        run: |
+          & $env:PYTHON scripts/held_pg.py stage windows-x64 "${{ matrix.variant }}"
 
       - name: Verify the PUBLISHED artifact is genuinely relocatable (relocation gate)
         run: |
@@ -1442,7 +1495,7 @@ jobs:
           # and after a cache hit that prefix is this workspace's bundle. Nothing
           # below needs the build tree (this job restores the cache, never saves it).
           Remove-Item -Recurse -Force "$env:GITHUB_WORKSPACE\bundle"
-          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive "dist\$env:ASSET.txz"
+          & $env:PYTHON scripts\pg_bundle_windows_smoke.py --archive "dist\$env:ASSET.txz" --expect-vector ($env:PGVECTOR_VERSION.Substring(1)) --expect-pg "$env:PG_VERSION"
 
       # sigstore/cosign-installer runs a `shell: bash` step. On win-release `bash`
       # resolved to System32\bash.exe, the WSL launcher, and the runner account has
@@ -1483,10 +1536,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "cosign signature verified for $env:ASSET.txz (.sigstore.json)"
 
+      - name: Sign and verify candidate inventory
+        if: matrix.variant != 'default'
+        env:
+          COSIGN_YES: "true"
+        run: |
+          & $env:PYTHON scripts/held_pg.py sign windows-x64 "${{ matrix.variant }}"
+
       - name: Upload Actions artifact (always; dev smoke / non-tag path)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ env.ASSET }}
+          name: ${{ env.PG_ARTIFACT || env.ASSET }}
           path: dist/*
           retention-days: 14
           if-no-files-found: error
@@ -1496,9 +1556,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $extra = @()
+          if ("${{ matrix.variant }}" -ne "default") {
+            $extra = @("dist/$env:ASSET.txz.manifest.json", "dist/$env:ASSET.txz.manifest.json.sigstore.json")
+          }
+          if ("${{ matrix.variant }}" -eq "19.0/1.0.0") {
+            $base = "dist/nexus-pg-windows-x64.txz"
+            $extra += @("$base", "$base.sha256", "$base.sigstore.json")
+          }
           # Only ordinary tags may replace assets.
           gh release upload "$env:GITHUB_REF_NAME" ${{ needs.create-release.outputs.mode == 'ordinary' && '--clobber' || '' }} `
-            "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json"
+            "dist\$env:ASSET.txz" "dist\$env:ASSET.txz.sha256" "dist\$env:ASSET.txz.sigstore.json" @extra
       - name: Stop stray engine and Postgres processes (always)
         if: always()
         uses: ./.github/actions/windows-job-cleanup
@@ -1658,6 +1726,7 @@ jobs:
             scripts/promote_engine_release.sh
             scripts/engine_qualification.py
             scripts/engine_qualification_tags.txt
+            scripts/pg_candidate_manifest.py
             scripts/check_engine_cut_riders.py
           sparse-checkout-cone-mode: false
       - name: Assert the complete asset set, then publish
@@ -1685,3 +1754,75 @@ jobs:
     uses: ./.github/workflows/engine-bundle-canary.yml
     with:
       tag: ${{ github.ref_name }}
+
+  # Three independent builds plus the installer alias, per platform.
+  rehearse-held:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer'
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0"]
+        target:
+          - { arch: linux-amd64, runner: ubuntu-latest, image: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { arch: linux-arm64, runner: ubuntu-24.04-arm, image: "quay.io/pypa/manylinux_2_28_aarch64" }
+          - { arch: mac-arm64, runner: lab-mac-m, image: "" }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - *held-mac-probe
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/rehearse_held_pg.py configure ${{ matrix.target.arch }} "${{ matrix.variant }}"
+      - env:
+          MANYLINUX_IMAGE: ${{ matrix.target.image }}
+        run: *held-unix-build
+      - run: *held-unix-package
+      - run: python3 scripts/rehearse_held_pg.py stage ${{ matrix.target.arch }} "${{ matrix.variant }}"
+
+  rehearse-held-windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer' && vars.NX_WINDOWS_RELEASE_LEGS == 'on'
+    permissions:
+      contents: read
+    runs-on: win-release
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0"]
+    env:
+      PG_BUNDLE_RUNNER: win-release
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/resolve-windows-python
+      - run: |
+          & $env:PYTHON scripts/rehearse_held_pg.py configure windows-x64 "${{ matrix.variant }}"
+      - run: *held-win-build
+      - run: *held-win-verify
+      - run: *held-win-package
+      - run: |
+          & $env:PYTHON scripts/rehearse_held_pg.py stage windows-x64 "${{ matrix.variant }}"
+      - name: Stop stray engine and Postgres processes (always)
+        if: always()
+        uses: ./.github/actions/windows-job-cleanup
+
+  held-result:
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.rehearse_held && github.ref == 'refs/heads/develop' && github.actor == 'Hellblazer'
+    permissions: {}
+    needs: [rehearse-held, rehearse-held-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all four platforms including Windows
+        run: |
+          set -euo pipefail
+          test "${{ needs.rehearse-held.result }}" = success
+          test "${{ needs.rehearse-held-windows.result }}" = success

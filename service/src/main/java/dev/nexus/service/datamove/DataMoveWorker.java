@@ -7,6 +7,7 @@ import dev.nexus.service.db.AdminDdlSession;
 import dev.nexus.service.db.BackendReaper;
 import dev.nexus.service.db.DmlUtilsInstaller;
 import dev.nexus.service.log.SecretMask;
+import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229ChunksFk;
 import org.jooq.DSLContext;
 import org.jooq.exception.DataAccessException;
@@ -278,6 +279,9 @@ public final class DataMoveWorker implements AutoCloseable {
     Runnable beforeSessionOpenHook;
     /** Test seam: runs after a CALL has returned and the call connection is clean, before the run's row is read again. */
     Runnable afterCallHook;
+    /** Bound a stall, not the duration of a whole migration. A test shortens this interval. */
+    Duration progressLimit = Duration.ofMinutes(5);
+    java.util.function.Consumer<CallConnection> stallCancel = CallConnection::cancel;
     /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
     Runnable beforeCallHook;
     /** Test seam: which moves may run on more than one worker; production reads {@link #threadSafeMove}. */
@@ -322,6 +326,8 @@ public final class DataMoveWorker implements AutoCloseable {
     private final Object registryLock = new Object();
     /** The last registry read failure that was logged, so one that repeats every cycle is logged once. */
     private String lastRegistryError;
+    // Each repair has its own transaction. A locked swap must never stall the rest of the open list.
+    private final Set<String> pendingSwapRepairs = new HashSet<>(List.of("chunks", "taxonomy_centroids"));
     /** Set once the skipped orphan reaping has been logged. */
     private boolean orphansSkipLogged;
 
@@ -531,6 +537,16 @@ public final class DataMoveWorker implements AutoCloseable {
         List<DataMove> open;
         List<String> superseded;
         try {
+            for (var it = pendingSwapRepairs.iterator(); it.hasNext();) {
+                String table = it.next();
+                try {
+                    SwapVerificationUpgrade.run(registry().ctx(), table);
+                    it.remove();
+                } catch (RuntimeException e) {
+                    closeRegistry();
+                    log.warn("event=data_move_swap_repair_deferred table={} cause={}", table, FailureHandler.oneLine(e.toString()));
+                }
+            }
             open = onRegistry(DataMoveRegistry::openMoves);
             superseded = onRegistry(DataMoveRegistry::supersededLabels);
         } catch (RuntimeException e) {
@@ -560,6 +576,9 @@ public final class DataMoveWorker implements AutoCloseable {
             if (move.paused()) {
                 pausedMove(move);
                 continue;
+            }
+            if (pendingSwapRepairs.stream().anyMatch(table -> LeafIndexPass.swapLabel(table).equals(move.label()))) {
+                continue;   // do not run an unrepaired verification
             }
             if (!due(move)) {
                 continue;
@@ -870,11 +889,15 @@ public final class DataMoveWorker implements AutoCloseable {
         finisher.forget(label);
     }
 
-    /** The move is paused: its state says so, and the finisher's per-move memory (a wait's start) does not outlive the pause. */
+    /**
+     * The move is paused: its state says so, the finisher's per-move memory (a wait's start) does not outlive the pause, and the failure handler's
+     * autovacuum chain ends, as at a deferral: nothing is recorded while it is paused.
+     */
     private void pausedMove(DataMove move) {
         libraryBlocked.remove(move.label());
         states.paused(move);
         finisher.forget(move.label());
+        failures.deferred(move.label());
     }
 
     /** {@link #fail} for a failure that is already built (the finisher's). */
@@ -930,6 +953,10 @@ public final class DataMoveWorker implements AutoCloseable {
             if (tenantScoped) {
                 leafMode = LeafCatalog.hasTenantLeaves(ctx, schema, table);
                 if (leafMode) {
+                    // A retired leaf can still have an active worker. Archival cancels its run.
+                    if (!drained(move, ctx, move.label())) {
+                        return;
+                    }
                     archiveVanished(ctx, move);
                     tenants = MoveTenants.byLeafBounds(ctx, LeafCatalog.tenantLeaves(ctx, schema, table, null).stream()
                         .map(LeafCatalog.TenantLeaf::tenant).toList());
@@ -972,6 +999,10 @@ public final class DataMoveWorker implements AutoCloseable {
         if (stopped) {   // the runs are complete and the next boot finds them so: nothing starts after a stop
             return;
         }
+        // Empty moves and disappearing leaves can reach the finisher without any runOne check.
+        if (!drained(move, ctx, move.label())) {
+            return;
+        }
         MoveFinisher.Result result = finisher.finish(new MoveFinisher.Context(move, tenants, ctx, admin, applicationName,
             () -> stopped, states));
         switch (result.outcome()) {
@@ -984,7 +1015,9 @@ public final class DataMoveWorker implements AutoCloseable {
                 states.failed(move, result.reason());
             }
             case BLOCKED -> {
-                if (!BuildWait.isDeferral(result)) {   // a deferral logs its own one line (BuildWait.defer)
+                if (BuildWait.isDeferral(result)) {   // a deferral logs its own one line (BuildWait.defer)
+                    failures.deferred(move.label());
+                } else {
                     MoveEvents.blocked(move.label(), "FINISH", null, move.transientRetries(), null, result.reason());
                 }
                 states.blocked(move, result.reason(), keptPage(move));
@@ -1067,9 +1100,12 @@ public final class DataMoveWorker implements AutoCloseable {
      */
     private boolean runOne(DataMove listed, DSLContext ctx, String runLabel, String drivingSchema, String drivingTable,
                            String tenant) {
+        if (!drained(listed, ctx, runLabel)) {
+            return false;
+        }
         DataMoveRuns.ActiveRun existing = DataMoveRuns.activeRun(ctx, runLabel);
         if (existing != null && existing.completedAt() != null) {
-            return true;
+            return verifiedRun(listed, ctx, existing, runLabel, drivingSchema, drivingTable, tenant);
         }
         // a pause, a superseding row, a failure or a completion set since the pass began: no further CALL starts
         Optional<DataMove> current = DataMoveRegistry.reload(ctx, listed.label());
@@ -1113,6 +1149,7 @@ public final class DataMoveWorker implements AutoCloseable {
             conn.cancel();
             return stoppedPass(move, "the worker is stopped");
         }
+        boolean returnedPaused;
         try {
             if (tenant != null) {
                 conn.useTenant(tenant);
@@ -1123,7 +1160,9 @@ public final class DataMoveWorker implements AutoCloseable {
             if (beforeCall != null) {
                 beforeCall.run();
             }
-            conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
+            try (var watch = new RunProgressWatch(admin, conn, runLabel, existing, progressLimit.plusMillis(sleepMs), stallCancel)) {
+                returnedPaused = conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
+            }
         } catch (SQLException e) {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
                 return stoppedPass(move, "run " + runLabel + " was cancelled by the worker's stop");
@@ -1146,17 +1185,52 @@ public final class DataMoveWorker implements AutoCloseable {
         if (afterCall != null) {
             afterCall.run();
         }
+        if (!drained(move, ctx, runLabel)) {
+            return false;
+        }
         DataMoveRuns.ActiveRun after = DataMoveRuns.activeRun(ctx, runLabel);
         if (after != null && after.cancelledAt() != null) {
             return fail(move, ctx, FailureHandler.Stage.CANCELLED, runLabel, drivingSchema, drivingTable, tenant, errorMark,
                 null, "run " + runLabel + " cancelled at " + after.cancelledAt());
         }
-        if (after == null || after.completedAt() == null) {
+        // A recovery CALL must finish the same run, even when the last chunk committed late.
+        // A deliberate pause is a resumable return, not evidence of a broken finalization.
+        if (after == null || (existing != null && existing.runId() != after.runId())) {
+            return fail(move, ctx, FailureHandler.Stage.PASS, runLabel, drivingSchema, drivingTable, tenant,
+                errorMark, null, "run " + runLabel + " missing or replaced after CALL; investigate before resuming");
+        }
+        if (after.completedAt() == null) {
+            if (existing != null && !returnedPaused) {
+                return fail(move, ctx, FailureHandler.Stage.PASS, runLabel, drivingSchema, drivingTable, tenant,
+                    errorMark, null, "recovery CALL for " + runLabel + " returned without completing; investigate before resuming");
+            }
             return fail(move, ctx, FailureHandler.Stage.INCOMPLETE, runLabel, drivingSchema, drivingTable, tenant,
                 errorMark, null, "run " + runLabel + " returned without completing");
         }
+        if (!verifiedRun(move, ctx, after, runLabel, drivingSchema, drivingTable, tenant)) {
+            return false;
+        }
         MoveEvents.runComplete(move.label(), runLabel, tenant);
         return true;
+    }
+
+    private boolean drained(DataMove move, DSLContext ctx, String label) {
+        if (DataMoveRuns.drained(ctx, applicationName + "-call")) {
+            return true;
+        }
+        states.blocked(move, "waiting for prior workers before advancing " + label, keptPage(move));
+        return false;
+    }
+
+    private boolean verifiedRun(DataMove move, DSLContext ctx, DataMoveRuns.ActiveRun run, String label,
+                                String schema, String table, String tenant) {
+        boolean legacy = installer.status().state() == DmlUtilsInstaller.State.DEFERRED
+            && EntryPoint.installed(ctx, "dml_utils").orElseThrow() == EntryPoint.RUN_MIGRATION_CHUNKS_COMMITTING;
+        if (DataMoveRuns.reconciled(ctx, run.runId(), legacy)) {
+            return true;
+        }
+        return fail(move, ctx, FailureHandler.Stage.PASS, label, schema, table, tenant, 0, null,
+            "completed run " + label + " does not match its committed chunk and affected-row totals");
     }
 
     /**

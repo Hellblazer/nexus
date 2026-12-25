@@ -32,8 +32,8 @@ import java.util.Map;
  */
 public final class PgContainerRecipe {
 
-    /** Image used for every throwaway Postgres container of the service module. */
-    public static final String IMAGE = "pgvector/pgvector:pg17";
+    /** Default for both factories: PostgreSQL 17.12 with pgvector 0.8.7 (multi-architecture index). */
+    public static final String IMAGE = "pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd";
 
     /** Superuser database name (matches io.zonky default). */
     public static final String DATABASE = "postgres";
@@ -107,8 +107,23 @@ public final class PgContainerRecipe {
 
     /** A configured, unstarted container on {@link #IMAGE} with the default tmpfs and memory limit. */
     public static PostgreSQLContainer<?> newContainer(String caller) {
+        return newContainer(caller, "0.8.7-pg17");
+    }
+
+    /** Explicit qualification runs only. Keep Maven's ordinary output and stamps on the default pair. */
+    public static String imageFor(String pair) {
+        return switch (pair) {
+            case "0.8.7-pg17" -> IMAGE;
+            case "1.0.0-pg17" -> "pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061";
+            case "1.0.0-pg19" -> "pgvector/pgvector@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837";
+            default -> throw new IllegalArgumentException("Unknown qualification pair: " + pair);
+        };
+    }
+
+    public static PostgreSQLContainer<?> newContainer(String caller, String pair) {
+        String image = imageFor(pair);
         PostgreSQLContainer<?> container =
-            new PostgreSQLContainer<>(DockerImageName.parse(IMAGE).asCompatibleSubstituteFor("postgres"));
+            new PostgreSQLContainer<>(DockerImageName.parse(image).asCompatibleSubstituteFor("postgres"));
         configure(container, TMPFS_SIZE, MEMORY_LIMIT_BYTES, List.of(), caller);
         return container;
     }
@@ -143,6 +158,8 @@ public final class PgContainerRecipe {
             .withStartupAttempts(3)
             // nexus-xynce: PGDATA on a capped tmpfs, nothing a throwaway cluster needs to survive a crash written
             // durably, pg_wal held near 64 MB (max_wal_size is a soft target; the tmpfs size is the hard bound).
+            // PG 18+ defaults to a versioned path outside the capped mount.
+            .withEnv("PGDATA", PGDATA)
             .withTmpFs(Map.of(PGDATA, "rw,size=" + tmpfsSize))
             .withCommand(command.toArray(new String[0]))
             .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig()

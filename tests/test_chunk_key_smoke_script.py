@@ -82,8 +82,9 @@ def test_the_child_env_is_an_allowlist(tmp_path: Path) -> None:
     }, "/t")  # the caller's TMPDIR, set through the tmp-root helper like every other test's TMPDIR
     env = smoke.child_env(base, "http://127.0.0.1:5", "tok", tmp_path)
     allowed = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "VIRTUAL_ENV", "UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"}
-    pinned = {"NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_ALLOW_PROD_WRITE", "NX_LOCAL"}
+    pinned = {"NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_ALLOW_PROD_WRITE", "NX_LOCAL", "NX_NO_TELEMETRY"}
     assert set(env) == allowed | pinned
+    assert env["NX_NO_TELEMETRY"] == "1"  # the empty config dir is a fresh install to the install beacon (nexus-c6t9v)
     # the endpoint is a loopback engine the operator started, so a child is a local install whatever the caller exports
     assert env["NX_LOCAL"] == "1"
     assert env["NX_SERVICE_URL"] == "http://127.0.0.1:5" and env["NX_SERVICE_TOKEN"] == "tok"

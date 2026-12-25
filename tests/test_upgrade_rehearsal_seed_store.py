@@ -28,6 +28,7 @@ import platform
 import shutil
 import stat
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -287,6 +288,149 @@ def test_a_present_entry_is_not_fetched_again(hosts: Hosts, tmp_path: Path, ssh:
     res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
     assert res.status == "present" and res.bytes == 0
     assert (hosts.run_cache / k.name).stat().st_ino == mark and (hosts.run_cache / k.name / "kept").is_file()
+
+
+def _rebake(hosts: Hosts, tmp_path: Path, k, cache) -> str:
+    """The same key baked again a day later and published over the store's entry; returns its saved_at."""
+    assert cache.discard(k)
+    later = sc.SeedCache(hosts.baker_cache, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                         pick_port=lambda: 55123, clock=lambda: Clock()() + 86400)
+    assert later.save(k, make_run(tmp_path, f"rebake-{k.name}"), floor=FLOOR).saved
+    assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True).status == "published"
+    return _saved_at(hosts.baker_cache, k)
+
+
+def _saved_at(cache: Path, k) -> str:
+    return json.loads((cache / k.name / "manifest.json").read_text())["saved_at"]
+
+
+@pytest.mark.parametrize("stamped", [True, False], ids=["fetched-copy", "unstamped-copy"])
+def test_a_seed_rebaked_under_the_same_name_replaces_the_hosts_older_copy(hosts: Hosts, tmp_path: Path, ssh: Path, stamped: bool) -> None:
+    """nexus-wdst1: qwent kept the 12-17 bake of a key after chas published a 12-22 rebake of it. An unstamped copy is one a fetch
+    made before seeds were stamped, or one the host seeded itself."""
+    k, cache = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    mp = hosts.run_cache / k.name / "manifest.json"
+    if not stamped:
+        man = json.loads(mp.read_text())
+        man.pop("store_tar_sha256", None)
+        mp.write_text(json.dumps(man))
+    old, new = _saved_at(hosts.run_cache, k), _rebake(hosts, tmp_path, k, cache)
+    assert new != old
+
+    res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "fetched" and "replaced the older bake" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == new
+    assert sorted(p.name for p in hosts.run_cache.iterdir() if p.is_dir()) == [k.name], "no temp and no renamed-aside copy left"
+    assert restorer(hosts).restore(k, new_run(tmp_path), floor=FLOOR).ok
+    again = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert again.status == "present", again.line()
+
+
+def _save_again(cache_dir: Path, tmp_path: Path, k, days: int, tag: str) -> str:
+    """The key saved afresh in the cache at ``cache_dir``, ``days`` after the clock of :func:`baked`; returns its saved_at."""
+    c = sc.SeedCache(cache_dir, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                     pick_port=lambda: 55123, clock=lambda: Clock()() + days * 86400)
+    c.discard(k)
+    assert c.save(k, make_run(tmp_path, f"{tag}-{k.name}"), floor=FLOOR).saved
+    return _saved_at(cache_dir, k)
+
+
+@pytest.mark.parametrize("case", ["host-reseeded", "store-overwritten-with-an-older-bake", "same-bake-other-bytes"])
+def test_a_seed_the_store_is_not_newer_than_is_kept_and_said_once(hosts: Hosts, tmp_path: Path, ssh: Path, case: str) -> None:
+    """nexus-wdst1: only a newer store entry replaces a host's seed. A host that seeded itself again after the store's bake (it may
+    have rejected the store's copy) must not get that copy back on every fetch."""
+    k, _ = baked(hosts, tmp_path)
+    if case == "store-overwritten-with-an-older-bake":
+        _save_again(hosts.baker_cache, tmp_path, k, 1, "newer")
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    if case == "host-reseeded":
+        _save_again(hosts.run_cache, tmp_path, k, 1, "reseed")  # its own save: a new manifest with no store stamp
+    elif case == "store-overwritten-with-an-older-bake":
+        _save_again(hosts.baker_cache, tmp_path, k, 0, "older")
+        assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True).status == "published"
+    else:
+        assert st.publish(hosts.baker(), k.name, hosts.store(), replace=True, codec="gzip").status == "published"
+    held = _saved_at(hosts.run_cache, k)
+    (hosts.run_cache / k.name / "kept").write_text("x")
+
+    res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "present" and res.bytes == 0, res.line()
+    assert "kept the host's copy" in res.line() and "\n" not in res.line(), res.line()
+    assert _saved_at(hosts.run_cache, k) == held and (hosts.run_cache / k.name / "kept").is_file()
+
+
+def _old_copy_on_the_host(hosts: Hosts, tmp_path: Path) -> tuple[object, str, str]:
+    """The run host holds a bake of a key that the store has since rebaked: (key, the host's saved_at, the store's)."""
+    k, cache = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
+    old = _saved_at(hosts.run_cache, k)
+    return k, old, _rebake(hosts, tmp_path, k, cache)
+
+
+def _dirs(cache: Path) -> list[str]:
+    return sorted(p.name for p in cache.iterdir() if p.is_dir())
+
+
+def test_a_replace_waits_while_a_restore_holds_the_cache_lock(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    """nexus-wdst1: a restore reads its entry under the cache's shared lock for as long as its PG phase runs. A fetch that renamed
+    over the entry meanwhile got the new bake rejected and evicted by the next restore."""
+    k, old, new = _old_copy_on_the_host(hosts, tmp_path)
+    got: list = []
+    fetcher = threading.Thread(target=lambda: got.append(st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)))
+    with sc._locked(hosts.run_cache, exclusive=False, timeout_s=5) as held:  # what a restore holds
+        assert held
+        fetcher.start()
+        fetcher.join(3.0)
+        assert fetcher.is_alive() and not got, "the replace did not wait for the restore"
+        assert _saved_at(hosts.run_cache, k) == old
+    fetcher.join(60)
+    assert got and got[0].status == "fetched", got and got[0].line()
+    assert _saved_at(hosts.run_cache, k) == new and _dirs(hosts.run_cache) == [k.name]
+
+
+def test_a_replace_that_never_gets_the_cache_lock_fails_and_keeps_the_hosts_copy(
+    hosts: Hosts, tmp_path: Path, ssh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    k, old, _new = _old_copy_on_the_host(hosts, tmp_path)
+    monkeypatch.setattr(st.seed_cache, "LOCK_TIMEOUT_S", 0.2)
+    with sc._locked(hosts.run_cache, exclusive=False, timeout_s=5) as held:
+        assert held
+        res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "failed" and "cache lock" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == old and _dirs(hosts.run_cache) == [k.name], "no temp and nothing renamed aside"
+
+
+def test_an_ssh_drop_while_reading_the_hosts_copy_is_a_failure_that_keeps_it(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    """nexus-wdst1: the host's manifest could not be read, so the copy was taken for stale and overwritten, a newer one too."""
+    k, old, _new = _old_copy_on_the_host(hosts, tmp_path)
+    drop = f'cat "$R"/{k.name}/manifest.json'
+    fake = ssh.parent / "bin" / "ssh"
+    fake.write_text(fake.read_text().replace(
+        "dest=$1; shift\n",
+        f'dest=$1; shift\n[ "$dest" = me@run ] && printf %s "$*" | grep -qF \'{drop}\' && {{ echo "ssh: Connection reset" >&2; exit 255; }}\n',
+    ))
+    res = st.fetch(hosts.store(), hosts.runner("me@run"), "8.0.0", platform=PLAT)
+    assert res.status == "failed" and "Connection reset" in res.reason, res.line()
+    assert _saved_at(hosts.run_cache, k) == old and _dirs(hosts.run_cache) == [k.name]
+
+
+def test_an_unreadable_manifest_on_the_host_is_replaced(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    k, _old, new = _old_copy_on_the_host(hosts, tmp_path)
+    (hosts.run_cache / k.name / "manifest.json").write_text("{not json")
+    res = st.fetch(hosts.store(), hosts.runner("me@run"), "8.0.0", platform=PLAT)
+    assert res.status == "fetched" and _saved_at(hosts.run_cache, k) == new, res.line()
+
+
+def test_the_bakers_own_entry_is_the_stores_copy_and_is_not_fetched(hosts: Hosts, tmp_path: Path, ssh: Path) -> None:
+    k, _ = baked(hosts, tmp_path)
+    st.publish(hosts.baker(), k.name, hosts.store())
+    res = st.fetch(hosts.store(), hosts.baker(), "8.0.0", platform=PLAT)
+    assert res.status == "present" and res.bytes == 0, res.line()
+    assert "kept the host's copy" not in res.line(), "it is the store's copy: nothing to say"
 
 
 def test_a_start_the_store_does_not_hold_is_none_and_names_the_platform(hosts: Hosts, tmp_path: Path) -> None:

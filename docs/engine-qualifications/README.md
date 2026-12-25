@@ -10,7 +10,9 @@ separate decisions.
 The original tag run stamps and signs the native binaries. The four
 upload paths refuse to overwrite a held asset. Once all builds and
 smokes pass, expect the promotion job to fail closed until the evidence
-exists. Keep the draft private. Fetch the local archives and sidecars with
+exists. The promotion job summary contains an unqualified inventory with
+the tag, source commit, draft ID and all 96 asset digests. Use it to start
+the evidence record. Keep the draft private. Fetch the local archives and sidecars with
 `uv run python scripts/fetch_draft_engine.py "$tag" --platform linux-arm64`.
 Fetch the separate raw executable into a fresh directory. Set `tag` to
 the reviewed tag and run from the repository root.
@@ -44,9 +46,12 @@ On develop, review and record two files under
    the numeric GitHub release ID in `draft`, and `assets`, an object
    mapping **every** release asset filename to its GitHub
    `sha256:<lowercase hex>` digest. Include every signature and sidecar.
-   The `linux-arm64` object has exactly three keys, `17/0.8.7`,
+   Each platform object (`linux-arm64`, `linux-amd64`, `mac-arm64`,
+   `windows-x64`) has exactly three keys, `17/0.8.7`,
    `17/1.0.0` and `19/1.0.0`. Each value records `engine` (the same
-   prefixed binary digest) and `result` (`pass` only on full success).
+   prefixed binary digest, or the Windows engine archive digest),
+   `inventory` (the parsed signed JSON for this pair), `loaded` (four independently measured hashes on PG 17
+   and five on PG 19, described below) and `result` (`pass` only on full success).
    Each row needs an `evidence` object with nonempty references for
    `database`, `modules`, `recovery`, `service`, `indexes` and `search`.
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
@@ -67,5 +72,124 @@ develop SHA and checks the live tag, draft ID and complete asset set
 immediately before publication. Leave the draft alone during that step.
 GitHub does not give this script a transactional compare-and-publish.
 The existing canary follows successful publication. A changed artifact
-invalidates the evidence. For a partial upload, expired rerun window or
-a rebuild, obtain approval for a fresh tag and repeat qualification.
+invalidates the evidence. For a partial upload or a rebuild after
+qualification evidence exists, or an expired rerun window, obtain approval
+for a fresh tag and repeat qualification. Before qualification starts, a
+build job that failed before uploading anything may be rerun with
+`gh run rerun --failed`, provided that no asset is replaced and every asset
+is verified before any test.
+
+## A candidate that fails qualification
+
+A held tag is never moved or rebuilt. Leave its draft unpublished, do not
+rerun its promotion job and commit no `manifest.json` or `approval.json`
+for it. Keep its line in the policy file, with a comment giving the reason,
+the evidence records and the successor.
+
+The fixes go into a new commit under a new tag. Register that tag in the
+reviewed tree before the operator authorizes it, and authorize it
+separately. Everything is per tag. The successor needs its own draft, its
+own full qualification under `docs/engine-qualifications/<tag>/` and its own
+release decision. Records from the failed tag cannot promote it. GitHub
+allows a failed job to be rerun for up to 30 days after the run's first
+start, and each tag's run has its own 30 days.
+
+| Tag | State |
+|---|---|
+| `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670; negative manifest 64696). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
+| `engine-service-v1.0.1` | Failed qualification: the session-token mint replayed an upsert after a lost commit acknowledgement (nexus-lyfv5). Draft 495715358 stays unpublished. Superseded by `engine-service-v1.0.2`. |
+| `engine-service-v1.0.2` | Held, in qualification. Draft 496200722. |
+
+When the successor changes, also move `PG17_SOURCE_TAG` in
+`src/nexus/daemon/pg_bundle_source.py` and the test that pins its signing
+identity to that tag (`tests/daemon/test_pg_bundle_source.py`).
+
+`check_engine_release_floor.py` counts an engine tag as published only when
+its GitHub release exists and is not a draft, so its pin check passes over an
+unpublished tag. The previous engine tag for v1.0.2's DATA EFFECT attestation
+is `engine-service-v0.1.218`, and the release skills' range commands start
+there too. The pairing check (`check_engine_release_pairing.py`) reads git
+tags, so for v1.0.2 it starts at `engine-service-v1.0.1`. The ranges it leaves
+out, v0.1.218 to v1.0.0 and v1.0.0 to v1.0.1, were each checked clean by the
+pairing check when those tags were cut: no commit changes both halves of the
+wire contract.
+
+## Candidate archives and runtime evidence (RDR-272)
+
+Before tagging, enable the Windows release legs. A held release needs all four
+platforms. Each platform builds three pairs from source without using the ordinary cache.
+The PG 19 job copies the verified archive and its detached signature to the
+installer filenames and writes a checksum naming the installer download.
+For every held tag the release gate requires the installer digest on
+every platform to equal the corresponding PG 19 inventory digest. The tag workflow signs and
+verifies the archives and separate inventories. The complete draft has 96
+assets, including the 36 ordinary assets and five files for each added pair.
+Verify the default download as well as the versioned archives. Download each group
+from the same draft with `gh release download "$tag" --dir "$dir" --pattern "nexus-pg-$arch-pg*"`
+into a new directory. Check the archive signature with the same tag identity
+and issuer shown above, verify the checksum and match all five GitHub digests
+before extracting. Keep the downloaded signed inventory intact.
+
+For a separate local rehearsal, use an isolated directory for each platform
+(`linux-arm64`, `linux-amd64`, `mac-arm64`, `windows-x64`). Supply the
+expected tag and full source commit from the reviewed build record.
+
+Run `uv run python scripts/pg_candidate_manifest.py DIR --arch ARCH --tag TAG --commit SHA --inventory PAIR`
+once per pair (`17.12/0.8.7`, `17.12/1.0.0`, `19.0/1.0.0`). The input
+name follows `nexus-pg-ARCH-pgVERSION-vectorVECTOR-pgbg2.0.5.txz`.
+The command creates an adjacent `.txz.manifest.json` exclusively. It records
+the archive, server and module hashes. Each manifest requires a detached
+`.txz.manifest.json.sigstore.json` bundle from the engine release workflow
+on that exact tag. Promotion compares the digest of the canonical inventory reconstructed from
+measurements with the GitHub digest of that signed file. Reviewers must
+confirm the signature checks and the fresh-session measurement provenance.
+
+After relocation, use a fresh backend for each pair. Verify the runtime
+versions and identify its mapped files before hashing them. Keep the
+measurements independent of the manifests. In a JSON object keyed by pair,
+give both PG 17 pairs exactly four keys, `postgres`, `vector`, `pg_background`
+and `pg_trgm`. PG 19 requires a fifth key, `amcheck`. In a disposable PG 19
+backend with `pg_trgm` installed, run `scripts/pg19_gin_probe.sql` with
+`psql -X -v ON_ERROR_STOP=1`. Measure the mapped library in that same
+backend before disconnecting. The probe must print `gin_index_check passed`
+and rolls back its fixture. Exercise a vector operator, trigram similarity
+and a background worker in that backend too. Installing extensions through
+a different connection does not load their modules in the measured session. Record the
+physical checks for every migrated GIN index separately in the indexes
+evidence. A synthetic index alone cannot qualify a migration.
+
+Use values of the form `sha256:<64 lowercase hex digits>`.
+Replace `--inventory PAIR` with `--check-loaded measurements.json` to verify
+all three signatures with cosign and compare each inventory and measurement.
+This comparison relies on the operator to establish probe provenance.
+Local fixture signatures cannot qualify a release.
+
+
+## Pre-tag checks for a held candidate
+
+These apply to engine-service-v1.0.2. The PostgreSQL 19 default is on
+develop (18bc9af71b), so any tag cut from develop carries it.
+
+Until a held tag is published, cut no ordinary engine tag from develop: any
+develop tag builds PG 19 as the default without qualification. A 0.1.x hotfix
+is cut from a commit before 18bc9af71b. RDR-272 line 37: a new install can use
+19 once its platform qualifies.
+
+Run the hold and wire checks again at the freeze SHA. A tag push must resolve to `held`. Stop if it resolves to `ordinary`.
+
+- Provision a new configuration and verify PG 19.0, vector 1.0.0 and the
+  pg_background worker. Test relocation and physical GIN integrity.
+- Start with an 8.10.11 configuration on PG 17.5 and vector 0.8.7. Record
+  a test row, shut down, then exercise install and refresh with the new
+  client. After a cold start check the row, major, extension, archive digest,
+  provenance and extraction marker. Refuse a mismatched server before
+  changing configuration. Preserve the original package for recovery.
+  A major upgrade still requires a separate migration.
+- Exercise both servers locally. Verify the candidate Linux ARM64 image
+  against an isolated external PG 17 database and verify schema recovery.
+  Record results separately from the live managed-service checks. The
+  latter require a separately authorized window.
+
+Tag authorization, verification of the signed draft, publication approval
+and managed deployment are separate steps. Keep the existing client pin
+until the corresponding engine is published.

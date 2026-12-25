@@ -45,7 +45,7 @@ final class PartitionedSearch {
 
     /** The router-time hook: plan, record the decision, and say whether the statement is to be given up for the partition. */
     static final class Divert implements BooleanSupplier {
-        private final PciIndexSet pci;
+        private final PciPartitionIndexSet pci;
         private final String model;
         private final String tenant;
         private final List<SearchPartitionPlanner.Selected> selection;
@@ -53,7 +53,7 @@ final class PartitionedSearch {
         private volatile SearchPartitionPlanner.Plan plan;
 
         Divert(PciIndexSet pci, String model, String tenant, CollectionSelector sel, List<String> names, SearchPartitionDecision decision) {
-            this.pci = pci;
+            this.pci = new PciPartitionIndexSet(pci);   // the build gate (nexus-w47y6.19): an arm sees only an index built at m 16, ef_construction >= 200
             this.model = model;
             this.tenant = tenant;
             this.selection = names.stream().map(n -> {
@@ -67,13 +67,37 @@ final class PartitionedSearch {
         public boolean getAsBoolean() {
             SearchPartitionPlanner.Plan p = SearchPartitionPlanner.plan(SearchPartitionSettings.enabled(), model, tenant, selection,
                 pci.requiredSet(model, tenant), pci);
+            java.util.SortedMap<String, Integer> gated = gatedBuilds();
+            if (p.outcome() == SearchPartitionPlanner.Outcome.PARTITIONED && !gated.isEmpty()) {
+                // A collection of this search (or of the leaf's required set) has an index the build gate leaves out. It still exists, so an
+                // arm for its collection would let Postgres pick it: neither today's statement nor anything D4 measured. The whole request
+                // takes today's single statement, and the decision line says which builds shut it (reviewer F1, nexus-w47y6.19).
+                p = SearchPartitionPlanner.Plan.of(SearchPartitionPlanner.Outcome.GATE_SHUT);
+            }
             plan = p;
-            decision.decided(p.outcome(), selection.size());
+            decision.decided(p.outcome(), selection.size(), gated);
             return p.outcome() == SearchPartitionPlanner.Outcome.PARTITIONED;
         }
 
         SearchPartitionPlanner.Plan plan() {
             return plan;
+        }
+
+        /**
+         * The builds of the valid indexes the gate left out, among the selection and the leaf's required set, as {@code 32/200} (or
+         * {@code unrecorded}), each with its count: why a collection that has an index reads as having none. Empty when none was left out.
+         */
+        private java.util.SortedMap<String, Integer> gatedBuilds() {
+            java.util.SortedMap<String, Integer> out = new java.util.TreeMap<>();
+            java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
+            selection.forEach(s -> ids.add(s.id()));
+            pci.requiredSet(model, tenant).ifPresent(r -> ids.addAll(r.collectionIds()));
+            for (long id : ids) {
+                if (id >= 0 && pci.gatedOutById(model, tenant, id)) {
+                    out.merge(pci.describeById(model, tenant, id), 1, Integer::sum);
+                }
+            }
+            return out;
         }
     }
 

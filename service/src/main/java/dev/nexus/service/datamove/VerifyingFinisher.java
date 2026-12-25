@@ -403,6 +403,7 @@ final class VerifyingFinisher implements MoveFinisher {
         } catch (RecheckFailed e) {
             return Result.report(failure(admin, move, e.stage, null, e.raised, e.detail));
         } catch (DataAccessException e) {
+            long failedAt = System.nanoTime();
             SQLException raised = e.getCause(SQLException.class);
             if (isAdoption(move) && raised != null && "55P03".equals(raised.getSQLState())
                     && raised.getMessage() != null && raised.getMessage().contains(dev.nexus.service.vectors.Rdr229ChunksFk.LOCK_FAILED_MARKER)) {
@@ -430,7 +431,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
+                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, failedAt) : null));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -553,7 +554,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
+                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, System.nanoTime()) : null));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();
@@ -796,22 +797,23 @@ final class VerifyingFinisher implements MoveFinisher {
 
     // ── failures ───────────────────────────────────────────────────────────────────────────────────────────
 
-    /** Test seam: the read of who holds the chunk table and its leaves; null reads the server ({@link AutovacuumBlockers#read}). */
+    /** Test seam: the read of who holds the move's relations; null reads the server ({@link AutovacuumBlockers#read}). */
     java.util.function.Function<DSLContext, List<AutovacuumBlockers.Holder>> holdersReader;
 
     /**
      * After an {@code on_complete} that raised {@code raised}: for a lock timeout the server raised (55P03, not a refusal the move's own text raised) of a
      * move whose lock target is the chunk table or its leaves ({@link AutovacuumBlockers#lockTarget}), who held the lock, read on the pass's session
      * after the transaction rolled back and cancelling nothing ({@link AutovacuumBlockers}). Non-null only when every holder is an ordinary autovacuum
-     * worker; any doubt (no holder, another holder, a wraparound vacuum, a failed read) is null, and the failure is counted as before.
+     * worker; any doubt (no holder, another holder, a wraparound vacuum, a failed read) is null, and the failure is counted as before. {@code failedAtNanos}
+     * is {@link System#nanoTime()} when {@code raised} was caught.
      */
-    AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised) {
+    AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised, long failedAtNanos) {
         if (raised == null || !LOCK_NOT_AVAILABLE.equals(raised.getSQLState())
                 || (raised.getMessage() != null && raised.getMessage().contains(MoveRetryPolicy.MOVE_REFUSAL_MARKER))) {
             return null;
         }
         var reader = holdersReader;
-        return reader == null ? AutovacuumBlockers.read(admin, move) : AutovacuumBlockers.read(admin, move, reader);
+        return reader == null ? AutovacuumBlockers.read(admin, move, failedAtNanos) : AutovacuumBlockers.read(admin, move, reader);
     }
 
     private static FailureHandler.Failure failure(DSLContext admin, DataMove move, FailureHandler.Stage stage,

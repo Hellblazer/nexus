@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._restart_identity import hand_over_unverified
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 
@@ -322,6 +323,7 @@ def test_a_fresh_start_is_not_queued_for_a_wake(crs, monkeypatch, tmp_path) -> N
     sessions_dir = _restart_box(crs, monkeypatch, tmp_path)
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
 
     def fake_tmux(*a) -> None:
         if "-l" in a:

@@ -670,7 +670,8 @@ class TestFloorComparison:
         assert parse_engine_version(floor_str) == REQUIRED_ENGINE_VERSION
 
     def test_above_floor_compares_greater(self) -> None:
-        assert parse_engine_version("0.2.0") > REQUIRED_ENGINE_VERSION
+        major, minor, patch = REQUIRED_ENGINE_VERSION
+        assert parse_engine_version(f"{major}.{minor}.{patch + 1}") > REQUIRED_ENGINE_VERSION
 
 
 def test_module_is_stdlib_only_leaf() -> None:

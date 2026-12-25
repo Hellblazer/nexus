@@ -17,8 +17,8 @@ import java.util.List;
  * chunk-family table (RDR-246, Finishing a move; nexus-f3yqd.2.14).
  *
  * <p>Terminate, never cancel: a cancel ends the statement, not the pass, and the pass would start its next build in the
- * middle of the caller's work. Ending the session ends the pass ({@code PciBuilderSession} reads {@code 57P01} and
- * {@code 08xxx} as the end of the pass) and releases the builder's advisory lock; the interrupted build leaves an INVALID
+ * middle of the caller's work. Ending the session ends the pass ({@code PciBuilderSession} reads a
+ * lost-connection state, {@code LostConnectionRetry#isLostConnectionState}, as the end of the pass) and releases the builder's advisory lock; the interrupted build leaves an INVALID
  * index that a later pass drops and rebuilds. Scope: this database only, and not the calling session. Failure to read or
  * signal is logged at ERROR and swallowed: the builder is optional, and a caller that died because it could not end one
  * would turn an optional feature into an outage.

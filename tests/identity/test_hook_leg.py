@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from nexus.hooks.identity_bind import bind_at_session_start, handoff_fields
+from nexus.hooks.identity_sweep_child import run_sweep
 from tests.identity.conftest import World
 
 T1 = "2026-11-17T09:00:00Z"
@@ -37,6 +38,13 @@ def _leg(world: World, pid: int, source: str, sid: str, *, env: dict | None = No
                                  client=client if client is not None else world.client, config_dir=world.config_dir, clock=clock, sleep=clock.sleep)
 
 
+def _sweep(world: World, started, client=None):
+    """The sweep the hook starts detached for *started*, run here as its child runs it, on the leg's clock (the bind
+    dated the token file's expiry by it)."""
+    assert started.sweep_request is not None, "the leg asked for a sweep"
+    return run_sweep(client if client is not None else world.client, world.procs, started.sweep_request, now=_Time())
+
+
 def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_children(world: World) -> None:
     alpha, crashed = world.seat("alpha"), world.seat("crashed")
     world.process(300, name="crashed", os_start=T1, session_id="c-sid")
@@ -47,7 +55,7 @@ def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_childr
     started = _leg(world, 100, "startup", "sid-1", env={"NX_SEAT": "alpha"})
     assert (started.outcome.identity, started.outcome.action, started.outcome.generation) == (alpha, "bound", 1)
     assert any(f"display name is '{world.q('alpha-renamed')}' but the seat is '{world.q('alpha')}'" in n for n in started.notices)
-    assert started.sweep.recorded_gone == [crashed], "the sweep ran after the bind and reported the crashed holder"
+    assert _sweep(world, started).recorded_gone == [crashed], "the sweep, after the bind, reported the crashed holder"
     assert handoff_fields(started, "startup") == {}, "a startup spawns a new MCP server: no marker fields"
     assert world.identity(crashed)["state"] == "lapsed"
 
@@ -100,7 +108,7 @@ def row_the_sweep_carries_the_token_the_binds_own_file_holds(world: World) -> No
     started = _leg(world, 100, "startup", "sid-1", client=spy)
     own = read_token_file(token_path(world.identity_dir, 100, 100_000))
     assert own is not None and own.token, "the bind wrote a live token for the sweeping session"
-    assert started.sweep.recorded_gone == [crashed]
+    assert _sweep(world, started, client=spy).recorded_gone == [crashed]
     assert spy.gone_tokens == [own.token]
 
 
@@ -130,13 +138,14 @@ def row_a_sweep_that_ends_on_a_refusal_logs_why_by_the_cause_the_engine_named(wo
         structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(0))   # the run's own level may drop info
         try:
             with capture_logs() as logs:
-                started = _leg(world, pid, "startup", sid, client=_GoneSpy(world.client, refuse=exc))
+                spy = _GoneSpy(world.client, refuse=exc)
+                report = _sweep(world, _leg(world, pid, "startup", sid, client=spy), client=spy)
         finally:
             structlog.configure(wrapper_class=saved)
         stopped = [e for e in logs if e["event"] == "identity_sweep_stopped"]
         assert len(stopped) == 1, logs
         assert stopped[0]["status"] == exc.status and stopped[0]["code"] == exc.code and words in stopped[0]["reason"], stopped
-        assert stopped[0]["stale_token"] is stale and started.sweep.forbidden and started.sweep.recorded_gone == []
+        assert stopped[0]["stale_token"] is stale and report.forbidden and report.recorded_gone == []
         assert token_path(world.identity_dir, 300, 300_000).exists(), "a stopped sweep deletes no token file"
 
 

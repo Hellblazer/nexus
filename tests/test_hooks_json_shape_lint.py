@@ -138,7 +138,9 @@ SN_HOOKS = REPO_ROOT / "sn" / "hooks" / "hooks.json"
 #: (first prompt of a session; Claude Desktop hides a SessionStart systemMessage and shows a UserPromptSubmit one).
 #: 23 -> 24 at nexus-y1ijm.2 (RDR-261 Phase 1): `hook_subagent_rules`, a second SubagentStart entry (its own context string, so the
 #: project's rules file has the whole per-string cap).
-EXPECTED_CONEXUS_ENTRIES = 24
+#: 24 -> 25 at nexus-7t5q1: `nx-hook continuation-check` (through the shim), a second entry of the `startup` group with its
+#: own context string, so a restarted session's continuation file has the whole per-string cap.
+EXPECTED_CONEXUS_ENTRIES = 25
 EXPECTED_SN_ENTRIES = 4
 
 MCP_SERVER = "plugin:conexus:nexus"

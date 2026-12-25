@@ -23,6 +23,9 @@ shadows this one.
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -49,16 +52,6 @@ def _isolate_wire_contract_ledger(
     ledger = tmp_path / "wire-contract-pending.md"
     ledger.write_text(_EMPTY_LEDGER, encoding="utf-8")
     monkeypatch.setattr(_wire_ledger, "DEFAULT_LEDGER_PATH", ledger)
-
-
-@pytest.fixture(autouse=True)
-def _restart_prune_never_touches_the_real_tmp(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
-) -> None:
-    """scripts/claude-restart-sessions prunes old handoff files at write time (nexus-2v7da). Any test here
-    that reaches _roll or main would otherwise prune the operator's real /tmp; point the prune at a scratch
-    dir for every test. A test that sets or clears NX_RESTART_PRUNE_DIR itself still wins."""
-    monkeypatch.setenv("NX_RESTART_PRUNE_DIR", str(tmp_path_factory.mktemp("restart-prune")))
 
 
 @pytest.fixture(autouse=True)
@@ -103,3 +96,23 @@ def push_record_nx_stub(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytes
     stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ.get('PATH', '')}")
     return d
+
+
+
+@pytest.fixture(autouse=True)
+def _restart_tests_reach_no_tmux_server_of_this_machine(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A restart-script test that misses a stub types into a pane. On 2026-12-24 one typed a handoff ask into a live
+    session's pane on the developer's own tmux server, four times, and passed (nexus-7t5q1). Here no ``tmux`` call can
+    find that server: no ``TMUX``, and a socket directory of its own. A test that starts a private server sets its own
+    ``TMUX_TMPDIR`` after this one."""
+    if not request.node.path.name.startswith("test_claude_restart"):  # every file that loads the script
+        yield
+        return
+    sockets = tempfile.mkdtemp(prefix="nxt-", dir="/tmp" if os.path.isdir("/tmp") else None)  # short: a socket path is bounded
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", sockets)
+    yield
+    shutil.rmtree(sockets, ignore_errors=True)

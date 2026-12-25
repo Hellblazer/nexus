@@ -32,8 +32,8 @@ import java.util.HexFormat;
  * them is a new tag and a rebuild; an image with that tag is never rebuilt.
  *
  * <p><b>What is pinned, and what is not:</b> the pg_background source is (fetched by commit, and the build refuses
- * any other). The Debian packages it compiles against (compiler, {@code postgresql-server-dev-17}) and the base
- * image behind the tag {@link PgContainerRecipe#IMAGE} are not, so two hosts can build different bytes from one
+ * any other). The base image uses an index digest. The Debian compiler and {@code postgresql-server-dev-17}
+ * packages can still change, so two hosts can build different bytes from one
  * source. A host whose tag exists keeps what it built.
  *
  * <p><b>Concurrency:</b> a JVM builds it once ({@code synchronized}), and the JVMs on one host (surefire forks, a
@@ -51,14 +51,14 @@ import java.util.HexFormat;
 public final class PgBackgroundImage {
 
     /** The pg_background release the bundle ships (scripts/build_pg_bundle.sh {@code PG_BACKGROUND_VERSION}). */
-    public static final String PG_BACKGROUND_VERSION = "v2.0.4";
+    public static final String PG_BACKGROUND_VERSION = "v2.0.5";
 
     /**
      * The commit {@link #PG_BACKGROUND_VERSION} resolves to: the pin of {@code pg_background_pinned_commit} in
      * scripts/build_pg_bundle.sh and of {@code PINNED_PG_BACKGROUND_COMMITS} in scripts/build_pg_bundle_windows.py.
      * The Dockerfile fetches this commit and refuses any other.
      */
-    public static final String PG_BACKGROUND_COMMIT = "c1db2540408ce4626ea21bc97572ff43b1a19ff3";
+    public static final String PG_BACKGROUND_COMMIT = "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93";
 
     /** What {@code pg_extension.extversion} reads after {@code CREATE EXTENSION pg_background} at that commit (its control file's default_version). */
     public static final String PG_BACKGROUND_EXTVERSION = "2.0";
@@ -85,7 +85,7 @@ public final class PgBackgroundImage {
 
     private PgBackgroundImage() {}
 
-    /** {@code <version>-<commit prefix>-<hash of the Dockerfile, the base image and the commit>}, e.g. {@code 2.0.4-c1db2540-0123456789ab}. */
+    /** {@code <version>-<commit prefix>-<hash of the Dockerfile, the base image and the commit>}, e.g. {@code 2.0.5-989b0b45-0123456789ab}. */
     static String imageTag() {
         try (InputStream in = PgBackgroundImage.class.getClassLoader().getResourceAsStream(DOCKERFILE_RESOURCE)) {
             if (in == null) {

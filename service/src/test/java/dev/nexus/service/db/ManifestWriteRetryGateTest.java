@@ -122,6 +122,8 @@ class ManifestWriteRetryGateTest {
             + " re-stamp (retried by the worker); it changes no manifest row itself"),
         Map.entry("DataMoveWorker", "nexus-zzbtl: names the table only inside the label of the move rdr229-stamp-catalog_document_chunks"
             + " on its list of moves that may run on several dml_utils workers; it executes no statement on the table"),
+        Map.entry("AutovacuumBlockers", "nexus-e2mid: names the table on the P4.1 drop's list of locked relations, which the autovacuum read matches"
+            + " against pg_class.relname (a SELECT over pg_locks); it reads no row of the table and writes none"),
         Map.entry("ChunkFamily", "nexus-f3yqd.2.14: the data-move worker's list of chunk-family table names (a name match on"
             + " an on_complete text); it reads no table"),
         Map.entry("ValidateConstraintsJobs", "nexus-f3yqd: names nexus.catalog_document_chunks as a table its refusal reports on; no DML"),

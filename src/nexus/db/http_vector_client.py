@@ -67,6 +67,11 @@ from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
 from nexus.db.engine_errors.vector_errors import SearchFanoutExhausted, SearchStatementTimeout, VectorServiceError, search_fanout_exhausted_from_body, search_statement_timeout_from_body  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
+from nexus.db.engine_errors.resend_rules import T3_WRITE_PATH_PATTERNS as _T3_WRITE_PATH_PATTERNS  # noqa: F401 — read by tests
+from nexus.db.engine_errors.resend_rules import T3_WRITE_PATH_SUFFIXES as _T3_WRITE_PATH_SUFFIXES  # noqa: F401 — read by tests
+from nexus.db.engine_errors.resend_rules import is_non_replayable_path as _is_non_replayable_path
+from nexus.db.engine_errors.resend_rules import is_t3_write_path as _is_t3_write_path
+from nexus.db.engine_errors.resend_rules import proves_request_not_executed as _proves_request_not_executed
 from nexus.db.rows.registry_rows import by_label, is_tombstone, label_rows_map, row_key
 from nexus.db.engine_reasons import (
     BOOT_FLOOR_REASON,
@@ -394,23 +399,6 @@ _RESTART_SIGNATURES: tuple[type[OSError], ...] = (
 )
 
 
-def _proves_request_not_executed(exc: Exception) -> bool:
-    """True when *exc* shows the server never ran the request (nexus-utbip).
-
-    A refused connection never reached the server; a 401 was rejected before the
-    handler ran. A reset, abort or broken pipe proves nothing: the server may
-    have run a non-idempotent sweep to completion before the drop, so a resend
-    can repeat a move that already committed (nexus-ll31n).
-    """
-    import urllib.error  # noqa: PLC0415 — deferred import — branch-local, avoids module-load cost
-
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 401
-    if isinstance(exc, urllib.error.URLError):
-        return isinstance(getattr(exc, "reason", None), ConnectionRefusedError)
-    return isinstance(exc, ConnectionRefusedError)
-
-
 def _is_retryable_endpoint_error(exc: Exception) -> bool:
     """The three auto-restart signatures (dual-review S2 added RST):
 
@@ -418,10 +406,9 @@ def _is_retryable_endpoint_error(exc: Exception) -> bool:
     - connection refused: supervisor restarted; old port is dead.
     - connection reset (incl. ``http.client.RemoteDisconnected``): the
       supervisor SIGTERMs the JVM process group on restart, so a request
-      IN FLIGHT at restart time gets a TCP RST, not a refusal. Every
-      operation this client issues is idempotent (upsert on
-      (tenant, collection, chash) ON CONFLICT; deletes; reads), so a
-      single retry after a mid-flight reset is safe.
+      IN FLIGHT at restart time gets a TCP RST, not a refusal. A read
+      and upsert-chunks are sent again after it; no other write is
+      (:func:`~nexus.db.engine_errors.resend_rules.is_non_replayable_path`).
     """
     import urllib.error  # noqa: PLC0415 — deferred import — branch-local, avoids module-load cost
 
@@ -726,17 +713,6 @@ def _pop_response_headers() -> dict[str, str]:
     return {"X-Nexus-Skipped-Collections": value} if value else {}
 
 
-#: Routes the pooled transport must never replay by itself, beyond the GC
-#: sweeps in :func:`gateway_backoff.is_non_idempotent_sweep_path`.
-_NON_REPLAYABLE_PATH_SUFFIXES: tuple[str, ...] = ("/v1/vectors/store-delete",)
-
-
-def _is_non_replayable_path(path: str) -> bool:
-    return is_non_idempotent_sweep_path(path) or any(
-        path.endswith(suffix) for suffix in _NON_REPLAYABLE_PATH_SUFFIXES
-    )
-
-
 #: A body that cannot be read as JSON: the parser refused it, or its bytes are not UTF-8. Both mean a mangled
 #: or cut response (edge HTML, a truncation), never a statement about what the engine did.
 _UNREADABLE_BODY_ERRORS: tuple[type[ValueError], ...] = (json.JSONDecodeError, UnicodeDecodeError)
@@ -808,9 +784,9 @@ def _request_once(
     req = urllib.request.Request(
         base_url + path, data=data, headers=headers, method=method
     )
-    if _is_non_replayable_path(path):
-        # A sweep or a delete the server may already have run when the
-        # connection drops: the transport must not replay it on its own.
+    if method != "GET" and _is_non_replayable_path(path):
+        # A write the server may already have run when the connection drops:
+        # the transport must not replay it on its own.
         from nexus.db.pooled_http import mark_non_replayable  # noqa: PLC0415 — deferred import — keeps module load light
 
         mark_non_replayable(req)
@@ -1719,9 +1695,9 @@ def _request(
         # which reframes it for managed endpoints (nexus-kf679).
         if not _is_retryable_endpoint_error(exc):
             raise
-        # nexus-utbip: a non-idempotent sweep route is resent only on evidence the
-        # server never ran it; a reset or broken pipe may follow a completed move.
-        if no_auto_retry and not _proves_request_not_executed(exc):
+        # nexus-utbip, nexus-lyfv5: a write is resent only on evidence the server never ran it;
+        # a reset or broken pipe may follow an applied write. upsert-chunks is the exception.
+        if method != "GET" and _is_non_replayable_path(path) and not _proves_request_not_executed(exc):
             raise
         _log.info(
             "vector_endpoint_reresolve",
@@ -1914,40 +1890,6 @@ def _local_voyage_restart_remedy(code: int, err_message: str) -> str | None:
         "Restart the local service so the engine re-reads it: "
         "`nx daemon service stop`, then `nx daemon service start`."
     )
-
-
-#: nexus-a2qhz: T3 sends every operation over POST — reads (search, get,
-#: get-all-metadata, ...) included, since a query body (embeddings,
-#: filters) does not fit a GET query string. So unlike T2/the catalog
-#: client, "is this call a POST" is NOT "is this call a write" for this
-#: module — the write guard below keys on the PATH's suffix instead. This
-#: is the exhaustive write-shaped endpoint set as of RDR-156/195: any
-#: `/v1/vectors/*` route that mutates (as opposed to merely querying)
-#: server-side state.
-_T3_WRITE_PATH_SUFFIXES: tuple[str, ...] = (
-    "/store-delete",
-    "/update-metadata",
-    "/upsert-chunks",
-    "/gc/expire-quarantine",
-    "/gc/quarantine-orphans",
-    "/gc/restore-rereferenced",
-    "/gc/quarantine-restore",
-)
-
-#: Write-shaped paths a bare suffix cannot name (RDR-210 Phase 6 Step 3, nexus-cnxjk): the re-embed job's start
-#: and its pause/resume/abort, which carry a job id before the verb. ``/reembed/plan`` and ``/reembed/status``
-#: only read. Kept apart from the suffix tuple, which other tripwires read as "chunk writes and sweeps".
-_T3_WRITE_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"/v1/vectors/reembed/jobs(?:/[^/]+/(?:pause|resume|abort))?$"),
-)
-
-
-def _is_t3_write_path(path: str) -> bool:
-    """Whether *path* mutates server state (the guard's test): a write suffix or a write pattern."""
-    return any(path.endswith(suffix) for suffix in _T3_WRITE_PATH_SUFFIXES) or any(
-        pattern.search(path) for pattern in _T3_WRITE_PATH_PATTERNS
-    )
-
 
 #: Socket timeout (seconds) for the two ``/v1/vectors/upsert-chunks`` call
 #: sites below. nexus-8hdg9 phase 2 critique remediation (T2

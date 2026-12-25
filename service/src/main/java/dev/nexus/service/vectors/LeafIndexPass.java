@@ -48,7 +48,7 @@ import java.util.function.Consumer;
  * prefix ({@link #APPLICATION_NAME}, {@link PciBuilderSession#APPLICATION_NAME_PREFIX}), so the one termination the walk and the
  * chunk-family {@code on_complete} run ({@code PciBuilders.terminate}) ends it with no second list to keep. It also reads the migration
  * advisory lock ({@link SchemaMigrator#migrationLockHolderPid}) at the start of a pass and before every statement, and ends the pass
- * while a migration holds it; a lost connection ({@code 08xxx}, {@code 57P01}: the walk ended the backend) ends the pass too.
+ * while a migration holds it; a lost connection ({@code LostConnectionRetry#isLostConnectionState}: the walk ended the backend) ends the pass too.
  *
  * <p><b>Gate 1.</b> The pass starts only when {@link Gate1} holds: the boot-time completion check reports every stamp move and
  * every P3.3a move complete ({@code CompletionCheck.ReadSet.boot()} is the read set; P3.3a's seven {@code rdr229-fkvalidate-*}
@@ -361,10 +361,10 @@ public final class LeafIndexPass implements AutoCloseable {
         }
     }
 
-    /** True when {@code e} says the connection is gone ({@code 08xxx}, {@code 57P01}), as {@link PciBuilderSession.Pass} reads it. */
+    /** True when {@code e} says the connection is gone ({@code LostConnectionRetry#isLostConnectionState}). */
     private static boolean connectionLost(Exception e) {
         String state = e instanceof SQLException s ? s.getSQLState() : e instanceof DataAccessException d ? d.sqlState() : null;
-        return PciBuilderSession.Pass.isConnectionLoss(state);
+        return dev.nexus.service.db.LostConnectionRetry.isLostConnectionState(state);
     }
 
     /** One connection, and the work of one pass on it. */

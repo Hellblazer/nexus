@@ -451,10 +451,16 @@ def unboarded(work: Iterable[WorktreeWork], board: str) -> tuple[list[str], list
 #: lookup. The tail refuses ``.<digit>`` so a longer child
 #: id is never read as its parent. Ids bd does not know are dropped after lookup.
 BEAD_RE = re.compile(r"(?<![\w./-])([A-Za-z][A-Za-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?![\w-]|\.\d)")
-#: Engine tags: the tag itself, "engine 0.1.190", "0.1.190 cut", or a bare 0.1.N (the engine's own series).
+#: Engine tags: the tag itself, "engine 0.1.190", "engine tag v1.0.1", "0.1.190 cut", a bare 0.1.N (the series the
+#: engine shipped on), or a bare X.Y.Z of a later series that no other word claims: "pgvector 1.0.0" and "Python
+#: 3.13.5" are not the engine's. A number misread as an engine's still draws no "may be over" unless that engine
+#: tag's release is out.
 _ENGINE_TAG_RE = re.compile(r"\bengine-service-v(\d+\.\d+\.\d+)\b")
-_ENGINE_WORDS_RE = re.compile(r"\bengine(?:-service)?\s+v?(\d+\.\d+\.\d+)(?![\d.])|(?<![\d.])(\d+\.\d+\.\d+)\s+(?:engine\s+)?cut\b"
-                              r"|(?<![\w.])(0\.1\.\d+)(?![\d.])")
+_ENGINE_WORDS_RE = re.compile(r"\bengine(?:-service)?(?:\s+(?:tag|release))?\s+v?(\d+\.\d+\.\d+)(?![\d.])"
+                              r"|(?<![\d.])(\d+\.\d+\.\d+)\s+(?:engine\s+)?cut\b")
+_BARE_VERSION_RE = re.compile(r"(?<![\w.])(\d+\.\d+\.\d+)(?![\d.])")
+#: The words after which a bare version of a later series is still the engine's.
+_ENGINE_WORDS_BEFORE = frozenset({"engine", "engine-service", "nexus-service"})
 #: Client tags only where the line says it is ours: "conexus 8.2.2", "conexus v8.2.2", "tag v8.2.2" or
 #: "release v8.2.2". A bare vX.Y.Z can be any project's.
 _CLIENT_TAG_RE = re.compile(r"\b(?:conexus|tag|release)\s+v?(\d+\.\d+\.\d+)(?![\d.])", re.IGNORECASE)
@@ -512,6 +518,14 @@ class Wanted:
         return len(self.beads) + len(self.engine_tags) + len(self.client_tags) + len(self.runs) + len(self.prs)
 
 
+def _follows_another_word(before: str) -> bool:
+    """*before* ends in a word that is not the engine's, so the version after it is that word's. The marks that tie a
+    name to its version (``Python: 3``, ``uv==0``, a backtick) are looked past; a comma or semicolon ends the tie."""
+    line = before.rsplit("\n", 1)[-1].rstrip(" \t:=@([<>~^/-*`\"'")
+    word = re.split(r"[\s,;(\[]", line)[-1].strip("*_`\"'")
+    return bool(re.search(r"[A-Za-z]", word)) and word.lower() not in _ENGINE_WORDS_BEFORE
+
+
 def facts_named(text: str, release_tags: bool = False) -> Wanted:
     """The facts *text* names. Release tags (the engine and client recognisers above) only when *release_tags* is true, which is
     the project's ``release_tag_check`` setting: they are one project's release vocabulary, so off is the default."""
@@ -522,7 +536,11 @@ def facts_named(text: str, release_tags: bool = False) -> Wanted:
         engine = set(_ENGINE_TAG_RE.findall(text))
         for groups in _ENGINE_WORDS_RE.findall(text):
             engine.update(g for g in groups if g)
-        client = set(_CLIENT_TAG_RE.findall(_ENGINE_TAG_RE.sub("", text))) - engine
+        untagged = _ENGINE_TAG_RE.sub("", text)
+        client = set(_CLIENT_TAG_RE.findall(untagged)) - engine
+        claimed = {m.start(1) for m in _CLIENT_TAG_RE.finditer(untagged)}
+        engine |= {m.group(1) for m in _BARE_VERSION_RE.finditer(untagged) if m.start(1) not in claimed
+                   and (m.group(1).startswith("0.1.") or not _follows_another_word(untagged[:m.start()]))} - client
     prs = {(a or c, b or d) for a, b, c, d in _PR_RE.findall(text)}
     return Wanted(frozenset(beads), frozenset(f"engine-service-v{v}" for v in engine),
                   frozenset(f"v{v}" for v in client), frozenset(_RUN_RE.findall(text)), frozenset(prs))
@@ -534,11 +552,20 @@ def board_wants(board: str, release_tags: bool = False) -> Wanted:
     return facts_named(text, release_tags)
 
 
+def release_wants(board: str, release_tags: bool = False) -> frozenset[str]:
+    """The engine tags a waiting_on line names and nothing else: the only ones "this wait may be over" is said of,
+    so the only ones whose GitHub release is looked up."""
+    return frozenset(tag for t in threads(board) for key, value in t.fields if key == "waiting_on"
+                     for wanted in [facts_named(value, release_tags)] if _single(value, wanted)
+                     for tag in wanted.engine_tags)
+
+
 @dataclass
 class Facts:
     """What the resolvers found. A key absent from a map was not checked (a timeout, no tool)."""
     beads: dict[str, tuple[str, str, int]] = field(default_factory=dict)  # id -> (status, type, open children)
     tags: dict[str, bool] = field(default_factory=dict)  # tag -> exists on origin
+    releases: dict[str, bool] = field(default_factory=dict)  # engine tag -> its GitHub release is out
     runs: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (status, conclusion)
     prs: dict[tuple[str, str], str] = field(default_factory=dict)  # (repo, number) -> state
     release_tags: bool = False  # the project's release_tag_check: whether a line's release tags count as facts it names
@@ -588,10 +615,16 @@ def _nothing_else(value: str, wanted: Wanted) -> bool:
     for token in sorted({*wanted.beads, *wanted.engine_tags, *wanted.client_tags,
                          *(r for _repo, r in wanted.runs), *(f"{repo}#{n}" for repo, n in wanted.prs),
                          *(n for _repo, n in wanted.prs), *(t.removeprefix("engine-service-v") for t in wanted.engine_tags),
+                         *(t.removeprefix("engine-service-") for t in wanted.engine_tags),
                          *(t.removeprefix("v") for t in wanted.client_tags)}, key=len, reverse=True):
         rest = rest.replace(token, " ")
     words = re.findall(r"[a-z0-9][a-z0-9.'-]*", rest.lower())
     return all(w.strip(".'-") in _FILLER for w in words)
+
+
+def _single(value: str, wanted: Wanted) -> bool:
+    """The line is about one fact and nothing else."""
+    return wanted.count() == 1 and _nothing_else(value, wanted)
 
 
 def _line_notes(key: str, value: str, facts: Facts) -> list[str]:
@@ -599,7 +632,7 @@ def _line_notes(key: str, value: str, facts: Facts) -> list[str]:
     ("this line is stale", "this wait is over") only when the line names nothing else, since one closed bead
     or one finished run says nothing about the other waits on the line."""
     wanted = facts_named(value, facts.release_tags)
-    single = wanted.count() == 1 and _nothing_else(value, wanted)
+    single = _single(value, wanted)
     notes: list[str] = []
     beads = sorted(wanted.beads)
     known = [b for b in beads if b in facts.beads]
@@ -616,7 +649,13 @@ def _line_notes(key: str, value: str, facts: Facts) -> list[str]:
             notes.append(f"waiting_on {b}: still {status}")
     for tag in sorted(wanted.engine_tags | wanted.client_tags):
         if facts.tags.get(tag) and key == "waiting_on":
-            notes.append(f"waiting_on {tag}: the tag exists on origin" + (", so this wait may be over" if single else ""))
+            said = ""
+            if single:
+                # An engine tag exists before its release does, for weeks when the candidate is held.
+                out = facts.releases.get(tag) if tag in wanted.engine_tags else True
+                said = (", so this wait may be over" if out else
+                        "; its release is still a draft" if out is False else "; its release may still be a draft")
+            notes.append(f"waiting_on {tag}: the tag exists on origin{said}")
     for repo, run_id in sorted(wanted.runs):
         if run_id in facts.runs and facts.runs[run_id][0] == "completed":
             conclusion = facts.runs[run_id][1] or "no conclusion"
@@ -752,6 +791,20 @@ def resolve_tags(tags: Iterable[str], git: str | None, cwd: str | None, timeout:
         return {}, "tags not checked: git ls-remote failed or timed out"
     present = {ln.split("refs/tags/", 1)[1].removesuffix("^{}") for ln in out.splitlines() if "refs/tags/" in ln}
     return {t: t in present for t in tags}, ""
+
+
+def resolve_release(tag: str, gh: str | None, cwd: str | None, timeout: float) -> bool | None:
+    """Whether *tag*'s GitHub release is out: it exists and is not a draft. None when ``gh`` could not say,
+    which includes a tag with no release."""
+    if not gh:
+        return None
+    code, out = run([gh, "release", "view", tag, "--json", "isDraft"], timeout, cwd)
+    try:
+        d = json.loads(out) if code == 0 else None
+    except ValueError:
+        d = None
+    draft = d.get("isDraft") if isinstance(d, dict) else None
+    return (not draft) if isinstance(draft, bool) else None
 
 
 def resolve_run(repo: str, run_id: str, gh: str | None, cwd: str | None, timeout: float) -> tuple[str, str] | None:

@@ -265,12 +265,17 @@ def holder_is_local(holder: Mapping[str, Any], *, host: str, identity_dir: Path 
     return record is not None and record.host == name
 
 
-def bindings_here(client: Any, host: str, pid: int | None = None, identity_dir: Path | None = None) -> list[dict[str, Any]]:
+def bindings_here(client: Any, host: str, pid: int | None = None, identity_dir: Path | None = None,
+                  include_gone: bool = False) -> list[dict[str, Any]]:
     """The live and lapsed bindings on this machine: :meth:`IdentityClient.bindings_by_host` under each of
-    :func:`listing_names`, an identity once, the ones under *host* first. The caller judges each holder."""
+    :func:`listing_names`, an identity once, the ones under *host* first. The caller judges each holder. A host-wide
+    answer may or may not carry the holders already recorded gone (an older engine lists them); *include_gone* asks for
+    them."""
     seen: dict[str, dict[str, Any]] = {}
+    extra: dict[str, Any] = {"include_gone": True} if include_gone else {}
     for name in listing_names(host, identity_dir):
-        for view in client.bindings_by_host(name, pid) if pid is not None else client.bindings_by_host(name):
+        for view in (client.bindings_by_host(name, pid, **extra) if pid is not None
+                     else client.bindings_by_host(name, **extra)):
             seen.setdefault(str(view.get("id")), view)
     return list(seen.values())
 

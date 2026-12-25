@@ -233,28 +233,49 @@ def _engine_report(status: Any, *, actions: tuple[str, ...] = ()) -> Preconditio
 
 
 def _bundle_gap(config_dir: Path) -> bool:
-    """The extracted PG bundle lacks pg_background (a local install first set up before engine 0.1.190)."""
-    from nexus.daemon.pg_bundle_refresh import bundle_lacks_pg_background  # noqa: PLC0415 — deferred, keeps the cold start light
+    """The extracted PG bundle is behind: it lacks pg_background (a local install first set up before engine 0.1.190),
+    or it is a PostgreSQL 17 bundle older than the one the pinned release gives this install."""
+    from nexus.daemon.binary_install import PINNED_SERVICE_TAG  # noqa: PLC0415 — deferred, as below
+    from nexus.daemon.pg_bundle_refresh import bundle_outdated  # noqa: PLC0415 — deferred, keeps the cold start light
 
     try:
-        return bundle_lacks_pg_background(config_dir)
+        return bundle_outdated(config_dir, PINNED_SERVICE_TAG or "")
     except Exception:  # noqa: BLE001 — a probe that cannot run is no axis
         _log.warning("pg_bundle_probe_failed", exc_info=True)
         return False
 
 
+def _bundle_held_note(config_dir: Path) -> str | None:
+    """Why an override-held PostgreSQL 17 bundle was left alone, or ``None``."""
+    from nexus.daemon.binary_install import PINNED_SERVICE_TAG  # noqa: PLC0415 — deferred, as below
+    from nexus.daemon.pg_bundle_refresh import override_held_note  # noqa: PLC0415 — deferred, keeps the cold start light
+
+    try:
+        return override_held_note(config_dir, PINNED_SERVICE_TAG or "")
+    except Exception:  # noqa: BLE001 — a note that cannot be worked out is no note
+        _log.warning("pg_bundle_probe_failed", exc_info=True)
+        return None
+
+
 def _bundle_report(config_dir: Path, *, actions: tuple[str, ...] = ()) -> PreconditionReport:
-    from nexus.daemon.pg_bundle_refresh import refresh_applicable  # noqa: PLC0415 — deferred, keeps the cold start light
+    from nexus.daemon.pg_bundle_refresh import (  # noqa: PLC0415 — deferred, keeps the cold start light
+        UNPROVEN_TEXT, bundle_lacks_pg_background, refresh_applicable, swap_unproven,
+    )
 
     gap = _bundle_gap(config_dir)
+    if gap and swap_unproven(config_dir):
+        behind = UNPROVEN_TEXT
+    elif gap and bundle_lacks_pg_background(config_dir):
+        behind = "the extracted PostgreSQL bundle lacks pg_background, so data moves stay blocked"
+    else:
+        behind = "the extracted PostgreSQL 17 bundle is behind the one this release takes"
+    if note := _bundle_held_note(config_dir):
+        actions = (*actions, note)
     return PreconditionReport(
         name="pg-bundle",
         applicable=refresh_applicable(config_dir),
         current=not gap,
-        detail=(
-            "the extracted PostgreSQL bundle lacks pg_background, so data moves stay blocked"
-            if gap else "the PostgreSQL bundle has pg_background (or is not nexus's own)"
-        ),
+        detail=behind if gap else "the PostgreSQL bundle has pg_background (or is not nexus's own)",
         actions=actions,
     )
 

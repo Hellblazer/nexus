@@ -2265,11 +2265,17 @@ public final class PgVectorRepository {
     public static final String FANOUT_BUDGET_MS_ENV = "NX_SEARCH_FANOUT_BUDGET_MS";
 
     /**
-     * Default aggregate wall budget of one fan-out: 20 s, the public edge's 30 s upstream bound
-     * minus the 10 s margin the nexus-99r7y request-scoped budget uses, so the engine has answered
-     * (with whatever it finished, the rest reported per collection) before the edge gives up.
+     * Default aggregate wall budget of one fan-out: 25 s, the public edge's 30 s upstream bound minus a 5 s margin, so the
+     * engine answers (the unfinished collections reported per collection) before the edge gives up. 20 s until 2026-12-22
+     * (nexus-w47y6.19): cold K=6 walls reach 23.6 s.
      */
-    static final long DEFAULT_FANOUT_BUDGET_MS = 20_000L;
+    static final long DEFAULT_FANOUT_BUDGET_MS = 25_000L;
+
+    /**
+     * Default cross-request cap on fan-out arms in flight: 10, held to {@link #fanoutArmPermitCeiling} (so {@code min(10, pool - 2)}).
+     * It was {@code pool / 2} until 2026-12-22 (nexus-w47y6.19).
+     */
+    static final int DEFAULT_FANOUT_ARM_PERMITS = 10;
 
     /** Upper bound on the budget override: the same ceiling as the search statement bound. */
     static final long MAX_FANOUT_BUDGET_MS = 600_000L;
@@ -2728,39 +2734,41 @@ public final class PgVectorRepository {
 
     /**
      * Resolve the cross-request cap on fan-out arms in flight: {@code NX_SEARCH_FANOUT_ARM_PERMITS}
-     * when it is a positive integer, else {@code max(1, poolSize / 2)}, in both cases never above
-     * {@link #fanoutArmPermitCeiling} ({@code max(1, poolSize - 2)}). The default is half the pool, which
-     * leaves at least the other half for {@code /health}, writes and plain search however many fan-out
-     * requests are running; the ceiling is what an override or a different default is held to, so the cap
-     * follows the pool instead of a number that was right for one pool size.
+     * when it is a positive integer, else {@link #DEFAULT_FANOUT_ARM_PERMITS} (10), in both cases never above
+     * {@link #fanoutArmPermitCeiling} ({@code max(1, poolSize - 2)}). At the default pool of 12 the default
+     * leaves two connections for {@code /health}, writes and plain search, less any held by export and import sessions; the ceiling is what an override or the default is held to, so the cap follows the pool instead
+     * of a number that was right for one pool size.
      */
     static int fanoutArmPermits(String raw, int poolSize) {
-        int dflt = Math.max(1, poolSize / 2);
+        int dflt = DEFAULT_FANOUT_ARM_PERMITS;
         return Math.max(1, Math.min(positiveIntOrDefault(FANOUT_ARM_PERMITS_ENV, raw, dflt),
                                     fanoutArmPermitCeiling(poolSize)));
     }
 
     /**
      * Resolve the arm permit count once at boot, create the cross-request gate with it, and log it (nexus-wym0l).
-     * The gate is built by the first request that reaches it with whatever the environment says then; creating
-     * it here makes the logged value the one the process runs with. A configured value above the pool's ceiling
-     * is clamped and logged at WARN, naming both, so a clamp is never silent.
-     *
      * @return the effective number of arm permits
      */
     public int startupFanoutArmPermits() {
-        int pool = tenantScope.poolSize();
-        String raw = System.getenv(FANOUT_ARM_PERMITS_ENV);
-        int dflt = Math.max(1, pool / 2);
+        int effective = logFanoutArmPermits(System.getenv(FANOUT_ARM_PERMITS_ENV), tenantScope.poolSize());
+        tenantScope.fanoutArmGate(effective);
+        return effective;
+    }
+
+    /**
+     * Resolve and log the arm permit count. A value the operator SET above the pool's ceiling is clamped and logged at WARN, naming
+     * both; the unset default of 10 clamping on a pool under 12 only shows in the info line (nexus-w47y6.19).
+     */
+    static int logFanoutArmPermits(String raw, int pool) {
+        int dflt = DEFAULT_FANOUT_ARM_PERMITS;
         int ceiling = fanoutArmPermitCeiling(pool);
         int configured = positiveIntOrDefault(FANOUT_ARM_PERMITS_ENV, raw, dflt);
         int effective = fanoutArmPermits(raw, pool);
-        tenantScope.fanoutArmGate(effective);
         log.info("event=search_fanout_arm_permits effective={} pool_size={} default={} ceiling={} "
                  + "configured={} source={}",
                  effective, pool, dflt, ceiling, configured,
                  raw == null || raw.isBlank() ? "default" : FANOUT_ARM_PERMITS_ENV);
-        if (configured > ceiling) {
+        if (configured > ceiling && raw != null && !raw.isBlank()) {
             log.warn("event=search_fanout_arm_permits_clamped configured={} effective={} pool_size={} "
                      + "headroom={} name={}",
                      configured, effective, pool, FANOUT_ARM_POOL_HEADROOM, FANOUT_ARM_PERMITS_ENV);
@@ -2878,14 +2886,14 @@ public final class PgVectorRepository {
      *
      * <p><strong>Concurrency across requests.</strong> Every arm takes one permit from a gate that
      * is shared by ALL fan-out requests on the same pool ({@link TenantScope#fanoutArmGate}, default
-     * {@code max(1, pool/2)}) BEFORE it asks for an admission permit or a connection. An arm waiting
-     * for its slot therefore holds nothing, and at least half the pool stays free for {@code /health},
-     * writes and plain search however many fan-outs run at once.
+     * {@link #DEFAULT_FANOUT_ARM_PERMITS}, never above {@code pool - 2}) BEFORE it asks for an admission permit or a connection. An arm waiting
+     * for its slot therefore holds nothing. Fan-outs alone leave at least two connections of the pool for {@code /health},
+     * writes and plain search; export and import sessions hold connections too (up to 60 minutes each), so while they are open fewer remain.
      *
      * <p><strong>Time.</strong> A statement's bound is {@code min(search bound, fan-out budget
      * remaining, request budget remaining)}, computed INSIDE the transaction at the moment the bound
      * is set (after admission and the connection wait, and again before an exact re-run), so queueing
-     * is charged to the arm. The fan-out budget ({@link #FANOUT_BUDGET_MS_ENV}, default 20 s, counted
+     * is charged to the arm. The fan-out budget ({@link #FANOUT_BUDGET_MS_ENV}, default 25 s, counted
      * from entry to this method) sits under the public edge's 30 s upstream bound: collections whose
      * arms have not started when it is spent are reported per collection
      * ({@link ArmErrorKind#FANOUT_BUDGET_EXHAUSTED}) rather than run, and the arms still in flight

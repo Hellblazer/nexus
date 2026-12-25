@@ -743,7 +743,7 @@ _TREE_ALLOWED: dict[tuple[str, str, str], str] = {
         "ps for gc's record of its parent chain; returns [] on win32 before any spawn; bootstrap-safe module",
     ("nexus/_install/gc_core.py", "_ancestry", "bare-argv0"):
         "the same ps argv, built only past _ancestry's win32 return",
-    ("nexus/commands/dt.py", "open_cmd", "unresolved-spawn-argv"):
+    ("nexus/commands/dt_cmds/locate.py", "open_cmd", "unresolved-spawn-argv"):
         "macOS `open`, behind the _is_darwin() gate at the top of the command",
     # -- the argv is resolved on the line above, or in the caller, by a name the scan --
     # -- does not recognise ----------------------------------------------------------
@@ -755,7 +755,7 @@ _TREE_ALLOWED: dict[tuple[str, str, str], str] = {
         "install is spliced into the argv of the _run call that follows (_run resolves it)",
     ("nexus/_install/census_core.py", "<module>", "bare-argv0"):
         "PS_COMMAND, spawned only by _take_snapshot's non-win32 arm (see below)",
-    ("nexus/commands/dt.py", "open_cmd", "bare-argv0"):
+    ("nexus/commands/dt_cmds/locate.py", "open_cmd", "bare-argv0"):
         "macOS `open`, behind the _is_darwin() gate",
     ("nexus/aspect_extractor.py", "_run_claude_isolated", "bare-argv0"):
         "argv = _argv or [claude ...]; the Popen takes argv_off_cwd(argv) in the same function",

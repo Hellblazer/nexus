@@ -629,6 +629,39 @@ class PciRedRemedyTest {
             .as("a REINDEX carries it").isEqualTo(PciRedRemedy.NEW_BUILD);
     }
 
+    /**
+     * nexus-w47y6.19: an index someone else rebuilt is anchored at the build its reloptions say. A REINDEX alone keeps them, so the
+     * previous anchor is carried; after an ALTER INDEX whose rebuild was reported failed they differ, and the anchor records them, never
+     * the previous pair.
+     */
+    @Test
+    void aRebuiltIndex_recordsTheBuildItsReloptionsSay_andCarriesWhenTheyAgree() {
+        var ledger = new PciAnchorLedger(java.time.Clock.systemUTC(), d -> OptionalDouble.empty(), n -> false);
+        var fresh = new PciCatalog.Anchor(AT.plusSeconds(60), 110_000, 800_000_000L, PciCatalog.ORIGIN_BUILT);
+        var operators = PciRedRemedy.stamped(BUILT, new PciCatalog.BuildParams(32, 200));
+
+        var altered = ledger.carry(operators, fresh, PciRedRemedy.NEW_BUILD);
+        assertThat(altered.buildParams()).as("the ALTER's pair, which the REINDEX built at").isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(altered.priorBuild()).as("a build's pair needs no rollback target").isNull();
+        assertThat(PciBuildGate.passes(java.util.Optional.of(altered))).isTrue();
+
+        var kept = ledger.carry(operators, fresh, new PciCatalog.BuildParams(32, 200));
+        assertThat(kept.buildParams()).as("a REINDEX alone keeps the pair").isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(kept.priorBuild()).as("and the prior is carried").isEqualTo(new PciCatalog.BuildParams(32, 200));
+
+        var remedy = BUILT.withBuildParams(new PciCatalog.BuildParams(16, 400)).withPriorBuild(PciRedRemedy.NEW_BUILD);
+        assertThat(ledger.carry(remedy, fresh, new PciCatalog.BuildParams(16, 400)).priorBuild()).as("the remedy's marks carry")
+            .isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(ledger.carry(BUILT, fresh, PciRedRemedy.LEGACY_BUILD).buildParams()).as("legacy stays unrecorded").isNull();
+
+        var lowered = ledger.carry(BUILT.withBuildParams(PciRedRemedy.NEW_BUILD), fresh, PciRedRemedy.LEGACY_BUILD);
+        assertThat(lowered.buildParams()).as("set back to the legacy pair by hand: no build the gate takes").isNull();
+        assertThat(PciBuildGate.passes(java.util.Optional.of(lowered))).isFalse();
+
+        assertThat(ledger.carry(operators, fresh, null).buildParams()).as("no pair read: carried as before")
+            .isEqualTo(new PciCatalog.BuildParams(32, 200));
+    }
+
     /** The classification is a table of the pairs a build has recorded, so a later bump of {@code NEW_BUILD} cannot reclassify the anchors already written. */
     @Test
     void theBuildPairs_areATable_thatHoldsTheNewBuild_andNoRebuildTarget() {

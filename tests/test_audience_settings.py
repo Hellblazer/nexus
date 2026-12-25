@@ -54,18 +54,20 @@ def _probs(s) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-def test_settings_is_the_one_table_of_sixteen_keys(audience):
+def test_settings_is_the_one_table_of_seventeen_keys(audience):
     assert list(audience.SETTINGS) == [
         "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "commit_scope_audit",
         "release_tag_check", "credential_helper", "integration_branch", "subagent_rules", "subagent_rules_agents",
-        "telemetry", "session_state_post", "t1_nudge", "board_reminder",
+        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check",
     ]
     s = audience.SETTINGS
     assert [k for k, v in s.items() if v.project and not v.user] == [
         "preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch",
         "subagent_rules", "subagent_rules_agents",
     ]
-    assert [k for k, v in s.items() if v.user and not v.project] == ["telemetry", "session_state_post", "t1_nudge", "board_reminder"]
+    assert [k for k, v in s.items() if v.user and not v.project] == [
+        "telemetry", "session_state_post", "t1_nudge", "board_reminder", "restart_continuation_check",
+    ]
     assert all(s[k].project and s[k].user for k in ("version", "subagent_git", "advice_block", "brief_questions"))
     assert {k: s[k].limit for k in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch")} == {
         "preflight": 160, "ci_wait": 200, "commit_scope_audit": 200, "credential_helper": 600, "integration_branch": 100,
@@ -74,6 +76,7 @@ def test_settings_is_the_one_table_of_sixteen_keys(audience):
     assert s["subagent_git"].failure == "seatbelt" and s["telemetry"].failure is False and s["t1_nudge"].failure is True
     assert s["board_reminder"].failure is True and s["board_reminder"].default is True
     assert s["session_state_post"].failure is False and s["session_state_post"].default is False
+    assert s["restart_continuation_check"].failure is False and s["restart_continuation_check"].default is False
     assert s["subagent_git"].default == "seatbelt" and s["telemetry"].default is False and s["t1_nudge"].default is True
 
 
@@ -102,13 +105,13 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "preflight": None, "ci_wait": None,
         "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None,
         "subagent_rules": None, "subagent_rules_agents": [], "telemetry": False, "session_state_post": False, "t1_nudge": True,
-        "board_reminder": True,
+        "board_reminder": True, "restart_continuation_check": False,
     }
     assert s.problems == [] and s.sources["subagent_git"] == "default"
     assert audience.project_settings({"cwd": str(repo)}) == {}
     assert audience.user_settings() == {
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "telemetry": False, "session_state_post": False,
-        "t1_nudge": True, "board_reminder": True,
+        "t1_nudge": True, "board_reminder": True, "restart_continuation_check": False,
     }
 
 

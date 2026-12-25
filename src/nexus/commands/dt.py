@@ -20,14 +20,14 @@ error mapping) is exercised independently of the indexer internals.
 """
 from __future__ import annotations
 
-import re
-import subprocess
 from pathlib import Path
 
 import click
 import structlog
 
 import nexus.devonthink as dt_mod
+from nexus.commands.dt_cmds.locate import _TUMBLER_RE, _UUID_RE, open_cmd, path_cmd
+from nexus.commands.dt_cmds.withhold import RERUN, FileFree, RunOutput, dry_run_lines
 from nexus.config import DEFAULT_EXTRACTOR, EXTRACTOR_CHOICES, get_pdf_extractor, resolve_extractor
 from nexus.devonthink import DTNotAvailableError, DtRecord, _is_darwin
 from nexus.sensitive_write import ack_help, resolve_sensitive_collection, sensitive_help, sensitive_write_kwargs
@@ -199,7 +199,6 @@ def _fail_record_on_unexpected_error(
     _log.error(
         "dt_index_unexpected_error",
         uuid=uuid,
-        path=path,
         error_type=type(exc).__name__,
         error=str(exc),
         exc_info=exc,
@@ -220,7 +219,7 @@ class _DtMineruStop:
 
 def _fail_record_on_mineru_stop(
     exc: Exception, *, uuid: str, path: str, failed: list[tuple[str, str, str]],
-    stop: _DtMineruStop | None,
+    stop: _DtMineruStop | None, output: RunOutput,
 ) -> _DtMineruStop:
     """nexus-tr1rj.13: a MinerU breaker trip or machine-resource error names the install or the
     machine, not this record. Fail THIS record, with no traceback (it is not a defect), and return
@@ -231,10 +230,11 @@ def _fail_record_on_mineru_stop(
 
     what, detail, remedy = mineru_stop_reason(exc)
     _log.warning(
-        "dt_index_mineru_stop", uuid=uuid, path=path, error_type=type(exc).__name__, detail=detail,
+        "dt_index_mineru_stop", uuid=uuid, error_type=type(exc).__name__, detail=detail,
     )
     failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-    return stop or _DtMineruStop(Path(path).name, what, detail, remedy)
+    name, detail = output.stop(uuid, path, exc, detail)
+    return stop or _DtMineruStop(name, what, detail, remedy)
 
 
 def _index_record(
@@ -451,7 +451,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
     if reader is None:
         _log.warning(
             "dt_stamp_skipped_uninitialized_catalog",
-            file_path=str(file_path),
             uuid=uuid,
         )
         return False
@@ -486,7 +485,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
             if len(by_path) > 1:
                 _log.warning(
                     "dt_stamp_ambiguous_file_path",
-                    file_path=str(file_path),
                     uuid=uuid,
                     dt_uri=dt_uri,
                     matches=len(by_path),
@@ -500,7 +498,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
         if entry is None:
             _log.warning(
                 "dt_stamp_no_entry_found",
-                file_path=str(file_path),
                 uuid=uuid,
             )
             return False
@@ -536,7 +533,6 @@ def _stamp_dt_uri_on_entry(file_path: Path, uuid: str, facts: dict | None = None
     except Exception as e:  # noqa: BLE001 — DEVONthink boundary op is best-effort; failure logged via log.warning
         _log.warning(
             "dt_stamp_failed",
-            file_path=str(file_path),
             uuid=uuid,
             error=str(e),
         )
@@ -1159,10 +1155,12 @@ def index_cmd(
 
     if dry_run:
         click.echo(f"Would index {len(records)} record(s):")
-        for rec in records:
-            note = "\t(excluded from AI in DEVONthink: imports as sensitive)" if getattr(rec, "excluded", False) else ""
-            click.echo(f"  {rec[0]}\t{rec[1]}{note}")
+        click.echo("\n".join(dry_run_lines(records)))
         return
+
+    output = RunOutput(records, sensitive=sensitive)  # before anything below can speak of a file
+    if output.why:
+        click.echo(output.why)
 
     # nexus-2k66t.4.2: a PDF record needs the PDF stack. Settled once, before
     # the first record is touched: installed (and this command re-run in the new
@@ -1193,7 +1191,7 @@ def index_cmd(
     content_extracted = 0
     highlighted = 0
     touched_collections: set[str] = set()
-    failed: list[tuple[str, str, str]] = []  # (uuid, path, error)
+    failed = output.failures  # (uuid, path, error)
 
     # nexus-5xn3k.6 (RUNFENCE C4, bead scope note) + nexus-tp8yk D2b: zero
     # the completion-refusal / manifest-write-failure / identity-drop
@@ -1217,7 +1215,7 @@ def index_cmd(
     # nexus-tr1rj.13: set by the first MinerU breaker trip / machine-resource error; PDF records after
     # it are listed in ``not_attempted`` and never dispatched.
     mineru_stop: _DtMineruStop | None = None
-    not_attempted: list[tuple[str, str, str]] = []  # (uuid, path, why)
+    not_attempted = output.not_attempted  # (uuid, path, why)
     # nexus-gjxkb: records failed by an exception that is not a NexusError (a defect); the run
     # finishes the batch and then exits non-zero.
     unexpected_failed = 0
@@ -1279,347 +1277,355 @@ def index_cmd(
                 True, "nx dt index (a record excluded from AI in DEVONthink)", ack=ack_external_embedder)
         except click.ClickException as exc:
             excl_refusal = exc.format_message()
+    if excl_refusal and output.withholds_any:
+        click.echo(f"Records excluded from AI in DEVONthink are not indexed: {excl_refusal}")
 
     for rec in records:
         uuid, path = rec[0], rec[1]
-        # Whether THIS record is imported as sensitive, and the keywords that carry it to the indexer.
-        rec_excluded = getattr(rec, "excluded", False)
-        rec_sensitive = sensitive or rec_excluded
-        rec_kw = sens_kw if sensitive else ((excl_kw or {}) if rec_excluded else {})
-        if rec_excluded and not sensitive and excl_kw is None:
-            failed.append((uuid, path, excl_refusal or "refused: excluded from AI in DEVONthink; nothing was written"))
-            errored_failed += 1
-            continue
-        ext = Path(path).suffix.lower()
-        if ext not in _SUPPORTED_EXTS:
-            # RDR-139 Layer D: non-file-backed record. With --dt-content and a
-            # reachable DT, index it from DT-extracted text; otherwise skip
-            # exactly as before.
-            if dt_content_active:
-                dt_collection = _resolve_dt_collection(collection, corpus, ext)
-                if rec_sensitive:
-                    try:
-                        dt_collection = resolve_sensitive_collection(
-                            dt_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
-                    except RuntimeError as exc:
-                        failed.append((uuid, path, str(exc)))
-                        errored_failed += 1
-                        continue
-                try:
-                    content_indexed = _index_dt_content_record(
-                        uuid, collection=dt_collection, corpus=corpus, force=force,
-                        force_re_embed=re_embed, **rec_kw,
-                    )
-                except PER_RECORD_SURVIVABLE_EXCEPTIONS as exc:
-                    # nexus-hb10j (substantive-critic, 2xu6t adjudication,
-                    # T2 [21480], 2026-08-05): mirrors the file-backed
-                    # _index_record catch below. Both members of
-                    # PER_RECORD_SURVIVABLE_EXCEPTIONS are NexusError, not
-                    # (ImportError, RuntimeError, OSError) —
-                    # _index_dt_content_record's own except tuple around
-                    # index_markdown() never matches them, so they
-                    # propagate here unchanged. Pre-fix this escaped the
-                    # loop entirely and aborted the WHOLE --dt-content
-                    # batch on the first affected record — third
-                    # occurrence of the nexus-2fyb/qo84l/9800y regression
-                    # class, this time for the non-file-backed ingest
-                    # path. Convert to a failed-record entry with the SAME
-                    # wording the file-backed branch renders.
-                    #
-                    # nexus-rlkgu: catches the shared tuple (one except
-                    # clause) instead of one except clause per exception
-                    # type, so a NEW per-record-raisable NexusError
-                    # subclass needs no edit here — only an addition to
-                    # PER_RECORD_SURVIVABLE_EXCEPTIONS in errors.py.
-                    # isinstance dispatch below preserves the two KNOWN
-                    # exceptions' differing structured-log fields; pure
-                    # refactor, behavior unchanged for them.
-                    #
-                    # nexus-cy4oy (substantive-critic CRITICAL, round-2
-                    # review of nexus-rlkgu): the dispatch is now TOTAL —
-                    # an explicit isinstance branch per known type, plus a
-                    # generic final `else` for any OTHER
-                    # PER_RECORD_SURVIVABLE_EXCEPTIONS member. The
-                    # original binary if/else assumed its else branch was
-                    # always one known exception's shape (accessed its
-                    # fields unconditionally); a hypothetical
-                    # THIRD tuple member without that shape would have hit
-                    # AttributeError INSIDE this handler and escaped the
-                    # try/except, re-aborting the batch — occurrence-4 of
-                    # the nexus-2fyb/qo84l/9800y/hb10j class, reproduced
-                    # with both AST gates green (they inspect except-
-                    # clause TYPES, not handler bodies). The generic
-                    # branch below makes ANY tuple member safe: type name
-                    # + str(exc), no attribute assumptions. Handler-body
-                    # coverage (which the AST gates structurally cannot
-                    # give) is proven by TestAllTupleMembersSurviveThe
-                    # RealPerRecordPath and TestGenericFallbackHandles
-                    # UnknownTupleMember in tests/test_commands_dt.py.
-                    if isinstance(exc, IndexRunVerifyRefused):
-                        from nexus.commands.index import _index_run_refused_message  # noqa: PLC0415 — deferred: avoids a module-load-time cross-import between commands/dt.py and commands/index.py
-                        _log.error(
-                            "dt_content_index_completion_refused",
-                            uuid=uuid,
-                            doc_id=exc.doc_id,
-                            referenced=exc.referenced,
-                            present=exc.present,
-                            missing=exc.missing,
-                        )
-                        refused_in_failed += 1
-                        failed.append((uuid, path, _index_run_refused_message(exc, target_collection=dt_collection)))
-                    else:
-                        # Generic fallback: a PER_RECORD_SURVIVABLE_
-                        # EXCEPTIONS member this dispatch does not know
-                        # about yet. No attribute assumptions — type name
-                        # + str(exc) only.
-                        _log.error(
-                            "dt_content_index_unhandled_survivable_exception",
-                            uuid=uuid,
-                            error_type=type(exc).__name__,
-                            error=str(exc),
-                        )
-                        failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-                    continue
-                except NexusError:
-                    raise  # run-level by the rlkgu classification: stops the run, as before
-                except Exception as exc:  # noqa: BLE001 — nexus-gjxkb: one record's defect must not abort the batch
-                    _fail_record_on_unexpected_error(exc, uuid=uuid, path=path, failed=failed)
-                    unexpected_failed += 1
-                    continue
-                if content_indexed:
-                    content_extracted += 1
-                    indexed += 1
-                    touched_collections.add(dt_collection)
-                    if link_semantic and _link_semantic_record(uuid):
-                        linked += 1
-                    if writeback and _writeback_record(uuid):
-                        written_back += 1
-                    if highlights and _ingest_highlights_record(uuid):
-                        highlighted += 1
-                else:
-                    skipped += 1
-                continue
-            _log.warning(
-                "dt_skip_unsupported_extension",
-                uuid=uuid,
-                path=path,
-                ext=ext,
-            )
-            skipped += 1
-            continue
-        if mineru_stop is not None and ext == ".pdf":
-            # nexus-tr1rj.13: MinerU is down for this run; markdown records still go on.
-            not_attempted.append((uuid, path, f"not attempted (the run stopped at {mineru_stop.name})"))
-            continue
-        resolved_collection = _resolve_dt_collection(collection, corpus, ext)
-        if rec_sensitive:
-            try:
-                resolved_collection = resolve_sensitive_collection(
-                    resolved_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
-            except RuntimeError as exc:
-                failed.append((uuid, path, str(exc)))
+        with output.record(uuid, lambda: {
+                "indexed": indexed, "unexpected": unexpected_failed, "errored": errored_failed,
+                "all_unextracted": all_unextracted_failed, "stamp": stamp_failed}):
+            # Whether THIS record is imported as sensitive, and the keywords that carry it to the indexer.
+            rec_excluded = getattr(rec, "excluded", False)
+            rec_sensitive = sensitive or rec_excluded
+            rec_kw = sens_kw if sensitive else ((excl_kw or {}) if rec_excluded else {})
+            if rec_excluded and not sensitive and excl_kw is None:
+                failed.append((uuid, path, excl_refusal or "refused: excluded from AI in DEVONthink; nothing was written"))
                 errored_failed += 1
                 continue
-        try:
-            _result = _index_record(
-                uuid,
-                path,
-                collection=resolved_collection,
-                corpus=corpus,
-                dry_run=False,
-                extractor=extractor,
-                force=force,
-                force_re_embed=re_embed,
-                **rec_kw,
-            )
-            degraded_pages: dict[str, list[int]] = {}
-            extraction_method = ""
-            if len(_result) == 5:
-                stamped, chunks, pages_seen, degraded_pages, extraction_method = _result
-            elif len(_result) == 4:
-                stamped, chunks, pages_seen, degraded_pages = _result
-            elif len(_result) == 3:
-                stamped, chunks, pages_seen = _result
-            else:
-                stamped, chunks = _result
-                pages_seen = None
-        except PER_RECORD_SURVIVABLE_EXCEPTIONS as exc:
-            # nexus-5xn3k.6 substantive-critic CRITICAL (nexus-qo84l,
-            # 2026-08-02) + nexus-tp8yk D1 / substantive-critic CRITICAL
-            # (nexus-9800y, 2026-08-04): neither member of
-            # PER_RECORD_SURVIVABLE_EXCEPTIONS is (ImportError, RuntimeError)
-            # — both are NexusError. Any DT record large enough to hit the
-            # streaming or incremental path (index_pdf -> pipeline_index_pdf
-            # / _index_pdf_incremental -> _fence_complete) can propagate
-            # IndexRunVerifyRefused by contract (the fail-loud completion
-            # verify). Pre-fix either fell through the narrow except tuple
-            # entirely, escaping the loop and aborting the WHOLE `nx dt
-            # index` batch on the first affected record — the nexus-2fyb/
-            # nexus-qo84l/nexus-9800y regression class. Convert to a
-            # failed-record entry so record N+1 still indexes.
-            #
-            # nexus-rlkgu: catches the shared tuple (one except clause)
-            # instead of one except clause per exception type, so a NEW
-            # per-record-raisable NexusError subclass needs no edit here —
-            # only an addition to PER_RECORD_SURVIVABLE_EXCEPTIONS in
-            # errors.py. isinstance dispatch below preserves the two KNOWN
-            # exceptions' differing structured-log fields and message
-            # wording (commands/index.py's _index_run_refused_message for
-            # the refusal, str(exc) for the landing-unverified case) —
-            # pure refactor, behavior unchanged for them.
-            #
-            # nexus-cy4oy (substantive-critic CRITICAL, round-2 review of
-            # nexus-rlkgu): TOTAL dispatch — an explicit isinstance branch
-            # per known type, plus a generic final `else` for any OTHER
-            # PER_RECORD_SURVIVABLE_EXCEPTIONS member. Identical rationale
-            # to the --dt-content branch's twin fix above: the old binary
-            # if/else assumed its else branch was always one known
-            # exception's shape, so a hypothetical THIRD
-            # tuple member without that shape would raise AttributeError
-            # here and escape the try/except, re-aborting the batch —
-            # exactly occurrence-4 of this bug class, invisible to both
-            # AST gates (they inspect except-clause TYPES, not handler
-            # bodies). See TestAllTupleMembersSurviveTheRealPerRecordPath
-            # and TestGenericFallbackHandlesUnknownTupleMember in
-            # tests/test_commands_dt.py for the handler-body coverage.
-            if isinstance(exc, IndexRunVerifyRefused):
-                from nexus.commands.index import _index_run_refused_message  # noqa: PLC0415 — deferred: avoids a module-load-time cross-import between commands/dt.py and commands/index.py
-                _log.error(
-                    "dt_index_completion_refused",
+            ext = Path(path).suffix.lower()
+            if ext not in _SUPPORTED_EXTS:
+                # RDR-139 Layer D: non-file-backed record. With --dt-content and a
+                # reachable DT, index it from DT-extracted text; otherwise skip
+                # exactly as before.
+                if dt_content_active:
+                    dt_collection = _resolve_dt_collection(collection, corpus, ext)
+                    if rec_sensitive:
+                        try:
+                            asked, dt_collection = dt_collection, resolve_sensitive_collection(
+                                dt_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
+                            output.routed(uuid, asked, dt_collection, ack=ack_external_embedder)
+                        except RuntimeError as exc:
+                            failed.append((uuid, path, str(exc)))
+                            errored_failed += 1
+                            continue
+                    try:
+                        content_indexed = _index_dt_content_record(
+                            uuid, collection=dt_collection, corpus=corpus, force=force,
+                            force_re_embed=re_embed, **rec_kw,
+                        )
+                    except PER_RECORD_SURVIVABLE_EXCEPTIONS as exc:
+                        # nexus-hb10j (substantive-critic, 2xu6t adjudication,
+                        # T2 [21480], 2026-08-05): mirrors the file-backed
+                        # _index_record catch below. Both members of
+                        # PER_RECORD_SURVIVABLE_EXCEPTIONS are NexusError, not
+                        # (ImportError, RuntimeError, OSError) —
+                        # _index_dt_content_record's own except tuple around
+                        # index_markdown() never matches them, so they
+                        # propagate here unchanged. Pre-fix this escaped the
+                        # loop entirely and aborted the WHOLE --dt-content
+                        # batch on the first affected record — third
+                        # occurrence of the nexus-2fyb/qo84l/9800y regression
+                        # class, this time for the non-file-backed ingest
+                        # path. Convert to a failed-record entry with the SAME
+                        # wording the file-backed branch renders.
+                        #
+                        # nexus-rlkgu: catches the shared tuple (one except
+                        # clause) instead of one except clause per exception
+                        # type, so a NEW per-record-raisable NexusError
+                        # subclass needs no edit here — only an addition to
+                        # PER_RECORD_SURVIVABLE_EXCEPTIONS in errors.py.
+                        # isinstance dispatch below preserves the two KNOWN
+                        # exceptions' differing structured-log fields; pure
+                        # refactor, behavior unchanged for them.
+                        #
+                        # nexus-cy4oy (substantive-critic CRITICAL, round-2
+                        # review of nexus-rlkgu): the dispatch is now TOTAL —
+                        # an explicit isinstance branch per known type, plus a
+                        # generic final `else` for any OTHER
+                        # PER_RECORD_SURVIVABLE_EXCEPTIONS member. The
+                        # original binary if/else assumed its else branch was
+                        # always one known exception's shape (accessed its
+                        # fields unconditionally); a hypothetical
+                        # THIRD tuple member without that shape would have hit
+                        # AttributeError INSIDE this handler and escaped the
+                        # try/except, re-aborting the batch — occurrence-4 of
+                        # the nexus-2fyb/qo84l/9800y/hb10j class, reproduced
+                        # with both AST gates green (they inspect except-
+                        # clause TYPES, not handler bodies). The generic
+                        # branch below makes ANY tuple member safe: type name
+                        # + str(exc), no attribute assumptions. Handler-body
+                        # coverage (which the AST gates structurally cannot
+                        # give) is proven by TestAllTupleMembersSurviveThe
+                        # RealPerRecordPath and TestGenericFallbackHandles
+                        # UnknownTupleMember in tests/test_commands_dt.py.
+                        if isinstance(exc, IndexRunVerifyRefused):
+                            from nexus.commands.index import _index_run_refused_message  # noqa: PLC0415 — deferred: avoids a module-load-time cross-import between commands/dt.py and commands/index.py
+                            _log.error(
+                                "dt_content_index_completion_refused",
+                                uuid=uuid,
+                                doc_id=exc.doc_id,
+                                referenced=exc.referenced,
+                                present=exc.present,
+                                missing=exc.missing,
+                            )
+                            refused_in_failed += 1
+                            failed.append((uuid, path, _index_run_refused_message(exc, target_collection=dt_collection)))
+                        else:
+                            # Generic fallback: a PER_RECORD_SURVIVABLE_
+                            # EXCEPTIONS member this dispatch does not know
+                            # about yet. No attribute assumptions — type name
+                            # + str(exc) only.
+                            _log.error(
+                                "dt_content_index_unhandled_survivable_exception",
+                                uuid=uuid,
+                                error_type=type(exc).__name__,
+                                error=str(exc),
+                            )
+                            failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
+                        continue
+                    except NexusError:
+                        raise  # run-level by the rlkgu classification: stops the run, as before
+                    except Exception as exc:  # noqa: BLE001 — nexus-gjxkb: one record's defect must not abort the batch
+                        _fail_record_on_unexpected_error(exc, uuid=uuid, path=path, failed=failed)
+                        unexpected_failed += 1
+                        continue
+                    if content_indexed:
+                        content_extracted += 1
+                        indexed += 1
+                        touched_collections.add(dt_collection)
+                        if link_semantic and _link_semantic_record(uuid):
+                            linked += 1
+                        if writeback and _writeback_record(uuid):
+                            written_back += 1
+                        if highlights and _ingest_highlights_record(uuid):
+                            highlighted += 1
+                    else:
+                        skipped += 1
+                    continue
+                _log.warning(
+                    "dt_skip_unsupported_extension",
                     uuid=uuid,
-                    path=path,
-                    doc_id=exc.doc_id,
-                    referenced=exc.referenced,
-                    present=exc.present,
-                    missing=exc.missing,
+                    ext=ext,
                 )
-                refused_in_failed += 1
-                failed.append((uuid, path, _index_run_refused_message(exc, target_collection=resolved_collection)))
-            elif isinstance(exc, AllPagesUnextractedError):
+                skipped += 1
+                continue
+            if mineru_stop is not None and ext == ".pdf":
+                # nexus-tr1rj.13: MinerU is down for this run; markdown records still go on.
+                not_attempted.append((uuid, path, f"not attempted (the run stopped at {mineru_stop.name})"))
+                continue
+            resolved_collection = _resolve_dt_collection(collection, corpus, ext)
+            if rec_sensitive:
+                try:
+                    asked, resolved_collection = resolved_collection, resolve_sensitive_collection(
+                        resolved_collection, ack=ack_external_embedder, what="nx dt index --sensitive")
+                    output.routed(uuid, asked, resolved_collection, ack=ack_external_embedder)
+                except RuntimeError as exc:
+                    failed.append((uuid, path, str(exc)))
+                    errored_failed += 1
+                    continue
+            try:
+                _result = _index_record(
+                    uuid,
+                    path,
+                    collection=resolved_collection,
+                    corpus=corpus,
+                    dry_run=False,
+                    extractor=extractor,
+                    force=force,
+                    force_re_embed=re_embed,
+                    **rec_kw,
+                )
+                degraded_pages: dict[str, list[int]] = {}
+                extraction_method = ""
+                if len(_result) == 5:
+                    stamped, chunks, pages_seen, degraded_pages, extraction_method = _result
+                elif len(_result) == 4:
+                    stamped, chunks, pages_seen, degraded_pages = _result
+                elif len(_result) == 3:
+                    stamped, chunks, pages_seen = _result
+                else:
+                    stamped, chunks = _result
+                    pages_seen = None
+            except PER_RECORD_SURVIVABLE_EXCEPTIONS as exc:
+                # nexus-5xn3k.6 substantive-critic CRITICAL (nexus-qo84l,
+                # 2026-08-02) + nexus-tp8yk D1 / substantive-critic CRITICAL
+                # (nexus-9800y, 2026-08-04): neither member of
+                # PER_RECORD_SURVIVABLE_EXCEPTIONS is (ImportError, RuntimeError)
+                # — both are NexusError. Any DT record large enough to hit the
+                # streaming or incremental path (index_pdf -> pipeline_index_pdf
+                # / _index_pdf_incremental -> _fence_complete) can propagate
+                # IndexRunVerifyRefused by contract (the fail-loud completion
+                # verify). Pre-fix either fell through the narrow except tuple
+                # entirely, escaping the loop and aborting the WHOLE `nx dt
+                # index` batch on the first affected record — the nexus-2fyb/
+                # nexus-qo84l/nexus-9800y regression class. Convert to a
+                # failed-record entry so record N+1 still indexes.
+                #
+                # nexus-rlkgu: catches the shared tuple (one except clause)
+                # instead of one except clause per exception type, so a NEW
+                # per-record-raisable NexusError subclass needs no edit here —
+                # only an addition to PER_RECORD_SURVIVABLE_EXCEPTIONS in
+                # errors.py. isinstance dispatch below preserves the two KNOWN
+                # exceptions' differing structured-log fields and message
+                # wording (commands/index.py's _index_run_refused_message for
+                # the refusal, str(exc) for the landing-unverified case) —
+                # pure refactor, behavior unchanged for them.
+                #
+                # nexus-cy4oy (substantive-critic CRITICAL, round-2 review of
+                # nexus-rlkgu): TOTAL dispatch — an explicit isinstance branch
+                # per known type, plus a generic final `else` for any OTHER
+                # PER_RECORD_SURVIVABLE_EXCEPTIONS member. Identical rationale
+                # to the --dt-content branch's twin fix above: the old binary
+                # if/else assumed its else branch was always one known
+                # exception's shape, so a hypothetical THIRD
+                # tuple member without that shape would raise AttributeError
+                # here and escape the try/except, re-aborting the batch —
+                # exactly occurrence-4 of this bug class, invisible to both
+                # AST gates (they inspect except-clause TYPES, not handler
+                # bodies). See TestAllTupleMembersSurviveTheRealPerRecordPath
+                # and TestGenericFallbackHandlesUnknownTupleMember in
+                # tests/test_commands_dt.py for the handler-body coverage.
+                if isinstance(exc, IndexRunVerifyRefused):
+                    from nexus.commands.index import _index_run_refused_message  # noqa: PLC0415 — deferred: avoids a module-load-time cross-import between commands/dt.py and commands/index.py
+                    _log.error(
+                        "dt_index_completion_refused",
+                        uuid=uuid,
+                        doc_id=exc.doc_id,
+                        referenced=exc.referenced,
+                        present=exc.present,
+                        missing=exc.missing,
+                    )
+                    refused_in_failed += 1
+                    failed.append((uuid, path, _index_run_refused_message(exc, target_collection=resolved_collection)))
+                elif isinstance(exc, AllPagesUnextractedError):
+                    _log.error(
+                        "dt_index_failed",
+                        uuid=uuid,
+                        error=str(exc),
+                        error_type=type(exc).__name__,
+                    )
+                    failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
+                    all_unextracted_failed += 1
+                else:
+                    # Generic fallback: a PER_RECORD_SURVIVABLE_EXCEPTIONS
+                    # member this dispatch does not know about yet. No
+                    # attribute assumptions — type name + str(exc) only.
+                    _log.error(
+                        "dt_index_unhandled_survivable_exception",
+                        uuid=uuid,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+                    failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
+                continue
+            except MINERU_RUN_STOPPING as exc:
+                mineru_stop = _fail_record_on_mineru_stop(exc, uuid=uuid, path=path, failed=failed, stop=mineru_stop, output=output)
+                continue
+            except (RuntimeError, ImportError) as exc:
+                # nexus-2fyb code-review R4-I2: a single indexing failure must
+                # NOT kill the whole DT batch. Pre-fix, formula PDFs silently
+                # produced 0-chunk "successes" and the batch always completed;
+                # post-fix, the loud-raise contract turned that into a strict
+                # regression where one math PDF aborted the entire smart-group
+                # run and left every subsequent record unprocessed. Catch
+                # RuntimeError (extraction failures) and ImportError (corrupt
+                # MinerU install) per-record, log, and continue.
                 _log.error(
                     "dt_index_failed",
                     uuid=uuid,
-                    path=path,
                     error=str(exc),
                     error_type=type(exc).__name__,
                 )
                 failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-                all_unextracted_failed += 1
+                errored_failed += 1
+                continue
+            except NexusError:
+                raise  # run-level by the rlkgu classification: stops the run, as before
+            except Exception as exc:  # noqa: BLE001 — nexus-gjxkb: one record's defect must not abort the batch
+                _fail_record_on_unexpected_error(exc, uuid=uuid, path=path, failed=failed)
+                unexpected_failed += 1
+                continue
+            # nexus-5xn3k.6 AC4: bucket on the indexer's OWN chunk count, not on
+            # unconditional success — a chunks==0 return is the staleness gate's
+            # skip (or a genuinely empty document), never a write, so it must
+            # never inflate "Indexed N record(s)."
+            if chunks:
+                indexed += 1
+                touched_collections.add(resolved_collection)
+                if degraded_pages:
+                    degraded_runs.append((output.label(uuid, path), extraction_method, degraded_pages))
             else:
-                # Generic fallback: a PER_RECORD_SURVIVABLE_EXCEPTIONS
-                # member this dispatch does not know about yet. No
-                # attribute assumptions — type name + str(exc) only.
-                _log.error(
-                    "dt_index_unhandled_survivable_exception",
-                    uuid=uuid,
-                    path=path,
-                    error_type=type(exc).__name__,
-                    error=str(exc),
+                unchanged += 1
+                # nexus-g276c: an unchanged record still belongs to the run's
+                # --enrich pass — bib enrichment is idempotent per backend, and
+                # "index the same record again with --enrich" had otherwise
+                # enriched nothing.
+                touched_collections.add(resolved_collection)
+                click.echo(f"  skipped: index fresh (use --force)  {uuid}")
+            # nexus-i0cwh: page coverage against DEVONthink's pageCount, on a
+            # fresh PDF index only (markdown has no pages; an unchanged document
+            # was checked when it was indexed).
+            if ext == ".pdf" and chunks and rec_excluded:
+                # RDR-243 Q7: DEVONthink's MCP refuses an excluded record's UUID, so the pageCount read cannot
+                # succeed for it. Say so once, instead of counting it under "MCP unreachable".
+                why = (
+                    "has an exclusion flag that could not be read, so its page count is not asked for"
+                    if getattr(rec, "unreadable", False)
+                    else "is excluded from AI in DEVONthink, so DEVONthink's MCP refuses to report its page count"
                 )
-                failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-            continue
-        except MINERU_RUN_STOPPING as exc:
-            mineru_stop = _fail_record_on_mineru_stop(exc, uuid=uuid, path=path, failed=failed, stop=mineru_stop)
-            continue
-        except (RuntimeError, ImportError) as exc:
-            # nexus-2fyb code-review R4-I2: a single indexing failure must
-            # NOT kill the whole DT batch. Pre-fix, formula PDFs silently
-            # produced 0-chunk "successes" and the batch always completed;
-            # post-fix, the loud-raise contract turned that into a strict
-            # regression where one math PDF aborted the entire smart-group
-            # run and left every subsequent record unprocessed. Catch
-            # RuntimeError (extraction failures) and ImportError (corrupt
-            # MinerU install) per-record, log, and continue.
-            _log.error(
-                "dt_index_failed",
-                uuid=uuid,
-                path=path,
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
-            failed.append((uuid, path, f"{type(exc).__name__}: {exc}"))
-            errored_failed += 1
-            continue
-        except NexusError:
-            raise  # run-level by the rlkgu classification: stops the run, as before
-        except Exception as exc:  # noqa: BLE001 — nexus-gjxkb: one record's defect must not abort the batch
-            _fail_record_on_unexpected_error(exc, uuid=uuid, path=path, failed=failed)
-            unexpected_failed += 1
-            continue
-        # nexus-5xn3k.6 AC4: bucket on the indexer's OWN chunk count, not on
-        # unconditional success — a chunks==0 return is the staleness gate's
-        # skip (or a genuinely empty document), never a write, so it must
-        # never inflate "Indexed N record(s)."
-        if chunks:
-            indexed += 1
-            touched_collections.add(resolved_collection)
-            if degraded_pages:
-                degraded_runs.append((f"{Path(path).name} ({uuid})", extraction_method, degraded_pages))
-        else:
-            unchanged += 1
-            # nexus-g276c: an unchanged record still belongs to the run's
-            # --enrich pass — bib enrichment is idempotent per backend, and
-            # "index the same record again with --enrich" had otherwise
-            # enriched nothing.
-            touched_collections.add(resolved_collection)
-            click.echo(f"  skipped: index fresh (use --force)  {uuid}\t{path}")
-        # nexus-i0cwh: page coverage against DEVONthink's pageCount, on a
-        # fresh PDF index only (markdown has no pages; an unchanged document
-        # was checked when it was indexed).
-        if ext == ".pdf" and chunks and rec_excluded:
-            # RDR-243 Q7: DEVONthink's MCP refuses an excluded record's UUID, so the pageCount read cannot
-            # succeed for it. Say so once, instead of counting it under "MCP unreachable".
-            click.echo(
-                f"  page coverage not checked: {uuid} is excluded from AI in DEVONthink, "
-                "so DEVONthink's MCP refuses to report its page count"
-            )
-        elif ext == ".pdf" and chunks:
-            facts = _dt_record_facts(uuid) if pages_seen is not None else None
-            if pages_seen is None or facts is None or facts["page_count"] <= 0:
-                # Unverified, never covered (code review [24938] finding 2:
-                # a DT record with no usable pageCount must not vanish from
-                # the tally).
-                coverage_unverified += 1
-                if pages_seen is None:
-                    unverified_no_pages += 1
-                elif facts is not None:
-                    unverified_no_page_count += 1
-            else:
-                missing = _missing_pages(pages_seen, facts["page_count"])
-                _stamp_page_gap(uuid, missing)  # records a gap, or clears a stale one
-                if missing:
-                    seen_n = len(set(pages_seen))
-                    detail = (
-                        f"page coverage: {seen_n} of {facts['page_count']} pages produced text; "
-                        f"missing pages {', '.join(str(n) for n in missing)} (DEVONthink pageCount vs "
-                        "the pages the extractor produced text for). "
-                    )
-                    if extractor == "pymupdf":
-                        # An image page has no text layer, so the text-only extractor is expected to
-                        # leave it out; do not lead with the MinerU extractor, which this user chose
-                        # pymupdf to avoid.
-                        detail += (
-                            "--extractor pymupdf reads only a page's text layer, so an image page is "
-                            "expected to be missing. Pass --allow-page-gap to accept, or OCR the PDF "
-                            "(--extractor mineru does, and needs the PDF stack)."
+                click.echo(f"  page coverage not checked: {uuid} {why}")
+                output.note(uuid, "page coverage not checked")
+            elif ext == ".pdf" and chunks:
+                facts = _dt_record_facts(uuid) if pages_seen is not None else None
+                if pages_seen is None or facts is None or facts["page_count"] <= 0:
+                    # Unverified, never covered (code review [24938] finding 2:
+                    # a DT record with no usable pageCount must not vanish from
+                    # the tally).
+                    coverage_unverified += 1
+                    if pages_seen is None:
+                        unverified_no_pages += 1
+                    elif facts is not None:
+                        unverified_no_page_count += 1
+                else:
+                    missing = _missing_pages(pages_seen, facts["page_count"])
+                    _stamp_page_gap(uuid, missing)  # records a gap, or clears a stale one
+                    if missing:
+                        seen_n = len(set(pages_seen))
+                        detail = (
+                            f"page coverage: {seen_n} of {facts['page_count']} pages produced text; "
+                            f"missing pages {', '.join(str(n) for n in missing)} (DEVONthink pageCount vs "
+                            "the pages the extractor produced text for). "
                         )
-                    else:
-                        detail += "Re-run with --extractor mineru, or --allow-page-gap to accept."
-                    if allow_page_gap:
-                        page_gap_allowed += 1
-                        click.echo(f"  page gap allowed: {uuid}\t{Path(path).name}: {detail}")
-                    else:
-                        coverage_failed += 1
-                        failed.append((uuid, path, detail))
-        if not stamped:
-            stamp_failed += 1
-            continue
-        if link_semantic and _link_semantic_record(uuid):
-            linked += 1
-        if writeback and _writeback_record(uuid):
-            written_back += 1
-        if highlights and _ingest_highlights_record(uuid):
-            highlighted += 1
+                        if extractor == "pymupdf":
+                            # An image page has no text layer, so the text-only extractor is expected to
+                            # leave it out; do not lead with the MinerU extractor, which this user chose
+                            # pymupdf to avoid.
+                            detail += (
+                                "--extractor pymupdf reads only a page's text layer, so an image page is "
+                                "expected to be missing. Pass --allow-page-gap to accept, or OCR the PDF "
+                                "(--extractor mineru does, and needs the PDF stack)."
+                            )
+                        else:
+                            detail += "Re-run with --extractor mineru, or --allow-page-gap to accept."
+                        if allow_page_gap:
+                            page_gap_allowed += 1
+                            output.note(uuid, "page gap allowed: missing pages "
+                                        f"{', '.join(str(n) for n in missing)} of {facts['page_count']}")
+                            click.echo(f"  page gap allowed: {uuid}\t{Path(path).name}: {detail}")
+                        else:
+                            coverage_failed += 1
+                            failed.append((uuid, path, FileFree(detail)))
+            if not stamped:
+                stamp_failed += 1
+                output.note(uuid, "catalog stamp failed")
+                continue
+            if link_semantic and _link_semantic_record(uuid):
+                linked += 1
+            if writeback and _writeback_record(uuid):
+                written_back += 1
+            if highlights and _ingest_highlights_record(uuid):
+                highlighted += 1
 
     # RDR-139 Layer C: gap-fill bibliographic metadata over the collections
     # this run touched, unchanged records included (nexus-g276c). Runs once
@@ -1630,8 +1636,13 @@ def index_cmd(
     # change and raises, and the indexing above is already done, so the failure
     # is a warning here, the summary below is still printed, and the remaining
     # collections are still tried.
+    for line in output.closing_lines():
+        click.echo(line)
     if enrich and touched_collections:
         from nexus.commands.enrich import run_bib_enrichment  # noqa: PLC0415 — deferred to avoid circular import (commands.enrich)
+
+        if output.withholds_any:
+            click.echo("Bibliographic enrichment details not shown: this run has a withheld record.")
 
         for coll in sorted(touched_collections):
             click.echo(f"\nEnriching bibliographic metadata: {coll}")
@@ -1639,7 +1650,8 @@ def index_cmd(
                 # content_type="any": this is the verb's own opt-in over the records it just indexed (a DT record is
                 # not always catalogued as a paper), so the paper-only default of ``nx enrich bib`` (GH #1611) does not
                 # apply, and this verb has no --content-type to widen it.
-                run_bib_enrichment(coll, source="dt", content_type="any")
+                with output.after_records():
+                    run_bib_enrichment(coll, source="dt", content_type="any")
             except click.ClickException as exc:
                 click.echo(
                     f"Warning: bibliographic enrichment of {coll} did not run "
@@ -1710,12 +1722,20 @@ def index_cmd(
     if failed:
         click.echo("\nFailures:")
         for uuid, path, err in failed:
-            click.echo(f"  {uuid}\t{Path(path).name}: {err}")
+            click.echo(output.line(uuid, path, err))
     if not_attempted:
         click.echo("\nNot attempted:")
         for uuid, path, why in not_attempted:
-            click.echo(f"  {uuid}\t{Path(path).name}: {why}")
+            click.echo(output.line(uuid, path, why))
     if stamp_failed:
+        plain_stamp, withheld_stamp = output.tallied("stamp")
+    if stamp_failed and not plain_stamp:  # every one is withheld: it wrote no event to inspect
+        click.echo(
+            "Some records were indexed but their catalog entry still carries source_uri=file://… instead of "
+            "x-devonthink-item://<UUID>. Recover with 'nx catalog update <tumbler> --source-uri "
+            f"x-devonthink-item://<UUID>'; {RERUN}."
+        )
+    elif stamp_failed:
         click.echo(
             "Some records were indexed but their catalog entry still "
             "carries source_uri=file://… instead of x-devonthink-item://"
@@ -1731,6 +1751,8 @@ def index_cmd(
             "running the recovery command, because here the tool genuinely "
             "cannot tell which it is.",
         )
+        if withheld_stamp:
+            click.echo(f"  A withheld record wrote no such event: {RERUN}.")
 
     # nexus-5xn3k.6 (RUNFENCE C4, bead scope note 2026-08-02 16:34) +
     # nexus-tp8yk D2b: a completion stamp REFUSED by the engine's
@@ -1757,29 +1779,33 @@ def index_cmd(
         emit_identity_drop_summary,
         raise_identity_drop_exception,
     )
-    if emit_identity_drop_summary(
-        indexed_count=indexed,
-        refused_in_failed=refused_in_failed,
-        # nexus-7f5qj code-review follow-up (T2 [21484]): preserve this
-        # command's ORIGINAL print order exactly (refused, then
-        # write-failed, then identity-drops) — the extraction's default
-        # order matches index_repo_cmd's instead. No test pinned the
-        # order for either caller, but matching it keeps the "behavior-
-        # preserving refactor" claim exact. nexus-39upx hazard 4:
-        # appended at the end so this surface also gets sweep
-        # visibility — an explicit order that predates a check must not
-        # silently opt that surface out of it.
-        order=(
-            "refused", "write_failed", "identity_drops",
-            "superseded_swept", "superseded_sweep_skipped",
-        ),
-    ):
+    with output.after_records():
+        catalog_problems = emit_identity_drop_summary(
+            indexed_count=indexed,
+            refused_in_failed=refused_in_failed,
+            # nexus-7f5qj code-review follow-up (T2 [21484]): preserve this
+            # command's ORIGINAL print order exactly (refused, then
+            # write-failed, then identity-drops) — the extraction's default
+            # order matches index_repo_cmd's instead. No test pinned the
+            # order for either caller, but matching it keeps the "behavior-
+            # preserving refactor" claim exact. nexus-39upx hazard 4:
+            # appended at the end so this surface also gets sweep
+            # visibility — an explicit order that predates a check must not
+            # silently opt that surface out of it.
+            order=(
+                "refused", "write_failed", "identity_drops",
+                "superseded_swept", "superseded_sweep_skipped",
+            ),
+        )
+    if catalog_problems:
         # nexus-tp8yk D2b: mirrors commands/index.py's index_repo_cmd — a
         # completion refusal, a manifest write failure, or an identity
         # drop used to leave rc=0. Refusal != unconfirmed: a pre-fence
         # engine's None sentinel still warns at rc 0, untouched by this
         # bead — only a POSITIVE engine verdict or a write/identity
         # failure fails the run.
+        if output.withholds_any:  # its message sends the reader to WARNING lines that were not printed
+            raise click.ClickException(f"one or more records had catalog write problems this run; {RERUN}.")
         raise_identity_drop_exception(subject="record")
     if unexpected_failed or errored_failed or all_unextracted_failed or mineru_stop is not None:
         parts = []
@@ -1789,19 +1815,18 @@ def index_cmd(
                 + (f"; {len(not_attempted)} PDF record(s) not attempted." if not_attempted else ".")
             )
         if unexpected_failed:
-            parts.append(
-                f"{unexpected_failed} record(s) failed with an unexpected error (see Failures above; "
-                "the 'dt_index_unexpected_error' log event carries the traceback)."
-            )
+            pointer = output.pointer("unexpected", "the 'dt_index_unexpected_error' log event carries the traceback")
+            parts.append(f"{unexpected_failed} record(s) failed with an unexpected error (see Failures above; {pointer}).")
         if all_unextracted_failed:
+            pointer = output.pointer("all_unextracted", "the 'dt_index_failed' log event names each")
             parts.append(
                 f"{all_unextracted_failed} record(s) had every page unextracted: MinerU failed on all of "
-                "them (see Failures above; the 'dt_index_failed' log event names each)."
+                f"them (see Failures above; {pointer})."
             )
         if errored_failed:
+            pointer = output.pointer("errored", "the 'dt_index_failed' log event names each")
             parts.append(
-                f"{errored_failed} record(s) failed with RuntimeError or ImportError (see Failures "
-                "above; the 'dt_index_failed' log event names each)."
+                f"{errored_failed} record(s) failed with RuntimeError or ImportError (see Failures above; {pointer})."
             )
         raise click.ClickException(
             " ".join(parts) + " The other records were indexed; the failed ones are retried by the next run."
@@ -1859,128 +1884,10 @@ def _gather_records(
     return out
 
 
-# ── nx dt open ───────────────────────────────────────────────────────────────
+# ── nx dt open / nx dt path ──────────────────────────────────────────────────
 
-
-# DT records use canonical 8-4-4-4-12 hex UUIDs; tumblers are
-# dot-separated decimal numbers (e.g. ``1.2.3``). The two shapes are
-# disjoint — UUIDs have hyphens, tumblers have dots — so a single regex
-# pair classifies the argument unambiguously.
-_UUID_RE = re.compile(
-    r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-    r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-)
-_TUMBLER_RE = re.compile(r"^\d+(\.\d+)+$")
-
-
-def _select_dt_uri_from_entry(entry: object) -> str | None:
-    """Pick the ``x-devonthink-item://`` URI off a catalog entry.
-
-    Pure function over an entry-shaped object (anything exposing
-    ``meta`` and ``source_uri``). Resolution order mirrors the
-    substrate at ``catalog._resolve_via_devonthink``:
-
-    1. ``meta.devonthink_uri`` if it starts with ``x-devonthink-item://``
-       (the canonical reverse-lookup recorded on entries that came in
-       via DEVONthink, e.g. anything indexed via ``nx dt index``).
-    2. ``source_uri`` if it starts with ``x-devonthink-item://``
-       (entries registered with a DT identity from the start).
-    3. ``None`` otherwise — caller decides how to surface this.
-
-    Extracted from :func:`_resolve_dt_uri_from_tumbler` so the
-    selection rule is unit-testable without standing up a Catalog
-    fixture.
-    """
-    meta = getattr(entry, "meta", {}) or {}
-    if isinstance(meta, dict):
-        dt_uri = meta.get("devonthink_uri", "")
-        if isinstance(dt_uri, str) and dt_uri.startswith(
-            "x-devonthink-item://",
-        ):
-            return dt_uri
-    source_uri = getattr(entry, "source_uri", "")
-    if isinstance(source_uri, str) and source_uri.startswith(
-        "x-devonthink-item://",
-    ):
-        return source_uri
-    return None
-
-
-def _resolve_dt_uri_from_tumbler(tumbler: str) -> str | None:
-    """Return the ``x-devonthink-item://`` URI for a tumbler, or
-    ``None`` when the entry exists but carries no DT URI.
-
-    Catalog plumbing only — the URI-selection rule lives in
-    :func:`_select_dt_uri_from_entry`.
-
-    Raises:
-        click.ClickException: when the tumbler doesn't resolve to any
-            catalog entry (caller surfaces this as a non-zero exit).
-    """
-    from nexus.catalog import resolve_tumbler  # noqa: PLC0415 — command-local import (catalog)
-    from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — command-local import (catalog.factory)
-
-    # nexus-kmo9h: factory delegation — the old local gate raised a false
-    # "run 'nx catalog setup'" on healthy service-mode boxes.
-    cat = make_catalog_reader()
-    if cat is None:
-        raise click.ClickException(
-            "Catalog is empty. Index or store documents first (nx index repo / nx store put).",
-        )
-    try:
-        t, err = resolve_tumbler(cat, tumbler)
-        if err:
-            raise click.ClickException(f"tumbler not found: {tumbler}")
-        entry = cat.resolve(t)
-        if entry is None:
-            raise click.ClickException(f"tumbler not found: {tumbler}")
-        return _select_dt_uri_from_entry(entry)
-    finally:
-        # CatalogDB owns the SQLite connection + WAL lock; close it
-        # explicitly so back-to-back CliRunner invocations (and any
-        # future in-process callers) don't leak the write lock until
-        # GC. Existing nx catalog commands rely on process-exit cleanup
-        # which is fine for one-shot CLI but not for in-process reuse.
-        cat.close()
-
-
-@dt.command("open")
-@click.argument("tumbler_or_uuid")
-def open_cmd(tumbler_or_uuid: str) -> None:
-    """Open a record in DEVONthink by tumbler or UUID.
-
-    A UUID-shaped argument (``8-4-4-4-12`` hex) is converted directly
-    to ``x-devonthink-item://<UUID>`` — no catalog hit, no osascript.
-    A tumbler (e.g. ``1.2.3``) is resolved through the catalog,
-    preferring ``meta.devonthink_uri`` and falling back to
-    ``source_uri`` when the entry was registered with a DT identity.
-    """
-    # Platform gate fires before any branch-specific work so non-darwin
-    # users get the documented "macOS-only" message regardless of
-    # argument shape. Previously the tumbler branch would open the
-    # catalog and resolve the tumbler before checking platform, leaking
-    # catalog errors (uninitialized, not-found) ahead of the real
-    # diagnostic.
-    if not _is_darwin():
-        raise click.ClickException(
-            "DEVONthink integration is macOS-only",
-        )
-
-    if _UUID_RE.match(tumbler_or_uuid):
-        uri = f"x-devonthink-item://{tumbler_or_uuid}"
-    elif _TUMBLER_RE.match(tumbler_or_uuid):
-        uri = _resolve_dt_uri_from_tumbler(tumbler_or_uuid)
-        if uri is None:
-            raise click.ClickException(
-                f"no DEVONthink URI for tumbler {tumbler_or_uuid}",
-            )
-    else:
-        raise click.ClickException(
-            "argument is neither a tumbler (e.g. 1.2.3) nor a UUID "
-            "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B).",
-        )
-
-    subprocess.run(["open", uri], check=True)  # noqa: S603,S607
+dt.add_command(open_cmd)
+dt.add_command(path_cmd)
 
 
 @dt.command("incorporate")
@@ -1999,7 +1906,7 @@ def incorporate_cmd(uuid: str) -> None:
     """
     if not _is_darwin():
         raise click.ClickException("DEVONthink integration is macOS-only")
-    if not _UUID_RE.match(uuid):
+    if not _UUID_RE.fullmatch(uuid):
         raise click.ClickException(
             "argument must be a DEVONthink record UUID "
             "(e.g. 8EDC855D-213F-40AD-A9CF-9543CC76476B)."
@@ -2050,13 +1957,13 @@ def highlights_cmd(tumbler_or_uuid: str) -> None:
     ``document_highlights`` T2 table populated by ``nx dt index --highlights``.
     This is a pure T2 read — DEVONthink need not be running.
     """
-    if not (_UUID_RE.match(tumbler_or_uuid) or _TUMBLER_RE.match(tumbler_or_uuid)):
+    if not (_UUID_RE.fullmatch(tumbler_or_uuid) or _TUMBLER_RE.fullmatch(tumbler_or_uuid)):
         raise click.ClickException(
             "argument is neither a tumbler (e.g. 1.2.3) nor a UUID.",
         )
     store = _open_highlights_store()
     try:
-        if _UUID_RE.match(tumbler_or_uuid):
+        if _UUID_RE.fullmatch(tumbler_or_uuid):
             rec = store.get_by_source_uri(f"x-devonthink-item://{tumbler_or_uuid}")
         else:
             rec = store.get(tumbler_or_uuid)
@@ -2260,7 +2167,8 @@ def capture_cmd(
         # Surface the recovery path before propagating.
         click.echo(
             f"Note: DEVONthink record {uuid} was captured but indexing failed. "
-            f"Recover with: nx dt index --uuid {uuid}",
+            f"Recover with: nx dt index --uuid {uuid}{'' if file_backed else ' --dt-content'}, with the same "
+            "indexing flags you gave capture (--sensitive and --collection among them).",
             err=True,
         )
         raise

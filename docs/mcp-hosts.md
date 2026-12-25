@@ -488,7 +488,10 @@ because Codex sends the thread id as `_meta.threadId` on every tool call and
 never in the server's environment (`CODEX_THREAD_ID` does not reach an MCP
 child). The server binds one identity per thread, so one server that several
 threads share keeps their identities apart, and the same thread gets the same
-identity and mailbox again after the app restarts. A call with no
+identity and mailbox again after the app restarts. A thread gets its identity
+on its first nexus tool call. The mail check the hook runs before each prompt
+does not create one, so a thread that has only taken prompts has no mailbox
+and cannot be mailed yet. A call with no
 `_meta.threadId` has no identity. A server for any other host label has one
 identity and scratch scope per process; use separate processes when
 conversations must be isolated.
@@ -496,12 +499,36 @@ conversations must be isolated.
 The server obtains an ephemeral identity from the engine, renews its lease
 and ends it at clean shutdown. A Codex thread resumes its identity after a restart; another host's reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
-expire during sleep, the next call starts the identity again, and a new one binds if the engine refuses. Check the address with `tuple_subscriptions` before sending.
+expire during sleep, the server starts the identity again, and a new one replaces it if the engine refuses. The prompt's mail check never creates an identity. Check the address with `tuple_subscriptions` before sending.
 While binding is pending or expired, `mailbox_send` returns an error.
 Use only the bound identity as a sender override for `mailbox_send`.
 A `tuple_ack` mailbox reply with no sender also requires a bound identity.
-The host label is for display only. No existing seat is claimed. Set
-`NX_IDENTITY_BIND=0` to disable binding.
+The host label is for display only. Set `NX_IDENTITY_BIND=0` to disable binding.
+
+In Codex, ask explicitly to give the current thread a permanent seat name.
+The `mcp__nexus__identity_promote` tool takes one argument, for example
+`{"name":"docs-editor"}`. The server supplies the current thread's identity
+and credential. The mailbox ID stays the same. The engine also moves the
+thread's board entry to the new title if it is free. Renaming the chat
+in Codex leaves the Nexus name unchanged. Choose a unique name. The tool
+cannot undo promotion. Whether Codex asks for confirmation depends on
+the host approval policy. Upgrade the engine before enabling this client.
+Engines through 0.1.217 lack guarded thread creation, recovery, eviction
+and promotion. Codex mailboxes stay pending there after the server restarts.
+Before promotion, stop older MCP processes for this thread and upgrade every
+client that can resume it. An older client can replace the session index on
+restart. Avoid resuming a named thread with a downgraded client.
+
+After restart the same thread can resume its named seat when its session
+and generation still match and the previous process is gone. A competing
+live holder leaves the binding pending. A released seat or one moved to
+another session cannot be reclaimed through the old thread. The old
+thread gets a fresh address once the engine verifies the old mapping.
+An unnamed thread normally keeps its address after eviction from the
+16-thread cache. If its identity ended, it gets a new address. Check the mailbox before sending. A lapsed remote
+holder can resume elsewhere once its reservation expires. If the old
+process cannot be verified as gone, have the operator inspect the
+binding before deciding whether to release it.
 
 1. Use the Nexus MCP tool `tuple_subscriptions` after startup. The
    `mailbox/i…` entry gives this server's reply address. A separate shell
@@ -522,10 +549,11 @@ The host label is for display only. No existing seat is claimed. Set
 `mailbox_peek` (RDR-268 Step 4) is the prompt-time look at pending mail, written for a Codex `UserPromptSubmit` hook to call with the `threadId` only. The name, the empty argument list and the text shape below are the contract; a hook must not depend on more.
 
 - **Call.** `mailbox_peek` takes no arguments. Under Codex the calling thread's `_meta.threadId` picks the identity and the cursor; under Claude the session does. The tool is read-only (`readOnlyHint`, not destructive, not open-world), so it never prompts.
-- **Result.** One JSON text: `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<text>"}}`. When there is nothing to say (no mail pending, or an engine already reported too old) the tool returns empty text, not an empty `additionalContext`: Codex appends the context string unconditionally, and empty tool text is a no-op. Otherwise `<text>` is a header (`Nexus mailbox: N message reference(s) pending. ...`) and one line per message, `Nexus mailbox reference <64 hex> <sender label>`, at most eight lines and 2,000 characters. It holds references and fixed words only, never a message body. The model reads a message with `tuple_in` and `tuple_ack`; reading it there is what takes it off the list.
+- **Result.** One JSON text: `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<text>"}}`. When there is nothing to say (no mail pending, a Codex thread with no identity, or an engine already reported too old) the tool returns empty text, not an empty `additionalContext`: Codex appends the context string unconditionally, and empty tool text is a no-op. Otherwise `<text>` is a header (`Nexus mailbox: N message reference(s) pending. ...`) and one line per message, `Nexus mailbox reference <64 hex> <sender label>`, at most eight lines and 2,000 characters. It holds references and fixed words only, never a message body. The model reads a message with `tuple_in` and `tuple_ack`; reading it there is what takes it off the list.
 - **Sender label.** The line says who the message claims to be from: `from i12` (the engine backs the claim), `unverified: the claimed name does not match the session the engine recorded` (a mismatch), `unverified: the engine could not be asked about the sender's binding` (unresolved), `unattested` (the engine has no session on record for the writer), or `agent mail`.
 - **Cursor.** Each thread (Codex) or session (Claude) is shown a reference once. The cursor lives in the server's memory, so after a restart pending mail is shown again once.
-- **Unchecked.** With no usable identity token (no network call is made), a refused or failed read, a read past the 1.5 s deadline, or an open breaker, the text is the one fixed line `Nexus: mail could not be checked.` and the message stays where it is. After three failures in a row the engine is not asked for 60 seconds; one success resets the count. An engine without the route (`mailbox_peek_supported` absent from `GET /version`; the route needs engine-service v0.1.213 or later) gets `Nexus: this engine cannot list mailbox references, so mail could not be checked.` once, then empty tool text; a 404 is never read as "too old". Restart Codex after an engine upgrade: the engine's answer about `mailbox_peek_supported` is cached for the life of the nx-mcp server process, and the threads of one Codex instance share that process, so a new thread does not reset it.
+- **No identity.** A Codex thread that has no identity (it has made no other nexus tool call, or its identity ended or its seat was released) gets empty text. The server first asks the engine's session index whether the thread's session has an identity to take up, and takes it up if it can be resumed; it creates none, and it reads no mailbox when there is none. That answer ends a run of failures. If the lookup fails, the fixed line below is the answer.
+- **Unchecked.** With no usable identity token (the mailbox is not read), a refused or failed read, a read past the 1.5 s deadline, or an open breaker, the text is the one fixed line `Nexus: mail could not be checked.` and the message stays where it is. After three failures in a row the engine is not asked for 60 seconds; one success resets the count. An engine without the route (`mailbox_peek_supported` absent from `GET /version`; the route needs engine-service v0.1.213 or later) gets `Nexus: this engine cannot list mailbox references, so mail could not be checked.` once, then empty tool text; a 404 is never read as "too old". Restart Codex after an engine upgrade: the engine's answer about `mailbox_peek_supported` is cached for the life of the nx-mcp server process, and the threads of one Codex instance share that process, so a new thread does not reset it.
 - **Budget.** The engine read has 1.5 s, the probe of `/version` included, inside the hook's 3 s timeout (the 2.5 s design budget cannot be declared in whole seconds), with at most 0.5 s more for sender lookups.
 
 ### Direct MCP configuration

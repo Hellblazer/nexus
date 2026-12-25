@@ -67,6 +67,7 @@ def test_a_lapsed_thread_whose_identity_another_process_took_over_resumes_it_onl
     machine.now[0] += 4000
     record = machine.engine.records[before["identity"]]
     record["generation"] += 1  # another process started this identity meanwhile
+    machine.engine.sessions[record["holder"]["session_id"]] = (before["identity"], record["generation"])
     record["holder"] = _other_holder(9001, record["holder"]["session_id"])  # and it is not running
     after = _who(server, THREAD_A)
     assert after["identity"] == before["identity"], "a holder the check finds gone is taken over"
@@ -85,6 +86,7 @@ def test_a_lapsed_thread_whose_identity_a_running_process_took_over_waits_unboun
     machine.now[0] += 4000
     record = machine.engine.records[before["identity"]]
     record["generation"] += 1
+    machine.engine.sessions[record["holder"]["session_id"]] = (before["identity"], record["generation"])
     record["holder"] = _other_holder(9001, record["holder"]["session_id"])
     machine.procs.start(9001, T0, registry=False)  # the other process runs
     assert _who(server, THREAD_A) == {"identity": None}, "a running holder keeps what it holds"
@@ -140,6 +142,7 @@ def test_a_resume_that_loses_a_generation_race_is_tried_once_more_with_the_new_g
         if event == "resume" and not raced:
             raced.append(generation)
             machine.engine.records[identity]["generation"] += 1  # someone else bound it between show and bind
+            machine.engine.sessions[SESSION] = (identity, generation + 1)
         return real(identity, event, generation, evidence, **kwargs)
 
     machine.engine.bind = race  # type: ignore[method-assign]

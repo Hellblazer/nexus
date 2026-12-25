@@ -140,7 +140,7 @@ class FakeEngine:
         return {"session_id": session_id, "identity": identity, "generation": generation,
                 "current_generation": rec["generation"], "kind": rec["kind"], "state": rec["state"]}
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
         return [self._view(r) for r in self.records.values()
                 if r["state"] in ("live", "lapsed") and r["holder"] and r["holder"].get("host") == host
@@ -187,6 +187,36 @@ class FakeEngine:
         out["identity_token"] = self._token(identity, 1)
         out["identity_token_expires_in_seconds"] = 3600
         return out
+
+    def promote_thread(self, record: Any, name: str) -> dict[str, Any]:
+        rec = self._get(record.identity)
+        if (not record.token or rec["generation"] != record.generation or rec["state"] != "live"
+                or self.sessions.get(record.session_id) != (record.identity, record.generation)
+                or any(rec["holder"].get(k) != getattr(record, k) for k in ("host", "pid", "started_at", "session_id"))):
+            raise _refuse(409, "binding_changed", "thread moved")
+        return self.promote(record.identity, name, token=record)
+
+    def resume_thread(self, identity: str, generation: int, holder: Mapping[str, Any],
+                      evidence: Mapping[str, Any]) -> dict[str, Any]:
+        return self.bind(identity, "resume", generation, {**evidence, "expected_holder": dict(holder)})
+
+    def create_thread(self, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        if evidence["session_id"] in self.sessions:
+            raise _refuse(409, "binding_changed", "thread already indexed")
+        return self.create_ephemeral(display_name=name, created_by="session", evidence=evidence)
+
+    def bind_ephemeral_thread(self, identity: str, event: str, generation: int,
+                              evidence: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+        if event == "release" and self._get(identity)["kind"] != "ephemeral":
+            raise _refuse(409, "binding_changed", "not ephemeral")
+        return self.bind(identity, event, generation, {**evidence, "expected_kind": "ephemeral"}, **kwargs)
+
+    def replace_thread(self, identity: str, generation: int, name: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
+        rec = self._get(identity)
+        if (self.sessions.get(evidence["session_id"]) != (identity, generation)
+                or (rec["holder"] and rec["holder"]["session_id"] == evidence["session_id"])):
+            raise _refuse(409, "binding_changed", "thread moved")
+        return self.create_ephemeral(display_name=name, created_by="session", evidence=evidence)
 
     def promote(self, identity: str, name: str, *, token: Any = None) -> dict[str, Any]:
         self.calls.append(("promote", (identity, name)))
@@ -261,9 +291,20 @@ class FakeEngine:
         held = rec["state"] in ("live", "lapsed")
         noop = False
         if event in ("start", "resume", "takeover"):
+            if "expected_kind" in ev and (ev["expected_kind"] != rec["kind"] or (rec["state"] != "unheld" and (not held or not cur or cur["session_id"] != ev["session_id"]))
+                    or self.sessions.get(ev["session_id"]) != (identity, expected_generation)):
+                raise _refuse(409, "binding_changed", "thread changed")
+            if "expected_holder" in ev and (not held or ev["expected_holder"] != cur
+                    or self.sessions.get(ev["session_id"]) != (identity, expected_generation)):
+                raise _refuse(409, "binding_changed", "thread moved")
+            verdict = ev.get("holder_gone")
+            if held and cur and verdict and any(cur.get(k) != verdict.get(k) for k in ("host", "pid", "started_at", "proc_start")):
+                raise _refuse(409, "holder_mismatch", "the verdict names another process")
             same = held and cur and all(cur.get(k) == ev.get(k) for k in ("host", "pid", "started_at"))
             if not same:
-                if event != "takeover" and held and not ev.get("holder_gone"):
+                remote_free = (rec["state"] == "lapsed" and cur and ev.get("host") != cur.get("host")
+                               and rec["reserved_until"] is not None and self.now() >= rec["reserved_until"])
+                if event != "takeover" and held and not verdict and not remote_free and not rec["gone_at"]:
                     raise _refuse(409, "held", "the identity is held by another process", holder=cur)
                 rec["generation"] += 1
             rec["state"], rec["gone_at"] = "live", None

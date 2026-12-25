@@ -36,7 +36,8 @@ Design shape:
   retry wrapper: on a retryable error (401, or a connection-refused/reset
   signature — see :func:`_is_retryable_endpoint_error`), invalidate and
   re-resolve the endpoint, then retry EXACTLY ONCE. A second failure
-  propagates normally — no retry loops.
+  propagates normally — no retry loops. A write is retried only when the
+  server never ran it (:mod:`nexus.db.engine_errors.resend_rules`, nexus-lyfv5).
 - When ``base_url`` is supplied explicitly but ``_token`` is not, only the
   token half is resolved (see :func:`_resolve_token_only`) — resolving the
   full endpoint in that case would wrongly require host/port to ALSO be
@@ -79,7 +80,10 @@ from nexus.db.t2.bearer_transport import bearer_httpx_kwargs as _bearer_httpx_kw
 from nexus.db.t2._remint_outcome import after_failed_retry, note_refusal_survived
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
+from nexus.db.pooled_http import MAX_IDLE_SECONDS
 from nexus.db.request_gate import before_request
+from nexus.db.engine_errors.resend_rules import is_retryable_endpoint_error as _is_retryable_endpoint_error
+from nexus.db.engine_errors.resend_rules import request_never_ran
 from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
@@ -144,11 +148,12 @@ _DEFAULT_TIMEOUT_S = 30.0
 # with ``serialize=False`` (the taxonomy batch hook, per the design doc's
 # risk note). ``max_keepalive_connections`` is kept at half of
 # ``max_connections`` (httpx's own default ratio) so idle connections don't
-# starve the pool of room for new ones. ``keepalive_expiry`` matches the
-# per-request timeout scale already used elsewhere in this module.
+# starve the pool of room for new ones. ``keepalive_expiry`` stays below the
+# engine's 30 s idle reaper (see ``pooled_http.MAX_IDLE_SECONDS``): a write sent
+# on a connection the engine is closing is not resent (nexus-lyfv5).
 _SHARED_CLIENT_MAX_CONNECTIONS = 16
 _SHARED_CLIENT_MAX_KEEPALIVE_CONNECTIONS = 8
-_SHARED_CLIENT_KEEPALIVE_EXPIRY_S = 30.0
+_SHARED_CLIENT_KEEPALIVE_EXPIRY_S = MAX_IDLE_SECONDS
 
 _SHARED_CLIENT_LIMITS = httpx.Limits(
     max_connections=_SHARED_CLIENT_MAX_CONNECTIONS,
@@ -184,94 +189,6 @@ def build_shared_t2_client(
         limits=limits if limits is not None else _SHARED_CLIENT_LIMITS,
         **_bearer_httpx_kwargs(),  # nexus-ec37o: the proxy and CA come from config.yml, never the environment
     )
-
-
-def _is_retryable_endpoint_error(exc: Exception) -> bool:
-    """httpx-flavored analog of ``http_vector_client._is_retryable_endpoint_error``.
-
-    Mirrors the SHAPE of the T3 vector client's classifier
-    (``src/nexus/db/http_vector_client.py:194-213``), not its ``urllib``
-    taxonomy — the T2 stores transport over ``httpx``:
-
-    - HTTP 401: token rotated + republished (by this store's own retry, a
-      sibling process, or an operator).
-    - ``httpx.ConnectError``: the supervisor restarted and the old port is
-      dead (connection refused), or the host is otherwise unreachable.
-    - ``httpx.ConnectTimeout``: the supervisor restart's brief half-open
-      socket window can hang the connect attempt rather than refusing it
-      outright — same underlying cause as ``ConnectError``, different httpx
-      exception (substantive-critic Critical finding, nexus-bikit.3 review:
-      ``ConnectTimeout`` subclasses ``TimeoutException``, NOT ``ConnectError``,
-      so it was silently unhandled without this explicit entry — verified via
-      the actual httpx exception MRO, not assumed).
-    - ``httpx.ReadError``: a TCP RST arriving mid-response-read; httpx
-      classifies this as a network error distinct from
-      ``RemoteProtocolError`` (which is httpx's own malformed-response-shape
-      error). Same restart-window cause as the reset case below, different
-      httpx exception (same review finding as ``ConnectTimeout`` above —
-      ``ReadError`` subclasses ``NetworkError``, not ``RemoteProtocolError``).
-    - ``httpx.ReadTimeout`` / ``httpx.WriteTimeout`` / ``httpx.WriteError``
-      (nexus-1ytp6, decision-surface audit 2026-07-12): the read/write-phase
-      siblings of the pairs above, enumerated from httpx's actual exception
-      taxonomy rather than added reactively. A restart-window failure can
-      manifest in the SAME phase as either a reset (``ReadError``/
-      ``WriteError``) or a hang (``ReadTimeout``/``WriteTimeout``) — e.g. a
-      proxy/LB that does not immediately propagate the backend's RST, or
-      the JVM's shutdown drain leaving the socket open without writing.
-      ``ReadTimeout`` is NOT a subclass of ``ReadError`` (they live under
-      ``TimeoutException`` vs ``NetworkError``) — the identical non-subclass
-      relationship that justified adding ``ConnectTimeout`` alongside
-      ``ConnectError`` in the nexus-bikit.3 round.
-    - ``httpx.CloseError`` (nexus-acp20 — found by the critique of the
-      nexus-1ytp6 fix itself, the same sibling-enumeration miss recurring
-      one member over): the FOURTH direct ``NetworkError`` sibling
-      (Connect/Read/Write/Close). A restart-window failure closing the
-      connection gets the same single self-heal retry as every other
-      member of its family.
-    - ``httpx.PoolTimeout`` is deliberately EXCLUDED: it signals LOCAL
-      connection-pool exhaustion (too many concurrent in-flight requests on
-      this client), not endpoint/credential staleness — re-resolving cannot
-      fix it and an immediate retry would pile onto the exhausted pool.
-      Pinned by ``test_pool_timeout_is_not_retryable``.
-    - ``httpx.ProxyError`` is deliberately EXCLUDED: no nexus store
-      topology (local supervisor lease, or direct managed ``service_url``)
-      routes through a proxy, and re-resolving the ENDPOINT cannot fix a
-      broken PROXY. Pinned by ``test_proxy_error_is_not_retryable``.
-      Remaining taxonomy members are out of scope by kind, not omission:
-      ``LocalProtocolError`` / ``UnsupportedProtocol`` (our own bug /
-      config error), ``DecodingError`` / ``TooManyRedirects`` (response
-      handling, not transport staleness).
-    - ``httpx.RemoteProtocolError``: the supervisor SIGTERMs the JVM
-      process group on restart, so a request IN FLIGHT at restart time can
-      see the connection reset rather than refused. Callers that reach
-      this classifier are retry-safe BY CONTRACT (nexus-tjvgf): the
-      non-idempotent verbs (queue claims, ``mark_retry``,
-      ``put_or_merge``) pass ``idempotent=False`` and bypass both retry
-      axes entirely — the old blanket "every caller is idempotent" claim
-      is retired; the opt-out is the mechanism that makes it true here.
-    - Bare ``ConnectionRefusedError`` / ``ConnectionResetError``: defensive
-      fallback in case a lower transport layer raises the raw OS error
-      instead of httpx's wrapped exception type.
-    """
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code == 401
-    if isinstance(
-        exc,
-        (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.ReadError,
-            httpx.ReadTimeout,
-            httpx.WriteError,
-            httpx.WriteTimeout,
-            httpx.CloseError,
-            httpx.RemoteProtocolError,
-        ),
-    ):
-        return True
-    # ConnectionAbortedError: how Windows reports a connection dropped
-    # mid-request (WinError 10053), a sibling of ConnectionResetError (RDR-224).
-    return isinstance(exc, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError))
 
 
 def _resolve_token_only(base_url: str, *, wait_budget_s: float = 0.0) -> str:
@@ -984,7 +901,8 @@ class RefreshableHttpStoreMixin:
         retry_read_timeout: bool = True,
         mutates: bool = True,
     ) -> Any:
-        """POST JSON *payload* to *path*; self-heals once on a retryable error.
+        """POST JSON *payload* to *path*; self-heals once on a retryable error (a write only when the server
+        never ran it, nexus-lyfv5).
 
         ``mutates`` (nexus-a2qhz) defaults to ``True`` — the safe direction,
         since most ``_post`` call sites across the adopter stores really are
@@ -994,7 +912,8 @@ class RefreshableHttpStoreMixin:
         ``HttpPlanLibrary.search_plans``) over POST; those pass
         ``mutates=False`` to exempt themselves from
         :func:`~nexus.db.service_endpoint.guard_production_write` (see
-        :meth:`_send`). Never flip this for a call that writes.
+        :meth:`_send`). Never flip this for a call that writes: it also
+        decides whether the call is sent again after a lost reply.
 
         ``idempotent=False`` (nexus-tjvgf) disables BOTH retry axes for
         operations where a lost-response retry double-applies server-side
@@ -1017,7 +936,7 @@ class RefreshableHttpStoreMixin:
         call take just as long to surface.
 
         ``retry_read_timeout`` (nexus-y9t08 CRITICAL 1 correction): default
-        ``True`` preserves the existing self-heal behavior — a
+        ``True`` preserves the existing self-heal behavior for a read — a
         ``httpx.ReadTimeout`` on this call is retried exactly once, same
         as every other exception :func:`_is_retryable_endpoint_error`
         recognizes. Pass ``False`` to opt THIS call out of retrying a
@@ -1121,6 +1040,10 @@ class RefreshableHttpStoreMixin:
         into ``**kwargs``, which flows all the way to
         ``httpx.Client.request(...)`` and would TypeError on an unknown
         kwarg).
+
+        A write (non-``GET`` with ``mutates=True``) whose failure does not
+        show the engine never ran it is NOT sent again (nexus-lyfv5,
+        :mod:`nexus.db.engine_errors.resend_rules`): the original error is raised. A read is.
 
         ``idempotent=False`` (nexus-tjvgf): the request is issued EXACTLY
         ONCE per credential — no gateway 502/503/504 backoff loop, no
@@ -1246,6 +1169,9 @@ class RefreshableHttpStoreMixin:
                 raise
             if not _is_retryable_endpoint_error(exc):
                 raise
+            if method != "GET" and mutates and not request_never_ran(exc):
+                _log.warning("refreshable_http_store.write_outcome_unknown", store=type(self).__name__, path=path, reason=type(exc).__name__)
+                raise  # nexus-lyfv5: the engine may have applied it, so it is not sent again
             _log.info(
                 "refreshable_http_store.retry",
                 store=type(self).__name__,

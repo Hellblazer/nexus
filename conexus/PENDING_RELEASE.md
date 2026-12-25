@@ -43,10 +43,11 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.10.10)
+## Awaiting the next release (pinned: v8.11.0)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-
 ## Deferred to the next client release
 
+- `conexus/commands/devonthink-index.md` — nexus-1gmnm, names `nx dt path` for viewing pages of an indexed PDF; the verb ships with the next client release.
+- `codex/conexus/skills/devonthink-index/SKILL.md` — nexus-1gmnm, the generated Codex mirror of that command.

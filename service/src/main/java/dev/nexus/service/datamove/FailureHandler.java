@@ -160,7 +160,7 @@ public interface FailureHandler {
      *                      ({@code PciBuilders.terminateOrThrow}): only the finisher's {@code on_complete} transaction does, and
      *                      only after its completion UPDATE and re-check, so a failure before that point reports false
      * @param autovacuum    for an {@code on_complete} that timed out on a lock (55P03): the autovacuum workers that were the only
-     *                      holders of a conflicting lock on the chunk table or a leaf when the finisher read them ({@link
+     *                      holders of a conflicting lock on the move's relations when the finisher read them ({@link
      *                      AutovacuumBlockers}); null when there was no such read, no holder, any other holder, a wraparound vacuum
      *                      or a read that failed. A failure that carries one is not counted toward the three strikes
      */
@@ -193,6 +193,9 @@ public interface FailureHandler {
 
     /** The move is no longer open (completed, superseded, gone): drop anything kept about it. Default: nothing is kept. */
     default void forget(String label) { }
+
+    /** The move was not run this time and nothing was counted (a deferral behind an index build, a pause). Default: nothing is kept. */
+    default void deferred(String label) { }
 
     /** The labels of the moves open now: drop what is kept for every other. Default: nothing is kept. */
     default void retainOnly(java.util.Collection<String> openLabels) { }

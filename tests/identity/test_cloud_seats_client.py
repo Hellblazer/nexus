@@ -93,6 +93,17 @@ def test_a_token_file_with_no_live_token_sends_nothing(engine: Engine) -> None:
     assert engine.headers == [None]
 
 
+def test_thread_promotion_on_an_old_engine_never_retries_an_unconditional_write(engine: Engine) -> None:
+    path = "/v1/identity/i7/promote-thread"
+    engine.answers[("POST", path)] = (404, {"error": "not_found"})
+    with pytest.raises(IdentityApiError):
+        engine.client().promote_thread(_record(), "example")
+    assert [r.url.path for r in engine.requests] == [path]
+    body = json.loads(engine.requests[0].content)
+    assert body["expected_generation"] == 1 and body["expected_holder"]["session_id"] == "sid-1"
+    assert engine.headers == ["tok-i7"] and "tok-i7" not in str(body)
+
+
 def test_the_scope_is_tenant_unless_the_credential_is_minted(monkeypatch: pytest.MonkeyPatch) -> None:
     """A box with a static service token holds the tenant credential; a box that mints data tokens holds the data one."""
     monkeypatch.setattr(endpoint, "resolve_service_endpoint", lambda: ("http://engine.test", "static"))
@@ -641,10 +652,8 @@ def test_purge_of_a_lapsed_identity_with_no_gone_names_the_cloud_route_to_one(en
 def _sweep_env(engine: Engine, tmp_path: Path, answers: dict[str, tuple[int, dict[str, Any]]]) -> IdentityEnv:
     """A data-credential env whose host has crashed holders (their registry files are gone), the engine answering each
     ``gone`` as *answers* says by identity."""
-    from tests.identity.fakes import FakeProcesses as _Procs
-
     env = _env(tmp_path, engine.client(), own=_record())
-    assert isinstance(env.procs, _Procs)
+    assert isinstance(env.procs, FakeProcesses)
     views = [{"id": i, "kind": "ephemeral", "state": "lapsed", "generation": 1, "name": None,
               "holder": {"host": HOST, "pid": pid, "started_at": pid * 1000, "proc_start": T1}}
              for i, pid in zip(answers, range(100, 100 + len(answers)))]

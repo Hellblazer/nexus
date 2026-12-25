@@ -223,11 +223,7 @@ class TestTokenStoreRecovery:
         assert s._base_url == "http://127.0.0.1:9999"
         assert calls["n"] == 1  # exactly one rebind attempt -- no double-retry stacking
 
-    @pytest.mark.parametrize("exc", [
-        httpx.RemoteProtocolError("server disconnected"),  # TCP RST, in-flight
-        httpx.ReadError("socket closed mid-read"),
-    ])
-    def test_post_recovers_from_tcp_reset_classes(self, monkeypatch, exc):
+    def _reset_store(self, monkeypatch, exc):
         from nexus.db.t2.http_token_store import HttpTokenStore
 
         s = HttpTokenStore(base_url="http://127.0.0.1:8080", _token="tok")
@@ -237,9 +233,30 @@ class TestTokenStoreRecovery:
             lambda: ("http://127.0.0.1:9999", "fresh"),
         )
         monkeypatch.setattr(s, "_build_client", lambda: _FlakyClient(raise_first=False))
-        out = s._post("/v1/tenants/create", {"name": "t"})
-        assert out == {"ok": True, "deleted": 0}
+        return s
+
+    @pytest.mark.parametrize("exc", [
+        httpx.RemoteProtocolError("server disconnected"),  # TCP RST, in-flight
+        httpx.ReadError("socket closed mid-read"),
+    ])
+    def test_a_read_is_resent_after_a_tcp_reset(self, monkeypatch, exc):
+        s = self._reset_store(monkeypatch, exc)
+        assert s._post("/v1/service-tokens/list", {}, mutates=False) == {"ok": True, "deleted": 0}
         assert s._base_url == "http://127.0.0.1:9999"
+
+    @pytest.mark.parametrize("exc", [
+        httpx.RemoteProtocolError("server disconnected"),
+        httpx.ReadError("socket closed mid-read"),
+    ])
+    def test_a_write_is_not_resent_after_a_tcp_reset(self, monkeypatch, exc):
+        """nexus-lyfv5: the request had left, so the engine may have applied it. Only a refused
+        connection is safe to send again (tests/db/test_lyfv5_token_post_replay.py)."""
+        s = self._reset_store(monkeypatch, exc)
+        sent = s._client
+        with pytest.raises(type(exc)):
+            s._post("/v1/tenants/create", {"name": "t"})
+        assert sent.posts == 1
+        assert s._client is sent, "no resend, so no rebind either"
 
 
 class TestScratchStoreRecovery:
@@ -329,6 +346,26 @@ class TestScratchStoreRecovery:
             lambda: ("http://127.0.0.1:9999", "fresh"),
         )
         monkeypatch.setattr(s, "_build_client", lambda: _FlakyClient(raise_first=False))
-        out = s._post("/v1/t1/list", {"session_id": "sess-1"})
+        out = s._post("/v1/t1/list", {"session_id": "sess-1"}, mutates=False)
         assert out == {"ok": True, "deleted": 0}
         assert s._base_url == "http://127.0.0.1:9999"
+
+    @pytest.mark.parametrize("exc", [
+        httpx.RemoteProtocolError("server disconnected"),
+        httpx.ReadError("socket closed mid-read"),
+        httpx.ReadTimeout("no answer"),
+    ])
+    def test_post_does_not_resend_a_write_after_tcp_reset(self, monkeypatch, exc):
+        from nexus.db.http_scratch_store import HttpScratchStore
+
+        s = HttpScratchStore(base_url="http://127.0.0.1:8080", _token="tok",
+                             session_id="sess-1")
+        s._client = _FlakyClient(raise_first=True, exc=exc)
+        monkeypatch.setattr(
+            service_endpoint, "discover_lease",
+            lambda: ("http://127.0.0.1:9999", "fresh"),
+        )
+        monkeypatch.setattr(s, "_build_client", lambda: _FlakyClient(raise_first=False))
+        with pytest.raises(RuntimeError, match="outcome unknown"):
+            s._post("/v1/t1/put", {"session_id": "sess-1"})
+        assert s._base_url == "http://127.0.0.1:8080"

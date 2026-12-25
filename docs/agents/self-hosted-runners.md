@@ -27,11 +27,11 @@ macOS-specific runs, and the overflow when chas is busy. The T2 how-tos
 is a set of single-use runners that a scheduler on chas starts per job, with
 labels `lab-s`, `lab-m`, `lab-6c18g`, `lab-6c18g-release`, `lab-16c24g`, `lab-l`, `lab-xl` (Linux) and `lab-mac-s`, `lab-mac-m`
 (macOS on hellmini). Three CI jobs use it: the Service CI Java job on `lab-16c24g` (16 cores, 24 GB, chas only, 6 forks), the
-pytest shard matrix on `lab-6c18g` (6 cores, 18 GB; six fit on chas at once;
+pytest shard matrix on `lab-6c18g` (6 cores, 18 GB; eight fit on chas at once at 14 GB reserved each;
 a pull request into `main` takes `lab-6c18g-release`, the same class placed
 ahead of the develop shards, labrun-9no),
-with 4 xdist workers inside each shard (not `-n auto`: each worker also runs
-an engine JVM and a Postgres), and the macOS PG-bundle job (`ca3-pgvector-bundle-macos`) on `lab-mac-s` (2 cores, 4 GB).
+with 3 xdist workers inside each shard (not `-n auto`: each worker also runs
+an engine JVM and a Postgres; the clusters and basetemp sit on disk, `NX_TEST_PG_ROOT=default`), and the macOS PG-bundle job (`ca3-pgvector-bundle-macos`) on `lab-mac-s` (2 cores, 4 GB).
 The mac-arm64 release legs use the macOS classes (below, § Engine-service
 release). Every other job stays where it was. Three things
 differ from a GitHub-hosted runner:

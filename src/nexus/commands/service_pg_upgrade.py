@@ -6,6 +6,7 @@ The guided form of the runbook section "A local cluster older than PostgreSQL 17
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def _nx_service(verb: str, config_dir: Path) -> int:
 @click.option(
     "--old-bin",
     "old_bin",
-    required=True,
+    required=False,
     type=click.Path(path_type=Path, file_okay=False),
     help="The bin/ directory of the PostgreSQL that created the cluster (its pg_ctl --version must match the "
     "cluster's PG_VERSION). If that PostgreSQL is gone, install the same major version first.",
@@ -58,22 +59,32 @@ def _nx_service(verb: str, config_dir: Path) -> int:
     default=False,
     help="Do the upgrade: move the data directory to <data>.old, "
     "initdb, pg_upgrade --check, pg_upgrade, start the service, then update_extensions.sql and "
-    "vacuumdb --all --analyze-in-stages. Any failure after the move removes the new directory and "
-    "moves the original back. <data>.old is kept. Refuses while the storage service or the old PostgreSQL "
+    "vacuumdb --all --analyze-in-stages. Before service startup, rollback preserves logs and normally "
+    "moves the original back. After upgrade, <data>.old is kept. Refuses while the storage service or the old PostgreSQL "
     "server is running and stops neither: run `nx daemon service stop` first (the message names the commands). "
     "This command was run once against a real pre-17 cluster on Linux, not yet with the service start; copy the data directory first. "
     "Holds the storage service's spawn lock for the whole run (freed just before the service is started "
     "again), so a concurrent `nx daemon service start` waits instead of starting on the half-built cluster; "
     "it does not keep a PostgreSQL server that brew services or systemd restarts from coming back.",
 )
+@click.option("--status", is_flag=True, help="Read the last local apply observation as JSON, without starting the service.")
 @click.option("--config-dir", "config_dir_str", default=None, help="Config directory override.")
-def pg_upgrade_cmd(old_bin: Path, check_only: bool, do_apply: bool, config_dir_str: str | None) -> None:
+def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_apply: bool, config_dir_str: str | None) -> None:
     """Upgrade a local cluster made by PostgreSQL below 17 to the bundle's PostgreSQL 17.
 
     With neither flag this is a dry run: it validates the cluster and --old-bin, prints the steps, and
     changes nothing. Linux and macOS only. Not yet run against a real pre-17 cluster; copy the data
     directory first.
     """
+    if status:
+        if do_apply or check_only or old_bin is not None:
+            raise click.UsageError("--status takes only --config-dir")
+        from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415
+
+        click.echo(json.dumps(read_status(Path(config_dir_str) if config_dir_str else _config.nexus_config_dir())))
+        return
+    if old_bin is None:
+        raise click.UsageError("Missing option '--old-bin'.")
     if check_only and do_apply:
         raise click.UsageError("--check-only and --apply are separate modes: give one")
     from nexus.db.pg_cluster_upgrade import (  # noqa: PLC0415 — deferred: CLI startup cost, this command only

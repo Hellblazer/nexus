@@ -21,6 +21,11 @@ Of the 53 registered tools, 50 are for agents; 3 are internal `hook_*` tools the
 
 Full tool names follow `mcp__plugin_conexus_nexus__<tool>`.
 
+The [Codex host profile](mcp-hosts.md) also offers `mcp__nexus__identity_promote`.
+It gives the calling thread's temporary identity a permanent seat name while
+preserving its mailbox. The only argument is `name`. This tool is exclusive
+to Codex and excluded from the Claude tool counts above.
+
 ### Retrieval (T3)
 
 | Tool | Purpose |

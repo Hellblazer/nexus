@@ -288,8 +288,13 @@ public final class AuthFilter extends Filter {
         // carries the root/operator flag (nexus-e4130) so the admin surface can scope
         // cross-tenant operations to the root token without a second lookup.
         String credentialHash = TokenHashing.sha256Hex(rawToken);
-        Optional<dev.nexus.service.db.TokenCache.Resolved> resolved =
-            tokenCache.resolve(credentialHash);
+        Optional<dev.nexus.service.db.TokenCache.Resolved> resolved;
+        try {
+            resolved = tokenCache.resolve(credentialHash);
+        } catch (RuntimeException e) {
+            lookupFailed(exchange, "token", e);
+            return;
+        }
         if (resolved.isEmpty()) {
             reject(exchange, "unresolved_token");  // missing / revoked / expired
             return;
@@ -416,8 +421,13 @@ public final class AuthFilter extends Filter {
         boolean mintedSession = false;
         String sessionHeader = exchange.getRequestHeaders().getFirst(SESSION_HEADER);
         if (sessionHeader != null && !sessionHeader.isBlank()) {
-            Optional<SessionPrincipal> minted =
-                tokenStore.resolveSession(TokenHashing.sha256Hex(sessionHeader));
+            Optional<SessionPrincipal> minted;
+            try {
+                minted = tokenStore.resolveSession(TokenHashing.sha256Hex(sessionHeader));
+            } catch (RuntimeException e) {
+                lookupFailed(exchange, "session", e);
+                return;
+            }
             if (minted.isPresent()) {
                 SessionPrincipal sp = minted.get();
                 if (!sp.tenantId().equals(tenant)) {
@@ -446,8 +456,13 @@ public final class AuthFilter extends Filter {
         Integer identityGeneration = null;
         String identityHeader = exchange.getRequestHeaders().getFirst(IDENTITY_HEADER);
         if (identityHeader != null && !identityHeader.isBlank()) {
-            Optional<dev.nexus.service.db.IdentityTokenStore.Principal> ip =
-                tokenStore.identityTokens().resolve(TokenHashing.sha256Hex(identityHeader));
+            Optional<dev.nexus.service.db.IdentityTokenStore.Principal> ip;
+            try {
+                ip = tokenStore.identityTokens().resolve(TokenHashing.sha256Hex(identityHeader));
+            } catch (RuntimeException e) {
+                lookupFailed(exchange, "identity_token", e);
+                return;
+            }
             if (ip.isPresent() && !ip.get().tenantId().equals(tenant)) {
                 reject(exchange, "cross_tenant_identity_token");
                 return;
@@ -487,6 +502,24 @@ public final class AuthFilter extends Filter {
             deadlineBudgetMs, deadlineMaxMs);
         RequestContext.setDeadlineNanos(RequestDeadline.newDeadlineNanos(budgetMs));
         chain.doFilter(exchange);
+    }
+
+    /**
+     * nexus-lyfv5: answer a request whose credential lookup threw. Unanswered, the exception reaches the JDK
+     * server, which closes the connection with no response. The lookups only read and nothing of the request has
+     * run, so a lost connection is safe to report as retryable here, which is not so of a handler's write.
+     */
+    private void lookupFailed(HttpExchange exchange, String lookup, RuntimeException e) throws IOException {
+        if (HttpUtil.sendTypedDbError(exchange, e, log, "auth_lookup", "lookup=" + lookup)) {
+            return;
+        }
+        if (dev.nexus.service.db.LostConnectionRetry.reportsLostConnection(e)) {
+            log.warn("event=auth_lookup_connection_lost lookup={} error={}", lookup, e.getMessage());
+            sendError(exchange, 503, "database connection lost, retry");
+            return;
+        }
+        log.error("event=auth_lookup_error lookup={}", lookup, e);
+        sendError(exchange, 500, "internal server error");
     }
 
     private void reject(HttpExchange exchange, String reason) throws IOException {

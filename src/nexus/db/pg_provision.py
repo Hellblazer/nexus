@@ -3373,8 +3373,8 @@ def _provision_impl(
         if port_str.isdigit():
             stored_port = int(port_str)
             if (pgdata / _PG_VERSION_MARKER).exists() and _port_accepting("127.0.0.1", stored_port):
-                # Backfill the persistent root token (gmiaf.32.5) for clusters
-                # provisioned before NX_SERVICE_TOKEN existed in the file.
+                from nexus.db.pg_bundle import check_pg17_override  # noqa: PLC0415 - deferred import
+                check_pg17_override(config_dir)  # before token and grant backfill
                 if not creds.get("NX_SERVICE_TOKEN"):
                     _persist_service_token(creds_path, secrets.token_hex(32))
                 # Backfill the pgvector extension for clusters provisioned
@@ -3555,10 +3555,8 @@ def _provision_impl(
     # Before binary discovery and the conf rewrite: an old cluster is left as it
     # was, and an install with no extracted bundle reads this, not "binaries not
     # found". _start_cluster checks again for its other callers.
-    refuse_cluster_below_floor(pgdata)
-
-    # ── Discover binaries ──────────────────────────────────────────────────────
-    bins = discover_pg_binaries()
+    from nexus.db.pg_bundle import binaries_for_start  # noqa: PLC0415 - deferred import
+    bins = binaries_for_start(config_dir, pgdata)
 
     # ── pgvector pre-flight (nexus-pebfx.5) ────────────────────────────────────
     # CREATE EXTENSION vector otherwise fails much later (manually 2026-06-08;

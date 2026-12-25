@@ -111,14 +111,13 @@ class ProbeEndpointsTest {
     }
 
     @Test
-    void version_reads_the_pool_at_most_once_per_process() throws IOException {
+    void version_reads_the_pool_at_most_once_per_window() throws IOException {
         // The fix's actual claim. /version is called by the client's engine
         // handshake AND the supervisor's convergence check, so a per-request
         // pooled connection put an unauthenticated probe on the contended path
         // (HikariCP connectionTimeout is 30s — far past any client budget).
-        // Liquibase runs before the server accepts requests, so databasechangelog
-        // is immutable for the process lifetime and memoizing is correct, not
-        // merely convenient.
+        // A read that succeeds is memoized for the process; one that fails is
+        // answered from for thirty seconds (nexus-lyfv5, VersionSchemaReadTest).
         var counting = new CountingDataSource();
         var handler = new dev.nexus.service.http.VersionHandler(counting);
 
@@ -150,9 +149,7 @@ class ProbeEndpointsTest {
     }
 
     /** Counts getConnection() and then fails the call, so the memoized path is
-     *  exercised even without a live database (a failed read is memoized too —
-     *  retrying per request would restore the unbounded wait on exactly the
-     *  boxes whose pool is already in trouble). */
+     *  exercised even without a live database. */
     private static final class CountingDataSource implements DataSource {
         final AtomicInteger calls = new AtomicInteger();
 

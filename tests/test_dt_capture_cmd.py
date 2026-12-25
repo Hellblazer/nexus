@@ -247,7 +247,27 @@ def test_partial_failure_surfaces_recovery_hint(runner, monkeypatch) -> None:
     result = runner.invoke(main, ["dt", "capture", "https://e.com"])
     assert result.exit_code != 0
     assert "ORPHAN-UUID was captured but indexing failed" in result.output
-    assert "nx dt index --uuid ORPHAN-UUID" in result.output
+    assert "nx dt index --uuid ORPHAN-UUID --dt-content" in result.output  # a webarchive has no file to index
+
+
+@pytest.mark.parametrize("given", [[], ["--sensitive", "--collection", "knowledge__fixture-subject"]])
+def test_the_recovery_note_says_to_give_index_captures_flags(runner, monkeypatch, given) -> None:
+    """A bare ``nx dt index --uuid`` would index a --sensitive capture as not sensitive, in the default collection."""
+    import click as _click
+    from nexus.cli import main
+    monkeypatch.setattr("nexus.commands.dt.sensitive_write_kwargs", lambda *a, **kw: {})
+    monkeypatch.setattr("nexus.mcp_client.devonthink.available", lambda **k: True)
+    monkeypatch.setattr("nexus.mcp_client.devonthink.dt_capture_web_page", lambda url, **kw: "PDF-UUID")
+
+    def _boom(**kw):
+        raise _click.ClickException("indexing blew up")
+    monkeypatch.setattr("nexus.commands.dt._gather_records", _boom)
+
+    result = runner.invoke(main, ["dt", "capture", "https://e.com", "--type", "pdf", *given])
+
+    assert result.exit_code != 0
+    assert ("Recover with: nx dt index --uuid PDF-UUID, with the same indexing flags you gave capture "
+            "(--sensitive and --collection among them).") in result.output
 
 
 def test_capture_failure_is_clean_error(runner, monkeypatch) -> None:

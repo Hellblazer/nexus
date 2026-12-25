@@ -27,6 +27,7 @@ CollectionTombstones.java	repointTombstones	CATALOG_COLLECTIONS	forUpdate	1	afte
 GroupRules.java	lock	GROUP_RECORDS	forUpdate	1	no-registry-lock	identity group rows, no collection
 GroupRules.java	onJoin	GROUP_RECORDS	forShare	1	no-registry-lock	identity group rows, no collection
 GroupRules.java	onLeave	GROUP_RECORDS	forShare	1	no-registry-lock	identity group rows, no collection
+IdentityRepository.java	requireIndex	IDENTITY_SESSIONS	forUpdate	1	no-registry-lock	guarded thread operations lock the identity record before its session index and do not acquire a collection registry lock
 IdentityRetention.java	run	IDENTITY_RECORDS	forUpdate	1	no-registry-lock	identity rows, no collection
 IdentityRows.java	lock	IDENTITY_RECORDS	forUpdate	1	no-registry-lock	identity rows, no collection
 ManifestFill.java	picked	?	forUpdate	1	no-registry-lock	background manifest fill: picks documents, takes no registry lock (it reads the registry unlocked); listed for review with the multi-collection writers
@@ -43,6 +44,7 @@ ReembedJobRepository.java	recordMoveInTxn	REEMBED_JOB_MOVES	forUpdate	1	no-regis
 RegistryRowLocks.java	lockIfPresent	CATALOG_COLLECTIONS	forKeyShare	1	registry	the registry row itself: the verb FOR UPDATE, the writer FOR KEY SHARE, the stale-note repair FOR SHARE (registry first)
 RegistryRowLocks.java	lockIfPresent	CATALOG_COLLECTIONS	forUpdate	1	registry	the registry row itself: a collection delete takes its quarantine siblings' rows FOR UPDATE, with the origin's row in one statement on the delete by id, in collection_id order, after the re-embed start guard and before any child row (nexus-p2m1x.23 residual (b))
 RequestLedger.java	read	?	forUpdate	1	no-registry-lock	request ledger rows, no collection
+SwapVerificationUpgrade.java	upgrade	DATA_MOVES	forUpdate	1	no-registry-lock	locks one data_moves row without waiting, then reads only PostgreSQL catalogs and updates that same move
 TupleRepository.java	claimOnce	TUPLES	forNoKeyUpdate	1	no-registry-lock	tuple space rows
 TupleRepository.java	lockLiveClaimRow	?	forNoKeyUpdate	1	no-registry-lock	the claim row of the fenced aspect upsert, taken after the key share (AspectUpsertFencedLockOrderTest)
 TupleRepository.java	purgeExpiredTuplesQuery	TUPLES	forUpdate	1	no-registry-lock	tuple space rows

@@ -95,7 +95,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * from host speed. Chash/chunk IDs are unique per request so the ONLY shared
  * contention point is the {@code catalog_collections} registration row — isolating
  * the mechanism under test from ordinary chash/chunk PK contention. The pool is
- * smaller than production ({@link #POOL_SIZE} vs. {@code NX_POOL_SIZE}'s default 10)
+ * smaller than production ({@link #POOL_SIZE} vs. {@code NX_POOL_SIZE}'s default 12)
  * so oversubscription is exercised without production-scale concurrency, while
  * {@link #CONNECTION_TIMEOUT_MS} still leaves multi-second headroom (HikariCP's own
  * default is 30s) — the fix is expected to clear zero 5xx under this budget.

@@ -377,11 +377,13 @@ def _remote_with_engine_tags(tmp_path: Path, *tags: str) -> Path:
     return remote
 
 
-def test_the_pin_currency_gate_needs_full_history_and_release_yml_checks_out_with_it(tmp_path: Path) -> None:
+def test_the_pin_currency_gate_needs_full_history_and_release_yml_checks_out_with_it(tmp_path: Path, monkeypatch) -> None:
     """The gate reads engine-service-v* tags from the checkout it runs in. Run it against a full clone and against a
     depth-1 clone (what actions/checkout makes by default) of the same remote: the full one sees the pinned tag and
     passes, one with a newer unpinned tag fails, the shallow one sees no tag and fails CLOSED (exit 2), never green.
     Then the only thing only Actions can run: release.yml's publish checkout must ask for full history."""
+    # This test is about history depth: every tag it makes counts as released.
+    monkeypatch.setattr(gate, "_release_view", lambda tag, fields, root: ({"isDraft": False}, ""))
     pinned = "engine-service-v" + ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
     newer = "engine-service-v" + ".".join(str(p) for p in (*REQUIRED_ENGINE_VERSION[:-1], REQUIRED_ENGINE_VERSION[-1] + 1))
     remote = _remote_with_engine_tags(tmp_path, pinned)

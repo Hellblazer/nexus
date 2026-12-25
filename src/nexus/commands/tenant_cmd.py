@@ -12,6 +12,7 @@ from __future__ import annotations
 import click
 import structlog
 
+from nexus.commands.service_cmd import token_write
 from nexus.db.t2.http_token_store import HttpTokenStore
 
 _log = structlog.get_logger(__name__)
@@ -30,7 +31,7 @@ def create(name: str) -> None:
     The token is printed ONCE. Store it now; only its hash is kept server-side.
     The name '*' is reserved for the bootstrap token and is rejected.
     """
-    with HttpTokenStore() as store:
+    with HttpTokenStore() as store, token_write("tenant create"):
         result = store.create_tenant(name)
     _log.info("tenant.create", tenant=result["tenant"])
     click.echo(f"Tenant '{result['tenant']}' created.")

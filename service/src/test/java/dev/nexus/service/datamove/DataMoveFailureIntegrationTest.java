@@ -389,6 +389,114 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
         assertEveryRowMovedOnce("tenant_plain", 150);
     }
 
+    @Test
+    void anOperatorPausedRecoveryRemainsResumable() throws Exception {
+        var clock = new MutableClock();
+        String label = "t-paused-retry";
+        registerFaulty(label, 20);
+        fault("40001", 0);
+        var w = workerOn(clock);
+        assertThat(w.runCycle()).isOne();
+        assertThat(last(row(label))).contains("40001");
+        clearFault();
+        long id = DataMoveRuns.activeRun(ctx(), label).runId();
+        ctx().select(DSL.function(DSL.name("dml_utils", "pause_migration_run"), Long.class, DSL.val(label))).fetch();
+        clock.advance(Duration.ofSeconds(30));
+        assertThat(w.runCycle()).isOne();
+        assertThat(ctx().fetchExists(table("dml_utils_data", "migration_run"),
+            DSL.field(DSL.name("run_id"), Long.class).eq(id).and(DSL.field(DSL.name("paused_at")).isNotNull()))).isTrue();
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.BLOCKED);
+        assertThat(failedAt(row(label))).isNull();
+        ctx().select(DSL.function(DSL.name("dml_utils", "resume_migration_run"), Long.class, DSL.val(label))).fetch();
+        clock.advance(Duration.ofMinutes(2));
+        assertThat(w.runCycle()).isOne();
+        assertThat(DataMoveRuns.activeRun(ctx(), label).runId()).isEqualTo(id);
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.RUNS_COMPLETE);
+        assertEveryRowMovedOnce("tenant_plain", 150);
+    }
+
+    @Test
+    void resumeBeforeThePostCallReadDoesNotFailTheMove() throws Exception {
+        var clock = new MutableClock();
+        String label = "t-resume-before-read";
+        registerFaulty(label, 20);
+        fault("40001", 0);
+        var w = workerOn(clock);
+        assertThat(w.runCycle()).isOne();
+        assertThat(last(row(label))).contains("40001");
+        clearFault();
+        long id = DataMoveRuns.activeRun(ctx(), label).runId();
+        w.beforeCallHook = () -> ctx().select(DSL.function(DSL.name("dml_utils", "pause_migration_run"), Long.class, DSL.val(label))).fetch();
+        w.afterCallHook = () -> ctx().select(DSL.function(DSL.name("dml_utils", "resume_migration_run"),
+            Long.class, DSL.val(label))).fetch();
+        clock.advance(Duration.ofSeconds(30));
+        assertThat(w.runCycle()).isOne();
+        assertThat(ctx().fetchExists(table("dml_utils_data", "migration_run"),
+            DSL.field(DSL.name("run_id"), Long.class).eq(id).and(DSL.field(DSL.name("paused_at")).isNotNull()))).isFalse();
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.BLOCKED);
+        assertThat(failedAt(row(label))).isNull();
+        w.beforeCallHook = null;
+        w.afterCallHook = null;
+        clock.advance(Duration.ofMinutes(2));
+        assertThat(w.runCycle()).isOne();
+        assertThat(DataMoveRuns.activeRun(ctx(), label).runId()).isEqualTo(id);
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.RUNS_COMPLETE);
+        assertEveryRowMovedOnce("tenant_plain", 150);
+    }
+
+    @Test
+    void aDrainedRunStillIncompleteAfterRecovery_stopsForInvestigationAcrossRestart() throws Exception {
+        String label = "i-drained";
+        var clock = new MutableClock();
+        register(label, "tenant_plain", 50, 0);
+        var w = workerOn(clock);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var returns = new java.util.concurrent.atomic.AtomicInteger();
+        w.beforeCallHook = calls::incrementAndGet;
+        w.afterCallHook = () -> {
+            var run = DataMoveRuns.activeRun(ctx(), label);
+            assertThat(run.total()).isPositive();
+            assertThat(DataMoveRuns.reconciled(ctx(), run.runId()))
+                .as("every nonterminal boundary completed before removing only the run timestamp").isTrue();
+            setSessionReplicationRole("replica");
+            try {
+                assertThat(ctx().update(table("dml_utils_data", "migration_run"))
+                    .setNull(DSL.field(DSL.name("completed_at"), OffsetDateTime.class))
+                    .where(DSL.field(DSL.name("run_id"), Long.class).eq(run.runId())).execute()).isOne();
+            } finally {
+                setSessionReplicationRole("origin");
+            }
+            returns.incrementAndGet();
+        };
+
+        assertThat(w.runCycle()).isOne();
+        assertThat(returns).hasValue(1);
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.BLOCKED);
+        assertThat(failedAt(row(label))).isNull();
+        long id = DataMoveRuns.activeRun(ctx(), label).runId();
+
+        clock.advance(Duration.ofSeconds(30));
+        assertThat(w.runCycle()).isOne();
+        assertThat(calls).hasValue(2);
+        assertThat(returns).hasValue(2);
+        assertThat(DataMoveRuns.activeRun(ctx(), label).runId()).isEqualTo(id);
+        assertThat(kindOf(w, label)).isEqualTo(MoveStates.Kind.FAILED);
+        Record stopped = row(label);
+        assertThat(failedAt(stopped)).isNotNull();
+        assertThat(failure(stopped)).contains(label);
+        assertThat(stopped.get(5, OffsetDateTime.class)).as("no move completion").isNull();
+
+        clock.advance(Duration.ofHours(2));
+        assertThat(w.runCycle()).isZero();
+        var restarted = workerOn(clock);
+        restarted.beforeCallHook = calls::incrementAndGet;
+        clock.advance(Duration.ofHours(2));
+        assertThat(restarted.runCycle()).isZero();
+        assertThat(calls).as("no further CALL after the unsuccessful recovery").hasValue(2);
+        assertThat(failedAt(row(label))).isEqualTo(failedAt(stopped));
+        assertEveryRowMovedOnce("tenant_plain", 150);
+    }
+
     // ── a connection that cannot be opened is never the move's fault ───────────────────────────────────────
 
     @Test

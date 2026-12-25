@@ -28,6 +28,8 @@ import pytest
 
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock as _fake_clock
+from tests._restart_identity import hand_over_unverified
+from tests._restart_identity import continuation_doc as _continuation_doc
 from tests._restart_identity import identity_stub as _identity_stub
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
@@ -67,6 +69,7 @@ def _no_sent_asks(crs, monkeypatch, tmp_path_factory):
     monkeypatch.setattr(crs, "KNOWN_MARKETPLACES", settings / "known_marketplaces.json")
     monkeypatch.setattr(crs, "INSTALLED", settings / "installed_plugins.json")
     monkeypatch.setattr(crs, "KEEP_DEV_CHANNEL", False)
+    monkeypatch.setattr(crs, "check_unavailable", lambda: "")  # --fresh looks for the start check: ..._continuation.py
     # The exit-and-resume path; /restart has its own tests (test_claude_restart_sessions_slash.py).
     monkeypatch.setattr(crs, "NO_SLASH", True)
     # A roll under test must not prune this machine's real /tmp (nexus-2v7da); pinned in test_claude_restart_sessions_prune.py.
@@ -553,6 +556,7 @@ def test_restart_logs_and_types_the_plugin_channel_form_for_a_dev_channel_sessio
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     typed: list[tuple] = []
     monkeypatch.setattr(crs, "tmux", lambda *a: typed.append(a))
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
@@ -578,6 +582,7 @@ def test_restart_hands_started_on_whether_the_dev_dialog_may_be_up(crs, monkeypa
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     handoff = tmp_path / "h.md"
     handoff.write_text("# a\n# b\n", encoding="utf-8")
+    hand_over_unverified(crs, monkeypatch)
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
     _fake_clock(crs, monkeypatch)
     new = {"sessionId": "new-sid", "pid": 999, "kind": "interactive", "tmux": "x:@1.%1"}
@@ -745,9 +750,8 @@ def test_write_handoffs_routes_mail_then_typing(crs, monkeypatch, tmp_path, chan
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
     handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
-    marker = crs.handoff_marker(s)
-    body = "# Handoff\n\n## 1. State\n" + "x" * 300 + f"\n{marker}\n"
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
+    body = _continuation_doc(crs, s)
     typed: list[str] = []
 
     now = [1_000_000.0]
@@ -976,36 +980,6 @@ def test_a_send_that_times_out_keeps_its_marker_and_names_the_ask(crs, monkeypat
     assert marker.exists() and crs.SENT_MARKERS == {"sid-9abcdef": marker} and marker in crs.MADE_MARKERS
     assert crs.SENT_ASKS == {}
     assert len(crs.UNWITHDRAWN) == 1 and "mailbox/i9" in crs.UNWITHDRAWN[0] and "timed out" in crs.UNWITHDRAWN[0]
-
-
-@pytest.mark.parametrize(("headings", "counted"), [(2, True), (1, False)], ids=["two-headings", "one-heading"])
-def test_a_handoff_needs_two_headings(crs, monkeypatch, tmp_path, headings: int, counted: bool) -> None:
-    monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
-    s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
-    handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
-    now = [1_000_000.0]
-    body = "".join(f"# H{i}\n" for i in range(headings)) + "x" * 300 + f"\n{crs.handoff_marker(s)}\n"
-
-    def write() -> bool:
-        handoff.write_text(body, encoding="utf-8")
-        os.utime(handoff, (now[0], now[0]))
-        return True
-
-    monkeypatch.setattr(crs, "has_channel", lambda _s: True)
-    monkeypatch.setattr(crs, "mail_ask", lambda *_a, **_k: write())
-    monkeypatch.setattr(crs, "went_busy", lambda *_a, **_k: True)
-    monkeypatch.setattr(crs, "prompt_count", lambda _sid: 1)
-    monkeypatch.setattr(crs, "status", lambda _s: "idle")
-    setattr_in(monkeypatch, crs, "time.sleep", lambda _s: None)
-
-    def tick() -> float:
-        now[0] += 7
-        return now[0]
-
-    setattr_in(monkeypatch, crs, "time.time", tick)
-    got = crs.write_handoffs([s], {"idle"}, wait=60, timeout=200)
-    assert (got == {"sid-1": str(handoff)}) is counted
 
 
 @pytest.mark.parametrize(("reported", "accepted"), [
@@ -1814,29 +1788,33 @@ def test_each_run_records_its_mode_and_options(crs, rd, monkeypatch) -> None:
     assert (last["mode"], last["no_update"]) == ("resume", False)
 
 
-def test_a_bare_run_after_a_fresh_one_is_refused_until_the_mode_is_named(crs, rd, monkeypatch, capsys) -> None:
+def test_a_bare_run_takes_the_last_runs_mode_and_passes_it_to_the_background_run(crs, rd, monkeypatch, capsys) -> None:
     _good_round(crs, rd)
     assert _run_main(crs, monkeypatch, ["--fresh", "--no-update"])[0] == 0
     capsys.readouterr()
     code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update"])
-    assert code == 4 and tmux_calls == []
-    assert capsys.readouterr().out.splitlines() == ["the last restart was --fresh; pass --fresh or --resume"]
-    assert _run_main(crs, monkeypatch, ["--no-update", "--resume"])[0] == 0
-    assert _run_main(crs, monkeypatch, ["--no-update", "--fresh"])[0] == 0
-    # a bare run after a resume run is fine, and with no last run at all
-    assert _run_main(crs, monkeypatch, ["--no-update", "--resume"])[0] == 0
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
-    (rd / "restart-last.json").unlink()
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
-    (rd / "restart-last.json").write_text("garbage", encoding="utf-8")
-    assert _run_main(crs, monkeypatch, ["--no-update"])[0] == 0
+    assert code == 0 and "--fresh" in shlex.split(tmux_calls[-1][-1])
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "the last restart was --fresh, so this one is too; pass --resume to resume instead",
+        "fresh: each session writes a handoff, then starts fresh"]
+    code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update", "--resume"])
+    assert code == 0 and "--fresh" not in shlex.split(tmux_calls[-1][-1])
+    # a bare run after a resume run is a resume, and so is one with no last run or an unreadable one
+    for remembered in (None, "gone", "garbage"):
+        if remembered == "gone":
+            (rd / "restart-last.json").unlink()
+        elif remembered:
+            (rd / "restart-last.json").write_text(remembered, encoding="utf-8")
+        code, tmux_calls = _run_main(crs, monkeypatch, ["--no-update"])
+        assert code == 0 and "--fresh" not in shlex.split(tmux_calls[-1][-1])
 
 
-def test_a_dry_run_after_a_fresh_one_prints_the_refusal_and_keeps_its_exit_code(crs, rd, monkeypatch, capsys) -> None:
+def test_a_bare_dry_run_after_a_fresh_one_shows_the_fresh_run(crs, rd, monkeypatch, capsys) -> None:
     _good_round(crs, rd)
     (rd / "restart-last.json").write_text(json.dumps({"mode": "fresh"}), encoding="utf-8")
     assert _run_main(crs, monkeypatch, ["--dry-run"])[0] == 0
-    assert "the last restart was --fresh; pass --fresh or --resume" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "so this one is too" in out and "handoff -> " in out
 
 
 @pytest.mark.parametrize(("argv", "line"), [
@@ -1946,7 +1924,7 @@ def _loop_with_mail(crs, monkeypatch, tmp_path, *, busy: bool) -> list[str]:
     """
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(tmp_path / "h.md"))
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(tmp_path / "h.md"))
     order: list[str] = []
 
     def mail(*_a, **_k) -> bool:
@@ -1978,8 +1956,8 @@ def test_a_written_handoff_withdraws_its_mailed_ask(crs, monkeypatch, tmp_path) 
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
     handoff = tmp_path / "h.md"
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(handoff))
-    body = "# Handoff\n\n## 1. State\n" + "x" * 300 + f"\n{crs.handoff_marker(s)}\n"
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(handoff))
+    body = _continuation_doc(crs, s)
     now = [1_000_000.0]
 
     def mail(*_a, **_k) -> bool:
@@ -2129,12 +2107,13 @@ def test_a_round_started_during_the_roll_is_left_alone(crs, rd, tmpdirs, monkeyp
 
 def test_the_report_finds_this_run_s_handoffs_by_stamp_when_the_roll_was_interrupted(crs, rd, tmpdirs, monkeypatch) -> None:
     t = tmpdirs
-    monkeypatch.setattr(crs, "RUN", {"handoff_stamp": "20261102-184822"})
-    (t / "nexus-continuation-restart-alpha-aaaa1111-20261102-184822.md").write_text("h", encoding="utf-8")
-    (t / "nexus-continuation-restart-alpha-aaaa1111-20261101-000000.md").write_text("old", encoding="utf-8")
-    lines = crs.footprint_report([{"sessionId": "aaaa1111-rest", "name": "alpha"}], {}, None)
+    asked, earlier = t / f"{'a' * 32}.md", t / f"{'b' * 32}.md"
+    asked.write_text("h", encoding="utf-8")
+    earlier.write_text("old", encoding="utf-8")
+    s = {"sessionId": "aaaa1111-rest", "name": "alpha", "continuation": {"path": str(asked)}}
+    lines = crs.footprint_report([s], {}, None)
     assert lines[1].startswith("footprint: kept 1 handoff(s)")
-    assert "20261102-184822.md" in lines[1] and "20261101" not in lines[1]
+    assert asked.name in lines[1] and earlier.name not in lines[1]
 
 
 def test_a_later_withdrawal_clears_an_earlier_failure(crs, rd, tmpdirs, monkeypatch) -> None:
@@ -2778,10 +2757,10 @@ def test_the_done_line_names_a_late_resume_and_a_claude_that_never_exited(crs, m
     _fake, _panes, _found, code = _three(crs, monkeypatch, tmp_path, pane)
     done = next(ln for ln in _log_text(tmp_path).splitlines() if "=== done:" in ln)
     if first == "late":
-        assert code == 0 and done.endswith("3 of 3 restarted (0 fresh, 3 resumed); resumed late: wren"), done
+        assert code == 0 and done.endswith("3 of 3 restarted (0 fresh, 0 verified, 3 resumed); resumed late: wren"), done
     else:
         assert code == 1 and done.endswith(
-            "2 of 3 restarted (0 fresh, 2 resumed); never exited, not relaunched: wren (pid 111, pane %1)"), done
+            "2 of 3 restarted (0 fresh, 0 verified, 2 resumed); never exited, not relaunched: wren (pid 111, pane %1)"), done
 
 
 @pytest.mark.parametrize("why", ["no-pane-to-relaunch-into", "claude-never-registers"])

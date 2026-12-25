@@ -780,8 +780,12 @@ jobs:
 
   test:
     # RUNNER (nexus-480wm, Sam 2026-10-10): `lab-6c18g` is the owned lab pool
-    # (6 cores, 18 GB hard cap, see docs/agents/self-hosted-runners.md). The class is shaped for this job: six of them fit on chas at once
-    # (118 GB allocatable). The test step runs 4 xdist workers there. Five fit
+    # (6 cores, 18 GB hard cap, see docs/agents/self-hosted-runners.md). The class is shaped for this job: eight of them fit on chas at once
+    # (14 GB reserved each, 118 GB allocatable). The test step runs 3 xdist workers there
+    # (Sam 2026-12-23, so that ten fit at 11.8 GB each once labrun lowers the reserve: on draft
+    # PR #1724 three workers with the clusters on disk peaked at 10.1-11.7 GB anon per shard,
+    # against 12.9-13.6 at four, for 4-13% more shard time; T2
+    # nexus/sam-choice-lighter-shards-2026-12-23). Before that it ran 4. Five fit
     # in memory, but each worker also drives an engine JVM and a Postgres, and
     # at five on six CPUs three runs each lost a different timing-sensitive
     # test (2026-10-11). Four was tried the same day and taken off again when
@@ -1256,7 +1260,8 @@ jobs:
         # enforcement of freshness by design — this is a scheduling hint,
         # not a correctness input. On a hosted runner execution WITHIN the
         # shard is serial (4 cores, 16 GB). On the pool each shard also runs
-        # 4 xdist workers (nexus-480wm, Sam 2026-10-10): not `-n auto`, which
+        # 3 xdist workers (4 from nexus-480wm, Sam 2026-10-10, to 3 on 2026-12-23, see the
+        # RUNNER note on this job): not `-n auto`, which
         # there means one worker per granted core, 6, with no CPU left for
         # the engine and Postgres each worker boots. pytest-split picks the
         # shard's tests first and xdist spreads them, so the split is the same
@@ -1293,7 +1298,14 @@ jobs:
         # /dev/shm, charged to the 18 GB cap. A later cluster start under 512 MiB of
         # headroom waits 45 s and then fails with SubstrateRootExhausted rather than
         # spilling to disk (measured shard peak 13.7 GB, about 4.7 GB of margin).
+        # Since 2026-12-23 NX_TEST_PG_ROOT=default keeps the clusters and basetemp on the
+        # starting tempdir ($RUNNER_TEMP, disk), so neither is charged to the grant: that took
+        # the shard anon peak from about 15.2 to 13.3 GB at no measured time cost (PR #1724).
+        # The clusters run with fsync, synchronous_commit and full_page_writes off, so each
+        # shard writes about 2.5 GB, far under the 2.1 TB/day that moved them to tmpfs
+        # (nexus-me3gm).
         env:
+          NX_TEST_PG_ROOT: default
           UV_PROJECT_ENVIRONMENT: ${{ steps.sharedvenv.outputs.venv || format('{0}/.venv', github.workspace) }}
           # With the shared venv uv must not sync: the shared packages are invisible to its scan
           # and a sync would install them all into the thin venv. '0', never '': uv rejects an
@@ -1327,7 +1339,7 @@ jobs:
             # nexus-y6aj0). The engines inherit this from the test environment.
             export NX_ONNX_INTRA_OP_THREADS=2
           fi
-          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 4' || '' }} \
+          uv run pytest tests/ -q --durations=25 ${{ runner.environment == 'self-hosted' && '-n 3' || '' }} \
             --splits 6 --group ${{ matrix.shard }} --splitting-algorithm least_duration \
             --durations-path=.test_durations.json | tee shard-output.txt
 
@@ -2924,11 +2936,9 @@ jobs:
       # engine" before nexus-i711w gave that intent its own value; =sqlite
       # is now a hard error, so the rename is forced and also more truthful.
       NX_TEST_T2_SUBSTRATE: none
-      # Pinned for determinism. pgvector >= 0.8 is the RDR-155 iterative_scan floor
-      # (a pgvector version, not a PG major). nexus is aligned on PG17 to match the
-      # deployed conexus stack (nexus-41bso); PG16 was incidental.
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      # Match the default bundle in the release and cache-seed jobs (RDR-272).
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # manylinux_2_28 == glibc 2.28 (AlmaLinux 8 baseline: RHEL8 / Debian 10 /
       # Ubuntu 18.10+), per-arch image from the matrix. Building the tree +
       # vector.so here pins their glibc floor to a broadly compatible baseline
@@ -3079,7 +3089,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: bundle
-          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-${{ matrix.target.image || 'native' }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-${{ matrix.target.arch }}-${{ matrix.target.runner }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-${{ matrix.target.image || 'native' }}-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build complete PG + pgvector from source (Strategy B, glibc 2.28)
         if: steps.gate.outputs.run == 'true' && steps.pg-bundle-cache.outputs.cache-hit != 'true'
@@ -3243,8 +3253,8 @@ jobs:
       # engine" before nexus-i711w gave that intent its own value; =sqlite
       # is now a hard error, so the rename is forced and also more truthful.
       NX_TEST_T2_SUBSTRATE: none
-      PG_VERSION: "17.5"
-      PGVECTOR_VERSION: "v0.8.7"
+      PG_VERSION: "19.0"
+      PGVECTOR_VERSION: "v1.0.0"
       # The dyld analog of the glibc floor: build back-deployable to macOS 13
       # (Ventura). Must match MACOS_MIN_FLOOR in the test.
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -3382,7 +3392,7 @@ jobs:
           # macos-14 image never share a bundle or wheel cache entry (labrun_559, 2026-10-30):
           # the hosted key stays byte-identical to pg-bundle-cache-seed.yml's; the pool path
           # keys on its host and warms its own entry on the first cache miss.
-          key: pg-bundle-mac-arm64-${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'macos-14' || 'hellmini-lab-mac-s' }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-img-native-${{ hashFiles('scripts/build_pg_bundle.sh') }}
+          key: pg-bundle-mac-arm64-${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'macos-14' || 'hellmini-lab-mac-s' }}-pg${{ env.PG_VERSION }}-pgvector${{ env.PGVECTOR_VERSION }}-pgbgv2.0.5-img-native-${{ hashFiles('scripts/build_pg_bundle.sh') }}
 
       - name: Build complete PG + pgvector from source (native, deployment-target 13.0)
         if: steps.gate.outputs.run == 'true' && steps.pg-bundle-cache.outputs.cache-hit != 'true'

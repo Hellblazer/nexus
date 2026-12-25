@@ -74,7 +74,6 @@ src/nexus/commands/catalog_cmds/doctor.py 1948
 src/nexus/commands/catalog_cmds/integrity.py 1709
 src/nexus/commands/catalog_cmds/reconcile_stale.py 1514
 src/nexus/commands/collection.py 3031
-src/nexus/commands/command_context.py 1600
 src/nexus/commands/daemon.py 2519
 src/nexus/commands/doctor.py 4783
 src/nexus/commands/dt.py 2484
@@ -161,7 +160,6 @@ tests/prose_edit/acceptance/verdicts.py 1280
 tests/prose_edit/test_acceptance_tools.py 1346
 tests/prose_edit/test_cut_only.py 1063
 tests/prose_edit/test_memory.py 1049
-tests/scripts/test_check_engine_release_floor.py 1111
 tests/scripts/test_check_plugin_only_eligibility.py 1098
 tests/scripts/test_ci_shared_venv.py 1202
 tests/scripts/test_claude_restart_sessions.py 3299

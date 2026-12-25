@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.UUID;
 
@@ -252,5 +253,37 @@ class NexusServiceTupleSweepIsolationTest {
         assertThat(recovered.incompleteCause()).isEqualTo(NexusService.TupleSweepIncompleteCause.NONE);
         assertThat(claimStateOf(lapsed)).isNull();
         assertThat(lastSweptAt(tenant)).isNotNull();
+    }
+
+    /**
+     * nexus-lyfv5: a stamp that fails is that tenant's failure, not the run's. The first tenant's row is held locked,
+     * so its stamp runs into the statement timeout; the tenant after it is still visited and stamped.
+     */
+    @Test
+    void aStampThatFails_leavesItsTenantUnstamped_andTheRunGoesOn() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+        String locked = "sweep-stamp-locked-" + UUID.randomUUID();
+        String next = "sweep-stamp-next-" + UUID.randomUUID();
+        // older than any stamp the other test leaves, so these two are visited first and in this order
+        insertTupleTenant(locked, now.minusDays(31), now.minusDays(31), now.minusDays(30));
+        insertTupleTenant(next, now.minusDays(31), now.minusDays(31), now.minusDays(29));
+
+        NexusService.TupleSweepRunResult result;
+        try (Connection holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            DSL.using(holder, SQLDialect.POSTGRES)
+                .selectFrom(TUPLE_TENANTS).where(TUPLE_TENANTS.TENANT_ID.eq(locked)).forUpdate().fetch();
+            try {
+                result = service.runScheduledTupleSweep(
+                        now, Duration.ofSeconds(3), 300, 50, Duration.ofMinutes(2));
+            } finally {
+                holder.rollback();
+            }
+        }
+
+        assertThat(lastSweptAt(next).toInstant()).as("the tenant after the failed stamp").isEqualTo(now.toInstant());
+        assertThat(lastSweptAt(locked).toInstant()).isEqualTo(now.minusDays(30).toInstant());
+        assertThat(result.incompleteCause()).isEqualTo(TENANT_ERROR);
+        assertThat(result.oldestLastSweptAt().toInstant()).isEqualTo(now.minusDays(30).toInstant());
     }
 }

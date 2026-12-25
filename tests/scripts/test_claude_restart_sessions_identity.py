@@ -79,7 +79,7 @@ def test_the_handoff_ask_of_an_unbound_target_is_typed(crs, monkeypatch, tmp_pat
     monkeypatch.setattr(crs, "_nx_identity", identity_stub(unbound={"sid-1"}))
     setattr_in(monkeypatch, crs, "subprocess.run", lambda argv, **_kw: pytest.fail(f"sent {argv}"))
     s = {"sessionId": "sid-1", "name": "t", "pid": os.getpid(), "pane": "%9", "file": tmp_path / "s.json"}
-    monkeypatch.setattr(crs, "handoff_path", lambda _s, _stamp: str(tmp_path / "h.md"))
+    monkeypatch.setattr(crs, "handoff_path", lambda _s: str(tmp_path / "h.md"))
     typed: list[str] = []
     monkeypatch.setattr(crs, "typed_ask", lambda _s, p: typed.append(p) or False)
     monkeypatch.setattr(crs, "has_channel", lambda _s: True)

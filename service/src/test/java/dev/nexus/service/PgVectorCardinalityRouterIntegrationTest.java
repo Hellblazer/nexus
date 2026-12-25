@@ -631,7 +631,11 @@ class PgVectorCardinalityRouterIntegrationTest {
         List<String> ef = efFor(probe, r, x -> x.searchWithTokens(TENANT, QUERY, List.of(C1, C2), 20, null, false));
         assertThat(Counters.now().since(before).hnsw()).as("6 + 6 rows > T").isEqualTo(1);
         assertThat(ef).as("serving: max(floor %d, k 20)", EF_FLOOR).isNotEmpty().containsOnly(Integer.toString(EF_FLOOR));
-        assertThat(stub.asked).as("a multi-collection statement cannot use a partial index: not asked").isEmpty();
+        assertThat(stub.asked)
+            .as("partitioned search (on by default) asks the build gate once per collection; neither has a PCI,"
+                + " so the request runs as the one statement above")
+            .extracting(a -> a.substring(a.lastIndexOf('|') + 1))
+            .containsExactlyInAnyOrder(C1, C2);
     }
 
     /** Routing row 4: the router off (T = 0), one collection: 1000. */

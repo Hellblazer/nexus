@@ -56,6 +56,7 @@ from nexus.daemon.binary_lifecycle import (
     WINDOWS_RUNTIME_DLLS,
     well_known_binary_path,
 )
+from nexus.daemon.pg_bundle_source import install_pg_bundle  # re-exported: callers and tests look for it here
 from nexus.daemon.replace_guard import place_set_with_rollback, replace_with_retry
 from nexus.db.pg_bundle import current_platform_tag
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
@@ -867,20 +868,13 @@ def install_binary(
     gates run on the ARCHIVE bytes, then ``nexus-service.exe`` and the four
     runtime DLLs are placed side by side (RDR-224 P0.4).
 
-    The placement runs inside :func:`nexus.daemon.replace_quiesce.quiesced` on
-    every platform (nexus-86aaz): the storage service of *config_dir* is stopped
-    (Windows will not overwrite a running executable; on macOS and Linux the
-    old process would go on serving the old file), the files are placed as one
-    unit (a failure puts every file back, see
-    :func:`~nexus.daemon.replace_guard.place_set_with_rollback`), and the service
-    is started again, only when it was running, or not when *restart_after* is
-    False because the caller restarts and verifies it itself. The download and
-    the extraction run with the service up. *quiesce* replaces that context
-    manager and *host_platform* (default ``sys.platform``) is the platform the
-    retry is decided on; both are test seams. A caller that makes other
-    replacements in the same run passes the guard of a
-    :class:`~nexus.daemon.replace_quiesce.SharedQuiesce` as *quiesce*, so the
-    stack is stopped and started once for all of them.
+    Check any PG17 binary override before replacing the engine. Download
+    and extract with the service up, then use :func:`nexus.daemon.replace_quiesce.quiesced`
+    for placement on every platform (nexus-86aaz). The service restarts only
+    if it was running and *restart_after* is true. Failed placement restores
+    the previous files via :func:`~nexus.daemon.replace_guard.place_set_with_rollback`.
+    *host_platform* controls retries. Pass a :class:`~nexus.daemon.replace_quiesce.SharedQuiesce`
+    guard as *quiesce* to share one stop across multiple replacements.
 
     *skip_if_current* (``install-binary``): after both gates pass, when the
     engine on disk already is this release's asset (the install receipt names this
@@ -890,7 +884,13 @@ def install_binary(
     returned with ``"unchanged": True``. The default False places always, which is
     what the upgrade's engine convergence relies on.
     """
+    from nexus.db.pg_bundle import PgBundleSwapRefused, check_pg17_override  # noqa: PLC0415 - deferred import
+
     _validate_tag(tag)
+    try:
+        check_pg17_override(config_dir)
+    except PgBundleSwapRefused as exc:
+        raise BinaryVerificationError(str(exc)) from exc
     ptag = platform_tag if platform_tag is not None else current_platform_tag()
     windows = _is_windows_tag(ptag)
 
@@ -1252,6 +1252,7 @@ def pg_bundle_dest(config_dir: Path, *, platform_tag: str | None = None) -> Path
 
 def _fetch_verified(
     tag: str, name: str, tmp: Path, checker: _SignatureChecker | None,
+    *, identity_regexp: str = CERT_IDENTITY_REGEXP,
 ) -> tuple[Path, str, str]:
     """Download release asset *name* at *tag* into *tmp* and pass it through BOTH
     fail-closed gates (sha256, then sigstore signature). Returns
@@ -1268,58 +1269,8 @@ def _fetch_verified(
     _download(f"{asset_url}.sigstore.json", bundle)
 
     digest = verify_sha256(asset, sha_sidecar)
-    verify_signature(asset, bundle, checker=checker)
+    verify_signature(asset, bundle, identity_regexp=identity_regexp, checker=checker)
     return asset, digest, asset_url
-
-
-def install_pg_bundle(
-    tag: str,
-    config_dir: Path,
-    *,
-    installed_by: str = "",
-    checker: _SignatureChecker | None = None,
-    download_dir: Path | None = None,
-    platform_tag: str | None = None,
-) -> tuple[Path, dict]:
-    """Download, verify, and atomically place the PG bundle for *tag*.
-
-    Same two fail-closed gates and sigstore pin as :func:`install_binary`
-    (one verified seam, RDR-161 Open Question 2). Places
-    ``nexus-pg-<platform>.txz`` at ``<config_dir>/service/`` with a provenance
-    sidecar. Returns ``(installed_path, provenance)``.
-
-    An archive already in place with the same bytes is left alone (nexus-86aaz):
-    a fresh copy of identical bytes would carry a new mtime for no reason. The
-    sidecar is written either way.
-    """
-    _validate_tag(tag)
-    name = pg_bundle_asset_name(platform_tag)
-
-    with tempfile.TemporaryDirectory(
-        dir=str(download_dir) if download_dir else None, prefix="nx_install_pgbundle_"
-    ) as td:
-        tmp = Path(td)
-        asset, digest, asset_url = _fetch_verified(tag, name, tmp, checker)
-
-        dest = pg_bundle_dest(config_dir, platform_tag=platform_tag)
-        if not (dest.is_file() and compute_sha256(dest) == digest):
-            _atomic_copy(asset, dest, executable=False)  # a tarball, not an executable
-
-    provenance = _provenance(tag, name, digest, asset_url, installed_by)
-    try:
-        _atomic_write_json(config_dir / "service" / _PG_SIDECAR_NAME, provenance)
-    except OSError as exc:
-        # The bundle is verified + atomically placed; the sidecar is informational.
-        _log.warning("service_pg_bundle_sidecar_write_failed", error=str(exc))
-
-    _log.info(
-        "service_pg_bundle_installed",
-        dest=str(dest),
-        tag=tag,
-        asset=name,
-        sha256=digest[:12],
-    )
-    return dest, provenance
 
 
 # ── VC++ runtime for the client's extension modules (nexus-lqjll) ───────────

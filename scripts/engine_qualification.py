@@ -22,15 +22,90 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(f"Release held: {message}")
 
 
-def candidate(tag: str) -> bool:
+def held_tags() -> list[str]:
+    """The tags registered in the policy file beside this script."""
     tags = [line.strip() for line in POLICY.read_text().splitlines()
             if line.strip() and not line.startswith("#")]
     require(all(re.fullmatch(r"engine-service-v\d+\.\d+\.\d+", name) for name in tags), "invalid tag policy")
-    return tag in tags
+    return tags
+
+
+def candidate(tag: str) -> bool:
+    return tag in held_tags()
 
 
 def gh(*args: str) -> bytes:
     return subprocess.check_output(["gh", *args], timeout=45)
+
+
+def _unique(items: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(items)
+    require(len(items) == len(result), "duplicate record key")
+    return result
+
+
+def candidate_assets(expected: set[str]) -> set[str]:
+    import pg_candidate_manifest as pg  # noqa: PLC0415
+
+    require("nexus-service-windows-x64.txz" in expected, "held candidates require Windows")
+    required = expected.copy()
+    for arch in pg.SUFFIX:
+        for pair in pg.PAIRS:
+            asset = pg.filename(arch, pair)
+            required.update(asset + suffix for suffix in (
+                "", ".sha256", ".sigstore.json", ".manifest.json", ".manifest.json.sigstore.json",
+            ))
+    return required
+
+
+def draft_assets(path: str, tag: str, release: int, names: set[str]) -> dict[str, str]:
+    draft = json.loads(gh("api", path))
+    require(draft["draft"] is True and draft["tag_name"] == tag and draft["id"] == release, "draft changed")
+    actual = draft["assets"]
+    assets = {a["name"]: a["digest"] for a in actual}
+    require(len(actual) == len(names) and set(assets) == names
+            and all(a["state"] == "uploaded" for a in actual)
+            and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in assets.values()),
+            "incomplete or invalid draft")
+    return assets
+
+
+def check_platforms(manifest: dict, sha: str, tag: str) -> None:
+    # The policy-only checkout and ordinary promotions need no candidate tooling.
+    import pg_candidate_manifest as pg  # noqa: PLC0415
+
+    assets = manifest["assets"]
+    for arch in pg.SUFFIX:
+        engine = "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
+        # Every held release: the installer consumes the unversioned asset. Qualify those exact bytes.
+        require(assets[f"nexus-pg-{arch}.txz"] == assets[pg.filename(arch, pg.DEFAULT_PAIR)],
+                f"{arch} default archive differs from the qualified PostgreSQL 19 archive")
+        rows = manifest[arch]
+        require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
+        for version in pg.PAIRS:
+            major, vector = version.split("/")
+            pair = major.split(".")[0] + "/" + vector
+            row = rows[pair]
+            asset = pg.filename(arch, version)
+            require(row["result"] == "pass" and row["engine"] == assets[engine],
+                    f"{arch} {pair} failed or used different engine bytes")
+            loaded = row["loaded"]
+            modules = pg.modules_for(version)
+            require(set(loaded) == {"postgres", *modules}
+                    and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in loaded.values()),
+                    f"{arch} {pair} incomplete runtime probes")
+            inventory = {"tag": tag, "commit": sha, "arch": arch, "pair": version, "pg_background": "2.0.5",
+                         "asset": asset, "digest": assets[asset], "postgres": loaded["postgres"],
+                         "modules": {name: loaded[name] for name in modules}}
+            encoded = (json.dumps(inventory, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            require(row["inventory"] == inventory and
+                    assets[asset + ".manifest.json"] == "sha256:" + hashlib.sha256(encoded).hexdigest(),
+                    f"{arch} {pair} does not match signed inventory")
+            evidence = row.get("evidence")
+            require(isinstance(evidence, dict), f"{arch} {pair} has no supporting evidence")
+            for area in ("database", "modules", "recovery", "service", "indexes", "search"):
+                ref = evidence.get(area)
+                require(isinstance(ref, str) and bool(ref.strip()), f"{arch} {pair} missing {area} evidence")
 
 
 def check(tag: str, repo: str, expected: set[str]) -> str:
@@ -43,6 +118,13 @@ def check(tag: str, repo: str, expected: set[str]) -> str:
     release = int(gh("release", "view", tag, "--repo", repo, "--json", "databaseId", "--jq", ".databaseId"))
     draft_path = f"{base}/releases/{release}"
     sys.stderr.write(f"Checking held draft {release} for {tag} at {sha}\n")
+    names = candidate_assets(expected)
+    snapshot = draft_assets(draft_path, tag, release, names)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        report = {"tag": tag, "commit": sha, "draft": release, "assets": snapshot}
+        with Path(summary).open("a", encoding="utf-8") as output:
+            output.write("### Candidate inventory (unqualified)\n\n```json\n")
+            output.write(json.dumps(report, sort_keys=True, indent=2) + "\n```\n")
     # Read the two reviewed records from one revision. Never run code from develop.
     revision = gh("api", f"{base}/commits/develop", "--jq", ".sha").decode().strip()
     require(bool(re.fullmatch("[0-9a-f]{40}", revision)), "invalid evidence revision")
@@ -52,37 +134,22 @@ def check(tag: str, repo: str, expected: set[str]) -> str:
                   "-H", "Accept: application/vnd.github.raw+json")
 
     raw = record("manifest")
-    manifest = json.loads(raw)
+    manifest = json.loads(raw, object_pairs_hook=_unique)
     require(manifest["tag"] == tag and manifest["commit"] == sha and manifest["draft"] == release,
             "different tag, commit or draft")
     require(manifest["nexus-qouqu.1.1"] == manifest["nexus-qouqu.1.9"] == "pass",
             "matrix or phase validation incomplete")
     assets = manifest["assets"]
-    require(set(assets) == expected and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in assets.values()),
-            "incomplete or invalid asset digests")
-    pairs = manifest["linux-arm64"]
-    require(set(pairs) == PAIRS, "missing or unexpected database pair")
-    for pair in PAIRS:
-        row = pairs[pair]
-        require(row["result"] == "pass" and row["engine"] == assets["nexus-service-linux-arm64"],
-                f"{pair} failed or used different bytes")
-        evidence = row.get("evidence")
-        require(isinstance(evidence, dict), f"{pair} has no supporting evidence")
-        for area in ("database", "modules", "recovery", "service", "indexes", "search"):
-            ref = evidence.get(area)
-            require(isinstance(ref, str) and bool(ref.strip()), f"{pair} missing {area} evidence")
-    approval = json.loads(record("approval"))
+    require(assets == snapshot, "reviewed assets differ from draft")
+    check_platforms(manifest, sha, tag)
+    approval = json.loads(record("approval"), object_pairs_hook=_unique)
     require(approval["tag"] == tag and approval["decision"] == "release"
             and isinstance(approval["record"], str) and bool(approval["record"].strip())
             and approval["manifest_sha256"] == hashlib.sha256(raw).hexdigest(),
             "missing or mismatched release decision")
     current = gh("api", f"{base}/commits/{tag}", "--jq", ".sha").decode().strip()
     require(current == sha, "tag moved")
-    draft = json.loads(gh("api", draft_path))
-    require(draft["draft"] is True and draft["tag_name"] == tag and draft["id"] == release, "draft changed")
-    actual = draft["assets"]
-    require(len(actual) == len(expected) and all(a["state"] == "uploaded" for a in actual)
-            and {a["name"]: a["digest"] for a in actual} == assets, "draft bytes changed")
+    require(draft_assets(draft_path, tag, release, names) == assets, "draft bytes changed")
     sys.stderr.write(f"Qualification and release decision verified at {revision}\n")
     return str(release)
 

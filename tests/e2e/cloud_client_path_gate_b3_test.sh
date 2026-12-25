@@ -966,13 +966,15 @@ if grep -q '^_version_contract_verdict "\$VERSION_BODY" || _leg_fail "A: ' "$GAT
 else
   echo "[FAIL] leg A does not call _version_contract_verdict"; FAIL=$((FAIL+1))
 fi
+# The canned engine serves exactly the pin, read from the tree the verdict reads it from, so a pin bump moves both.
+PIN="$(cd "$HERE/../.." && uv run --quiet python -c 'from nexus.engine_version import REQUIRED_ENGINE_VERSION as v; print(".".join(map(str, v)))')"
 _vbody() {  # <python dict updates>
   "$E2E_PYTHON" -c 'import json,sys
-b={"release_version":"0.1.250","embedding_mode":"voyage","embedding_models":["voyage-context-3"],
+b={"release_version":sys.argv[2],"embedding_mode":"voyage","embedding_models":["voyage-context-3"],
    "nx_answer_steps_supported":True,"catalog_docs_by_author_supported":True,
    "catalog_docs_by_meta_supported":True,"catalog_sensitive_locators_supported":True,
    "catalog_docs_by_scheme_supported":True}
-exec(sys.argv[1]); print(json.dumps(b))' "$1"
+exec(sys.argv[1]); print(json.dumps(b))' "$1" "$PIN"
 }
 vcase() {  # <label> <want-rc> <want-text> <python update>
   local out rc
@@ -985,6 +987,8 @@ vcase() {  # <label> <want-rc> <want-text> <python update>
   fi
 }
 vcase "all flags true" 0 "catalog_sensitive_locators_supported=True catalog_docs_by_scheme_supported=True" "pass"
+vcase "an engine above the pin" 0 "catalog_docs_by_scheme_supported=True" "b['release_version']='999.0.0'"
+vcase "an engine below the pin" 1 "VIOLATION: release_version (0, 0, 1) below floor" "b['release_version']='0.0.1'"
 for f in catalog_docs_by_author_supported catalog_docs_by_meta_supported catalog_sensitive_locators_supported \
          catalog_docs_by_scheme_supported; do
   vcase "$f absent" 1 "VIOLATION: $f missing/false" "del b['$f']"

@@ -88,9 +88,9 @@ job = "ca3-pgvector-bundle"
 step = "Build complete PG + pgvector from source (Strategy B, glibc 2.28)"
 run_contains = "scripts/build_pg_bundle.sh"
 script = "scripts/build_pg_bundle.sh"
-ci_env = { PG_VERSION = "17.5", PGVECTOR_VERSION = "v0.8.7", MANYLINUX_IMAGE = "quay.io/pypa/manylinux_2_28_x86_64" }
+ci_env = { PG_VERSION = "19.0", PGVECTOR_VERSION = "v1.0.0", MANYLINUX_IMAGE = "quay.io/pypa/manylinux_2_28_x86_64" }
 command = [
-  'export PG_VERSION=17.5 PGVECTOR_VERSION=v0.8.7 MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64 BUNDLE_PREFIX="$PWD/bundle"',
+  'export PG_VERSION=19.0 PGVECTOR_VERSION=v1.0.0 MANYLINUX_IMAGE=quay.io/pypa/manylinux_2_28_x86_64 BUNDLE_PREFIX="$PWD/bundle"',
   'mkdir -p "$BUNDLE_PREFIX"',
   'lab-run -c lab-m -- docker run --rm -e PG_VERSION -e PGVECTOR_VERSION -e BUNDLE_PREFIX -v "$PWD:$PWD" "$MANYLINUX_IMAGE" /bin/bash -c "set -eux; bash $PWD/scripts/build_pg_bundle.sh"',
 ]

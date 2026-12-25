@@ -37,7 +37,8 @@ accepts a below-floor cloud only when ALL of these verify independently:
 the ``nexus-service-linux-amd64`` asset -- both release matrices run
 ``fail-fast: false``, so a non-draft release can carry zero native binaries);
 (b) ``REQUIRED_ENGINE_VERSION`` equals the tag exactly; (c) it is the newest
-published engine tag; (d) its commit was authored within a freshness window
+published engine tag (everywhere in this script, "published" is a GitHub release that exists and is not a
+draft, read with ``gh release view``; a git tag alone, such as a held candidate's, is not); (d) its commit was authored within a freshness window
 (default 72h, ``--paired-tag-max-age-hours``), so a stable pairing cannot be
 reused on a later release. Before those, the wire-contract ledger
 (:func:`check_client_lag_ledger`) and the DATA EFFECT relay
@@ -155,16 +156,12 @@ _UNPINNED_REMEDY = (
 _TAGS_UNAVAILABLE = object()
 
 
-def newest_published_engine(repo_root: pathlib.Path | None = None) -> object:
-    """Highest published ``engine-service-v*`` tag, as a version tuple.
+def _engine_tags(root: pathlib.Path) -> object:
+    """Every ``engine-service-v*`` git tag as ``(version, tag)``, highest version first.
 
-    Returns :data:`_TAGS_UNAVAILABLE` when git cannot be consulted at all. An
-    EMPTY tag list is returned as ``None`` and treated as a gate FAILURE by the
-    caller, not a pass: in CI ``actions/checkout`` fetches no tags by default,
-    and a check that silently passes because it saw nothing is the exact
-    vacuous-green failure mode this gate exists to prevent.
+    A tag says a cut was attempted, not that anything was published.
+    :data:`_TAGS_UNAVAILABLE` when git cannot be consulted.
     """
-    root = repo_root or pathlib.Path(__file__).resolve().parent.parent
     try:
         out = subprocess.run(
             ["git", "tag", "-l", "engine-service-v*"],
@@ -176,18 +173,122 @@ def newest_published_engine(repo_root: pathlib.Path | None = None) -> object:
         return _TAGS_UNAVAILABLE
     # parse_engine_version takes a VERSION string ("v0.1.56" / "0.1.56"), not the
     # tag form -- strip the namespace prefix first. Getting this wrong makes every
-    # tag unparseable, which the empty-list branch below catches as a FAILURE
-    # rather than a vacuous pass (it did, on the first run of this code).
+    # tag unparseable, which the empty-list branch of the callers catches as a
+    # FAILURE rather than a vacuous pass (it did, on the first run of this code).
     prefix = "engine-service-"
     versions = [
-        v for v in (
-            parse_engine_version(line.strip()[len(prefix):])
-            for line in out.stdout.splitlines()
-            if line.strip().startswith(prefix)
-        )
-        if v is not None
+        (v, line.strip())
+        for line in out.stdout.splitlines()
+        if line.strip().startswith(prefix)
+        and (v := parse_engine_version(line.strip()[len(prefix):])) is not None
     ]
-    return max(versions) if versions else None
+    return sorted(versions, reverse=True)
+
+
+def newest_engine_tag(repo_root: pathlib.Path | None = None) -> object:
+    """Highest ``engine-service-v*`` git tag, published or not, as a version tuple.
+
+    ``None`` for no tags, :data:`_TAGS_UNAVAILABLE` when git cannot be consulted.
+    """
+    tags = _engine_tags(repo_root or pathlib.Path(__file__).resolve().parent.parent)
+    if tags is _TAGS_UNAVAILABLE:
+        return tags
+    return tags[0][0] if tags else None
+
+
+#: ``gh release view``'s own words for a tag that has no release (a draft it can see is not one).
+_NO_RELEASE = "release not found"
+
+#: Sentinel for "GitHub answered that the tag has no release".
+_ABSENT = object()
+
+#: How many unpublished tags in a row are believable. A held draft or a burned tag is one or two; a run of
+#: them means `gh` is looking at the wrong repository, and walking on would find an old tag and pass.
+_PUBLICATION_WALK_LIMIT = 10
+
+
+def _release_view(tag: str, fields: str, root: pathlib.Path) -> tuple[object, str]:
+    """``gh release view``, the one source of publication state.
+
+    ``(payload, "")`` with an ``isDraft`` key; ``(_ABSENT, reason)`` when the tag has no release;
+    ``(_TAGS_UNAVAILABLE, reason)`` when ``gh`` could not answer. ``root`` anchors the call: without
+    it ``gh`` resolves whatever repository it auto-detects from the process's cwd.
+    """
+    try:
+        out = subprocess.run(
+            ["gh", "release", "view", tag, "--json", fields],
+            cwd=root, capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (
+            _TAGS_UNAVAILABLE,
+            f"could not invoke `gh` to verify the release ({exc}) -- install "
+            "the GitHub CLI and run `gh auth login`, or verify GH_TOKEN is set",
+        )
+    if out.returncode != 0:
+        detail = out.stderr.strip() or out.stdout.strip() or f"exit {out.returncode}"
+        kind = _ABSENT if detail == _NO_RELEASE else _TAGS_UNAVAILABLE
+        return kind, f"`gh release view {tag}` failed: {detail}"
+    try:
+        payload = json.loads(out.stdout)
+    except json.JSONDecodeError as exc:
+        return _TAGS_UNAVAILABLE, f"`gh release view {tag}` returned unparseable JSON ({exc})"
+    # A missing `isDraft` key is UNVERIFIABLE, not "must be non-draft" --
+    # `payload.get("isDraft")` defaulting falsy on absence would silently
+    # treat "gh's response shape changed" as a pass, the exact vacuous-green
+    # failure mode this module exists to avoid.
+    if not isinstance(payload, dict) or "isDraft" not in payload:
+        return (
+            _TAGS_UNAVAILABLE,
+            f"`gh release view {tag}` response has no isDraft field -- cannot "
+            "verify publication state",
+        )
+    return payload, ""
+
+
+def _first_published(tags: list, root: pathlib.Path) -> tuple[object, str]:
+    """The first of *tags* whose GitHub release exists and is not a draft.
+
+    ``((version, tag), "")``; ``(None, "")`` when none of them is published;
+    ``(_TAGS_UNAVAILABLE, reason)`` when ``gh`` cannot answer, or says no to too many in a row.
+    Each tag passed over is named on stderr, so a green check over a newer tag says it saw it.
+    """
+    drafts = 0
+    for examined, (version, tag) in enumerate(tags):
+        if examined == _PUBLICATION_WALK_LIMIT:
+            return _TAGS_UNAVAILABLE, (
+                f"none of the {examined} tags from {tags[0][1]} down is published: "
+                f"{drafts} draft{'' if drafts == 1 else 's'}, {examined - drafts} with no release"
+            )
+        payload, reason = _release_view(tag, "isDraft", root)
+        if payload is _TAGS_UNAVAILABLE:
+            return _TAGS_UNAVAILABLE, reason
+        if payload is not _ABSENT and not payload["isDraft"]:
+            return (version, tag), ""
+        drafts += payload is not _ABSENT
+        why = "no release" if payload is _ABSENT else "draft"
+        print(f"ENGINE PUBLICATION: passed over {tag} ({why})", file=sys.stderr)
+    return None, ""
+
+
+def newest_published_engine(repo_root: pathlib.Path | None = None) -> object:
+    """Highest PUBLISHED engine version: an ``engine-service-v*`` tag with a non-draft GitHub release.
+
+    Returns :data:`_TAGS_UNAVAILABLE` when git or ``gh`` cannot answer (the reason goes to
+    stderr). No tag, or no published one, is returned as ``None`` and treated as a gate
+    FAILURE by the caller, not a pass: in CI ``actions/checkout`` fetches no tags by default,
+    and a check that silently passes because it saw nothing is the exact vacuous-green
+    failure mode this gate exists to prevent.
+    """
+    root = repo_root or pathlib.Path(__file__).resolve().parent.parent
+    tags = _engine_tags(root)
+    if tags is _TAGS_UNAVAILABLE:
+        return tags
+    found, reason = _first_published(tags, root)
+    if found is _TAGS_UNAVAILABLE:
+        print(f"ENGINE PUBLICATION UNVERIFIABLE: {reason}", file=sys.stderr)
+        return found
+    return found[0] if found else None
 
 
 def check_pin_currency(newest: object) -> int:
@@ -208,17 +309,18 @@ def check_pin_currency(newest: object) -> int:
     floor = ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
     if newest is _TAGS_UNAVAILABLE:
         print(
-            "ENGINE PIN CHECK FAILED: could not read engine-service tags from git. "
-            "Cannot verify that every gated engine tag is pinned -- treat as a failed "
-            "gate, not a pass. In CI, actions/checkout needs `fetch-tags: true`.",
+            "ENGINE PIN CHECK FAILED: could not read engine-service tags from git, or their "
+            "releases from GitHub. Cannot verify that every published engine is pinned -- treat "
+            "as a failed gate, not a pass. In CI, actions/checkout needs `fetch-tags: true` and "
+            "`gh` needs a token.",
             file=sys.stderr,
         )
         return 2
     if newest is None:
         print(
-            "ENGINE PIN CHECK FAILED: zero engine-service-v* tags visible. Either the "
-            "checkout has no tags (CI: set `fetch-tags: true`) or the tag namespace "
-            "changed. A gate that sees nothing must not report success.",
+            "ENGINE PIN CHECK FAILED: no published engine-service-v* tag visible. Either the "
+            "checkout has no tags (CI: set `fetch-tags: true`), the tag namespace changed, or "
+            "no release is published. A gate that sees nothing must not report success.",
             file=sys.stderr,
         )
         return 2
@@ -253,7 +355,7 @@ def check_pin_currency(newest: object) -> int:
 def _tag_exists_in_git(tag: str, repo_root: pathlib.Path | None = None) -> object:
     """``True``/``False``, or :data:`_TAGS_UNAVAILABLE` if git could not answer.
 
-    Same exact-match idiom as :func:`newest_published_engine` (``git tag -l``),
+    Same exact-match idiom as :func:`_engine_tags` (``git tag -l``),
     but for a single named tag rather than the whole ``engine-service-v*``
     namespace -- paired mode needs to know THIS tag exists, not just the
     newest one.
@@ -303,35 +405,9 @@ def _paired_tag_published(tag: str, repo_root: pathlib.Path | None = None) -> tu
     publication state is a failed gate, not a pass.
     """
     root = repo_root or pathlib.Path(__file__).resolve().parent.parent
-    try:
-        out = subprocess.run(
-            ["gh", "release", "view", tag, "--json", "isDraft,assets"],
-            cwd=root, capture_output=True, text=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return (
-            _TAGS_UNAVAILABLE,
-            f"could not invoke `gh` to verify the release ({exc}) -- install "
-            "the GitHub CLI and run `gh auth login`, or verify GH_TOKEN is set",
-        )
-    if out.returncode != 0:
-        detail = out.stderr.strip() or out.stdout.strip() or f"exit {out.returncode}"
-        return _TAGS_UNAVAILABLE, f"`gh release view {tag}` failed: {detail}"
-    try:
-        payload = json.loads(out.stdout)
-    except json.JSONDecodeError as exc:
-        return _TAGS_UNAVAILABLE, f"`gh release view {tag}` returned unparseable JSON ({exc})"
-
-    # A missing `isDraft` key is UNVERIFIABLE, not "must be non-draft" --
-    # `payload.get("isDraft")` defaulting falsy on absence would silently
-    # treat "gh's response shape changed" as a pass, the exact vacuous-green
-    # failure mode this module exists to avoid.
-    if "isDraft" not in payload:
-        return (
-            _TAGS_UNAVAILABLE,
-            f"`gh release view {tag}` response has no isDraft field -- cannot "
-            "verify publication state",
-        )
+    payload, reason = _release_view(tag, "isDraft,assets", root)
+    if payload is _TAGS_UNAVAILABLE or payload is _ABSENT:
+        return _TAGS_UNAVAILABLE, reason
     if payload["isDraft"]:
         return False, f"release {tag} is still a DRAFT -- not published"
 
@@ -964,33 +1040,24 @@ def _classify_probe_failure(exc: ManagedServiceError) -> tuple[bool, str]:
     return (deployed is not None, deployed or "")
 
 
-def _previous_engine_tag(tag: str, repo_root: pathlib.Path) -> str | None:
-    """The published ``engine-service-v*`` tag immediately BEFORE *tag* by
-    parsed version, or ``None`` when *tag* is the oldest (or only) one --
-    there is nothing to diff a DATA EFFECT range against in that case."""
+def _previous_engine_tag(tag: str, repo_root: pathlib.Path) -> object:
+    """The PUBLISHED ``engine-service-v*`` tag immediately BEFORE *tag* by
+    parsed version -- what the cloud runs before it takes *tag* -- or ``None``
+    when there is none, so nothing to diff a DATA EFFECT range against.
+    :data:`_TAGS_UNAVAILABLE` (reason on stderr) when git or ``gh`` cannot answer."""
     prefix = "engine-service-"
-    try:
-        out = subprocess.run(
-            ["git", "tag", "-l", "engine-service-v*"],
-            cwd=repo_root, capture_output=True, text=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return None
     parsed_tag = parse_engine_version(tag[len(prefix):]) if tag.startswith(prefix) else None
     if parsed_tag is None:
         return None
-    older = [
-        (v, line.strip())
-        for line in out.stdout.splitlines()
-        if line.strip().startswith(prefix)
-        and (v := parse_engine_version(line.strip()[len(prefix):])) is not None
-        and v < parsed_tag
-    ]
-    if not older:
-        return None
-    return max(older, key=lambda pair: pair[0])[1]
+    tags = _engine_tags(repo_root)
+    if tags is _TAGS_UNAVAILABLE:
+        print("CANNOT VERIFY: git could not list the engine tags", file=sys.stderr)
+        return tags
+    found, reason = _first_published([pair for pair in tags if pair[0] < parsed_tag], repo_root)
+    if found is _TAGS_UNAVAILABLE:
+        print(f"CANNOT VERIFY: {reason}", file=sys.stderr)
+        return found
+    return found[1] if found else None
 
 
 def check_data_effect_relay(tag: str, repo_root: pathlib.Path | None = None) -> int:
@@ -1008,6 +1075,8 @@ def check_data_effect_relay(tag: str, repo_root: pathlib.Path | None = None) -> 
     """
     root = repo_root or pathlib.Path(__file__).resolve().parent.parent
     from_tag = _previous_engine_tag(tag, root)
+    if from_tag is _TAGS_UNAVAILABLE:
+        return 2
     if from_tag is None:
         print(
             f"NOT-APPLICABLE: {tag} has no earlier published engine-service-v* tag "
@@ -1036,7 +1105,7 @@ def _run_paired_precondition_battery(
     newest: object,
     paired_tag_max_age_hours: float,
 ) -> int:
-    """The local, no-network battery an ARMED pairing must clear -- shared by
+    """The battery an ARMED pairing must clear (git, ``gh`` and local files; no cloud probe) -- shared by
     BOTH explicit ``--paired-deploy`` and auto-derived ``--paired-deploy-auto``
     (nexus-gc9ir): one function, two call sites, so a change to the battery
     cannot land in only one mode by accident.
@@ -1248,8 +1317,8 @@ def check_floor(
 
     if paired_deploy is not None:
         # _run_paired_precondition_battery: ledger (nexus-1vogq) FIRST -- local,
-        # no network, same "cheap local check before anything else" ordering as
-        # pin-currency below -- THEN check_paired_preconditions (nexus-k1c08).
+        # no network, the cheapest check before anything else -- THEN
+        # check_paired_preconditions (nexus-k1c08).
         # Shared with auto mode's tail (nexus-gc9ir) so the two entry points
         # can never drift on what "armed" means.
         paired_rc = _run_paired_precondition_battery(
@@ -1258,8 +1327,8 @@ def check_floor(
         if paired_rc != 0:
             return paired_rc
     else:
-        # Pin-currency FIRST: local, no network, and a failure here is
-        # actionable without contacting anything. The cloud probe follows.
+        # Pin-currency FIRST: git and `gh` only, and a failure here is
+        # actionable without contacting the cloud. The cloud probe follows.
         pin_rc = check_pin_currency(resolved_newest)
         if pin_rc != 0:
             return pin_rc

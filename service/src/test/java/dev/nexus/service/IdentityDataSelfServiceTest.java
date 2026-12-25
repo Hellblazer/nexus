@@ -35,6 +35,106 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
 
     // ── promote ──────────────────────────────────────────────────────────────
 
+    private static Map<String, Object> promotion(Seat owner) {
+        return Map.of("name", unique("thread"), "expected_generation", owner.generation(),
+            "expected_holder", owner.evidence());
+    }
+
+    @Test
+    void threadPromotionChecksTheSessionUnderTheWriteLockEvenForATenant() {
+        Seat old = bindEphemeral(801);
+        String path = "/v1/identity/" + old.id() + "/promote-thread";
+        assertThat(post(null, path, promotion(old)).status()).isEqualTo(403);
+        Seat moved = clear(old, unique("moved"));
+        assertThat(moved.generation()).isEqualTo(old.generation());
+        assertThat(post(old.token(), path, promotion(old)).status()).isEqualTo(409);
+        assertThat(data(old.token(), path, promotion(old)).status()).isEqualTo(409);
+        assertThat(get(null, "/v1/identity/" + old.id()).text("kind")).isEqualTo("ephemeral");
+        assertThat(data(moved.token(), path, promotion(moved)).status()).isEqualTo(200);
+    }
+
+    @Test
+    void threadPromotionRefusesAnEndedHolderAndARepointedIndex() {
+        Seat old = bindEphemeral(802);
+        String path = "/v1/identity/" + old.id() + "/promote-thread";
+        clear(bindEphemeral(803), old.sessionId());
+        assertThat(data(old.token(), path, promotion(old)).status()).isEqualTo(409);
+        assertThat(seatEvent(old, "end").status()).isEqualTo(200);
+        assertThat(post(old.token(), path, promotion(old)).status()).isEqualTo(409);
+        assertThat(get(null, "/v1/identity/" + old.id()).text("kind")).isEqualTo("ephemeral");
+    }
+
+    @Test
+    void threadResumeCannotUndoReleaseOrSessionMovementAtTheSameGeneration() {
+        for (boolean release : new boolean[] {true, false}) {
+            Seat seat = bindSeat("guarded", release ? 804 : 805);
+            Map<String, Object> body = evidence(seat.sessionId(), 806, null);
+            body.put("expected_generation", seat.generation());
+            body.put("expected_holder", seat.evidence());
+            body.put("holder_gone", seat.evidence());
+            if (release) {
+                assertThat(seatEvent(seat, "release").status()).isEqualTo(200);
+            } else {
+                clear(seat, unique("other"));
+            }
+            String path = "/v1/identity/" + seat.id();
+            assertThat(data(null, path + "/resume-thread", body).status()).isEqualTo(409);
+            assertThat(get(null, path).text("state")).isEqualTo(release ? "unheld" : "live");
+        }
+    }
+
+    @Test
+    void anEphemeralResumeCannotFollowAConcurrentPromotionAndRelease() {
+        Seat old = bindEphemeral(810);
+        String path = "/v1/identity/" + old.id();
+        assertThat(data(old.token(), path + "/promote-thread", promotion(old)).status()).isEqualTo(200);
+        assertThat(seatEvent(old, "release").status()).isEqualTo(200);
+        Map<String, Object> body = evidence(old.sessionId(), 811, null);
+        body.put("event", "resume");
+        body.put("expected_generation", old.generation());
+        assertThat(data(null, path + "/bind-ephemeral-thread", body).status()).isEqualTo(409);
+        assertThat(get(null, path).text("state")).isEqualTo("unheld");
+    }
+
+    @Test
+    void aDelayedFirstBindCannotOverwriteANamedThread() {
+        String sid = unique("first");
+        Map<String, Object> body = Map.of("kind", "thread_initial", "created_by", "session",
+            "bind", evidence(sid, 812, null));
+        Resp first = data(null, "/v1/identity", body);
+        assertThat(first.status()).isEqualTo(200);
+        Seat named = clear(bindSeat("winner", 813), sid);
+        assertThat(data(null, "/v1/identity", body).status()).isEqualTo(409);
+        assertThat(get(null, "/v1/identity/sessions/" + sid).text("identity")).isEqualTo(named.id());
+    }
+
+    @Test
+    void neitherAnEphemeralResumeNorTokenRecoveryCanOverwriteANewerNamedIndex() {
+        Seat old = bindEphemeral(814);
+        String path = "/v1/identity/" + old.id() + "/bind-ephemeral-thread";
+        Map<String, Object> body = new LinkedHashMap<>(old.evidence());
+        body.put("expected_generation", old.generation());
+        body.put("event", "start");
+        assertThat(data(null, path, body).status()).isEqualTo(200);
+        Seat named = clear(bindSeat("newer", 815), old.sessionId());
+        for (String event : List.of("start", "resume")) {
+            body.put("event", event);
+            assertThat(data(null, path, body).status()).isEqualTo(409);
+            assertThat(get(null, "/v1/identity/sessions/" + old.sessionId()).text("identity")).isEqualTo(named.id());
+        }
+    }
+
+    @Test
+    void replacingAnOldThreadBindingCannotOverwriteAConcurrentResume() {
+        Seat old = bindSeat("competing", 807);
+        Seat current = resumeInNewProcess(old, 808, true);
+        Map<String, Object> body = Map.of("kind", "thread_replacement", "created_by", "session",
+            "previous_identity", old.id(), "previous_generation", old.generation(),
+            "bind", evidence(old.sessionId(), 809, null));
+        assertThat(data(null, "/v1/identity", body).status()).isEqualTo(409);
+        assertThat(get(null, "/v1/identity/sessions/" + old.sessionId()).text("identity")).isEqualTo(current.id());
+    }
+
     @Test
     void theDataCredentialPromotesTheEphemeralItsOwnTokenNames() {
         Seat e = bindEphemeral(201);

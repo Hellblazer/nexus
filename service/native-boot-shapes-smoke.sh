@@ -26,7 +26,7 @@
 #   BIN  — native binary (default: target/nexus-service, relative to this script)
 #   BOOT_SHAPES_PG_CONTAINER / BOOT_SHAPES_PG_PORT — an already-running pgvector
 #       container to create throwaway databases in (native-smoke.sh passes its own).
-#       When unset and NX_DB_URL is unset, a throwaway pgvector/pgvector:pg17
+#       When unset and NX_DB_URL is unset, a throwaway pinned pgvector
 #       container is started. With only an external NX_DB_URL the script cannot
 #       create clean databases and SKIPS loudly (exit 0, "NOT covered").
 #
@@ -170,7 +170,7 @@ if [ -z "$PGC" ]; then
   _bounded 60 docker rm -f "$PGC" >/dev/null 2>&1 || true
   start_pg() {
     _bounded 600 docker run -d --name "$PGC" -e POSTGRES_DB=nexus -e POSTGRES_USER=nexus \
-      -e POSTGRES_PASSWORD=nexus -p "127.0.0.1:${PGP}:5432" pgvector/pgvector:pg17 >/dev/null 2>"$SHAPES_TMP/pg-run.err"
+      -e POSTGRES_PASSWORD=nexus -p "127.0.0.1:${PGP}:5432" pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd >/dev/null 2>"$SHAPES_TMP/pg-run.err"
     local rc=$?
     cat "$SHAPES_TMP/pg-run.err" >&2
     return "$rc"

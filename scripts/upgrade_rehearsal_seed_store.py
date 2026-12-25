@@ -23,7 +23,10 @@ collection count and cache schema, and a store that holds only entries that diff
 ``NEEDS BAKE`` (nothing is relayed, since the restore would miss and the start would seed in full). The engine pin is the one
 input the launcher cannot know (the restore reads it from the install), so it is the restore's to compare. A fetch counts as a
 use of the entry (``last_used_at`` is set to the fetch's time), or the cache's 30-day eviction would remove an entry baked
-earlier than that the first time a sibling start restored.
+earlier than that the first time a sibling start restored. A fetch also stamps the store's ``tar_sha256`` into the entry.
+A rebake under the same name replaces the copy a host already holds: a seed when the store's was saved later than the host's
+(otherwise the host's is kept, and the fetch's line says so), an install cache when it is not the store's copy. A seed is
+replaced with the cache's lock held exclusive, so no restore is reading it.
 
 The store changes no criterion. A fetched entry is an ordinary cache entry: the restore checks it as it checks any (the
 inventory with every file's sha256, the row floor, the manifest's row count, a clean shutdown), seeds in full on any
@@ -54,8 +57,7 @@ relayed exactly like a seed entry, from its own root on a host (``~/.cache/lab-r
 ``--install-only`` makes only it). A start with no install entry is a line, ``INSTALL FETCH: none ...``, and a store entry this
 host will not take is ``needs-bake`` (baked by another uv minor version) or ``blamed`` (that very copy's unpacked tree failed its digest on this
 host, which left a tombstone): the run installs from PyPI as it always did. A fetch checks the unpacked tree against the
-digest the bake recorded and stamps the store's ``tar_sha256`` into the entry, which is how a rebake under the same name
-reaches a host that already holds the old bake.
+digest the bake recorded.
 
 Standard library only, plus the cache and format modules beside it (loaded by path, as the driver does).
 """
@@ -602,16 +604,34 @@ def _install_refusal(target: Endpoint, c: str, man: dict) -> tuple[str, str] | N
     return None
 
 
-def _install_entry_is_stale(target: Endpoint, c: str, name: str, man: dict) -> bool:
-    """True when the host's entry ``name`` is not the store's copy: a fetch stamps the store's ``tar_sha256`` into the entry's
-    manifest; a locally baked entry has none and is the store's copy when the two recorded tree digests agree."""
+def _check_held(target: Endpoint, c: str, name: str, man: dict, area: str) -> tuple[bool, str]:
+    """(replace it, what to say when it is kept) for the entry ``name`` the host already holds. A fetch stamps the store's
+    ``tar_sha256`` into the entry's manifest; an entry with no stamp was made on this host, or is a seed fetched before seeds were
+    stamped.
+
+    An install cache is replaced when it is not the store's copy: another stamp, or with none, another tree digest. A seed is
+    replaced only when the store's was saved later than the host's: a host that seeded itself again (it may have rejected the
+    store's copy) keeps what it made.
+
+    A manifest that cannot be read as one is replaced. A host that cannot be reached is a ``StoreError`` out of here (the script
+    exits 0 whatever ``cat`` did), so an ssh drop fails the fetch and keeps the host's copy."""
+    text = target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json 2>/dev/null; exit 0')
     try:
-        have = json.loads(target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json'))
-    except (StoreError, ValueError):
-        return True
-    if have.get("store_tar_sha256"):
-        return have["store_tar_sha256"] != man.get("tar_sha256")
-    return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256")
+        have = json.loads(text)
+    except ValueError:
+        return True, ""
+    if not isinstance(have, dict):
+        return True, ""
+    stamp = have.get("store_tar_sha256")
+    if area == "install":
+        if stamp:
+            return stamp != man.get("tar_sha256"), ""
+        return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256"), ""
+    theirs, ours = str(man.get("saved_at") or ""), str(have.get("saved_at") or "")
+    if theirs > ours:  # TS_FORMAT sorts as time
+        return True, ""
+    differs = stamp != man.get("tar_sha256") if stamp else theirs != ours
+    return False, f"kept the host's copy (saved {ours}): the store's differs and is not newer (saved {theirs})" if differs else ""
 
 
 #: Run on the host that holds the unpacked entry, after the install cache module's own source (``python3 -``): the tree digest
@@ -676,6 +696,49 @@ def _finalize_script(cache: str, tmp: str, name: str, *, replace: bool = False) 
     )
 
 
+#: Run on the host (``python3 -``; macOS has no flock binary): put the unpacked temp dir in place of a seed entry with the seed
+#: cache's lock held exclusive, so a restore, which holds it shared while it reads its entry, is waited for. Python 3.9 is enough.
+_REPLACE_UNDER_LOCK = """
+import fcntl, os, shutil, sys, time
+
+root, tmp, name, lock, wait = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+new, entry = os.path.join(root, tmp), os.path.join(root, name)
+aside = os.path.join(root, ".old-%s.%d" % (name, os.getpid()))
+fd = os.open(os.path.join(root, lock), os.O_CREAT | os.O_RDWR, 0o600)
+deadline = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit("the cache lock was not free in %g s (a restore holds it): the host keeps its copy" % wait)
+        time.sleep(0.05)
+if os.path.isdir(entry):
+    os.rename(entry, aside)
+    os.utime(aside)  # a rename keeps the old mtime, and the cache sweeps leftovers by age
+try:
+    os.rename(new, entry)
+except OSError:
+    if os.path.isdir(aside):
+        os.rename(aside, entry)
+    raise
+os.close(fd)
+shutil.rmtree(aside, ignore_errors=True)
+if not os.path.isfile(os.path.join(entry, "manifest.json")):
+    sys.exit("the entry has no manifest.json after the rename")
+"""
+
+
+def _replace_seed(target: Endpoint, c: str, tmp: str, name: str) -> None:
+    """Rename ``tmp`` over the seed entry ``name`` under the cache's exclusive lock. A ``StoreError`` when it could not be done."""
+    if not target.test(have_command("python3")):
+        raise StoreError(f"{target.label} has no python3 to take the cache lock with: the host keeps its copy")
+    wait = seed_cache.LOCK_TIMEOUT_S
+    args = " ".join(shlex.quote(a) for a in (tmp, name, seed_cache.LOCK_NAME, str(wait)))
+    target.run(f'R={c}; python3 - "$R" {args}', input=_REPLACE_UNDER_LOCK.encode(), timeout=wait + 300.0)
+
+
 def _stamp_use(target: Endpoint, c: str, entry: str, extra: dict | None = None) -> None:
     """Make the fetch a use: set ``last_used_at`` to now in the manifest of ``entry`` (a dir of the cache: the one just
     unpacked, or one already there). The cache ages an entry from it (30 days), and a value already older than that gets the
@@ -729,10 +792,9 @@ def fetch(
             if blamed:
                 return Fetched(blamed[0], version, name, blamed[1], seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            if area == "install" and _install_entry_is_stale(target, c, name, man):
-                replacing = True  # the store was rebaked under this name: the host's copy is the old bake
-            else:
-                why = "already in the host's cache"
+            replacing, kept = _check_held(target, c, name, man, area)  # replacing: the store was rebaked under this name
+            if not replacing:
+                why = "; ".join(x for x in ("already in the host's cache", kept) if x)
                 try:
                     _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
                 except (StoreError, ValueError, KeyError) as exc:
@@ -783,10 +845,11 @@ def fetch(
                 raise StoreError(f"the unpacked cache is not the tree that was baked: {bad}")
             if not checked:
                 note = "not digest-checked here (no python3 on the host); every run checks it before use"
-            _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
+        _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
+        if replacing and area == "seed":
+            _replace_seed(target, c, tmp, name)
         else:
-            _stamp_use(target, c, tmp)
-        target.run(_finalize_script(c, tmp, name, replace=replacing))
+            target.run(_finalize_script(c, tmp, name, replace=replacing))
         if replacing:
             note = "; ".join(x for x in ("replaced the older bake of this entry", note) if x)
         return Fetched("fetched", version, name, note, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)

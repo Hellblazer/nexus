@@ -329,9 +329,9 @@ class SearchPartitionPlannerTest {
     // ---- NX_SEARCH_PARTITION (Technical Design, Off-switch) ----
 
     @Test
-    void theSwitch_defaultsToOff_andOnlyOnTurnsItOn() {
-        assertThat(SearchPartitionSettings.parseEnabled(null)).isFalse();
-        assertThat(SearchPartitionSettings.parseEnabled("")).isFalse();
+    void theSwitch_defaultsToOn_andOnlyOffTurnsItOff() {
+        assertThat(SearchPartitionSettings.parseEnabled(null)).isTrue();
+        assertThat(SearchPartitionSettings.parseEnabled("")).isTrue();
         assertThat(SearchPartitionSettings.parseEnabled("on")).isTrue();
         assertThat(SearchPartitionSettings.parseEnabled("off")).isFalse();
         assertThat(SearchPartitionSettings.parseEnabled(" off ")).isFalse();

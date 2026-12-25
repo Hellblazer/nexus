@@ -294,6 +294,8 @@ def _drive(
         expect = {**defaults, **row.get("expect", {})}
         expect["project"] = _drop_empty_lists(expect["project"])
         expect["user"] = _drop_empty_lists(expect["user"])
+        if previous:  # a setting with no row in the previous release's table is one that copy cannot answer
+            expect["user"] = {k: v for k, v in expect["user"].items() if k in mod.SETTINGS}
         expect["problems"] = sorted(expect["problems"])
         expect["advice_blocked"] = sorted(expect["advice_blocked"])
         got = _answers(mod, payload, bool(row.get("head")))

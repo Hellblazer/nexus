@@ -200,6 +200,28 @@ public final class Rdr229SwapMove {
      * finisher runs no per-tenant statement for it.
      */
     private static String leafKeyVerification(String table, String keyColumn) {
+        // pg_partition_tree can see a concurrently committed leaf that the statement's
+        // pg_index snapshot cannot yet see. Read the entire tree from that same snapshot.
+        return legacyLeafKeyVerification(table, keyColumn).replace("""
+            SELECT 1
+              FROM pg_catalog.pg_partition_tree('nexus.%s'::pg_catalog.regclass) pt
+             WHERE $1 IS NULL
+               AND pt.isleaf
+            """.formatted(table).stripTrailing(), """
+            WITH RECURSIVE tree(relid) AS (
+                SELECT 'nexus.%s'::pg_catalog.regclass::oid
+                UNION ALL
+                SELECT i.inhrelid FROM pg_catalog.pg_inherits i
+                JOIN tree t ON i.inhparent = t.relid
+                WHERE NOT i.inhdetachpending
+            )
+            SELECT 1
+              FROM tree pt JOIN pg_catalog.pg_class c ON c.oid = pt.relid
+             WHERE $1 IS NULL
+               AND c.relkind IN ('r', 'f')""".formatted(table));
+    }
+
+    public static String legacyLeafKeyVerification(String table, String keyColumn) {
         return dev.nexus.service.datamove.DataMove.TABLE_WIDE_ONLY_MARKER + "\n" + """
             SELECT 1
               FROM pg_catalog.pg_partition_tree('nexus.%s'::pg_catalog.regclass) pt

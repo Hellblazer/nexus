@@ -41,6 +41,7 @@ from tests.db._endpoint_asserts import quoted_endpoint
 #: carries the real floor, whatever it is; hard-coding the literal made every
 #: floor bump fail CI here (v6.9.0 release, 2026-07-14).
 _FLOOR_STR = ".".join(str(p) for p in _FLOOR_TUPLE)
+_ABOVE_FLOOR_STR = ".".join(str(p) for p in (*_FLOOR_TUPLE[:2], _FLOOR_TUPLE[2] + 1))
 
 @pytest.fixture(autouse=True)
 def _clear_env(monkeypatch):
@@ -317,19 +318,19 @@ def test_probe_at_release_floor_passes():
 
 def test_probe_above_release_floor_passes():
     def fake_get(url: str, timeout: float) -> httpx.Response:
-        return _resp(200, _version_body(release_version="0.2.0"))
+        return _resp(200, _version_body(release_version=_ABOVE_FLOOR_STR))
 
     caps = probe_managed_service(base_url="https://x", http_get=fake_get)
-    assert caps.release_version == "0.2.0"
+    assert caps.release_version == _ABOVE_FLOOR_STR
 
 
 def test_probe_v_prefixed_release_version_parses():
-    # A self-hosted service tagging "v0.2.0" must not be misread as below-floor.
+    # A self-hosted service tagging "vX.Y.Z" must not be misread as below-floor.
     def fake_get(url: str, timeout: float) -> httpx.Response:
-        return _resp(200, _version_body(release_version="v0.2.0"))
+        return _resp(200, _version_body(release_version=f"v{_ABOVE_FLOOR_STR}"))
 
     caps = probe_managed_service(base_url="https://x", http_get=fake_get)
-    assert caps.release_version == "v0.2.0"
+    assert caps.release_version == f"v{_ABOVE_FLOOR_STR}"
 
 
 def test_probe_trimmed_payload_passes_and_defaults_optional_fields():

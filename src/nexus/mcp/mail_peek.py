@@ -11,14 +11,17 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
 * **Whose mail.** The engine reads the mailbox of the identity the request's token names
   (``POST /v1/tuples/mailbox_peek``, owner-only); nothing here names a mailbox. Under Codex the token is the calling
   thread's (``thread_identity``), under Claude the session's.
+* **No identity.** A Codex thread has none until its first nexus tool call, and this look never makes one
+  (nexus-fban1). Such a thread has no mailbox, so the answer is empty, with no engine read. An engine that could not be
+  asked whether the thread has one is a failure, not this.
 * **What moves.** The cursor is per thread (Codex) or per session (Claude), in memory: a reference is shown once, a
   restart shows pending mail again once (Sam, OQ4 / nexus-c6t9v.1.1). A prompt cancelled while reading or resolving
   senders leaves the last shown cursor in place (Step 16).
 * **Sender labels.** Each line says who the message claims to be from and whether the engine backs it: confirmed,
   mismatch (the engine resolves the sender's session to another identity) or unresolved (it could not be looked up).
   The three are worded apart; an unresolved sender is never called a mismatch (``tuple_sender``).
-* **Failure.** No usable token (no network call), a refused or failed read, a read past the deadline and an open breaker
-  all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. One variant: a thread whose
+* **Failure.** No usable token on a thread that may have mail (no network call), a refused or failed read, a read past
+  the deadline and an open breaker all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. One variant: a thread whose
   identity a running process holds has no token and says so, :data:`NOTICE_HELD` (the same sentence, then the holder's pid
   in a fixed shape; a deliberate extension of OQ9, nexus-c6t9v.2.16). An engine without
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
@@ -92,6 +95,8 @@ class Deps:
     #: Who holds the identity this thread is waiting for (``pid 4101``), or ``""``: said in place of the fixed notice when
     #: there is no token because a running process holds the thread's identity (RDR-268 Open Question 3).
     held_by: Callable[[], str] = lambda: ""
+    #: Whether the thread of the call has no identity at all, so no mailbox: there is no token and nothing went wrong.
+    no_identity: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -179,6 +184,13 @@ def _count_failure(now: float, why: str) -> None:
         if _STATE.failures >= BREAKER_FAILURES:
             _STATE.open_until = now + BREAKER_SKIP_S
     _log.warning("mailbox_peek_unchecked", why=why, failures=_STATE.failures)
+
+
+def _count_success() -> None:
+    """The engine answered: the breaker counts consecutive failures, so the run starts again."""
+    with _STATE.lock:
+        _STATE.failures = 0
+        _STATE.open_until = 0.0
 
 
 def breaker_open() -> bool:
@@ -338,6 +350,13 @@ def _held_by(deps: Deps) -> str:
     return who if re.fullmatch(r"pid [0-9]{1,10}( on [A-Za-z0-9._-]{1,64})?", who or "") else ""
 
 
+def _no_identity(deps: Deps) -> bool:
+    try:
+        return bool(deps.no_identity())
+    except Exception:  # noqa: BLE001 -- not known to have none: the fixed notice stands
+        return False
+
+
 def _check_cancelled() -> None:
     """The MCP SDK runs sync tools in an AnyIO worker. Check the request scope there, not in the engine thread."""
     from anyio import from_thread  # noqa: PLC0415
@@ -360,9 +379,14 @@ def _peek(deps: Deps) -> str:
         record = deps.token()
     except Exception:  # noqa: BLE001 -- a session conflict is "no token" here
         record = None
-    if record is None:
+    if record is None:  # no token: no network call, nothing for the breaker
         who = _held_by(deps)
-        return response(NOTICE_HELD.format(who=who) if who else NOTICE_UNCHECKED)  # no token: no network call, nothing for the breaker
+        if who:
+            return response(NOTICE_HELD.format(who=who))
+        if not _no_identity(deps):
+            return response(NOTICE_UNCHECKED)
+        _count_success()  # the engine answered that this thread has none: a run of failures ends here
+        return response("")
     held = getattr(record, "token", None)
     scope = deps.scope()
     supported = _STATE.capability
@@ -399,9 +423,7 @@ def _peek(deps: Deps) -> str:
     except Exception as exc:  # noqa: BLE001
         return _failed(deps, f"read:{type(exc).__name__}")
     # The breaker measures engine reads. Sender lookups can outlast failures on other threads.
-    with _STATE.lock:
-        _STATE.failures = 0
-        _STATE.open_until = 0.0
+    _count_success()
     _check_cancelled()  # includes the re-read after a refused token
     rows = _labelled(refs, deps.identity_of())
     with _STATE.lock:
@@ -468,5 +490,12 @@ def _held_by_thread() -> str:
     return thread_identity.held_by()
 
 
+def _no_identity_thread() -> bool:
+    from nexus.mcp import thread_identity  # noqa: PLC0415
+
+    return thread_identity.no_identity()
+
+
 def default_deps() -> Deps:
-    return Deps(scope=_scope, token=_token, capability=_capability, read=_read, identity_of=_identity_of, held_by=_held_by_thread)
+    return Deps(scope=_scope, token=_token, capability=_capability, read=_read, identity_of=_identity_of, held_by=_held_by_thread,
+                no_identity=_no_identity_thread)

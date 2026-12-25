@@ -38,7 +38,8 @@ import java.util.function.Function;
  *   <li>Execute {@code SELECT set_config(?, ?, true)} with both the GUC name and the
  *       tenant bound as parameters (injection-safe; nexus-4okz4 increment 4 — the name
  *       was concatenated pre-increment-4 on a since-corrected belief that set_config
- *       could not bind it).</li>
+ *       could not bind it). If this or step 2 finds the connection lost (nexus-lyfv5), it is
+ *       discarded and steps 1 to 3 run again on another; nothing from step 4 on is ever repeated.</li>
  *   <li>Pass the stamped connection to the caller as a {@link DSLContext}.</li>
  *   <li>Commit on success, rollback on exception.</li>
  *   <li>Restore {@code autoCommit=true} and return the connection to the pool.</li>
@@ -100,17 +101,22 @@ public final class TenantScope {
     private static final Map<DataSource, Semaphore> ADMISSION =
         Collections.synchronizedMap(new IdentityHashMap<>());
 
-    private static final int DEFAULT_POOL_SIZE = 10;
+    /**
+     * The pool size an engine runs with when {@code NX_POOL_SIZE} is unset ({@code Main} reads it from here). 12, up from 10 on
+     * 2026-12-22 (nexus-w47y6.19): the partitioned search's default 10 arm permits need a pool of at least 12 to leave two
+     * connections for everything that is not an arm (before export and import sessions, which hold connections too).
+     */
+    public static final int DEFAULT_POOL_SIZE = 12;
     /** HikariCP's own default connection timeout, the wait used when the DataSource is not a Hikari pool. */
     static final long DEFAULT_TIMEOUT_MS = 30_000L;
 
     /**
      * The longest {@code dataSource} makes a caller wait for a connection: the Hikari pool's configured
      * connection timeout, else {@link #DEFAULT_TIMEOUT_MS}. The one place this is read, so the admission
-     * wait here and the request ledger's lease margin (RDR-222: the lease covers two of these waits)
-     * cannot drift apart (nexus-yye8l.20).
+     * wait here and the request ledger's lease margin (RDR-222: the lease covers two of these waits, not the
+     * third a lost connection's second borrow can add) cannot drift apart (nexus-yye8l.20).
      */
-    static long connectionTimeoutMs(DataSource dataSource) {
+    public static long connectionTimeoutMs(DataSource dataSource) {
         if (dataSource instanceof com.zaxxer.hikari.HikariDataSource hikari && hikari.getConnectionTimeout() > 0) {
             return hikari.getConnectionTimeout();
         }
@@ -245,6 +251,9 @@ public final class TenantScope {
      * way it was when it was computed after the stamp; if it throws, the transaction is rolled back and the
      * connection returned like any {@code work} failure. The tenant is stamped first in the statement and
      * the batch's settings follow in the order they were added.
+     *
+     * <p>{@code settings} is called once per borrow-and-stamp attempt, so a second time when the first
+     * connection turned out to be lost (nexus-lyfv5): it must be safe to repeat.
      */
     public <T> T withTenant(String tenant, java.util.function.Consumer<PgSession.GucBatch> settings,
                             Function<DSLContext, T> work) {
@@ -299,34 +308,13 @@ public final class TenantScope {
                               Function<DSLContext, T> work) {
         Connection conn = null;
         try {
-            conn = dataSource.getConnection();
-            // Mandatory: SET LOCAL is a no-op outside a transaction.
-            // Pool default is autoCommit=true; we toggle to false for the txn.
-            conn.setAutoCommit(false);
-
-            // Hand stamped context to caller — the ONLY DSLContext path
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            StrictWriterCensus.install(ctx);   // off unless -Dnexus.writer.census is set (RDR-229 P3.5a)
-            ExecuteListenerSeam.apply(ctx);    // a test's statement listener (RDR-264 Step 4); empty in production
-
-            // Stamp the GUC via the set_config(...) FUNCTION (nexus-4okz4 increment 4):
-            // unlike the `SET LOCAL x = y` STATEMENT syntax (which cannot bind the
-            // setting name — no parameter placeholder is legal there), set_config is a
-            // regular SQL function and ALL THREE arguments bind, including the name —
-            // PgSession.setLocal already established this exact idiom for the same
-            // function. The PERMITTED_GUCS allowlist check above stays as defense in
-            // depth (a programming-error guard, not an injection necessity now that the
-            // name is bound rather than concatenated).
-            // nexus-u9zkn: the stamp is the first read of the borrow and runs before any path sets its
-            // statement bound, so it gets its own network bound, removed again before the work runs.
-            // nexus-wym0l: the caller's own settings ride in the same statement as the stamp. The batch binds
-            // the stamp's network bound around that one statement, then the caller's statement bound when it
-            // set one, else none (see GucBatch#apply).
-            PgSession.GucBatch batch = PgSession.gucBatch(ctx).stamp(gucName, tenant);
-            if (settings != null) {
-                settings.accept(batch);
-            }
-            batch.apply(conn);
+            // nexus-lyfv5: a backend that has gone shows up at the stamp, the first traffic on a pooled
+            // connection. Borrow-and-stamp is retried then; work has not started, so nothing runs twice.
+            var borrowed = LostConnectionRetry.borrow(dataSource, poolSize, "tenant_scope",
+                c -> stampedContext(c, tenant, gucName, settings),   // the ONLY DSLContext path
+                c -> LostConnectionRetry.discard(c, "tenant_scope", tenant));
+            conn = borrowed.connection();
+            DSLContext ctx = borrowed.value();
 
             T result = work.apply(ctx);
 
@@ -336,38 +324,54 @@ public final class TenantScope {
 
         } catch (SQLException e) {
             log.error("event=tenant_scope_sql_error tenant={} guc={}", tenant, gucName, e);
-            rollback(conn);
+            LostConnectionRetry.rollback(conn, "tenant_scope", tenant);
             throw new RuntimeException("SQL error in tenant scope for tenant: " + tenant, e);
         } catch (RuntimeException e) {
             log.debug("event=tenant_scope_rollback tenant={} guc={} reason={}", tenant, gucName, e.getMessage());
-            rollback(conn);
+            LostConnectionRetry.rollback(conn, "tenant_scope", tenant);
             throw e;  // propagate caller exception unchanged
         } finally {
             if (conn != null) {
-                // Two independent try-catch blocks so conn.close() is ALWAYS attempted
-                // even if setAutoCommit throws (e.g. dead PG connection).
-                try {
-                    conn.setAutoCommit(true);  // restore pool default before return
-                } catch (SQLException e) {
-                    log.warn("event=restore_autocommit_failed tenant={}", tenant);
-                }
-                try {
-                    conn.close();  // returns connection to HikariCP pool
-                } catch (SQLException e) {
-                    log.warn("event=connection_close_failed tenant={}", tenant);
-                }
+                LostConnectionRetry.release(conn, "tenant_scope", tenant);
             }
         }
     }
 
-    private void rollback(Connection conn) {
-        if (conn != null) {
-            try {
-                conn.rollback();
-            } catch (SQLException e) {
-                log.error("event=rollback_failed", e);
-            }
+    /**
+     * Open the transaction on {@code conn} and stamp it: the tenant, then the caller's own settings, in one
+     * statement. Everything here is repeatable on another connection, which is what
+     * {@link LostConnectionRetry#borrow} relies on.
+     */
+    private static DSLContext stampedContext(Connection conn, String tenant, String gucName,
+                                             java.util.function.Consumer<PgSession.GucBatch> settings)
+            throws SQLException {
+        // Mandatory: SET LOCAL is a no-op outside a transaction.
+        // Pool default is autoCommit=true; we toggle to false for the txn.
+        conn.setAutoCommit(false);
+
+        DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+        StrictWriterCensus.install(ctx);   // off unless -Dnexus.writer.census is set (RDR-229 P3.5a)
+        ExecuteListenerSeam.apply(ctx);    // a test's statement listener (RDR-264 Step 4); empty in production
+
+        // Stamp the GUC via the set_config(...) FUNCTION (nexus-4okz4 increment 4):
+        // unlike the `SET LOCAL x = y` STATEMENT syntax (which cannot bind the
+        // setting name — no parameter placeholder is legal there), set_config is a
+        // regular SQL function and ALL THREE arguments bind, including the name —
+        // PgSession.setLocal already established this exact idiom for the same
+        // function. The PERMITTED_GUCS allowlist check above stays as defense in
+        // depth (a programming-error guard, not an injection necessity now that the
+        // name is bound rather than concatenated).
+        // nexus-u9zkn: the stamp is the first read of the borrow and runs before any path sets its
+        // statement bound, so it gets its own network bound, removed again before the work runs.
+        // nexus-wym0l: the caller's own settings ride in the same statement as the stamp. The batch binds
+        // the stamp's network bound around that one statement, then the caller's statement bound when it
+        // set one, else none (see GucBatch#apply).
+        PgSession.GucBatch batch = PgSession.gucBatch(ctx).stamp(gucName, tenant);
+        if (settings != null) {
+            settings.accept(batch);
         }
+        batch.apply(conn);
+        return ctx;
     }
 
     /**

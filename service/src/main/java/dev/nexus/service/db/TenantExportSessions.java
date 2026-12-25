@@ -418,8 +418,10 @@ public final class TenantExportSessions implements AutoCloseable {
         Connection held = null;
         boolean published = false;
         try {
-            held = dataSource.getConnection();
-            String snapshotId = exportSnapshot(held);
+            var borrowed = LostConnectionRetry.borrow(dataSource, TenantScope.DEFAULT_POOL_SIZE, "export_session_open",
+                TenantExportSessions::exportSnapshot, c -> endHeld(c, "open_failed", tenant));
+            held = borrowed.connection();
+            String snapshotId = borrowed.value();
             TenantExportReads.Header header = reads.header(snapshotId, tenant);
             Session session = new Session(UUID.randomUUID().toString(), tenant, snapshotId, held, clock.instant());
             synchronized (lock) {
@@ -812,16 +814,18 @@ public final class TenantExportSessions implements AutoCloseable {
     /** Ends a held transaction and returns its connection; never throws. */
     private static void endHeld(Connection conn, String why, String tenant) {
         if (conn == null) return;
-        try {
-            conn.rollback();
-        } catch (SQLException e) {
-            log.warn("event=export_held_rollback_failed why={} tenant={} error={}", why, tenant, e.getMessage());
-        }
-        try {
-            conn.setReadOnly(false);
-            conn.setAutoCommit(true);
-        } catch (SQLException e) {
-            log.warn("event=export_held_restore_failed why={} tenant={} error={}", why, tenant, e.getMessage());
+        if (!LostConnectionRetry.isClosed(conn)) {   // a connection the pool evicted has nothing left to undo
+            try {
+                conn.rollback();
+            } catch (SQLException e) {
+                log.warn("event=export_held_rollback_failed why={} tenant={} error={}", why, tenant, e.getMessage());
+            }
+            try {
+                conn.setReadOnly(false);
+                conn.setAutoCommit(true);
+            } catch (SQLException e) {
+                log.warn("event=export_held_restore_failed why={} tenant={} error={}", why, tenant, e.getMessage());
+            }
         }
         try {
             conn.close();

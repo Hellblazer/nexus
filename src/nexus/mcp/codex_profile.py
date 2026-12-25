@@ -33,7 +33,7 @@ DROPPED_TOOLS: frozenset[str] = CLAUDE_ONLY_TOOLS | DEPRECATED_ALIASES
 #: Tools only a Codex host serves (registered ahead of the profile, in ``nexus.mcp.core``): ``ci_push_claim`` has no Claude counterpart,
 #: because a Claude session's own push is stamped by its identity without one (nexus-o5x5r); ``ci_owner_ack`` is the one board write a
 #: mail-woken Codex turn may make, because a Claude session acks with ``nx ci ack`` in its shell (nexus-gpuil).
-CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim", "ci_owner_ack"})
+CODEX_ONLY_TOOLS: frozenset[str] = frozenset({"ci_push_claim", "ci_owner_ack", "identity_promote"})
 
 #: What Codex allows a tool spec and all agent-plugin specs together, in bytes of the compact ``tools/list`` entry.
 MAX_TOOL_SPEC_BYTES: int = 8_000
@@ -60,7 +60,7 @@ def codex_annotations(name: str, current: ToolAnnotations | None) -> ToolAnnotat
 
 
 #: A tool description keeps whole paragraphs, in order, while they fit; the first paragraph is always kept.
-DESCRIPTION_LIMIT: int = 320
+DESCRIPTION_LIMIT: int = 270
 #: An argument description is cut at a sentence end (or a word) at or under this many characters.
 ARGUMENT_LIMIT: int = 130
 #: Arguments whose whole description a caller needs: ``setup``'s modes are listed there, and ``tuple_ack``'s reply has a shape.
@@ -163,8 +163,13 @@ def compact_schema(schema: dict[str, Any], keep: frozenset[str] | None = frozens
 
 
 def apply_codex_profile(server: Any) -> None:
-    """Drop the Claude-only tools of *server* and shrink what is left. Idempotent."""
+    """Register thread-only tools on nexus, drop Claude-only tools and compact the specs. Idempotent."""
     manager = server._tool_manager
+    if server.name == "nexus" and manager.get_tool("identity_promote") is None:
+        from nexus.mcp.thread_identity import identity_promote  # noqa: PLC0415 — only the Codex nexus server
+
+        server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True),
+                    structured_output=False)(identity_promote)
     for tool in list(manager.list_tools()):
         if tool.name in DROPPED_TOOLS:
             manager.remove_tool(tool.name)

@@ -112,3 +112,31 @@ def test_innocent(request):
     result = pytester.runpytest_inprocess("-p", "no:randomly", "-p", "no:cacheprovider", "-q")
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*attempt(s) to write the real user PATH were refused*"])
+
+
+def test_a_test_that_promotes_a_user_path_entry_leaves_the_next_test_its_own_path(pytester) -> None:
+    """``ensure_user_path`` also prepends to the process PATH, joined with ``;``. A test that drove it on POSIX left
+    ``<tmp>/bin;<first entry>`` behind, which loses the first entry (the venv's ``bin``) for the rest of the
+    worker: ``nx-hook`` was then not found by ``test_hook_launcher_uv`` (nexus-lyfv5)."""
+    pytester.makeconftest('pytest_plugins = ["tests._user_path_guard"]\n')
+    pytester.makepyfile(
+        test_promote='''
+import os
+
+from nexus._install import generation_core as gen_core
+
+BEFORE = []
+
+
+def test_promotes(tmp_path):
+    BEFORE.append(os.environ["PATH"])
+    result = gen_core.ensure_user_path(tmp_path / "bin", uv_bin=tmp_path / "uv")
+    assert result.process_changed and os.environ["PATH"] != BEFORE[0]
+
+
+def test_the_next_one():
+    assert os.environ["PATH"] == BEFORE[0]
+'''
+    )
+    result = pytester.runpytest_inprocess("-p", "no:randomly", "-p", "no:cacheprovider", "-q")
+    result.assert_outcomes(passed=2)

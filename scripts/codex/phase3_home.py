@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from phase3_appserver import minimal_env
+from phase3_appserver import minimal_env, opt_out_of_telemetry
 
 log = structlog.get_logger(__name__)
 
@@ -260,6 +260,7 @@ class Sandbox:
         self.tools = self.work / "uv-tools"
         for d in (self.codex_home, self.home, self.home / "tmp", self.home / "nexus-config", self.project, self.logs):
             d.mkdir(parents=True, exist_ok=True)
+        opt_out_of_telemetry(self.home / "nexus-config", home=self.home)  # a throwaway home is a fresh install to the beacon (nexus-c6t9v)
         config = self.codex_home / "config.toml"
         if not config.exists():
             # Credentials, if the caller passes any, stay in the throwaway auth.json and never reach the OS keychain.

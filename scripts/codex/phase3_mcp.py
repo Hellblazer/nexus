@@ -33,6 +33,7 @@ class McpStdio:
         child = dict(env)
         child.setdefault("HOME", str(cwd / "home"))
         child.setdefault("NEXUS_CONFIG_DIR", str(cwd / "nexus-config"))
+        child["NX_NO_TELEMETRY"] = "1"  # forced: a run's own config dir is a fresh install to the install beacon (nexus-c6t9v)
         self.proc = subprocess.Popen(command, env=child, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, encoding="utf-8", start_new_session=True)
         self._out: queue.Queue[dict[str, Any] | None] = queue.Queue()

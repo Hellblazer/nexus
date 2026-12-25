@@ -174,6 +174,24 @@
               "mcp-connect-wait"
             ],
             "timeout": 50
+          },
+          {
+            "type": "command",
+            "command": "uv",
+            "args": [
+              "tool",
+              "run",
+              "--directory",
+              "${CLAUDE_PLUGIN_ROOT}",
+              "--no-config",
+              "--quiet",
+              "--python",
+              ">=3.12",
+              "python",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/nx_hook_shim.py",
+              "continuation-check"
+            ],
+            "timeout": 55
           }
         ]
       },

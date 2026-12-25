@@ -41,9 +41,9 @@
 # Required env:
 #   BUNDLE_PREFIX   absolute install prefix (configure --prefix); also the tree root.
 # Optional env:
-#   PG_VERSION              default 17.5   (PG major aligned on 17; nexus-41bso)
-#   PGVECTOR_VERSION        default v0.8.7 (>=0.8 is the RDR-155 iterative_scan floor)
-#   PG_BACKGROUND_VERSION   default v2.0.4 (nexus-f3yqd.2). Must be a version listed in
+#   PG_VERSION              default 19.0 (RDR-272)
+#   PGVECTOR_VERSION        default v1.0.0 (>=0.8 is the RDR-155 iterative_scan floor)
+#   PG_BACKGROUND_VERSION   default v2.0.5 (nexus-f3yqd.2). Must be a version listed in
 #                           pg_background_pinned_commit below: the clone is refused unless
 #                           its HEAD is the pinned commit (a tag can be moved, a commit
 #                           cannot). The pin lives here only, so the cache key's script
@@ -63,9 +63,9 @@
 set -euo pipefail
 
 : "${BUNDLE_PREFIX:?BUNDLE_PREFIX (absolute install prefix) is required}"
-PG_VERSION="${PG_VERSION:-17.5}"
-PGVECTOR_VERSION="${PGVECTOR_VERSION:-v0.8.7}"
-PG_BACKGROUND_VERSION="${PG_BACKGROUND_VERSION:-v2.0.4}"
+PG_VERSION="${PG_VERSION:-19.0}"
+PGVECTOR_VERSION="${PGVECTOR_VERSION:-v1.0.0}"
+PG_BACKGROUND_VERSION="${PG_BACKGROUND_VERSION:-v2.0.5}"
 # Default to a private scratch dir we own (and clean up). If the caller supplies
 # WORK_DIR we leave it untouched on exit — it's theirs.
 if [ -z "${WORK_DIR:-}" ]; then
@@ -123,11 +123,34 @@ install_prereqs() {
 configure_flags=( "--prefix=${BUNDLE_PREFIX}"
                   --without-icu --without-zlib --without-readline --without-openssl )
 
+# SHA-256 of the upstream tarballs and Git tag targets measured 2026-12-23.
+# Keep the Windows builder in sync. Qualification adds choices, never changes the defaults.
+source_pin() {
+    case "$1" in
+        pg:17.5) echo "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8" ;;
+        pg:17.12) echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55" ;;
+        pg:19.0) echo "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d" ;;
+        pgvector:v0.8.7) echo "f37c13f68b57d2c3472b2214fbcff699d6d34876" ;;
+        pgvector:v1.0.0) echo "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc" ;;
+        *) echo "FATAL: no source pin for $1" >&2; return 1 ;;
+    esac
+}
+
 build_pg() {
-    local njobs target
+    local njobs target want actual
+    want="$(source_pin "pg:$PG_VERSION")" || return 1
     log "build PostgreSQL ${PG_VERSION} -> ${BUNDLE_PREFIX} (${uname_s})"
     cd "$WORK_DIR"
     curl -fsSL "https://ftp.postgresql.org/pub/source/v${PG_VERSION}/postgresql-${PG_VERSION}.tar.bz2" -o pg.tar.bz2
+    if command -v sha256sum >/dev/null; then
+        actual="$(sha256sum pg.tar.bz2)"
+    else
+        actual="$(shasum -a 256 pg.tar.bz2)"
+    fi
+    if [ "${actual%% *}" != "$want" ]; then
+        echo "FATAL: PostgreSQL $PG_VERSION source mismatch: $actual expected $want" >&2
+        return 1
+    fi
     tar -xjf pg.tar.bz2
     cd "postgresql-${PG_VERSION}"
 
@@ -150,13 +173,24 @@ build_pg() {
     # does NOT build contrib — the bundle would be missing pg_trgm and the full
     # migration would fail.
     make -s -C contrib/pg_trgm install >/dev/null
+    # PG 19's physical GIN check lives in amcheck 1.5. Keep PG 17 unchanged.
+    if [ "${PG_VERSION%%.*}" = 19 ]; then
+        make -s -C contrib/amcheck install >/dev/null
+    fi
 }
 
 build_pgvector() {
+    local want actual
+    want="$(source_pin "pgvector:$PGVECTOR_VERSION")" || return 1
     log "build pgvector ${PGVECTOR_VERSION} against ${BUNDLE_PREFIX}/bin/pg_config"
     cd "$WORK_DIR"
     git clone --depth 1 --branch "${PGVECTOR_VERSION}" https://github.com/pgvector/pgvector.git
     cd pgvector
+    actual="$(git rev-parse HEAD)"
+    if [ "$actual" != "$want" ]; then
+        echo "FATAL: pgvector $PGVECTOR_VERSION source mismatch: $actual expected $want" >&2
+        return 1
+    fi
     # OPTFLAGS="" — a DISTRIBUTED bundle must never carry the builder's CPU
     # ISA. pgvector's stock Makefile defaults OPTFLAGS to -march=native, so
     # the built vector.so executes only on CPUs at least as capable as the
@@ -176,6 +210,7 @@ build_pgvector() {
 pg_background_pinned_commit() {
     case "$1" in
         v2.0.4) echo "c1db2540408ce4626ea21bc97572ff43b1a19ff3" ;;
+        v2.0.5) echo "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93" ;;
         *) return 1 ;;
     esac
 }
@@ -417,6 +452,15 @@ verify_and_mark() {
         test -n "$ver" || { echo "${ctl}.control names no default_version"; exit 1; }
         has_default_script "${sharedir}/extension" "$ctl" "$ver" || { echo "missing a ${ctl}--${ver}.sql (or ${ctl}--*--${ver}.sql) script in ${sharedir}/extension"; ls -la "${sharedir}/extension"; exit 1; }
     done
+    if [ "${PG_VERSION:-}" = 19.0 ]; then
+        local ext="${sharedir}/extension" script
+        test -s "${pkglib}/amcheck.${vector_lib##*.}" || { echo "missing amcheck library"; exit 1; }
+        test -s "$ext/amcheck.control" && [ "$(control_default_version "$ext/amcheck.control")" = 1.5 ] ||
+            { echo "missing amcheck.control or unexpected default version"; exit 1; }
+        for script in 1.0 1.0--1.1 1.1--1.2 1.2--1.3 1.3--1.4 1.4--1.5; do
+            test -s "$ext/amcheck--$script.sql" || { echo "missing amcheck--$script.sql"; exit 1; }
+        done
+    fi
     # Licence notices (install_licenses): the PostgreSQL License needs one in every copy.
     for lic in licenses/postgresql-COPYRIGHT.txt licenses/pgvector-LICENSE.txt licenses/pg_background-LICENSE.txt THIRD-PARTY-NOTICES.txt; do
         test -f "${BUNDLE_PREFIX}/${lic}" || { echo "missing ${BUNDLE_PREFIX}/${lic}"; exit 1; }

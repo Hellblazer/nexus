@@ -68,18 +68,20 @@ final class TenantImportStaging {
 
     /** The live non-generated columns of every exported registry table, by name; a table the target lacks is absent. */
     Map<String, List<TargetColumn>> targetColumns() {
-        try (Connection conn = dataSource.getConnection()) {
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            Map<String, List<TargetColumn>> out = new LinkedHashMap<>();
-            for (ExportTable t : TenantExport.TABLES) {
-                if (!t.exported()) continue;
-                List<TargetColumn> cols = liveColumns(ctx, t);
-                if (!cols.isEmpty()) out.put(t.name(), cols);
+        return LostConnectionRetry.repeatable(dataSource, "import_target_columns", () -> {
+            try (Connection conn = dataSource.getConnection()) {
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                Map<String, List<TargetColumn>> out = new LinkedHashMap<>();
+                for (ExportTable t : TenantExport.TABLES) {
+                    if (!t.exported()) continue;
+                    List<TargetColumn> cols = liveColumns(ctx, t);
+                    if (!cols.isEmpty()) out.put(t.name(), cols);
+                }
+                return out;
+            } catch (SQLException e) {
+                throw new IllegalStateException("could not read the target's columns", e);
             }
-            return out;
-        } catch (SQLException e) {
-            throw new IllegalStateException("could not read the target's columns", e);
-        }
+        });
     }
 
     private static List<TargetColumn> liveColumns(DSLContext ctx, ExportTable table) {
@@ -116,17 +118,19 @@ final class TenantImportStaging {
     /** The names among {@code models} that the target's {@code embedding_models} does not hold. */
     List<String> missingModels(Collection<String> models) {
         if (models.isEmpty()) return List.of();
-        try (Connection conn = dataSource.getConnection()) {
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            Field<String> model = DSL.field(DSL.name("embedding_models", "embedding_model"), String.class);
-            Set<String> have = new LinkedHashSet<>(ctx.select(model)
-                .from(DSL.table(DSL.name("nexus", "embedding_models"))).where(model.in(models)).fetch(model));
-            List<String> missing = new ArrayList<>();
-            for (String m : models) if (!have.contains(m)) missing.add(m);
-            return missing;
-        } catch (SQLException e) {
-            throw new IllegalStateException("could not read embedding_models", e);
-        }
+        return LostConnectionRetry.repeatable(dataSource, "import_missing_models", () -> {
+            try (Connection conn = dataSource.getConnection()) {
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                Field<String> model = DSL.field(DSL.name("embedding_models", "embedding_model"), String.class);
+                Set<String> have = new LinkedHashSet<>(ctx.select(model)
+                    .from(DSL.table(DSL.name("nexus", "embedding_models"))).where(model.in(models)).fetch(model));
+                List<String> missing = new ArrayList<>();
+                for (String m : models) if (!have.contains(m)) missing.add(m);
+                return missing;
+            } catch (SQLException e) {
+                throw new IllegalStateException("could not read embedding_models", e);
+            }
+        });
     }
 
     /**
@@ -135,18 +139,20 @@ final class TenantImportStaging {
      */
     List<String> unservedVoyageModels(Collection<String> models, Collection<String> served) {
         if (models.isEmpty()) return List.of();
-        try (Connection conn = dataSource.getConnection()) {
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            Field<String> model = DSL.field(DSL.name("embedding_models", "embedding_model"), String.class);
-            Field<String> provider = DSL.field(DSL.name("embedding_models", "provider"), String.class);
-            Set<String> voyage = new LinkedHashSet<>(ctx.select(model)
-                .from(DSL.table(DSL.name("nexus", "embedding_models"))).where(model.in(models).and(provider.eq("voyage"))).fetch(model));
-            List<String> unserved = new ArrayList<>();
-            for (String m : models) if (voyage.contains(m) && !served.contains(m) && !unserved.contains(m)) unserved.add(m);
-            return unserved;
-        } catch (SQLException e) {
-            throw new IllegalStateException("could not read embedding_models", e);
-        }
+        return LostConnectionRetry.repeatable(dataSource, "import_unserved_models", () -> {
+            try (Connection conn = dataSource.getConnection()) {
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                Field<String> model = DSL.field(DSL.name("embedding_models", "embedding_model"), String.class);
+                Field<String> provider = DSL.field(DSL.name("embedding_models", "provider"), String.class);
+                Set<String> voyage = new LinkedHashSet<>(ctx.select(model)
+                    .from(DSL.table(DSL.name("nexus", "embedding_models"))).where(model.in(models).and(provider.eq("voyage"))).fetch(model));
+                List<String> unserved = new ArrayList<>();
+                for (String m : models) if (voyage.contains(m) && !served.contains(m) && !unserved.contains(m)) unserved.add(m);
+                return unserved;
+            } catch (SQLException e) {
+                throw new IllegalStateException("could not read embedding_models", e);
+            }
+        });
     }
 
     // ── emptiness ───────────────────────────────────────────────────────────────────────────────
@@ -199,29 +205,22 @@ final class TenantImportStaging {
     <T> T inTenantTransaction(String tenant, Function<DSLContext, T> work) {
         Connection conn = null;
         try {
-            conn = dataSource.getConnection();
-            conn.setAutoCommit(false);
-            conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
-            PgSession.GucBatch stamp = PgSession.gucBatch(ctx).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
-            stamp.set("statement_timeout", "30000");
-            stamp.apply(conn);
-            return work.apply(ctx);
+            var borrowed = LostConnectionRetry.borrow(dataSource, "import_check", c -> {
+                c.setAutoCommit(false);
+                c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
+                PgSession.GucBatch stamp = PgSession.gucBatch(ctx).stamp(TenantScope.DEFAULT_TENANT_GUC, tenant);
+                stamp.set("statement_timeout", "30000");
+                stamp.apply(c);
+                return ctx;
+            });
+            conn = borrowed.connection();
+            return work.apply(borrowed.value());
         } catch (SQLException e) {
             throw new IllegalStateException("import check failed", e);
         } finally {
             if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                    // the connection goes back either way
-                }
-                try {
-                    conn.setAutoCommit(true);
-                    conn.close();
-                } catch (SQLException ignored) {
-                    // nothing more to do
-                }
+                LostConnectionRetry.discard(conn, "import_check");
             }
         }
     }

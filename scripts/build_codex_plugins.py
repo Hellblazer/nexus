@@ -415,6 +415,14 @@ RULES: list[tuple[str, str, object]] = [
     ("llm-backend-bare", r"`?claude -p`?", "headless LLM"),
     ("claude-code-in-claude-code", r"in Claude Code its full name is `([^`]+)`", r"its full name is `\1`"),
     ("claude-code-mcp", r"in Claude Code look at `/mcp`", "look at `/mcp`"),
+    # ``nx dt path`` refuses by the Claude Code markers alone, so the rename below would promise Codex a
+    # refusal it does not get (nexus-1gmnm)
+    ("dt-path-refusal",
+     r"The command refuses a record excluded from AI, or a sensitive document, only when Claude Code runs it; "
+     r"there the refusal is final\. When it says it could not check, retry later\. In both cases do not look for "
+     r"the file another way\.",
+     "Under Codex the command does not refuse. A printed path is not permission to read a record excluded from AI "
+     "in DEVONthink, or a sensitive one."),
     ("claude-code", r"Claude Code", "Codex"),
     # -- Claude's scheduled-session and CI vocabulary, and the word "slash command" for a command skill
     ("ccr-agent-list", r", CCR remote agent", ""),
@@ -1017,9 +1025,11 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
     # Hash only the generated entry points and parts, never stale files from a previous render.
     for name in DESCRIPTIONS:
         package = output / "codex" / name
+        entry_points = [p for p in written if p.is_relative_to(package / "skills")
+                        and (p.name == "SKILL.md" or p.match("full-skill-*.md"))]
+        # Keyed on the relative parts, not the Path: WindowsPath ordering ignores case and would reorder the committed manifest.
         files = {p.relative_to(package).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in sorted(written) if p.is_relative_to(package / "skills")
-                 and (p.name == "SKILL.md" or p.match("full-skill-*.md"))}
+                 for p in sorted(entry_points, key=lambda p: p.relative_to(package).parts)}
         write(package / "skill-files.json", _json(files))
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
     write(output / CATALOG, _json({"name": title[0], "interface": {"displayName": title[1]},

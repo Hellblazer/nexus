@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nexus.catalog.note_ttl import note_ttl_days
+from nexus.dt_pages import DT_PDF_FACT, is_dt_pdf
 from nexus.metadata_schema import chunk_ttl_days
 
 #: The response-level instruction, first line of every text render. It
@@ -269,6 +270,8 @@ def entry_facts(entry: Any) -> dict[str, Any]:
         value = str(getattr(entry, key, "") or "").strip()
         if value:
             facts[key] = value
+    if is_dt_pdf(entry):  # nexus-1gmnm: not a provenance fact; the renders name the route to the pages
+        facts[DT_PDF_FACT] = True
     try:
         year = int(getattr(entry, "bib_year", 0) or getattr(entry, "year", 0) or 0)
     except (TypeError, ValueError):

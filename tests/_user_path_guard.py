@@ -9,7 +9,10 @@ rewrites the account's persistent PATH: on 2026-11-04, for about an hour, ``test
 test ran on Windows without ``machine_left_alone`` and left three ``...\\pytest-N\\...\\tools\\current\\bin`` entries
 in the real PATH on qwent (labrun-ojd audit, 2026-12-02).
 
-Two layers:
+The writers also prepend to the test process's own ``PATH``; each test gets its own ``PATH`` back (nexus-lyfv5:
+``test_self_install_bootstrap.py`` left the venv's ``bin`` off the worker's ``PATH``).
+
+Two layers against the persistent write:
 
 1. **The primary protection, per test, on every platform:** ``NX_USER_PATH_STORE`` is set to a file under the
    run's basetemp, so ``default_user_path_store`` returns a ``FileUserPath`` and a child process the test spawns
@@ -31,6 +34,7 @@ proves the teardown error through a nested session).
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 from collections.abc import Callable, Generator
 from typing import Any
@@ -95,6 +99,10 @@ def user_path_guard(
     # store writes it, and the test's own tmp_path is untouched: a test that counts its contents still can).
     name = hashlib.sha1(request.node.nodeid.encode()).hexdigest()[:16]
     monkeypatch.setenv(STORE_ENV, str(tmp_path_factory.getbasetemp() / "userpath" / f"{name}.txt"))
+    # The same writers prepend to this process's PATH, joined with ``;``, which on POSIX drops the first entry for
+    # every later test in the worker. Setting it to itself makes monkeypatch put it back.
+    if "PATH" in os.environ:
+        monkeypatch.setenv("PATH", os.environ["PATH"])
     guard = UserPathWriteGuard()
     winreg_module = request.config.stash.get(WINREG_OVERRIDE, None)
     if winreg_module is None and sys.platform == "win32":

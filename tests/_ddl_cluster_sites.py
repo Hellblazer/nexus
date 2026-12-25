@@ -210,7 +210,7 @@ _SH_NX_INIT = re.compile(
 )
 _SH_DOCKER_RUN = re.compile(r"(?:^|[\s;&|(`])docker\s+run\b")
 #: An image token: ``postgres``, ``postgres:17``, ``pgvector/pgvector:pg17``, ``registry/x/postgres:tag``.
-_SH_PG_IMAGE = re.compile(r"^(?:[\w.\-]+/)*(?:postgres|pgvector)(?:/[\w.\-]+)?(?::[\w.\-]+)?$")
+_SH_PG_IMAGE = re.compile(r"^(?:[\w.\-]+/)*(?:postgres|pgvector)(?:/[\w.\-]+)?(?::[\w.\-]+)?(?:@sha256:[0-9a-f]{64})?$")
 
 
 def _logical_lines(text: str) -> list[str]:

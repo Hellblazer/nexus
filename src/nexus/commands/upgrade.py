@@ -354,13 +354,14 @@ def _restart_engine_for_moves() -> str | None:
 
 
 def _report_pending_pg_bundle() -> None:
-    """``--dry-run``: say so when this install's PostgreSQL bundle lacks pg_background. Read-only, never raises."""
+    """``--dry-run``: say so when this install's PostgreSQL bundle is behind (no pg_background, or an older
+    PostgreSQL 17 bundle than the release gives it). Read-only, never raises."""
     try:
         import nexus.config as _config  # noqa: PLC0415 — deferred, keeps the CLI cold start light
         from nexus.daemon.binary_install import PINNED_SERVICE_TAG  # noqa: PLC0415 — deferred, as above
-        from nexus.daemon.pg_bundle_refresh import refresh_when_pg_background_is_missing  # noqa: PLC0415 — deferred, as above
+        from nexus.daemon.pg_bundle_refresh import refresh_outdated_bundle  # noqa: PLC0415 — deferred, as above
 
-        for line in refresh_when_pg_background_is_missing(
+        for line in refresh_outdated_bundle(
             PINNED_SERVICE_TAG, _config.nexus_config_dir(), dry_run=True, acquire=True,
         ):
             click.echo(line)

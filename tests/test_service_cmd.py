@@ -221,6 +221,39 @@ def test_revoke_success_and_no_match_exit_code() -> None:
     assert "ttl" in help_out.lower() or "cache" in help_out.lower()
 
 
+@pytest.mark.parametrize(("args", "method"), [
+    (["token", "issue", "--tenant", "t"], "issue_token"),
+    (["token", "rotate", "--tenant", "t"], "rotate_token"),
+    (["token", "revoke", "abc123"], "revoke_token"),
+], ids=["issue", "rotate", "revoke"])
+def test_a_lost_reply_says_the_outcome_is_unknown(monkeypatch: pytest.MonkeyPatch, args: list[str], method: str) -> None:
+    # nexus-lyfv5: the client does not resend a token write whose reply was lost, so the command says what to check.
+    def lost(*_args: object, **_kwargs: object) -> None:
+        raise httpx.ReadError("the reply was lost")
+
+    monkeypatch.setattr(_FakeStore, method, lost)
+    result = _run(args)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "outcome unknown" in result.output
+    assert "nx service token list" in result.output
+
+
+@pytest.mark.parametrize("never_sent", [httpx.ConnectError, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol])
+def test_a_request_that_never_left_is_not_reported_as_an_unknown_outcome(
+    monkeypatch: pytest.MonkeyPatch, never_sent: type[Exception],
+) -> None:
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise never_sent("never left")
+
+    monkeypatch.setattr(_FakeStore, "revoke_token", refused)
+    result = _run(["token", "revoke", "abc123"])
+
+    assert result.exit_code != 0
+    assert "outcome unknown" not in result.output
+
+
 def test_list_never_prints_plaintext_token() -> None:
     _FakeStore.list_result = [
         {"token_hash": "abcdef0123456789", "tenant": "t-a", "label": "ci",

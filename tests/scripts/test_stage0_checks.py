@@ -487,6 +487,44 @@ def test_step8_greps_flag_a_manifest_that_disagrees_with_pyproject(tmp_path: Pat
     assert [p for p in s0.step8_version_problems(root) if "conexus/.claude-plugin/plugin.json" in p] == []
 
 
+def _fake_nx(bin_dir: Path, version: str) -> Path:
+    bin_dir.mkdir(parents=True)
+    nx = bin_dir / "nx"
+    nx.write_text(f"#!/bin/sh\necho 'nx, version {version}'\n")
+    nx.chmod(0o755)
+    return bin_dir
+
+
+def _greps_detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: list[Path]) -> str:
+    """The step8 greps leg's detail for a tree at 9.9.9 with exactly *path* on PATH."""
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "9.9.9"\n')
+    monkeypatch.setenv("PATH", os.pathsep.join(str(p) for p in path))
+    return s0._step8_greps_leg().run(_ctx(tmp_path, repo=tmp_path)).detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake nx is a sh script; the release cut runs on macOS")
+@pytest.mark.parametrize("named_by", ["repo_dot_venv", "VIRTUAL_ENV", "sys_prefix"])
+def test_step8_greps_read_the_installed_nx_not_the_project_venvs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str) -> None:
+    """nexus-wdst1: under ``uv run`` the venv's bin leads PATH, so the editable nx (already the new version) was read as the installed one."""
+    venv = tmp_path / (".venv" if named_by == "repo_dot_venv" else "elsewhere")
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    if named_by == "VIRTUAL_ENV":
+        monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    if named_by == "sys_prefix":
+        setattr_in(monkeypatch, s0, "sys.prefix", str(venv))
+        setattr_in(monkeypatch, s0, "sys.base_prefix", str(tmp_path / "base"))
+    venv_bin = _fake_nx(venv / "bin", "9.9.9")
+    tool_bin = _fake_nx(tmp_path / "tool" / "bin", "9.9.8")
+
+    assert "already prints" not in _greps_detail(tmp_path, monkeypatch, [venv_bin, tool_bin])
+
+    (tool_bin / "nx").write_text("#!/bin/sh\necho 'nx, version 9.9.9'\n")
+    assert "nx --version already prints 9.9.9" in _greps_detail(tmp_path, monkeypatch, [venv_bin, tool_bin]), "the installed tool is still read"
+
+    (tool_bin / "nx").unlink()
+    assert "UNVERIFIED: nx is not on PATH outside this project's virtualenv" in _greps_detail(tmp_path, monkeypatch, [venv_bin, tool_bin]), "the venv's nx never stands in"
+
+
 def test_the_first_run_triage_gate_reads_the_two_closed_statuses_only() -> None:
     good = "F1 | fixed abc1234 | x | r\nF2 | accepted (Sam 2026-11-10, in chat) | x | r\n"
     assert s0.first_run_triage_problem(good) is None

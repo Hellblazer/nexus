@@ -62,22 +62,41 @@ foreground, and restarts nothing unless every step holds:
 Then every session restarts, so all of them come back on the same version.
 
 With --fresh each session first writes a continuation handoff to a path this
-script names (one per session: name, session id and time, so sessions on the
-same repo and branch never share the continuation command's default file),
-all sessions at once; then each is exited and started with a fresh context
-(no --resume, same name, flags, pane and cwd) with `cat <path>` as its first
-prompt on the command line. The ask goes as conexus mail to the session's own
+script names, <nexus config>/continuations/<identity id>/<nonce>.md (mode 0600, the config directory being
+NEXUS_CONFIG_DIR or ~/.config/nexus), all sessions at once; then each is exited and started with a fresh context
+(no --resume, same name, flags, pane and cwd, and NX_SEAT for a session that holds a seat) on the prompt `Restart
+continuation <nonce>: your verified continuation is in your context above; ...`. A handoff counts when it has the
+header naming identity, generation, nonce and expiry, every section of the continuation command with something
+under it, and `HANDOFF-COMPLETE <identity> <nonce>` last; one over 9000 characters is shown to the new session up
+to a section boundary and the session reads the rest from the file. Before each exit the script
+writes expected.json beside it (identity, generation, sha256, nonce, expiry 30 minutes) and the same into the plan;
+the new session's SessionStart check (setting restart_continuation_check, off by default) compares them with what
+started and puts "continuation verified" and the file's text into its context, or "continuation REFUSED (<reason>)"
+and no text. The done line says how many came back fresh and how many of those were given their verified
+continuation. A session with no identity or no seat cannot be verified: it is started on `cat <path>` and the log
+says why.
+
+The ask goes as conexus mail to the session's own
 mailbox when it was launched with the conexus channel (--channels
 plugin:conexus@nexus-plugins), so nothing is typed into its prompt and an
 unsent draft there is left alone through the ask; at the restart the draft is
-saved next to the handoff (<handoff>.draft.txt, mode 0600) and handed to the
+saved next to the handoff (<nonce>.draft.txt, mode 0600) and handed to the
 fresh session with it, since exiting clears the input box (a resumed session's
 draft is saved and its path logged). A draft holding pasted text or an image
 cannot be saved from the pane, so that session is left running. A mailed session that starts no
 turn within 60 s, a session without the channel, and a failed send are asked
 by typing instead, and skipped if the prompt holds a draft (nexus-cmqe8). A session whose handoff does not appear within
---handoff-timeout is left running, not restarted, unless --fallback-resume is
+--handoff-timeout is left running, not restarted (one whose file does not pass is told why, once, and given that
+long again to rewrite it), unless --fallback-resume is
 given, in which case it is restarted with --resume (2026-10-31, for 7.91.0).
+
+For a reboot: --fresh --handoffs-only writes the handoffs and records good for 24 h and restarts nothing; after
+the reboot, --from-plan <plan> relaunches that plan's sessions. A session whose fresh start verified its
+continuation is resumed, as is one the plan resumed, and one with no identity or seat, which was started
+unverified and is logged so. Every other one starts fresh on its continuation when the file
+is unchanged and the old session took no prompt since, and else resumes the old session; a fresh start that did not
+verify is never resumed, and the log says which of the two was done. A run that wrote continuations keeps its plan
+for this.
 
 A pane whose process is claude itself (no shell under it, as a `tmux new-window 'claude ...'` leaves it)
 would close with the exit and take the relaunch line with it (nexus-8rh0u: six windows in the 7.96.0
@@ -189,6 +208,7 @@ Usage:
 """
 import argparse
 import ctypes
+import functools
 import glob
 import hashlib
 import json
@@ -737,7 +757,9 @@ def relaunch_command(s: dict, fresh: bool = False, first_prompt: str = "") -> st
     # A session that holds a seat under another display name relaunches onto the SAME seat: Step 3's hook binds a
     # seat named by NX_SEAT (ensure_seat records it), where the `-n` display name would give it an ephemeral identity.
     seat = f"NX_SEAT={shlex.quote(s['nx_seat'])} " if s.get("nx_seat") else ""
-    return f"cd {shlex.quote(s['cwd'])} && {seat}{shlex.quote(CLAUDE)} " + " ".join(shlex.quote(a) for a in out)
+    # A launch onto a continuation turns the start check on for that process: the plugin's default is off.
+    check = f"{_cont().CHECK_ENV}=1 " if _cont().launch_nonce(first_prompt) else ""
+    return f"cd {shlex.quote(s['cwd'])} && {check}{seat}{shlex.quote(CLAUDE)} " + " ".join(shlex.quote(a) for a in out)
 
 
 def _vt(v: str) -> tuple[int, ...]:
@@ -1396,8 +1418,11 @@ def restart(s: dict, handoff: str = "") -> bool:
         # A prompt after the handoff means the session did work the handoff does not carry. Read
         # from the transcript, not statusUpdatedAt: plugin hooks move that timestamp on their own.
         worked_after = "handoff_prompts" in s and prompt_count(s["sessionId"]) > s["handoff_prompts"]
-        if not ok_file or worked_after:
+        accepted = (s.get("continuation") or {}).get("sha256")
+        changed = bool(ok_file and accepted and _cont().file_sha256(handoff) != accepted)
+        if not ok_file or worked_after or changed:
             why = (f"handoff {handoff} is gone or empty now" if not ok_file
+                   else f"handoff {handoff} changed after it was accepted" if changed
                    else f"it took a prompt after writing {handoff}")
             if not FALLBACK_RESUME:
                 log(f"SKIP {name}: {why}; left running, not restarted")
@@ -1417,17 +1442,24 @@ def restart(s: dict, handoff: str = "") -> bool:
     # ephemeral first is what lets the seat survive it; the relaunch path binds the seat by name or NX_SEAT.
     if seat := ensure_seat(s):
         log(f"{name}: {seat}")
+    first = ""
+    if handoff:  # before the exit, so a refused one leaves the session running; it may add the seat for NX_SEAT
+        first, refused = arm_continuation(s, handoff, draft)
+        if refused:
+            if not FALLBACK_RESUME:
+                log(f"SKIP {name}: REFUSED: {refused}; left running, not restarted")
+                return False
+            log(f"{name}: REFUSED: {refused}; falling back to --resume")
+            handoff = ""
     if not handoff:
         done, why = slash_restart(s)
         if done:
+            record_successor(s, s["sessionId"])  # the same session, resumed: it works on from here
             return True
         if why == SLASH_PENDING:
             log(f"SKIP {name}: {why}; left running, not restarted")
             return False
         log(f"{name}: /restart not taken ({why}); exiting and resuming instead")
-    first = ""
-    if handoff:
-        first = f"cat {handoff}" + (f" {draft}" if draft else "")
     cmd = relaunch_command(s, fresh=bool(handoff), first_prompt=first)
     if dev_channel_swapped(s):
         log(f"{name}: relaunching on --channels {PLUGIN_CHANNEL} instead of {DEV_CHANNEL_FLAG} server:nexus, "
@@ -1495,6 +1527,8 @@ def restart(s: dict, handoff: str = "") -> bool:
     finally:
         if kept:
             release_pane(s["pane"], *kept)
+    if handoff:
+        record_launch(s, "")  # it may bind the seat without ever registering a session file
     tmux("send-keys", "-t", pane, "-l", cmd)
     tmux("send-keys", "-t", pane, "Enter")
     # A fresh start registers slower than a resume (a new transcript, hooks, MCP servers);
@@ -1512,6 +1546,14 @@ def restart(s: dict, handoff: str = "") -> bool:
                 match = bool(d and d.get("sessionId") == s["sessionId"])
             if (match and int(d.get("pid", 0)) != s["pid"]
                     and str(d.get("tmux", "")).rsplit(".", 1)[-1] == pane and alive(int(d["pid"]))):
+                # A resume is its own successor; a fresh start is one only once its start check verifies it, except
+                # where no check can run (no identity or seat: it was typed `cat`), which is recorded as unverified.
+                if not handoff:
+                    record_successor(s, str(d.get("sessionId")))
+                elif (s.get("continuation") or {}).get("armed"):
+                    record_launch(s, str(d.get("sessionId")))
+                else:
+                    record_successor(s, str(d.get("sessionId")), unverified=True)
                 if not handoff:
                     log(f"OK {name}: resumed {'late ' if late else ''}as pid {d['pid']}")
                     RESULTS[s["sessionId"]] = "resumed"
@@ -1523,7 +1565,7 @@ def restart(s: dict, handoff: str = "") -> bool:
         time.sleep(1)
     if handoff:
         log(f"WARN {name}: relaunched fresh in {pane} but no session file appeared within 180s; "
-            f"check the pane and give it `cat {handoff}` yourself")
+            f"exit what runs in {pane}, then run: {relaunch_hint(s)}")
         raise RelaunchStalled(f"{name}: relaunched fresh in {pane}, no session file within 180s", s, pane)
     log(f"WARN {name}: relaunched in {pane} but no session file appeared within 60s; check the pane")
     raise RelaunchStalled(f"{name}: relaunched in {pane}, no session file within 60s", s, pane)
@@ -1534,40 +1576,71 @@ _SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 _OTHER_ESCAPE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-ln-z]|\][^\x07]*\x07|[()][A-Za-z0-9])")
 
 
-def typed_text(line: str) -> str:
-    """The characters of a captured pane line (``capture-pane -e``) that are not drawn dim.
+#: Foreground colours Claude Code draws its ghost text in where it does not use SGR 2: bright black (the light-ansi
+#: theme) and the greys of the 256-colour and truecolour themes (light: 38;5;240, or 38;2;95;95;95 in truecolour).
+_GREY_256 = frozenset({8, 59, 102, 145, 188, *range(236, 251)})
 
-    Claude Code draws its suggested next prompt in dim text (SGR 2) after the prompt mark:
-    ``ESC[39m❯ ESC[2mgo Step 0ESC[0m``. That is ghost text, not something the user typed,
-    and before nexus-nuyju it made six of nine sessions read as holding a draft on the
-    7.92.0 restart. SGR 2 turns dim on; 0 and 22 turn it off; other parameters (colours)
-    leave it as it is, and the
-    sub-parameters of an extended colour (``38;5;2`` is colour 2, not dim) are skipped.
+
+def _grey_rgb(values: list[str]) -> bool:
+    if len(values) != 3 or not all(v.isdigit() for v in values):
+        return False
+    rgb = [int(v) for v in values]
+    return max(rgb) - min(rgb) <= 12 and 48 <= min(rgb) and max(rgb) <= 208
+
+
+def typed_text(line: str) -> str:
+    """The characters of a captured pane line (``capture-pane -e``) that are not drawn as ghost text, plus the
+    prompt mark whatever its colour.
+
+    Claude Code draws its suggested next prompt after the prompt mark, and how depends on the theme: dim (SGR 2,
+    the dark themes: ``ESC[39m❯ ESC[2mgo Step 0ESC[0m``) or a grey foreground (the light themes:
+    ``ESC[39m❯ ESC[38;5;240mcreate the test fileESC[39m``; observed on 2.1.358). Neither is something the user
+    typed, whose text is drawn in the default foreground (a slash command in an accent colour). Before nexus-nuyju
+    the dim form made six of nine sessions read as holding a draft; the grey form did the same on 2026-12-22 and
+    turned fresh restarts into resumes (nexus-7t5q1). The sub-parameters of an extended colour are colour values
+    (``38;5;2`` is colour 2, not dim).
     """
     out: list[str] = []
-    dim = False
+    dim = grey = False
     pos = 0
     line = _OTHER_ESCAPE.sub("", line)
+
+    def keep(chunk: str) -> None:
+        if not (dim or grey):
+            out.append(chunk)
+        elif chunk.lstrip().startswith("\u276f") and not "".join(out).strip():
+            out.append(chunk[:chunk.index("\u276f") + 1])  # the mark itself, never what follows it
+
     for m in _SGR.finditer(line):
-        if not dim:
-            out.append(line[pos:m.start()])
+        keep(line[pos:m.start()])
         params = re.split(r"[;:]", m.group(1) or "0")  # ITU colon form too: 38:5:2
         i = 0
         while i < len(params):
             param = params[i]
             if param in ("38", "48", "58") and i + 1 < len(params):
-                # Extended colour: 38;5;N or 38;2;R;G;B. Its sub-parameters are colour
-                # values, so a 2 among them (colour index 2) is not dim.
-                i += 3 if params[i + 1] == "5" else 5 if params[i + 1] == "2" else 1
+                # Extended colour: 38;5;N or 38;2;R;G;B; only the foreground (38) can be ghost grey.
+                form = params[i + 1]
+                if param == "38":
+                    if form == "5":
+                        index = params[i + 2] if i + 2 < len(params) else ""
+                        grey = index.isdigit() and int(index) in _GREY_256
+                    else:
+                        grey = form == "2" and _grey_rgb(params[i + 2:i + 5])
+                i += 3 if form == "5" else 5 if form == "2" else 1
                 continue
-            if param in ("", "0", "22"):
+            if param in ("", "0"):
+                dim = grey = False
+            elif param == "22":
                 dim = False
             elif param == "2":
                 dim = True
+            elif param == "90":
+                grey = True
+            elif param == "39" or (len(param) == 2 and param.isdigit() and (param[0] == "3" or param[0] == "9")):
+                grey = False
             i += 1
         pos = m.end()
-    if not dim:
-        out.append(line[pos:])
+    keep(line[pos:])
     return "".join(out)
 
 
@@ -1653,7 +1726,7 @@ def save_draft(s: dict, base: str) -> tuple[str, str]:
     except OSError as e:
         return "", f"its unsent draft could not be saved to {path} ({e})"
     log(f"{label(s)}: unsent draft saved to {path}" + ("; the fresh session gets it with its handoff"
-                                                       if base.startswith("/tmp/nexus-continuation-restart-") else ""))
+                                                       if Path(base).parent.parent == continuations() else ""))
     return path, ""
 
 
@@ -1680,13 +1753,73 @@ def _safe_label(s: dict) -> str:
     return "".join(c if c.isalnum() or c in "-_." else "-" for c in label(s))
 
 
-def handoff_path(s: dict, stamp: str) -> str:
-    return f"/tmp/nexus-continuation-restart-{_safe_label(s)}-{s['sessionId'][:8]}-{stamp}.md"
+def _load_by_path(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+_CONT_MODULE: object = None
+
+
+def _cont():
+    """``nexus.identity.continuation``: where a continuation lives and what makes one count (nexus-7t5q1). Loaded
+    by path (it is standard library only), so this script needs no nexus install of its own."""
+    global _CONT_MODULE
+    if _CONT_MODULE is None:
+        _CONT_MODULE = _load_by_path("_nx_continuation",
+                                     Path(__file__).resolve().parents[1] / "src" / "nexus" / "identity" / "continuation.py")
+    return _CONT_MODULE
+
+
+def config_dir() -> Path:
+    override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".config" / "nexus"
+
+
+def continuations() -> Path:
+    return _cont().continuations_root(config_dir())
 
 
 def resume_draft_base(s: dict) -> str:
     """Where a resumed session's unsent draft is saved (no handoff to sit beside)."""
     return f"/tmp/claude-restart-{_safe_label(s)}-{s['sessionId'][:8]}-{time.strftime('%Y%m%d-%H%M%S')}"
+
+
+#: This run's plan file (the detached half), so each continuation is copied into it.
+PLAN_PATH = ""
+# The continuation half lives in restart_continuation.py, beside this script; these are its names here.
+_RC = _load_by_path("_nx_restart_continuation", Path(__file__).resolve().with_name("restart_continuation.py"))
+_HOST = _RC.ScriptHost(globals())
+identity_lookup = functools.partial(_RC.identity_lookup, _HOST)
+identity_now = functools.partial(_RC.identity_now, _HOST)
+_viewed = functools.partial(_RC._viewed, _HOST)
+continuation_plan = functools.partial(_RC.continuation_plan, _HOST)
+continuation_owner = _RC.continuation_owner
+handoff_path = functools.partial(_RC.handoff_path, _HOST)
+record_in_plan = functools.partial(_RC.record_in_plan, _HOST)
+record_launch = functools.partial(_RC.record_launch, _HOST)
+record_successor = functools.partial(_RC.record_successor, _HOST)
+relaunch_hint = functools.partial(_RC.relaunch_hint, _HOST)
+tell_rejected = functools.partial(_RC.tell_rejected, _HOST)
+verified_tally = functools.partial(_RC.verified_tally, _HOST)
+identity_generation = functools.partial(_RC.identity_generation, _HOST)
+check_unavailable = functools.partial(_RC.check_unavailable, _HOST)
+finish_plan = functools.partial(_RC.finish_plan, _HOST)
+record_continuation = functools.partial(_RC.record_continuation, _HOST)
+arm_continuation = functools.partial(_RC.arm_continuation, _HOST)
+handoff_marker = functools.partial(_RC.handoff_marker, _HOST)
+handoff_prompt = functools.partial(_RC.handoff_prompt, _HOST)
+start_verdict = _RC.start_verdict
+verification = functools.partial(_RC.verification, _HOST)
+note_verification = functools.partial(_RC.note_verification, _HOST)
+_live_session_ids = functools.partial(_RC._live_session_ids, _HOST)
+revive_plan = functools.partial(_RC.revive_plan, _HOST)
+hold_for_reboot = functools.partial(_RC.hold_for_reboot, _HOST)
+_write_handoffs = functools.partial(_RC._write_handoffs, _HOST)
 
 
 def ask_line(s: dict, path: str) -> str:
@@ -1698,10 +1831,6 @@ def ask_line(s: dict, path: str) -> str:
     ask = TMP / f"rh-{s['sessionId'][:8]}.txt"
     ask.write_text(handoff_prompt(s, path) + "\n", encoding="utf-8")
     return f"Do what {ask} says"
-
-
-def handoff_marker(s: dict) -> str:
-    return f"HANDOFF-COMPLETE {s['sessionId']}"
 
 
 def ask_marker(s: dict, path: str) -> Path:
@@ -1797,23 +1926,11 @@ def mail_note(s: dict, path: str) -> str:
     return f"mailing handoff ask to {label(s)} -> {path}"
 
 
-def handoff_prompt(s: dict, path: str, mailed: bool = False) -> str:
-    origin = origin_note(s, path) if mailed else ""
-    return (origin + f"Restart handoff for {label(s)} (coordinated restart; this session restarts with a fresh context "
-            f"and reads the file you write as its first prompt). Write your continuation handoff now in the "
-            f"9-section format (Markdown headings) of the conexus continuation command (run `nx command-context continuation` for the "
-            f"working state; do its session-retro audits), but save it to {path} and NOT to the Target file it "
-            f"names, and do not invoke the continuation skill's chat reply: every session is writing one at once. "
-            f"Do not ask questions; if the working state has no repository or beads, write the handoff from this "
-            f"conversation. Also list peers you are mid-conversation with (name and what each is waiting on), "
-            f"board topics you subscribe to, and your threads board entry title so the fresh session keeps it. "
-            f"Start no other work. The file's last line must be exactly: {handoff_marker(s)} . "
-            f"When the file is complete, reply with only: cat {path}")
-
-
 #: session id -> (identity id, why none): what `nx identity show --session` said, kept per session id for the run.
 #: An ask goes to the session's identity mailbox (RDR-253 Phase 2: a session drains only mailbox/<its identity id>).
 IDENTITIES: dict[str, tuple[str, str]] = {}
+#: session id -> the whole `nx identity show --json` record last read for it (its generation, kind and seat name).
+VIEWS: dict[str, dict] = {}
 _IDENTITY_ID = re.compile(r"i[0-9]+")
 
 
@@ -1831,10 +1948,13 @@ def target_identity(sid: str) -> tuple[str, str]:
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode == 0:
         try:
-            ident = str(json.loads(r.stdout).get("id") or "")
+            view = json.loads(r.stdout)
+            ident = str(view.get("id") or "")
         except (ValueError, AttributeError):
-            ident = ""
+            view, ident = {}, ""
         found = (ident, "") if _IDENTITY_ID.fullmatch(ident) else ("", "nx identity show named no identity id")
+        if found[0]:
+            VIEWS[sid] = view
     elif "unknown_session" in out:
         found = ("", "the session holds no identity (unknown_session)")
     else:
@@ -1993,8 +2113,7 @@ def _target_token_file(s: dict) -> str | None:
     pid, started = s.get("pid"), s.get("startedAt")
     if not pid or isinstance(started, bool) or not isinstance(started, int):
         return None
-    override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
-    path = (Path(override) if override else Path.home() / ".config" / "nexus") / "identity" / f"{pid}.{started}.token"
+    path = config_dir() / "identity" / f"{pid}.{started}.token"
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2109,7 +2228,8 @@ def wake_text() -> str:
     except Exception:  # noqa: BLE001 - a version that cannot be read must not cost the wake
         version = "?"
     return (f"You were restarted onto conexus {version} at {time.strftime('%Y-%m-%d %H:%M %Z')} by "
-            "claude-restart-sessions. Re-read your board entry and resume your open threads. No reply is needed.")
+            "claude-restart-sessions, which resumed this conversation. Re-read your board entry and resume your open "
+            "threads. If this conversation holds none of that work, report that and stop; otherwise no reply is needed.")
 
 
 def _status_after(sess_file: Path, want: str, seconds: int) -> str:
@@ -2356,6 +2476,18 @@ def typed_ask(s: dict, path: str) -> bool:
     return True
 
 
+def typed_note(s: dict, text: str) -> bool:
+    """Type a short pointer to *text* into the session's prompt, as :func:`ask_line` does for the ask; False (and
+    nothing typed) if it holds a draft."""
+    if pane_has_draft(s["pane"]):
+        return False
+    note = TMP / f"rj-{s['sessionId'][:8]}.txt"
+    note.write_text(text + "\n", encoding="utf-8")
+    if not submit(s["pane"], f"Do what {note} says", s["file"]):
+        log(f"WARN {label(s)}: did not go busy after the typed note; waiting for the file anyway")
+    return True
+
+
 def withdraw_ready_asks(manifest: dict | None, sids: set[str] | None = None, final: bool = False) -> int:
     """Withdraw the ready round's mailed asks its manifest still records (for *sids*, or all), and
     clear each one's ``tuple_id`` there once it is withdrawn. The ask sits in the target's identity
@@ -2411,104 +2543,6 @@ def write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int,
             withdraw_ask(sid)
 
 
-#: This run's handoff stamp once write_handoffs picks it: the footprint report finds the handoffs by
-#: it when the roll is interrupted before write_handoffs returns them.
-RUN: dict[str, str] = {"handoff_stamp": ""}
-
-
-def _write_handoffs(found: list[dict], ready: set[str], wait: int, timeout: int, sender: str) -> dict[str, str]:
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    RUN["handoff_stamp"] = stamp
-    asked: dict[str, tuple[dict, str, float]] = {}
-    mailed: dict[str, int] = {}  # sessionId -> consecutive idle reads with no handoff file yet
-    done: dict[str, str] = {}
-    waiting = list(found)
-    start = time.time()
-    while True:
-        for s in list(waiting):
-            if not alive(s["pid"]):
-                log(f"SKIP {label(s)}: pid {s['pid']} already gone")
-                waiting.remove(s)
-            elif status(s) in ready:
-                waiting.remove(s)
-                path = handoff_path(s, stamp)
-                if Path(path).exists():
-                    log(f"SKIP {label(s)}: {path} already exists; no handoff asked, not restarted")
-                    continue
-                t0 = time.time()
-                how = "mail"
-                n0 = prompt_count(s["sessionId"])
-                if not has_channel(s):
-                    how = "typed (launched without the conexus channel)"
-                elif not mail_ask(s, path, sender, ttl=timeout + 300):
-                    how = "typed (not mailed: no identity, or the send failed; the log says which)"
-                elif not went_busy(s, n0):
-                    # The flag is on the command line but the channel may not be live, or the
-                    # model may not act on the mail: fall back rather than wait out the timeout.
-                    how = "typed (the mail started no turn within 60s)"
-                if how != "mail":
-                    withdraw_ask(s["sessionId"])  # a mailed ask the typed one replaces (no-op if none was sent)
-                    if not typed_ask(s, path):
-                        continue
-                asked[s["sessionId"]] = (s, path, t0)
-                if how == "mail":
-                    mailed[s["sessionId"]] = 0
-                log(f"handoff asked of {label(s)} by {how} -> {path}")
-            elif time.time() - start > wait:
-                log(f"SKIP {label(s)}: still {status(s)} after {wait}s; no handoff asked, not restarted")
-                waiting.remove(s)
-        for sid, (s, path, t0) in asked.items():
-            if sid in done:
-                continue
-            if sid in mailed and not Path(path).exists() and status(s) in ready:
-                # The mail turn ended and no handoff was started: the model declined the mail
-                # (it reads as unattested) or did something else. Two idle reads 5 s apart, then
-                # ask once by typing, which the session takes as its user's prompt.
-                mailed[sid] += 1
-                if mailed[sid] >= 2:
-                    del mailed[sid]
-                    withdraw_ask(sid)  # declined: the typed ask replaces it
-                    t1 = time.time()  # before typing: submit waits for busy, and the file may land first
-                    if typed_ask(s, path):
-                        asked[sid] = (s, path, t1)
-                        log(f"handoff asked of {label(s)} by typed (its mail turn ended with no handoff) -> {path}")
-                    else:
-                        done[sid] = ""
-                    continue
-            elif sid in mailed:
-                mailed[sid] = 0
-            try:
-                st = Path(path).stat()
-                lines = [l.strip() for l in Path(path).read_text(encoding="utf-8", errors="replace").splitlines()]
-                lines = [l for l in lines if l]
-                # The marker on the last line is the completeness proof; the size floor only rules
-                # out a file holding little more than the marker. 1000 bytes refused a complete
-                # 959-byte handoff from a short session (nexus-cmqe8, 2026-11-01).
-                # Headings: the ask names the continuation command's sectioned format, so a
-                # marker with a line or two of text is not a handoff.
-                written = (st.st_mtime >= t0 and st.st_size >= 200 and time.time() - st.st_mtime > 10
-                           and bool(lines) and lines[-1] == handoff_marker(s)
-                           and sum(1 for ln in lines if ln.startswith("#")) >= 2)
-            except OSError:
-                written = False
-            if written and status(s) in ready:
-                done[sid] = path
-                s["handoff_prompts"] = prompt_count(sid)
-                log(f"handoff written by {label(s)}: {path} ({st.st_size} bytes)")
-            elif not alive(s["pid"]):
-                done[sid] = ""
-                log(f"SKIP {label(s)}: pid {s['pid']} exited before its handoff was written")
-            elif time.time() - t0 > timeout:
-                done[sid] = ""
-                log(f"SKIP {label(s)}: no handoff at {path} after {timeout}s; left running, not restarted")
-            if sid in done:
-                withdraw_ask(sid)  # written or given up: either way the mailed ask has done its work
-        if not waiting and all(sid in done for sid in asked):
-            break
-        time.sleep(5)
-    return {sid: p for sid, p in done.items() if p}
-
-
 def _prompts(session_id: str) -> list[str]:
     """The session's prompts, in order: user transcript entries that are not only tool results.
 
@@ -2558,17 +2592,25 @@ LATE: list[str] = []
 STUCK: list[str] = []
 
 
+#: Old session ids whose fresh session was given its verified continuation (the "M verified" count).
+VERIFIED: set[str] = set()
+#: Those of them whose file was too long to be shown whole.
+PARTIAL: set[str] = set()
 def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = False) -> bool:
-    """Confirm the fresh session started on its command-line first prompt (`cat <handoff>`).
+    """Confirm the fresh session started on its command-line first prompt (which names the handoff).
 
     The prompt is on the command line, so nothing is typed; the outcome checked is the new
     transcript recording it as the first user message.
     """
     sid = str(d.get("sessionId"))
+    # A verified launch's prompt names the nonce and no file; an unverified one is `cat <file>`.
+    armed = s.get("continuation") or {}
+    named = armed["nonce"] if armed.get("armed") else handoff
     for _ in range(120):
-        if transcript_has(sid, handoff):
-            log(f"OK {name}: fresh as pid {d.get('pid')} ({sid[:8]}), started on cat {handoff}")
+        if transcript_has(sid, named):
+            log(f"OK {name}: fresh as pid {d.get('pid')} ({sid[:8]}), started on its handoff {handoff}")
             RESULTS[s["sessionId"]] = "fresh"
+            note_verification(name, s, sid)
             return True
         if not alive(int(d.get("pid", 0) or 0)):
             break
@@ -2576,7 +2618,8 @@ def started_on(name: str, s: dict, d: dict, handoff: str, dev_dialog: bool = Fal
     why = (f"; it was launched with {DEV_CHANNEL_FLAG}, whose channel confirmation dialog is the likely cause "
            f"(press its key in {s['pane']})" if dev_dialog else "")
     log(f"WARN {name}: fresh as pid {d.get('pid')} ({sid[:8]}) but its transcript never recorded "
-        f"`cat {handoff}`{why}; check {s['pane']} and give it that prompt yourself")
+        f"a first prompt naming {handoff}{why}; if it cannot be let go on, exit what runs in {s['pane']}, then run: "
+        f"{relaunch_hint(s)}")
     return False
 
 
@@ -3480,7 +3523,7 @@ MODE_LINES = {"fresh": "fresh: each session writes a handoff, then starts fresh"
 
 
 def record_last_run(a: argparse.Namespace) -> None:
-    """Remember this run's mode and options, so a later bare run cannot silently flip the mode."""
+    """Remember this run's mode and options: a later bare run takes the same mode."""
     LAST_RUN.parent.mkdir(parents=True, exist_ok=True)
     tmp = LAST_RUN.with_suffix(".tmp")
     tmp.write_text(json.dumps({"mode": "fresh" if a.fresh else "resume", "nx": a.nx, "no_update": a.no_update,
@@ -3528,6 +3571,12 @@ def main() -> int:
     ap.add_argument("--endpoint", default=ENDPOINT, help="cloud engine read for the engine gate")
     ap.add_argument("--fresh", action="store_true",
                     help="each session writes a continuation handoff, then restarts with a fresh context on it (see above)")
+    ap.add_argument("--handoffs-only", action="store_true",
+                    help="with --fresh: write the handoffs and their restart records (good for 24 h) and restart "
+                         "nothing; for a reboot, then --from-plan")
+    ap.add_argument("--from-plan", default="", metavar="PATH",
+                    help="after a reboot: relaunch the sessions of this plan file, fresh on their continuations where "
+                         "still good, else resumed")
     ap.add_argument("--fallback-resume", action="store_true",
                     help="with --fresh: a session with no usable handoff is restarted with --resume instead of left running")
     ap.add_argument("--keep-dev-channel", action="store_true",
@@ -3574,7 +3623,7 @@ def main() -> int:
     ap.add_argument("--caller-pane", default="", help=argparse.SUPPRESS)
     ap.add_argument("--plan", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
-    global FALLBACK_RESUME, KEEP_DEV_CHANNEL, NO_WAKE, NO_SLASH, SKIPPED_OFF_SERVER
+    global FALLBACK_RESUME, KEEP_DEV_CHANNEL, NO_WAKE, NO_SLASH, SKIPPED_OFF_SERVER, PLAN_PATH
     FALLBACK_RESUME = a.fallback_resume
     NO_SLASH = a.no_slash_restart
     KEEP_DEV_CHANNEL = a.keep_dev_channel
@@ -3586,9 +3635,15 @@ def main() -> int:
         # `--group "$GROUP"` with the variable unset: an empty name must never read as no --group, a round of everyone.
         print("--group needs a group name and the one given is blank; nothing asked")
         return EXIT_REFUSED
+    if a.from_plan:
+        return revive_plan(a)
     if a.revive:
         return revive(a)
 
+    if a.handoffs_only and not a.fresh:
+        ap.error("--handoffs-only goes with --fresh")
+    if a.handoffs_only and a.nx:
+        ap.error("--handoffs-only restarts nothing, so it takes no --nx")
     if a.fresh and a.resume:
         ap.error("--fresh and --resume are opposites; give one")
     if a.ask_ready and a.status:
@@ -3645,6 +3700,7 @@ def main() -> int:
             _drop_plan(a.plan)
             return EXIT_REFUSED
         SKIPPED_OFF_SERVER = plan_skipped + len(planned) - len(found)
+        PLAN_PATH = a.plan
     if not a.detached:
         server, skipped_n = None, 0
         if not a.dry_run:
@@ -3660,11 +3716,15 @@ def main() -> int:
                 return EXIT_REFUSED
             skipped_n = before - len(found)
         last = read(LAST_RUN)
-        if not (a.fresh or a.resume) and isinstance(last, dict) and last.get("mode") == "fresh":
-            print("the last restart was --fresh; pass --fresh or --resume")
-            if not a.dry_run:
-                return 4
+        followed = not (a.fresh or a.resume) and isinstance(last, dict) and last.get("mode") == "fresh"
+        if followed:  # a bare run keeps the last run's mode: it never flips it without being told
+            a.fresh = True
+            print("the last restart was --fresh, so this one is too; pass --resume to resume instead")
         print(MODE_LINES["fresh" if a.fresh else "resume"])
+        if a.fresh and not a.nx and (why := check_unavailable()):  # with --nx it is looked for after the install
+            log(f"ABORT: cannot start fresh: {why}; nothing asked, nothing restarted")
+            if not a.dry_run:
+                return EXIT_REFUSED
         if found and not a.no_ready_check:
             # The check before anything is installed or restarted. A dry run prints it and goes on.
             gate = go_gate(found, a.force, a.ready_max_age, caller_pane=caller_pane, dry_run=a.dry_run)
@@ -3678,8 +3738,9 @@ def main() -> int:
             return 2
     if a.dry_run:
         for s in found:
-            h = handoff_path(s, time.strftime("%Y%m%d-%H%M%S")) if a.fresh else ""
-            cmd = relaunch_command(s, a.fresh, first_prompt=f"cat {h}" if h else "")
+            h = handoff_path(s) if a.fresh else ""
+            first = _cont().first_prompt(continuation_plan(s)["nonce"]) if h else ""
+            cmd = relaunch_command(s, a.fresh, first_prompt=first)
             print(f"{s.get('name')}  pid={s['pid']}  pane={s['pane']}  status={s.get('status')}\n    {cmd}")
             if a.fresh:
                 print(f"    handoff -> {h}, asked by {'mail' if has_channel(s) else 'typing'}")
@@ -3705,7 +3766,7 @@ def main() -> int:
         except OSError as e:
             log(f"ABORT: cannot write the plan the background run restarts from ({e})")
             return EXIT_REFUSED
-        rest = sys.argv[1:]
+        rest = sys.argv[1:] + (["--fresh"] if followed else [])
         if a.nx and a.fresh:  # gated above; the child installs after the handoffs
             rest = [x for x in rest if x != "--skip-engine-gate"] + ["--skip-engine-gate", "--no-update"]
         elif a.nx:  # converged above; the detached child only restarts
@@ -3732,7 +3793,7 @@ def main() -> int:
     round_used = load_manifest()[0]
     try:
         withdraw_ready_asks(round_used)
-        if not a.no_update:
+        if not a.no_update and not a.handoffs_only:
             update_plugins()
         # Restart whichever session goes idle first, so one busy session holds up no
         # other. The caller's own session goes last, once the others are done, so it
@@ -3745,60 +3806,22 @@ def main() -> int:
     finally:
         withdraw_ready_asks(round_used)
         footprint_report(found, LAST_HANDOFFS, round_used)
-        _drop_plan(a.plan)
+        finish_plan(a.plan)
 
 
 #: The handoffs write_handoffs returned for this run, for the footprint report (empty until then).
 LAST_HANDOFFS: dict[str, str] = {}
 
-#: A handoff file by whole name (this script's restart handoffs and `nx command-context continuation`'s).
-#: A draft (`.draft.txt`), a ready reply or a lookalike never matches.
-_HANDOFF_NAME_RE = re.compile(r"nexus-continuation-[A-Za-z0-9._-]+\.md")
-HANDOFF_MAX_AGE_S = 7 * 24 * 3600.0
-
-
-def prune_old_handoffs(directory: Path, *, now: float) -> list[str]:
-    """Remove handoff files in `directory` over 7 days old; return the paths removed (nexus-2v7da).
-
-    Candidates are regular files directly in `directory` whose whole name matches
-    `nexus-continuation-<...>.md`: no glob delete, no recursion, no directory, and a symlink is
-    neither followed nor removed. A missing directory or a file that cannot be removed is skipped.
-    """
-    removed: list[str] = []
-    try:
-        entries = list(os.scandir(directory))
-    except OSError:
-        return removed
-    for entry in entries:
-        if not _HANDOFF_NAME_RE.fullmatch(entry.name):
-            continue
-        try:
-            if not entry.is_file(follow_symlinks=False):
-                continue
-            if now - entry.stat(follow_symlinks=False).st_mtime <= HANDOFF_MAX_AGE_S:
-                continue
-            os.unlink(entry.path)
-        except OSError:
-            continue
-        removed.append(entry.path)
-    return removed
-
-
 def _prune_handoffs_at_write() -> None:
-    """Prune old handoffs just before a roll writes new ones. Never raises.
-
-    The directory is TMP unless `NX_RESTART_PRUNE_DIR` names another one: the tests set it, because
-    without the override a test's roll would prune the operator's own /tmp. Only the prune moves; the
-    handoffs themselves are still written under /tmp.
-    """
-    directory = Path(os.environ.get("NX_RESTART_PRUNE_DIR") or TMP)
+    """Remove continuation files, drafts and records over 7 days old just before a roll writes new ones. Never
+    raises."""
     try:
-        removed = prune_old_handoffs(directory, now=time.time())
+        removed = _cont().prune(continuations(), now=time.time())
     except Exception as e:  # noqa: BLE001 -- housekeeping must not stop a roll
         log(f"handoff prune skipped: {e}")
         return
     if removed:
-        log(f"pruned {len(removed)} handoff file(s) older than 7 days from {directory}")
+        log(f"pruned {len(removed)} continuation file(s) older than 7 days from {continuations()}")
 
 
 def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers: list[dict], ready: set[str],
@@ -3810,8 +3833,13 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
         _prune_handoffs_at_write()
         handoffs = write_handoffs(found, ready, a.wait, a.handoff_timeout, sender)
         LAST_HANDOFFS.update(handoffs)
+        if a.handoffs_only:
+            return hold_for_reboot(found, handoffs)
         if a.nx and not converge(a.nx, Path(a.repo), a.endpoint, False, False, install=True):
-            log("=== ABORT: install failed after the handoffs; no session restarted (handoffs kept in /tmp)")
+            log(f"=== ABORT: install failed after the handoffs; no session restarted (handoffs kept under {continuations()})")
+            return 2
+        if a.nx and (why := check_unavailable()):
+            log(f"=== ABORT: cannot start fresh: {why}; no session restarted (handoffs kept under {continuations()})")
             return 2
         if not a.fallback_resume:
             others = [s for s in others if s["sessionId"] in handoffs]
@@ -3833,7 +3861,13 @@ def _roll(a: argparse.Namespace, found: list[dict], others: list[dict], callers:
         return EXIT_STALLED
     wake_resumed()
     kinds = list(RESULTS.values())
-    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {kinds.count('resumed')} resumed)"
+    names = {s["sessionId"]: label(s) for s in found}
+    fell_back = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "resumed"] if a.fresh else []
+    unverified = [names.get(sid, sid[:8]) for sid, kind in RESULTS.items() if kind == "fresh" and sid not in VERIFIED]
+    log(f"=== done: {ok} of {len(found)} restarted ({kinds.count('fresh')} fresh, {verified_tally()}, "
+        f"{kinds.count('resumed')} resumed)"
+        + (f"; asked --fresh but resumed: {', '.join(fell_back)}" if fell_back else "")
+        + (f"; fresh but not verified: {', '.join(unverified)}" if unverified else "")
         + (f"; resumed late: {', '.join(LATE)}" if LATE else "")
         + (f"; never exited, not relaunched: {', '.join(STUCK)}" if STUCK else "") + _skipped_note())
     return 0 if ok == len(found) else 1
@@ -3890,7 +3924,7 @@ TMP = Path("/tmp")
 
 def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifest: dict | None = None) -> list[str]:
     """What this restart leaves behind, logged as footprint lines, after removing its own typed-ask
-    instruction files (``rh-<sid8>.txt``, ``rr-<sid8>-<stamp>.txt``), which nothing reads once the
+    instruction files (``rh-<sid8>.txt``, ``rj-<sid8>.txt``, ``rr-<sid8>-<stamp>.txt``), which nothing reads once the
     round is over. Kept on purpose and named: each handoff and its draft (the back-out path, and
     what a fresh session read), a resumed session's saved draft, and the ready round's replies.
     Also named: any ask withdraw_ask could not confirm gone. *manifest* is the round the roll used
@@ -3902,7 +3936,7 @@ def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifes
     for sid in sorted(sids):
         # The round this roll used only: a newer round's ask file is that round's (stamp-scoped).
         rr = [ASK_DIR / f"rr-{sid}-{manifest['stamp']}.txt"] if manifest["stamp"] else []
-        for f in [TMP / f"rh-{sid}.txt", *rr]:
+        for f in [TMP / f"rh-{sid}.txt", TMP / f"rj-{sid}.txt", *rr]:
             try:
                 f.unlink()
                 removed += 1
@@ -3924,11 +3958,10 @@ def footprint_report(found: list[dict], handoffs: dict[str, str] | None, manifes
     def mine(pattern: str) -> list[str]:
         return sorted(str(f) for sid in sids for f in TMP.glob(pattern.format(sid=glob.escape(sid))))
 
-    # This run's handoffs, not every earlier one on disk: those write_handoffs returned, and those with
-    # this run's stamp (the files of a roll interrupted before write_handoffs returned).
-    by_stamp = mine("nexus-continuation-restart-*-{sid}-" + glob.escape(RUN["handoff_stamp"]) + ".md") \
-        if RUN["handoff_stamp"] else []
-    kept_handoffs = sorted(set((handoffs or {}).values()) | set(by_stamp))
+    # This run's handoffs, not every earlier one on disk: those write_handoffs returned, and those this run asked
+    # for that are on disk (the files of a roll interrupted before write_handoffs returned).
+    asked = {p for s in found if (p := (s.get("continuation") or {}).get("path")) and Path(p).exists()}
+    kept_handoffs = sorted(set((handoffs or {}).values()) | asked)
     # A handoff's draft sits beside it with the .md replaced (save_draft's base is the handoff minus its suffix).
     drafts = sorted(d for p in kept_handoffs if Path(d := str(Path(p).with_suffix("")) + ".draft.txt").exists())
     drafts += mine("claude-restart-*-{sid}-*.draft.txt")

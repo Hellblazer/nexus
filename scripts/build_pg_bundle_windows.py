@@ -40,8 +40,8 @@ packaged.
 Hazards found by the spike, each handled below:
   * winget's ``Links`` shim for win_bison cannot find bison's data directory:
     the package directory (the one holding ``data/``) goes on PATH instead.
-  * win_bison races on shared temp files under parallel ninja: the 20
-    ``*gram.c`` / ``*scan.c`` targets are generated one at a time first.
+  * win_bison races on shared temp files under parallel ninja: the 20 PG 17
+    generators (22 with PG 19 plan advice) are generated one at a time first.
   * meson installs under ``include/postgresql`` and ``lib/postgresql`` when
     the prefix lacks "postgres", and pgvector's ``Makefile.win`` assumes a flat
     layout: INCLUDEDIR, INCLUDEDIR_SERVER, PKGLIBDIR, SHAREDIR and LIBDIR come
@@ -88,10 +88,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: Defaults mirror scripts/build_pg_bundle.sh and the workflows' env pins;
-#: tests/test_pg_bundle_windows.py pins all three together.
-DEFAULT_PG_VERSION = "17.5"
-DEFAULT_PGVECTOR_VERSION = "v0.8.7"
-DEFAULT_PG_BACKGROUND_VERSION = "v2.0.4"
+#: tests/test_pg_bundle_version_parity.py compares the builders and workflow jobs.
+DEFAULT_PG_VERSION: str = "19.0"
+DEFAULT_PGVECTOR_VERSION: str = "v1.0.0"
+DEFAULT_PG_BACKGROUND_VERSION: str = "v2.0.5"
 
 #: Literal pins (nexus-f9bgu.27, code review m5). ftp.postgresql.org publishes the
 #: tarball and its .sha256 side by side, so the published file proves integrity but
@@ -101,16 +101,21 @@ DEFAULT_PG_BACKGROUND_VERSION = "v2.0.4"
 #: not (``git ls-remote https://github.com/pgvector/pgvector refs/tags/v0.8.7`` on
 #: 2026-11-15, replacing v0.8.2's pin of 2026-10-05). A version not listed here is refused:
 #: moving a pin is one reviewed line, never an environment variable.
+# Additional qualification sources measured 2026-12-23, same pins as build_pg_bundle.sh.
 PINNED_PG_SHA256: dict[str, str] = {
+    "17.12": "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55",
+    "19.0": "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d",
     "17.5": "fcb7ab38e23b264d1902cb25e6adafb4525a6ebcbd015434aeef9eda80f528d8",
 }
 PINNED_PGVECTOR_COMMITS: dict[str, str] = {
+    "v1.0.0": "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc",
     "v0.8.7": "f37c13f68b57d2c3472b2214fbcff699d6d34876",
 }
 #: ``git ls-remote https://github.com/vibhorkum/pg_background refs/tags/v2.0.4`` on 2026-11-10
 #: (release published 2026-09-28; scripts/build_pg_bundle.sh pins the same commit).
 PINNED_PG_BACKGROUND_COMMITS: dict[str, str] = {
     "v2.0.4": "c1db2540408ce4626ea21bc97572ff43b1a19ff3",
+    "v2.0.5": "989b0b453a7c8d98ed07f6bc7baf95bc96bbee93",
 }
 
 ARCH = "windows-x64"
@@ -138,11 +143,20 @@ LICENSE_FILES: tuple[str, ...] = (
     "postgresql-COPYRIGHT.txt", "pgvector-LICENSE.txt", "pg_background-LICENSE.txt",
 )
 
-#: PG 17.5's generated grammar/scanner targets (bead step 3). A different count
-#: means the filter drifted from what meson generates: fail, do not build on.
-EXPECTED_GENERATED_TARGETS = 20
+# Reviewed Ninja outputs shared by both PG 17 pins and PG 19.
+BASE_GENERATORS: frozenset[str] = frozenset({
+    "src/fe_utils/psqlscan.c", "src/backend/bootstrap/bootscanner.c",
+    "src/backend/bootstrap/bootparse.c", "src/backend/parser/scan.c",
+    "src/backend/parser/gram.c", "src/backend/replication/repl_scanner.c",
+    "src/backend/replication/repl_gram.c", "src/backend/replication/syncrep_scanner.c",
+    "src/backend/replication/syncrep_gram.c", "src/backend/utils/adt/jsonpath_scan.c",
+    "src/backend/utils/adt/jsonpath_gram.c", "src/bin/pgbench/exprscan.c",
+    "src/bin/pgbench/exprparse.c", "src/pl/plpgsql/src/pl_gram.c",
+    "contrib/cube/cubescan.c", "contrib/cube/cubeparse.c", "contrib/seg/segscan.c",
+    "contrib/seg/segparse.c", "src/test/isolation/specscanner.c", "src/test/isolation/specparse.c",
+})
 GENERATED_TARGET_RE = re.compile(
-    r"^(\S+(?:gram|scan|scanner|parse)\.c):\s+CUSTOM_COMMAND\s*$", re.MULTILINE
+    r"^(\S+(?:gram|scan|scanner|parse|pgpa_parser)\.c):\s+CUSTOM_COMMAND\s*$", re.MULTILINE
 )
 
 #: Lean flags, the Linux bundle's: no ICU, zlib, readline or OpenSSL.
@@ -592,12 +606,17 @@ def meson_setup_cmd(src: Path, build_dir: Path, prefix: Path) -> list[str]:
     return ["meson", "setup", str(build_dir), str(src), f"--prefix={prefix}", *MESON_OPTIONS]
 
 
-def generated_targets(ninja_targets_output: str) -> list[str]:
+def generated_targets(ninja_targets_output: str, pg_version: str = DEFAULT_PG_VERSION) -> list[str]:
     found = GENERATED_TARGET_RE.findall(ninja_targets_output)
-    if len(found) != EXPECTED_GENERATED_TARGETS:
+    # PG 19 adds both a flex scanner and a bison parser outside the old *parse.c suffix.
+    extra = {"contrib/pg_plan_advice/pgpa_scanner.c", "contrib/pg_plan_advice/pgpa_parser.c"}
+    required = BASE_GENERATORS | extra if pg_version == "19.0" else BASE_GENERATORS
+    actual = set(found)
+    if len(found) != len(required) or actual != required:
         raise BuildError(
-            f"expected {EXPECTED_GENERATED_TARGETS} generated grammar/scanner targets, "
-            f"found {len(found)}: the filter has drifted from what meson generates"
+            f"expected {len(required)} generated grammar/scanner targets, found {len(found)}: "
+            f"missing {sorted(required - actual)}, unexpected {sorted(actual - required)}, "
+            f"duplicates {len(found) - len(actual)}"
         )
     return found
 
@@ -627,13 +646,15 @@ def pgvector_make_cmds(bundle: Path, dirs: Mapping[str, str]) -> list[list[str]]
 PG_CONFIG_KEYS = ("includedir", "includedir-server", "pkglibdir", "sharedir", "libdir")
 
 
-def pg_background_cl_cmd(src: Path, dirs: Mapping[str, str]) -> list[str]:
+def pg_background_cl_cmd(src: Path, dirs: Mapping[str, str], pg_version: str = DEFAULT_PG_VERSION) -> list[str]:
     """The one ``cl`` command that builds ``pg_background.dll`` in *src* (cwd = *src*): compile and
     link, /MD to match PG's dynamic CRT, include directories and ``postgres.lib`` from pg_config's
     answers. Builds before the prune: ``postgres.lib`` is a build-only file."""
     server = dirs["includedir-server"]
+    # Match the PG 19 Meson C11 check for MSVC when compiling against its server headers.
+    standard = ["/std:c11"] if pg_version == "19.0" else []
     return [
-        "cl", "/nologo", "/LD", "/MD", "/O2", *PG_BACKGROUND_DEFINES,
+        "cl", "/nologo", "/LD", "/MD", "/O2", *standard, *PG_BACKGROUND_DEFINES,
         f"/I{src / 'src'}", f"/I{src / 'windows'}",
         f"/I{server}\\port\\win32_msvc", f"/I{server}\\port\\win32", f"/I{server}", f"/I{dirs['includedir']}",
         *(str(src / rel) for rel in PG_BACKGROUND_SOURCES),
@@ -921,7 +942,7 @@ def build(
 
     _log("generate grammar/scanner targets serially (win_bison races under -j)")
     listing = r.capture(["ninja", "-C", str(build_dir), "-t", "targets", "all"], cwd=None, env=run_env)
-    for cmd in ninja_generate_cmds(build_dir, generated_targets(listing)):
+    for cmd in ninja_generate_cmds(build_dir, generated_targets(listing, pins.pg_version)):
         r.run(cmd, cwd=None, env=run_env, log=logs / "gen-targets.log")
 
     _log(f"ninja build -j{jobs}")
@@ -972,7 +993,7 @@ def build(
             f"pg_background {pins.pg_background_version} resolved to commit {head}, the pin is {pgbg_commit}: "
             "the tag moved, or the clone is not what was reviewed"
         )
-    r.run(pg_background_cl_cmd(pgbg_src, dirs), cwd=pgbg_src, env=run_env, log=logs / "pg_background.log")
+    r.run(pg_background_cl_cmd(pgbg_src, dirs, pins.pg_version), cwd=pgbg_src, env=run_env, log=logs / "pg_background.log")
     pg_background_install(pgbg_src, dirs)
 
     _log("prune build-only files (headers, static and import libraries, pgxs, pkgconfig)")

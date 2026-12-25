@@ -62,8 +62,8 @@ def test_install_refuses_a_data_list_without_the_default_version_script(tmp_path
 
 def test_a_pg_background_version_without_a_pin_is_refused_before_it_is_cloned(tmp_path: Path) -> None:
     runners: list[FakeBuildRunner] = []
-    with pytest.raises(bw.BuildError, match="no pinned commit for pg_background v2.0.5"):
-        _build(tmp_path, pins=bw.Pins("17.5", "v0.8.2", "v2.0.5"), runners=runners)
+    with pytest.raises(bw.BuildError, match="no pinned commit for pg_background v0.0.0"):
+        _build(tmp_path, pins=bw.Pins("17.5", "v0.8.2", "v0.0.0"), runners=runners)
     assert not any(c[1][:2] == ["git", "clone"] and c[1][-1].endswith("pg_background") for c in runners[0].calls)
 
 

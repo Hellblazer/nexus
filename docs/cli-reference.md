@@ -476,7 +476,7 @@ Pairs with `nx doctor --check-index-failures` for a pass/fail signal on the back
 DEVONthink integration verbs (macOS only). Wraps DT so selections, smart
 groups, tags, and groups flow into Nexus indexing without manual
 UUID/path copying, and Nexus search results round-trip back to DT via
-`nx dt open`. Design rationale and acceptance criteria live in
+`nx dt open` (or to the record's file via `nx dt path`). Design rationale and acceptance criteria live in
 [RDR-099](rdr/rdr-099-devonthink-integration.md); the smart-rule recipe
 is in [`devonthink-smart-rules.md`](integrations/devonthink-smart-rules.md).
 
@@ -569,7 +569,7 @@ Exit codes:
 
 - `0`: indexed (or dry-ran) successfully, including the no-records case.
 - `1`: DT not running, malformed selectors, or non-darwin platform.
-- `1`, after the whole batch has run: one or more records failed with an unexpected error or with `RuntimeError` or `ImportError` (nexus-gjxkb). Each is listed under `Failures:`, the other records are indexed, and the next run retries the failed ones; the `dt_index_unexpected_error` log event carries the traceback.
+- `1`, after the whole batch has run: one or more records failed with an unexpected error or with `RuntimeError` or `ImportError` (nexus-gjxkb). Each is listed under `Failures:`, the other records are indexed, and the next run retries the failed ones; the `dt_index_unexpected_error` log event carries the traceback. A record withheld under Claude Code writes no log event: repeat the same command in a terminal with the same flags, replacing its selector with `--uuid <UUID>` to narrow it.
 - `2`: Click usage error (missing or mutually-exclusive flags).
 
 ### nx dt capture
@@ -646,6 +646,58 @@ Exit codes:
 - `0`: `open <uri>` invoked successfully.
 - `1`: tumbler not found, no DT URI on the entry, malformed argument,
   or non-darwin platform.
+
+### nx dt path
+
+Print the absolute path of a record's file, by tumbler, UUID or
+`x-devonthink-item://` URL (a `?page=` query is ignored). One line on
+stdout and nothing else; errors go to stderr. A tumbler whose entry has no
+DEVONthink URI but whose PDF lies inside a database is looked up by that path. The path is DEVONthink's own
+`path` property, and it lies inside the database package: read it, never write,
+move or rename anything there. To look at pages of an indexed PDF, open that
+path with a reader that takes a page range. On macOS, `search`, `query` and the
+document-level scoped search tools name the command with the tumbler on a PDF
+kept in DEVONthink.
+
+```bash
+nx dt path 1.2.3
+nx dt path 8EDC855D-213F-40AD-A9CF-9543CC76476B
+```
+
+The command does not launch DEVONthink. When Claude Code starts the command, it
+refuses a record that DEVONthink excludes from AI, and a document the catalog
+marks sensitive (or whose flag it cannot read), because the path leads to the
+content. A refusal is final. When a flag could not be checked, the message says
+so and asks you to retry later. In a terminal the path prints.
+
+`nx dt index` follows the same rule when Claude Code starts it. While it
+processes a record that is excluded or sensitive (or whose flag it cannot read),
+it turns logging off and points its standard output and error, the Python streams
+and file descriptors 1 and 2, at the null device. It then reports that record by
+its UUID, as `indexed`, `skipped`, `failed`, `not attempted` or an exception
+class. Beside that it says only what names no file: an external-embedder refusal
+with its `--ack-external-embedder` remedy, page-gap numbers and
+`--allow-page-gap`, the kind and exit status of a MinerU stop with its remedy
+(never the worker's stderr line), a failed catalog stamp, page coverage not
+checked, and the collection that sensitive routing chose. The record's other
+lines are not repeated, the stripped-text warning and the `--force` hint among
+them. The run-end summary of degraded or unextracted page numbers lists such a
+record too, by UUID. In a run with such a record, the details of catalog write warnings and of
+`--enrich` are not shown, and `--dry-run` prints no path for it. Where a closing
+message would name a log event that such a record did not write, it says to
+repeat the command in a terminal.
+
+Not covered: a process that was already running before the record (a MinerU
+server), a write to the terminal by any other way than those two descriptors, and
+text that native code buffers itself and writes out later. A library first loaded
+while such a record is processed stays silent for the rest of the run.
+
+Exit codes:
+
+- `0`: the path was printed.
+- `1`: DEVONthink not running, record or tumbler not found, no DT URI on the
+  entry, the record has no file, the record is excluded or sensitive (under
+  Claude Code), malformed argument, or non-darwin platform.
 
 ### nx dt incorporate
 
@@ -5225,6 +5277,7 @@ still running.
 nx daemon service pg-upgrade --old-bin <bin dir>                 # dry run: prints the plan
 nx daemon service pg-upgrade --old-bin <bin dir> --check-only
 nx daemon service pg-upgrade --old-bin <bin dir> --apply
+nx daemon service pg-upgrade --status
 ```
 
 Upgrades a local cluster made by PostgreSQL below 17 (for example one made by a
@@ -5233,6 +5286,15 @@ with the bundle's `pg_upgrade`. The engine refuses a cluster below 17 and
 `nx daemon service start` stops before `pg_ctl` with a pointer to this command.
 It is the scripted form of "A local cluster older than PostgreSQL 17" in
 [the migration runbook](migration-runbook.md). Linux and macOS only.
+
+Use `--status` during an apply or after an interruption, with the same config directory.
+It reads the last local observation without contacting the service. Match the operation ID
+to the one printed by `--apply`. Ignore any other record. Check the current or interrupted
+phase, elapsed seconds and age of the last heartbeat. A heartbeat every ten
+seconds shows only that the reporting thread ran. It cannot measure copy progress.
+After thirty seconds without one, treat the observation as stale. A missing or invalid
+record gives unknown status. The legacy repair command cannot attest writer fencing or
+cluster selection. Never restart or remove data based on this snapshot alone.
 
 **Run once against a real pre-17 cluster on Linux, not yet with the service start; copy the data directory first.** `--apply` and `--check-only`
 hold the storage service's spawn lock (`<config dir>/storage_service_spawn.lock`, the lock a supervisor takes
@@ -5278,14 +5340,15 @@ runs `update_extensions.sql` (it looks in its work directory and under
 
 The superuser password from `pg_credentials` reaches `pg_upgrade`, `psql` and
 `vacuumdb` only as `PGPASSWORD` in that child's environment: never on a command
-line, in the output or in a log, and never in the service's environment. Any
-failure after the data directory has moved removes the new directory and moves
-the original back; `pg_upgrade`'s logs are kept in a work directory the message
-names. That directory can hold the roles' SCRAM password hashes (not the
-password): delete it once you have read the logs. Ctrl-C, SIGTERM and SIGHUP
-during `--apply` stop the running `pg_upgrade` (and any server it started) first,
-then roll back; the rollback stops the original cluster's server with
-`-m fast`, checks that no server runs, and prints `ROLLBACK INCOMPLETE` with the
+line, in the output or in a log, and never in the service's environment.
+If the copy fails, rollback first checks that both servers have stopped.
+It saves the logs privately before removing the failed target and restoring the
+original. If copying the logs fails, rollback tries to move the whole target
+into a private sibling directory. If that fails, preserve both directories in
+place. Treat retained evidence as sensitive because it can contain password
+hashes. After `pg_upgrade` succeeds, a service or maintenance failure leaves
+the new cluster in place. Reconcile any writes before choosing a recovery path.
+An incomplete rollback prints `ROLLBACK INCOMPLETE` with the
 manual steps when it cannot finish. On Linux, an old PostgreSQL from a
 distribution may not start under the bundle's libraries; the command rolls back. After a success the pre-upgrade cluster stays at `<data>.old`: remove it
 by hand once the service has run and your data reads back. Check the result with
@@ -5294,9 +5357,10 @@ shows `scram-sha-256`).
 
 | Flag | Description |
 |------|-------------|
-| `--old-bin PATH` | Required. The `bin/` of the PostgreSQL that created the cluster. |
+| `--old-bin PATH` | Required except with `--status`. The `bin/` of the PostgreSQL that created the cluster. |
 | `--check-only` | `initdb` into a temporary directory and `pg_upgrade --check` against the real cluster (starts and stops the old server, modifies nothing). |
-| `--apply` | Do the upgrade; rolls back on any failure after the move. |
+| `--apply` | Run the upgrade. Rollback applies only through the copy step. |
+| `--status` | Read the latest private JSON observation. Combine only with `--config-dir`. |
 | `--config-dir PATH` | Config directory override. |
 
 ### nx daemon service note-uri-pairs
@@ -5386,7 +5450,7 @@ serving until a manual `stop` and `start`.
 
 | Flag | Description |
 |------|-------------|
-| `--pg-bundle/--no-pg-bundle` | Also acquire + verify the relocatable PostgreSQL bundle from the same release (default on), and extract it into `~/.config/nexus/pg-bundle`, where the storage service finds PostgreSQL. The archive already extracted is left alone (the same bytes, by SHA-256 recorded in the extraction marker, not the same file); a different one is extracted beside the running tree and swapped in (the service and PostgreSQL stop only for the swap and start again after it). `--no-pg-bundle` installs only the service binary (e.g. a cloud habitat with a managed Postgres). |
+| `--pg-bundle/--no-pg-bundle` | Also acquire + verify the relocatable PostgreSQL bundle from the same release (default on), and extract it into `~/.config/nexus/pg-bundle`, where the storage service finds PostgreSQL. The archive already extracted is left alone (the same bytes, by SHA-256 recorded in the extraction marker, not the same file); a different one is extracted beside the running tree and swapped in (the service and PostgreSQL stop only for the swap and start again after it). The recovery archive a swap replaces is kept in `service/pg-previous/` until the next swap, and the command prints how to go back to it. `--no-pg-bundle` installs only the service binary (e.g. a cloud habitat with a managed Postgres). |
 | `--config-dir` | Config directory override. |
 | `--force` | Override the chash-poison pre-check (GH #1414). The gate classifies the store first: width-non-conformant rows REFUSE the install (re-index the affected collections and confirm `nx doctor` clears before swapping engines — see [migration-runbook.md](migration-runbook.md)); an unverifiable store (service/PG not up) proceeds with a loud UNVERIFIED warning — install-binary is the designated recovery tool for the will-not-boot class. Use `--force` ONLY after remediating. |
 
@@ -6521,7 +6585,7 @@ Background work this session's identity owns (RDR-253 Step 6): `worktree` (the a
 - `register` writes the caller's row in state `running`; `done` marks it finished (for work with no row it is a no-op that says so); `forget` drops it. `done` and `forget` take `--identity ID`, the id `register` printed, for a process that has lost its session (a lab-remote whose shell ended before the run did is reparented and holds no identity, so its plain `done` changes nothing). A process with no identity registers nothing and exits 0, so a skill or script that labels its work never fails over the label. The creator registers and the same party ends it: the `git-worktrees` skill for a worktree (the `finishing-branch` skill marks it done after removing it), `nx tuple wait` and `nx ci wait` (kind `wait`, ref `ci:<branch>@<sha>`) for their waits, `run` for a command, `lab-remote` for its `remote-run` row (ref `<host>:<pid>:<started>`), and the SubagentStart and SubagentStop hooks for a dispatched agent (the stop removes the row; a `done` row per dispatch would fill the limit). A wait you start by hand is `nx identity work register --kind wait --ref WHAT` and `nx identity work done --kind wait --ref WHAT`; with no process behind it, it is judged by the ghost and 12-hour rules below.
 - `run` registers the work, runs `COMMAND` with this process's streams, marks it `done` when it exits and exits with the command's status (128 plus the signal for a signalled child). SIGTERM and SIGHUP sent to `run` are forwarded to the command, and the row is then marked done. SIGINT is not forwarded: a terminal's Ctrl-C already reaches the command through its process group, and `run` ignores it so it can mark the row done after the command ends. Every part of the label is best effort: an engine that cannot be reached, a refusal or an unexpected answer is logged and the command still runs. A lab run from a session is `nx identity work run --kind remote-run --ref LABEL -- lab-remote ...`.
 - `list` shows one identity's rows: `SEAT` (a name or an id), `--session ID`, or the caller's own. **A `running` row is stale** when its identity is not alive, when it is a worktree whose directory is gone, when it is a `wait` named by a session id (a UUID) the identity no longer holds, or, for a `wait`, `remote-run`, `agent` or `watcher`, on the first of three witnesses: (1) its process is gone or was replaced, read from a ref of the form `<host>:<pid>:<started>` or from the owner record a long-lived registrar writes under the identity directory (`work-owners/`); (2) it was last written before the current holder started (a restart with the work in flight never ends it); (3) nobody has written it for 12 hours. A stale row is marked, with its reason, and `--running` drops it. `--json` prints `{identity, alive, work: [{kind, ref, state, updated_at, stale, why}]}` (`why` only on a stale row). `--reap` first closes each running row whose work has ended, the way its registrar would have (an `agent` row is forgotten, any other is marked `done`; the witnesses are in the next item). The closed rows are printed as `closed` lines and, under `--json`, as `reaped: [{kind, ref, why, closed}]`; a reap that fails is reported as `reap_error` and the rows are listed anyway.
-- **Rows end with their work.** Each registrar writes the end itself: the SubagentStop hook forgets an agent's row, retrying once on a 5 s bound when the first 2 s call fails; `nx ci wait`, `nx tuple wait` and `run` mark theirs done on exit, also with one retry; when their registration failed as far as they know (a write that timed out may still have landed), they forget the row instead. An end that still does not write is logged (`subagent_work_stop_failed` in hook.log, `identity_work_finish_failed`); a process with no identity registered nothing and ends nothing, silently. The backstop is the reap. Every SessionStart of a session that holds its own identity starts a detached child that reaps it (`NX_WORK_REAP_DISABLED=1` turns it off), and the restart's gate reaps before it counts. The reap closes a `wait`, `remote-run`, `agent` or `watcher` row on one of the witnesses above (a wait for an earlier session only when no running process vouches for it), and an agent row also when a transcript records the agent's end in a task notification (its `enqueue` entry) written after the row: the holder session's own, or for an agent the current one does not settle, the other transcripts of its project directory changed since the row was written (an agent that ended before a `/clear`); a `worktree` or `tmux` row, and a row whose only fault is that its identity is not alive, are never closed. Each reap logs `identity_work_reaped` with a count: a count above zero is a lead to an end that did not write, or to work that was in flight across a restart.
+- **Rows end with their work.** Each registrar writes the end itself: the SubagentStop hook forgets an agent's row, retrying once on a 5 s bound when the first 2 s call fails; `nx ci wait`, `nx tuple wait` and `run` mark theirs done on exit, also with one retry; when their registration failed as far as they know (a write that timed out may still have landed), they forget the row instead. An end that still does not write is logged (`subagent_work_stop_failed` in hook.log, `identity_work_finish_failed`); a process with no identity registered nothing and ends nothing, silently. The backstop is the reap. Every SessionStart of a session that holds its own identity starts a detached child that reaps it (`NX_WORK_REAP_DISABLED=1` turns it off), and the restart's gate reaps before it counts. SessionStart also starts a second detached child that reports this host's gone holders and cleans their local files (`NX_IDENTITY_SWEEP_DISABLED=1` turns it off, which also stops its cleanup of local token, pending and temp files). A compaction start under a data credential with no token file starts no such child, so it skips that cleanup too. Each child's own output goes to `logs/work_reap.crash.log` or `logs/identity_sweep.crash.log`. The reap closes a `wait`, `remote-run`, `agent` or `watcher` row on one of the witnesses above (a wait for an earlier session only when no running process vouches for it), and an agent row also when a transcript records the agent's end in a task notification (its `enqueue` entry) written after the row: the holder session's own, or for an agent the current one does not settle, the other transcripts of its project directory changed since the row was written (an agent that ended before a `/clear`); a `worktree` or `tmux` row, and a row whose only fault is that its identity is not alive, are never closed. Each reap logs `identity_work_reaped` with a count: a count above zero is a lead to an end that did not write, or to work that was in flight across a restart.
 - `owners` lists every identity that registered a resource and whether each owner's holder is alive.
 
 The restart script's `--status` table and the readiness ask list each target's running work, stale rows included and marked `(stale)` (not the session's own standing mail wait). A session that replies ready while a running `wait`, `watcher`, `remote-run` or `agent` row of its live identity is listed, and not stale, is not counted ready, the same as one whose process table still shows a background task (Sam, 2026-11-19); a stale row is listed and never blocks. The restart's own gate reads with `--reap`, so a row whose work has ended is closed (and logged) before it is counted; `--status`, `--dry-run` and the ask only read. A read that times out at 5 s is retried once at 30 s (the first `nx` after `--nx` reinstalled the client starts cold). A work list that still cannot be read holds that one session back from the batch, named with the reason (a timeout, an `nx` exit and its message, unreadable JSON); the other sessions restart. A batch made only of such sessions is refused, and `--force` restarts every session it names. A `worktree` or `tmux` row outlives the session and never blocks; the session's own standing mail wait is meant to run and is left out. Every gate decision (not a `--dry-run`, and not the second call after `--nx` installed) appends one JSON line per session (round, session, ready, blockers, work, stale rows) to `restart-ready-rounds.jsonl` beside the script's log; that is all the journal records.

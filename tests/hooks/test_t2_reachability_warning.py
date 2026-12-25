@@ -7,6 +7,7 @@ returns ``""`` when T2 is healthy, which is the common case, so it costs a start
 """
 from __future__ import annotations
 
+import gc
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -105,10 +106,10 @@ def test_logging_is_configured_before_the_store_is_touched(monkeypatch) -> None:
 
 def test_a_connect_that_times_out_once_during_an_endpoint_restart_is_re_sent_and_the_line_stays_silent(
         monkeypatch) -> None:
-    """The probe's deadline (twice the request timeout) has to hold the client's self-heal re-send of an attempt that timed
-    out, now that the client does not send a timed-out read past the deadline: a restarting engine whose first connect times
-    out and whose second answers is a healthy T2, not 'unreachable' (nexus-c6t9v.1.12). Real store, real engine on port 0,
-    one stalled attempt as a dead endpoint gives it."""
+    """The probe's deadline (two request timeouts plus the re-resolve margin) has to hold the client's self-heal re-send of an
+    attempt that timed out, now that the client does not send a timed-out read past the deadline: a restarting engine whose
+    first connect times out and whose second answers is a healthy T2, not 'unreachable' (nexus-c6t9v.1.12). Real store, real
+    engine on port 0, one stalled attempt as a dead endpoint gives it."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             pass
@@ -126,7 +127,11 @@ def test_a_connect_that_times_out_once_during_an_endpoint_restart_is_re_sent_and
     thread.start()
     monkeypatch.setenv("NX_SERVICE_URL", f"http://127.0.0.1:{server.server_address[1]}")
     monkeypatch.setenv("NX_SERVICE_TOKEN", "test-service-token")
-    monkeypatch.setenv("NX_T2_SCAN_TIMEOUT_S", "0.4")
+    # The request timeout, which the stalled attempt spends whole. The gate's slack is the deadline's margin whatever this is
+    # (the deadline is 2t + margin and the stall is t), so a deadline without the margin fails here at any t; t sizes only the
+    # re-send's own wait for a loopback GET, which takes milliseconds.
+    attempt_s = 1.0
+    monkeypatch.setenv("NX_T2_SCAN_TIMEOUT_S", str(attempt_s))
     monkeypatch.setattr(t2_prefix_scan, "configure_hook_logging", lambda: None)
     attempts: list[int] = []
 
@@ -137,7 +142,7 @@ def test_a_connect_that_times_out_once_during_an_endpoint_restart_is_re_sent_and
         def once(method, path, **kwargs):
             attempts.append(1)
             if len(attempts) == 1:
-                threading.Event().wait(0.4)                 # the attempt spends its whole timeout, then fails to connect
+                threading.Event().wait(attempt_s)           # the attempt spends its whole timeout, then fails to connect
                 raise httpx.ConnectTimeout("timed out")
             return real(method, path, **kwargs)
 
@@ -145,11 +150,20 @@ def test_a_connect_that_times_out_once_during_an_endpoint_restart_is_re_sent_and
         return store
 
     monkeypatch.setattr(t2_prefix_scan, "HttpMemoryStore", make)
+    # No collection while the deadline runs. In an xdist worker that has run thousands of tests (about 1.2M live objects) a
+    # gen-2 collection stops every thread for 0.4 to 1.4 s (measured on a 2-core lab grant). One landing before the gate eats
+    # the 1.0 s margin and the re-send is skipped; one landing in the re-send times out its GET. Both print "timed out"
+    # (develop run 51199938931, shard 3/6). The hook runs in a fresh process with a small heap, where the probe spends 20-60 ms
+    # outside the stalled attempt, so the pause is the worker's and not the product's.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
     try:
         out = t2_prefix_scan.reachability_warning("nexus")
     finally:
+        if gc_was_enabled:
+            gc.enable()
         server.shutdown()
         server.server_close()
         thread.join(5.0)
-    assert out == "", f"the re-send was skipped: {out!r}"
-    assert len(attempts) == 2
+    assert len(attempts) == 2, f"the re-send was skipped ({len(attempts)} attempt): {out!r}"
+    assert out == "", f"the re-send was sent and failed: {out!r}"

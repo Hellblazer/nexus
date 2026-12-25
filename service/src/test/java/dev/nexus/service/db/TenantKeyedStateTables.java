@@ -506,7 +506,7 @@ final class TenantKeyedStateTables {
             + "request_ledger_tenants), re-read on every pass; the expiry keeps no copy");
         notKeyed.put("VectorHandler.queryRing", "the handle of the one query ring, bound once at boot; "
             + "the ring keeps no per-tenant state of its own beyond its short queue");
-        // CONFIG (20)
+        // CONFIG (21)
         for (String f : List.of(
             "Bge768Embedder.admissionGate",
             "ChunkReaper.Settings.floorExemptCollections",
@@ -527,7 +527,8 @@ final class TenantKeyedStateTables {
             "StatusHandler.embedPosture",
             "StatusHandler.testTenantResetRoute",
             "VersionHandler.embedPosture",
-            "VersionHandler.schemaIdentity"
+            "VersionHandler.schemaIdentity",
+            "VersionHandler.schemaRead"   // the schemaIdentity read in flight, so there is one at a time
         )) {
             notKeyed.put(f, CONFIG);
         }
@@ -755,7 +756,7 @@ final class TenantKeyedStateTables {
         }
         // PRINCIPAL (9)
         for (String f : List.of(
-            "NexusService.TupleTenantCursor.tenantId",
+            "TupleSweepTenants.Cursor.tenantId",
             "IdentityTokenStore.Principal.tenantId",
             "ReembedRunner.Turn.tenant",
             "RequestContext.Principal.tenant",

@@ -56,10 +56,10 @@ This package registers no hook at the start of a dispatched agent (whether the t
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
-its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+its. It has its own identity and mailbox from its first Nexus tool call. Scratch is for the session. Persist anything you need after it ends with
 `scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
-A scratch session ID alone cannot receive mail. Check for a bound identity
-with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+A scratch session ID alone cannot receive mail, and a thread has no mailbox before its first Nexus tool call. Call
+`mcp__nexus__tuple_subscriptions` to get your identity and address before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
@@ -117,6 +117,14 @@ UUID is never a Nexus reply address.
    `correlation_id` per request and verify the returned sender matches your
    identity. For a longer report, send a reference to an authorized T2 note.
    A successful send confirms storage. Only a matching reply confirms receipt.
+
+Only when the user explicitly requests a permanent seat name for this thread,
+call `mcp__nexus__identity_promote` with just `name`. It keeps your identity and
+mailbox. Verify the address again with `mcp__nexus__tuple_subscriptions`.
+The name must be unique. This tool cannot undo promotion. A host approval
+prompt depends on policy. Changing a chat title has no effect on the seat.
+If the binding is missing or stale or the engine lacks guarded promotion,
+stop and report it. Never copy a credential into a tool argument.
 
 ### How delivery works
 

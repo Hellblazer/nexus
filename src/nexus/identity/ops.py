@@ -42,7 +42,7 @@ from nexus.identity.holder import (
     normalise_instant, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, holder_is_local
-from nexus.identity.sweep import sweep_host
+from nexus.identity.sweep import already_recorded_gone, clean_local_files, sweep_host
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
 _ID = re.compile(r"^i[0-9]+$")
@@ -445,17 +445,23 @@ def _live_unbound(env: IdentityEnv, bound: set[tuple[Any, Any]]) -> list[Any]:
     return out
 
 
+def _recorded_gone(view: Mapping[str, Any]) -> str:
+    return ", recorded gone" if already_recorded_gone(view) else ""
+
+
 def show_all_lines(env: IdentityEnv) -> list[str]:
-    """The bindings held on this host and the live Claude processes here that have none (Phase 2's gate reads this:
-    every live process must have a binding at the Step 5 release or later). The engine has no route that lists unheld
-    seats, so only identities with a holder on this host appear."""
-    views = _call(bindings_here, env.client, env.host, None, env.identity_dir)
+    """The bindings on this host, the holders already recorded gone among them and marked so, and the live Claude
+    processes here that have none (Phase 2's gate reads this: every live process must have a binding at the Step 5
+    release or later). A seat whose holder crashed stays visible, and a running process wrongly recorded gone shows as
+    bound. The engine has no route that lists unheld seats, so only identities with a holder on this host appear."""
+    views = _call(bindings_here, env.client, env.host, None, env.identity_dir, include_gone=True)
     lines = [f"bindings on {describe_host(env.host)}:"]
     bound: set[tuple[Any, Any]] = set()
     for view in views:
         holder = view.get("holder") or {}
         bound.add((holder.get("pid"), holder.get("started_at")))
-        lines.append(f"  {view['id']} {_name(view)} ({view.get('kind')}) {view.get('state')}, generation {view.get('generation')}, "
+        state = f"{view.get('state')}{_recorded_gone(view)}"
+        lines.append(f"  {view['id']} {_name(view)} ({view.get('kind')}) {state}, generation {view.get('generation')}, "
                      f"pid {holder.get('pid')}, client {view.get('client_version') or 'unknown'}")
     if not views:
         lines.append("  (none)")
@@ -490,7 +496,7 @@ def phase2_gate(env: IdentityEnv, *, floor: str = PHASE2_CLIENT_FLOOR, opens: st
     (default the env's clock)."""
     from datetime import datetime  # noqa: PLC0415 — stdlib, only this check needs it
 
-    views = _call(bindings_here, env.client, env.host, None, env.identity_dir)
+    views = _call(bindings_here, env.client, env.host, None, env.identity_dir, include_gone=True)
     want = _release(floor)
     lines = [f"bindings on {describe_host(env.host)}:"]
     bound: set[tuple[Any, Any]] = set()
@@ -512,7 +518,8 @@ def phase2_gate(env: IdentityEnv, *, floor: str = PHASE2_CLIENT_FLOOR, opens: st
         low = running and (want is None or have is None or have < want)
         blockers += low
         note = f": below {floor}" if low else "" if running else ": holder not running, not counted"
-        lines.append(f"  {view['id']} {_name(view)} ({view.get('kind')}) pid {holder.get('pid')}, client {version or 'unknown'}{note}")
+        lines.append(f"  {view['id']} {_name(view)} ({view.get('kind')}{_recorded_gone(view)}) "
+                     f"pid {holder.get('pid')}, client {version or 'unknown'}{note}")
     if not views:
         lines.append("  (none)")
     stray = _live_unbound(env, bound)
@@ -625,11 +632,17 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
                            identity_dir=env.identity_dir, token=token)
     if report.forbidden:
         return [_stopped_line(report)]
+    # The token files of holders the engine had already recorded gone, listed or not: the sweep sends nothing for them.
+    clean_local_files(env.identity_dir, env.procs, host=env.host, report=report)
     gone = [*report.recorded_gone, *delegated_gone]
+    if report.unreachable is not None:   # cleaned up first; then fail, as a sweep with no engine always has
+        raise IdentityCommandError(f"the engine is not answering ({report.unreachable}); "
+                                   f"{len(gone)} recorded gone before it stopped")
     return [f"{report.listed} bindings on {describe_host(env.host)}: {len(gone)} recorded gone"
             + (f" ({', '.join(gone)})" if gone else "")
             + f", {report.running} running, {report.unknown} not judged, {report.other_host} on other hosts, "
               f"{report.skipped_own} own, {report.skipped_delegated} delegated"
+            + (f", {len(report.already_gone)} recorded gone before" if report.already_gone else "")
             + (f", {report.skipped_reserved} inside their 10-minute reservation (run it again after)"
                if report.skipped_reserved else "")
             + (f", {report.skipped_not_lapsed} not lapsed (a leased holder still renewing; run it again after its lease lapses)" if report.skipped_not_lapsed else "")]

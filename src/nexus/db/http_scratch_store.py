@@ -130,6 +130,7 @@ _RECOVERY_FUTILE_WINDOW_S: float = 60.0
 # nexus-bgh2j: construction-time resolution gets the SAME evidence-gated
 # bounded wait as the nine mixin adopters (call sites unchanged — only
 # the alias target moved to the gated resolver).
+from nexus.db.engine_errors.resend_rules import outcome_is_unknown, request_never_ran
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.t2.bearer_transport import bearer_httpx_kwargs
 from nexus.identity.token_header import identity_headers, retry_headers_after_401, superseded_from_response
@@ -733,9 +734,7 @@ class HttpScratchStore:
                 headers=self._authorized_headers(payload, write=write),
             )
         except httpx.HTTPError as exc:
-            raise RuntimeError(
-                f"HttpScratchStore: network error on session-recovery retry {path}: {exc}"
-            ) from exc
+            raise self._retry_failed("session-recovery retry ", path, exc, write=write) from exc
         return resp, f" {HEAL_RECOVERED_SUFFIX}"
 
     def _build_client(self) -> httpx.Client:
@@ -1155,18 +1154,22 @@ class HttpScratchStore:
         request_headers = self._authorized_headers(payload, write=mutates)
         try:
             resp = self._send(path, json=payload, headers=request_headers)
-        except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError):
+        except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError) as exc:
             # nexus-om64x: stale endpoint after a supervisor restart (connect-refused
             # OR TCP RST on a pooled in-flight connection) — re-resolve from the lease
-            # and retry ONCE before failing.
+            # and retry ONCE before failing. nexus-lyfv5: a write only when the request never left.
+            if mutates and not request_never_ran(exc):
+                raise self._outcome_unknown(path, exc) from exc
             if not self._rebind_from_lease():
                 raise RuntimeError(f"HttpScratchStore: connect failed on {path}")
             try:
                 resp = self._send(path, json=payload, headers=self._authorized_headers(payload, write=mutates))
-            except httpx.HTTPError as exc:
-                raise RuntimeError(f"HttpScratchStore: connect failed on retry {path}: {exc}") from exc
+            except httpx.HTTPError as retry_exc:
+                if mutates and outcome_is_unknown(retry_exc):
+                    raise self._outcome_unknown(path, retry_exc) from retry_exc
+                raise RuntimeError(f"HttpScratchStore: connect failed on retry {path}: {retry_exc}") from retry_exc
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"HttpScratchStore: network error on {path}: {exc}") from exc
+            raise self._retry_failed("", path, exc, write=mutates) from exc
         heal_suffix = ""  # nexus-fe96p: only ever set inside the 401 branch below
         if resp.status_code == 401:
             # nexus-cmzib (critic kopmj): an EDGE-authored 401 short-circuits
@@ -1186,9 +1189,7 @@ class HttpScratchStore:
                 try:
                     resp = self._send(path, json=payload, headers=fresh)
                 except httpx.HTTPError as exc:
-                    raise RuntimeError(
-                        f"HttpScratchStore: network error on identity-token retry {path}: {exc}"
-                    ) from exc
+                    raise self._retry_failed("identity-token retry ", path, exc, write=mutates) from exc
         if resp.status_code == 401:
             # nexus-g5hzk: the owner rotated the SESSION token; ours went
             # stale. Try that self-heal FIRST (unchanged precedence).
@@ -1220,9 +1221,7 @@ class HttpScratchStore:
                         headers=self._authorized_headers(payload, write=mutates),
                     )
                 except httpx.HTTPError as exc:
-                    raise RuntimeError(
-                        f"HttpScratchStore: network error on token-refresh retry {path}: {exc}"
-                    ) from exc
+                    raise self._retry_failed("token-refresh retry ", path, exc, write=mutates) from exc
             # nexus-k9sec: still 401 with the bearer and the lease excluded --
             # the borrowed session token itself is dead (its owner exited).
             resp, heal_suffix = self._retry_after_session_recovery(
@@ -1281,6 +1280,17 @@ class HttpScratchStore:
         return edge_refusal_message(
             f"HttpScratchStore {path}", resp.status_code, resp.headers, request_body,
         )
+
+    @staticmethod
+    def _outcome_unknown(path: str, exc: httpx.HTTPError) -> RuntimeError:
+        """The error for a write whose reply was lost: the engine may have applied it, so it was not sent again."""
+        return RuntimeError(f"HttpScratchStore: outcome unknown on {path}, not sent again: {type(exc).__name__}: {exc}")
+
+    def _retry_failed(self, leg: str, path: str, exc: httpx.HTTPError, *, write: bool) -> RuntimeError:
+        """The error for a send that ended in *exc*; *leg* names the retry it was, if it was one."""
+        if write and outcome_is_unknown(exc):
+            return self._outcome_unknown(leg + path, exc)
+        return RuntimeError(f"HttpScratchStore: network error on {leg}{path}: {exc}")
 
     def _post_raw(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """POST *payload* to *path* and return parsed JSON without raising on 404-class."""

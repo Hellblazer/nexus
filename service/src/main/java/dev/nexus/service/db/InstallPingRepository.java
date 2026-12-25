@@ -54,9 +54,10 @@ public final class InstallPingRepository implements InstallPingSink {
         return DSL.using(dataSource, SQLDialect.POSTGRES);
     }
 
+    /** Run once: a second insert after an applied first one is a second ping row ({@code writeOnce}). */
     @Override
     public void record(Ping ping) {
-        dsl().insertInto(INSTALL_PINGS)
+        LostConnectionRetry.writeOnce(dataSource, "install_ping", ctx -> ctx.insertInto(INSTALL_PINGS)
              .set(INSTALL_PINGS.INSTALL_ID, ping.installId())
              .set(INSTALL_PINGS.CLIENT_VERSION, ping.clientVersion())
              .set(INSTALL_PINGS.MODE, ping.mode())
@@ -65,16 +66,17 @@ public final class InstallPingRepository implements InstallPingSink {
              .set(INSTALL_PINGS.PYTHON, ping.python())
              .set(INSTALL_PINGS.SOURCE_HASH, ping.sourceHash())
              .set(INSTALL_PINGS.RECEIVED_AT, OffsetDateTime.now(clock).withOffsetSameInstant(ZoneOffset.UTC))
-             .execute();
+             .execute());
     }
 
     /** Distinct install ids seen within the trailing {@code window}. The active-user number. */
     public long activeInstalls(Duration window) {
         OffsetDateTime since = OffsetDateTime.now(clock).minus(window).withOffsetSameInstant(ZoneOffset.UTC);
-        Integer n = dsl().select(DSL.countDistinct(INSTALL_PINGS.INSTALL_ID))
-                         .from(INSTALL_PINGS)
-                         .where(INSTALL_PINGS.RECEIVED_AT.ge(since))
-                         .fetchOne(0, Integer.class);
+        Integer n = LostConnectionRetry.repeatable(dataSource, "install_count",
+            () -> dsl().select(DSL.countDistinct(INSTALL_PINGS.INSTALL_ID))
+                       .from(INSTALL_PINGS)
+                       .where(INSTALL_PINGS.RECEIVED_AT.ge(since))
+                       .fetchOne(0, Integer.class));
         return n == null ? 0 : n;
     }
 }

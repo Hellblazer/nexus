@@ -93,8 +93,18 @@ def test_the_budget_check_would_fail_for_the_claude_profile(claude) -> None:
 def test_codex_drops_only_the_claude_only_and_deprecated_tools(codex, claude) -> None:
     served, full = set(_by_name(codex["nexus"])), set(_by_name(claude["nexus"]))
     assert full - served == codex_profile.DROPPED_TOOLS
+    assert served - full == codex_profile.CODEX_ONLY_TOOLS
     assert {"hook_auto_approve", "hook_subagent_rules", "hook_subagent_start", "daemon_uninstall"} <= full
     assert _by_name(codex["nexus-catalog"]).keys() == _by_name(claude["nexus-catalog"]).keys()
+
+
+def test_only_codex_nexus_offers_self_promotion_with_just_a_name(codex, claude) -> None:
+    tool = _by_name(codex["nexus"])["identity_promote"]
+    assert "identity_promote" not in _by_name(claude["nexus"]) | _by_name(codex["nexus-catalog"])
+    assert set(tool["inputSchema"]["properties"]) == {"name"}
+    assert tool["inputSchema"]["required"] == ["name"]
+    assert tool["annotations"]["readOnlyHint"] is False
+    assert tool["annotations"]["destructiveHint"] is True
 
 
 def test_the_tools_a_codex_user_needs_are_still_served(codex) -> None:
@@ -307,7 +317,7 @@ def test_every_argument_the_wake_marker_spells_out_is_a_served_parameter(codex) 
 def test_the_push_claim_tool_is_served_to_codex_only_and_never_asks_for_approval(codex, claude) -> None:
     """nexus-o5x5r: a Claude host lists no ci_push_claim; a Codex host lists exactly the codex-only set, and the tool runs without
     an approval prompt (it writes one row and reaches nothing outside the engine), as an unattended turn cannot answer one."""
-    assert codex_profile.CODEX_ONLY_TOOLS == {"ci_push_claim", "ci_owner_ack"}
+    assert codex_profile.CODEX_ONLY_TOOLS == {"ci_push_claim", "ci_owner_ack", "identity_promote"}
     served, kept = _by_name(codex["nexus"]), _by_name(claude["nexus"])
     assert "ci_push_claim" not in kept and "ci_owner_ack" not in kept
     assert set(served) - set(kept) == codex_profile.CODEX_ONLY_TOOLS

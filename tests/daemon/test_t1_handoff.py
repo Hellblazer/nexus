@@ -12,6 +12,8 @@ import os
 import sys
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 import structlog.testing
 
@@ -614,3 +616,77 @@ def test_write_blocked_past_the_retries_raises_and_removes_its_temp_file(
     assert len(calls) == len(RETRY_DELAYS_S) + 1
     assert not handoff_marker_path(111, tmp_path).exists()
     assert _tmp_leftovers(tmp_path) == []
+
+
+# ── markers whose MCP server has exited (nexus-fban1) ───────────────────────
+
+_DAY = 24 * 3600.0
+
+
+def _aged_marker(config_dir: Path, name: str, *, age_s: float, now: float) -> Path:
+    path = config_dir / name
+    path.write_text('{"new_session_id": "s", "claude_pid": 1, "written_at": 0}', encoding="utf-8")
+    os.utime(path, (now - age_s, now - age_s))
+    return path
+
+
+def test_pruning_removes_only_markers_older_than_a_day_whose_mcp_server_has_exited(tmp_path: Path) -> None:
+    now = 1_000_000.0
+    old_dead = _aged_marker(tmp_path, "t1_handoff.111", age_s=_DAY + 60, now=now)
+    old_dead_claimed = _aged_marker(tmp_path, "t1_handoff.claimed.222", age_s=_DAY + 60, now=now)
+    young_dead = _aged_marker(tmp_path, "t1_handoff.333", age_s=_DAY - 60, now=now)
+    old_alive = _aged_marker(tmp_path, "t1_handoff.444", age_s=10 * _DAY, now=now)
+    not_a_pid = _aged_marker(tmp_path, "t1_handoff.555.9.abc.tmp", age_s=10 * _DAY, now=now)
+    other = _aged_marker(tmp_path, "t1_addr.666", age_s=10 * _DAY, now=now)
+
+    removed = t1_handoff.prune_dead_handoff_markers(tmp_path, now=now, alive=lambda pid: pid == 444)
+
+    assert sorted(removed) == ["t1_handoff.111", "t1_handoff.claimed.222"]
+    assert not old_dead.exists() and not old_dead_claimed.exists()
+    assert young_dead.exists() and old_alive.exists() and not_a_pid.exists() and other.exists()
+
+
+def test_pruning_asks_the_shared_pid_probe_by_default(tmp_path: Path) -> None:
+    now = 1_000_000.0
+    mine = _aged_marker(tmp_path, f"t1_handoff.{os.getpid()}", age_s=2 * _DAY, now=now)
+    gone = _aged_marker(tmp_path, "t1_handoff.90000001", age_s=2 * _DAY, now=now)   # past every platform's pid maximum
+
+    t1_handoff.prune_dead_handoff_markers(tmp_path, now=now)
+
+    assert mine.exists() and not gone.exists()
+
+
+def test_pruning_goes_on_past_a_marker_that_cannot_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A marker held open on Windows: the rest still go, and SessionStart sees no error."""
+    import time
+
+    now = time.time()
+    stuck = _aged_marker(tmp_path, "t1_handoff.90000001", age_s=2 * _DAY, now=now)
+    other = _aged_marker(tmp_path, "t1_handoff.90000002", age_s=2 * _DAY, now=now)
+    real = Path.unlink
+
+    def unlink(self: Path, *a: Any, **k: Any) -> None:
+        if self.name == stuck.name:
+            raise PermissionError("held open")
+        real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    assert t1_handoff.prune_dead_handoff_markers(tmp_path, now=now, alive=lambda pid: False) == [other.name]
+    assert stuck.exists() and not other.exists()
+
+
+def test_the_session_start_handoff_write_prunes_the_dead_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from nexus.hooks import _write_t1_handoff_markers
+
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("nexus.session.find_immediate_claude_pid", lambda *a, **k: 4242)
+    monkeypatch.setattr("nexus.session.find_mcp_sibling_pids", lambda pid: [os.getpid()])
+    gone = _aged_marker(tmp_path, "t1_handoff.90000001", age_s=2 * _DAY, now=time.time())
+
+    _write_t1_handoff_markers("new-sess-id")
+
+    assert not gone.exists()
+    assert read_handoff_marker(os.getpid(), tmp_path).new_session_id == "new-sess-id"

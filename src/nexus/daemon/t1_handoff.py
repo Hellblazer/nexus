@@ -86,6 +86,9 @@ _HANDOFF_MARKER_PREFIX = "t1_handoff."
 #: so a glob for one never matches the other.
 _CLAIMED_MARKER_PREFIX = "t1_handoff.claimed."
 
+#: A marker younger than this is never pruned, whatever its pid (nexus-fban1).
+STALE_MARKER_AGE_S: float = 24 * 3600.0
+
 #: Seconds slept between attempts to read a CLAIMED file a scanner or indexer
 #: briefly holds. Short: the read runs in a worker thread once per tick.
 _READ_RETRY_DELAYS_S: tuple[float, ...] = (0.05, 0.1, 0.25)
@@ -362,6 +365,41 @@ def consume_handoff_marker(mcp_pid: int, config_dir: Path) -> None:
         path.unlink()
     except OSError:
         pass
+
+
+def prune_dead_handoff_markers(
+    config_dir: Path,
+    *,
+    now: float | None = None,
+    alive: Callable[[int], bool] | None = None,
+) -> list[str]:
+    """Delete the markers (live and claimed) whose MCP server has exited: older than :data:`STALE_MARKER_AGE_S` by mtime
+    and naming a pid that is not running. Nothing else ever removes the marker of a server that died before its next
+    tick. A pid the system gave to another process within the day simply keeps its marker (accepted: the watcher's own
+    checks make such a marker inert). A name that does not end in a pid is left alone. Returns the names removed; never
+    raises. *now* and *alive* are seams; by default the wall clock and the repository's one pid probe."""
+    if alive is None:
+        from nexus.daemon.service_registry import pid_alive  # noqa: PLC0415 — the one liveness probe; a heavy module, deferred
+
+        alive = pid_alive
+    moment = time.time() if now is None else now
+    removed: list[str] = []
+    try:
+        markers = list(Path(config_dir).glob(f"{_HANDOFF_MARKER_PREFIX}*"))
+    except OSError:
+        return removed
+    for path in markers:
+        claimed = path.name.startswith(_CLAIMED_MARKER_PREFIX)
+        suffix = path.name.removeprefix(_CLAIMED_MARKER_PREFIX if claimed else _HANDOFF_MARKER_PREFIX)
+        if not suffix.isdecimal():
+            continue
+        try:
+            if moment - path.stat().st_mtime > STALE_MARKER_AGE_S and not alive(int(suffix)):
+                path.unlink()
+                removed.append(path.name)
+        except (OSError, OverflowError):
+            continue
+    return removed
 
 
 def claim_handoff_marker(

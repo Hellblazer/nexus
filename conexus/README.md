@@ -24,7 +24,7 @@ claude --plugin-dir ./conexus
 The defaults suit most users. To turn on telemetry, to block an advice row, or to add your own text to what the plugin tells dispatched agents, write one of two JSON files:
 
 - `.nexus/project.json`, tracked in a repository. It can tighten the plugin or add text, and it cannot loosen a rule or turn telemetry on.
-- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
+- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
 
 ```json
 { "version": 1, "advice_block": ["whole_disk_scan"], "telemetry": true }
@@ -335,7 +335,7 @@ uv starts; a warm hook returns when it is done and pays nothing for the larger l
 **Known blocking failure.** When uv can find no Python 3.12 or newer and cannot fetch one
 (offline, behind a proxy that blocks the download, air-gapped), `uv tool run` exits 2 with
 `No interpreter found`. Claude Code treats a hook's exit 2 as blocking on `PreToolUse`
-and `UserPromptSubmit`, so six of the twenty-two uv-launched entries (the
+and `UserPromptSubmit`, so six of the twenty-three uv-launched entries (the
 three `PreToolUse` guards, the `auto-approve` entry, the mailbox drain, the settings notice) refuse every Bash call, every
 edit and write, every conexus tool call and every prompt until Python exists; the `SessionStart` and `SessionEnd`
 entries only print the error. The entries are in exec form (`args` is set, so there is no shell), and an
@@ -359,10 +359,11 @@ names each handler by its program and verb.
 | `SessionStart` | `nx-hook upgrade-auto` | Auto-converge the CLI to the plugin's minimum required version. Spawns `nx upgrade --auto`; the shell form's `2>/dev/null` and its version-skew `|| echo` guidance live in the verb (`nexus.hooks.upgrade_auto`) |
 | `SessionStart` | `nx-hook self-gc` | Reap superseded install generations no live process is holding. Spawns `nx self gc` and prints nothing; gc's own record goes to `<config>/logs/install-gc.log` (1 MB, one previous file kept; it names this sweep as the caller and keeps parent commands redacted) (`nexus.hooks.self_gc`) |
 | `SessionStart` | `nx-hook preflight` | Silent health check of skill-routed tool reachability; emits a `## nx Preflight: FAILED` marker on gaps (nexus-hwbj) |
-| `SessionStart` | `nx-hook session-start` | Resolve/propagate session id; bind the session to its identity and spawn a detached work-row reap that closes rows whose work ended unrecorded (`NX_WORK_REAP_DISABLED` turns it off); emit the routing guidance imperative (nexus-h33x8.4 — moved here from a pinned `cat` of a skill file so guidance edits ship at PyPI-release/reinstall cadence instead of plugin-release cadence; see `nexus.session_start_guidance`) |
+| `SessionStart` | `nx-hook session-start` | Resolve/propagate session id; bind the session to its identity, spawn a detached work-row reap that closes rows whose work ended unrecorded (`NX_WORK_REAP_DISABLED` turns it off) and a detached host sweep that records exited holders gone (`NX_IDENTITY_SWEEP_DISABLED` turns it off); emit the routing guidance imperative (nexus-h33x8.4 — moved here from a pinned `cat` of a skill file so guidance edits ship at PyPI-release/reinstall cadence instead of plugin-release cadence; see `nexus.session_start_guidance`) |
 | `SessionStart` | `nx-hook session-context` | Print the T1 contract, the threads due, the identity-notes line and one index line naming `nx brief me` (the T2 memory scan, ready beads, the capabilities block and the Knowledge Map are not printed at start) |
 | `SessionStart` | `nx-hook rdr` | Read-only RDR report: the document count, the T2 status breakdown and whether the tree is indexed. It reconciles nothing (the reconcile was deleted, nexus-e19sa) |
 | `SessionStart` (matcher `startup`) | `hooks/scripts/version_lockstep_hook.py` | Detect plugin↔CLI version skew (RDR-143); nudge and dispatch a detached, extras-preserving upgrade that takes effect next session |
+| `SessionStart` (matcher `startup`) | `hooks/scripts/nx_hook_shim.py continuation-check` | With the user setting `restart_continuation_check`, or `NX_RESTART_CONTINUATION_CHECK=1` in the launch's environment, for a session launched with a restart continuation: put the verified continuation file into the session's context, or say why it was refused |
 | `SessionStart` (matcher `startup`) | `hooks/scripts/nx_hook_shim.py mcp-connect-wait` | Wait, bounded (15s, inside a 50 s timeout that also covers uv's cold start) and fail-open, for this session's `nx-mcp` to publish its connect marker before turn 1 can outrun the connection; on timeout, says tool-tier hooks will be skipped (RDR-215, nexus-veh77) |
 | `SessionEnd` | `nx-session-end-launcher` | Flush session-end bookkeeping (memory, beads, scratch) via a detached grandchild |
 | `UserPromptSubmit` | `hooks/scripts/mailbox_drain.py` | Claim, ack and render this session's RDR-205 mailbox rows; the unconditional delivery floor beneath the channel. It also carries the board reminder: on a prompt the user typed, when the session's `threads` board entry has a `needs_sam:` line that names no open ask (free text, or a pointer to an ask that is answered or gone), one line of context after any mail, naming the thread, the text and why it is stale and asking the session to clear it. A pointer to an open ask gets no reminder. A thread beside the drain (`_board_reminder.py`) reads the entry over the drain's own HTTP and imports `nexus` only for its parsing and wording, and only for a prompt the user typed with the setting on; with no `nexus` on the box, no identity, no board entry or no such line it prints nothing, and a failure of either half never touches the other. Mail is written first; a slow board holds the hook's exit for up to 2.5 s by default (4.5 s at most). The hook asks `_interpreter` to re-exec into a generation venv that shares its base python with the running interpreter (`needs_nexus`) only when `board_reminder` is on and the machine has an identity token file; the other scripts keep the real-path rule `board_reminder: false` in `conexus.json` turns it off, and an answer relayed by a peer or typed into another session is not covered |
@@ -426,7 +427,7 @@ the invocation reads the same and the surface is marked per line below:
 - `/conexus:pdf-process` (command) → `nx index pdf` CLI *(was → pdf-chromadb-processor agent)*
 
 **Utility commands** (no agent dispatch, no MCP call — direct local action):
-- `/conexus:continuation [topic]` — write a handoff document under `/tmp/` (the user's temp directory on Windows) capturing branch, in-progress beads, open PRs, and active T2 memory. Use at session close. The chat reply is one `cat <path>` line to paste after `/clear`.
+- `/conexus:continuation [topic]` — write a handoff document under `<nexus config>/continuations/<identity>/` (mode 0600) capturing branch, in-progress beads, open PRs, and active T2 memory. Use at session close. The chat reply is one `cat <path>` line to paste after `/clear`.
 - `/conexus:nx-preflight` — verify conexus plugin dependencies (CLI, doctor, beads).
 - `/conexus:setup` — set up Nexus through the nexus server's `setup` and `setup_status` tools: show what is missing, ask, then install the CLI and a service in the background. It has no `nx` shell line, because it must work where `nx` does not exist.
 

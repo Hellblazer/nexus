@@ -41,27 +41,29 @@ class PgVectorFanoutBoundsTest {
     void aMalformedOrNonPositiveValueTakesTheDefault_neverACrash() {
         for (String bad : new String[] {"abc", "0", "-4", "3.5", "8x", "NaN"}) {
             assertThat(PgVectorRepository.fanoutParallelism(bad, 10)).as("raw=%s", bad).isEqualTo(5);
-            assertThat(PgVectorRepository.fanoutArmPermits(bad, 10)).as("raw=%s", bad).isEqualTo(5);
+            assertThat(PgVectorRepository.fanoutArmPermits(bad, 12)).as("raw=%s", bad).isEqualTo(10);
         }
     }
 
     @Test
-    void armPermitsDefaultToHalfThePool_andClampToIt() {
-        assertThat(PgVectorRepository.fanoutArmPermits(null, 10)).isEqualTo(5);
-        assertThat(PgVectorRepository.fanoutArmPermits("", 10)).isEqualTo(5);
+    void armPermitsDefaultToTen_andClampToThePoolCeiling() {
+        // nexus-w47y6.19: the default is 10 at the default pool of 12; a smaller pool clamps it to pool - 2.
+        assertThat(PgVectorRepository.fanoutArmPermits(null, 12)).isEqualTo(10);
+        assertThat(PgVectorRepository.fanoutArmPermits("", 12)).isEqualTo(10);
+        assertThat(PgVectorRepository.fanoutArmPermits(null, 10)).isEqualTo(8);
         assertThat(PgVectorRepository.fanoutArmPermits(null, 1)).isEqualTo(1);
-        assertThat(PgVectorRepository.fanoutArmPermits("3", 10)).isEqualTo(3);
-        assertThat(PgVectorRepository.fanoutArmPermits("99", 10))
+        assertThat(PgVectorRepository.fanoutArmPermits("3", 12)).isEqualTo(3);
+        assertThat(PgVectorRepository.fanoutArmPermits("99", 12))
             .as("the cross-request cap leaves 2 connections of the pool to /health, writes and plain search")
-            .isEqualTo(8);
+            .isEqualTo(10);
         assertThat(PgVectorRepository.fanoutArmPermits("8", 10)).isEqualTo(8);
         assertThat(PgVectorRepository.fanoutArmPermits("9", 10)).isEqualTo(8);
     }
 
     @Test
     void armPermitsFollowThePool_withTheHeadroomClamp() {
-        // nexus-wym0l: the ceiling is max(1, pool - 2); the default stays half the pool, below the ceiling
-        // for every pool of 4 or more, and the ceiling never goes under 1.
+        // nexus-wym0l: the ceiling is max(1, pool - 2) and never goes under 1; the default is 10 (nexus-w47y6.19), held to that ceiling.
+        assertThat(PgVectorRepository.fanoutArmPermitCeiling(12)).isEqualTo(10);
         assertThat(PgVectorRepository.fanoutArmPermitCeiling(10)).isEqualTo(8);
         assertThat(PgVectorRepository.fanoutArmPermitCeiling(3)).isEqualTo(1);
         assertThat(PgVectorRepository.fanoutArmPermitCeiling(2)).isEqualTo(1);
@@ -74,10 +76,51 @@ class PgVectorFanoutBoundsTest {
         assertThat(PgVectorRepository.fanoutArmPermits("5", 2)).isEqualTo(1);
     }
 
+    /**
+     * nexus-w47y6.19: an engine started with no environment runs the partitioned search on, a pool of 12, 10 arm permits and a 25 s
+     * fan-out budget. Each value is the one the engine resolves from an unset variable: the pool through {@code TenantScope.DEFAULT_POOL_SIZE}
+     * (which {@code Main} reads and {@code TenantScope} falls back to), the permits and the budget through the resolvers the engine calls
+     * at boot and per request, and the switch through {@code SearchPartitionSettings.parseEnabled}, which reads {@code NX_SEARCH_PARTITION}.
+     */
     @Test
-    void fanoutBudgetDefaultsToTwentySeconds_andTakesAValidOverride() {
-        assertThat(PgVectorRepository.fanoutBudgetMs(null)).isEqualTo(20_000L);
-        assertThat(PgVectorRepository.fanoutBudgetMs("")).isEqualTo(20_000L);
+    void anEngineWithNoEnvironmentRunsPartitionedSearchWithTenPermitsAndA25SecondBudget() {
+        assertThat(dev.nexus.service.db.TenantScope.DEFAULT_POOL_SIZE).isEqualTo(12);
+        assertThat(SearchPartitionSettings.parseEnabled(null)).isTrue();
+        assertThat(PgVectorRepository.fanoutArmPermits(null, dev.nexus.service.db.TenantScope.DEFAULT_POOL_SIZE)).isEqualTo(10);
+        assertThat(PgVectorRepository.fanoutBudgetMs(null)).isEqualTo(25_000L);
+    }
+
+    /** Boot-time log lines of the arm permit count, captured from the repository's logger. */
+    private static java.util.List<String> armPermitLog(String raw, int pool) {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(PgVectorRepository.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            PgVectorRepository.logFanoutArmPermits(raw, pool);
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().map(e -> e.getLevel() + " " + e.getFormattedMessage()).toList();
+    }
+
+    /** nexus-w47y6.19: only an operator-set value above the ceiling warns; the unset default of 10 clamping on a small pool does not. */
+    @Test
+    void aClampedArmPermitCount_warnsOnlyWhenTheOperatorSetIt() {
+        var unsetSmallPool = armPermitLog(null, 8);
+        assertThat(unsetSmallPool).anyMatch(l -> l.startsWith("INFO") && l.contains("event=search_fanout_arm_permits effective=6 pool_size=8"));
+        assertThat(unsetSmallPool).noneMatch(l -> l.startsWith("WARN") || l.contains("clamped"));
+
+        assertThat(armPermitLog(null, 12)).noneMatch(l -> l.startsWith("WARN"));
+
+        var setAbove = armPermitLog("30", 12);
+        assertThat(setAbove).anyMatch(l -> l.startsWith("WARN") && l.contains("event=search_fanout_arm_permits_clamped configured=30 effective=10"));
+    }
+
+    @Test
+    void fanoutBudgetDefaultsToTwentyFiveSeconds_andTakesAValidOverride() {
+        assertThat(PgVectorRepository.fanoutBudgetMs(null)).isEqualTo(25_000L);
+        assertThat(PgVectorRepository.fanoutBudgetMs("")).isEqualTo(25_000L);
         assertThat(PgVectorRepository.fanoutBudgetMs(" 1500 ")).isEqualTo(1_500L);
         assertThat(PgVectorRepository.fanoutBudgetMs("1")).isEqualTo(1L);
         assertThat(PgVectorRepository.fanoutBudgetMs("600000")).isEqualTo(600_000L);
@@ -86,7 +129,7 @@ class PgVectorFanoutBoundsTest {
     @Test
     void aMalformedFanoutBudgetTakesTheDefault_neverACrash() {
         for (String bad : new String[] {"abc", "0", "-5", "600001", "1.5", "20s", "9999999999999999999"}) {
-            assertThat(PgVectorRepository.fanoutBudgetMs(bad)).as("raw=%s", bad).isEqualTo(20_000L);
+            assertThat(PgVectorRepository.fanoutBudgetMs(bad)).as("raw=%s", bad).isEqualTo(25_000L);
         }
     }
 

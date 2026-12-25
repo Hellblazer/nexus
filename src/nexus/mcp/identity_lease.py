@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import itertools
 import os
 import re
@@ -45,8 +46,8 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,8 @@ class TickReport:
     forked: bool = False
     superseded: bool = False
     error: str | None = None
+    #: :attr:`IdentityLease.nothing_to_take_up` as this tick left it, read under the tick lock that writes it.
+    nothing_to_take_up: bool = False
 
 
 #: RDR-253 Step 5: called with the new identity whenever a lease adopts one (a late token file, a switch, a
@@ -194,6 +197,28 @@ _SCOPE_OWNERS: weakref.WeakValueDictionary[str, IdentityLease] = weakref.WeakVal
 _SCOPE_LOCK = threading.RLock()
 _LEASE_ORDER = itertools.count()
 
+#: True while the work is a look, not a call that asks for an identity (:func:`resume_only`).
+_RESUME_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("nx_identity_resume_only", default=False)
+
+
+@contextlib.contextmanager
+def resume_only() -> Iterator[None]:
+    """The work inside is a look (a Codex thread's prompt-time ``mailbox_peek``, RDR-268), not a call that asks for an
+    identity (nexus-fban1). A resumable lease built or made ready here takes up the identity its session already has, live,
+    and creates none: not a first one, and not a replacement for one that ended or was released, whether or not a call has
+    asked the lease before. A lease built here, or one a look here found nothing for, stays so, the heartbeat included,
+    until :meth:`IdentityLease.ensure_live` runs outside. A lease that is not resumable is unaffected."""
+    token = _RESUME_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _RESUME_ONLY.reset(token)
+
+
+def looking() -> bool:
+    """Whether the work now is a look (:func:`resume_only`)."""
+    return _RESUME_ONLY.get()
+
 
 class IdentityLease:
     """The owner is a standalone MCP session or the nearest Claude ancestor.
@@ -226,7 +251,8 @@ class IdentityLease:
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
         self._ensure_lock = threading.Lock()      # calls that find the lease unready queue here, so one of them tries
-        self._ensure_retry_at = 0.0               # no call tries again before this (the clock's time)
+        self._ensure_retry_at = 0.0               # no attempt again before this (the clock's time)
+        self._retry_set_by_look = False           # a look set that back-off: it holds other looks back, never a call
         self.identity: str | None = None
         self.generation: int | None = None
         self.token: str | None = None
@@ -248,6 +274,12 @@ class IdentityLease:
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
+        # A thread's lease made by a look may only take an identity up, until a call asks for one (:func:`resume_only`).
+        self._may_create = not (process_session is not None and process_session.resumable and _RESUME_ONLY.get())
+        # The last bind without that permission found no identity to take up. Written only by _bind_process, under the tick
+        # lock; due() and the property read it with no lock. One bool: a stale read costs at most one heartbeat, which
+        # creates an identity only if a call has asked for one.
+        self._nothing_to_take_up = False
         self._fork_warned: set[str] = set()
         self._started = clock()
         self._next_heartbeat = 0.0
@@ -273,6 +305,11 @@ class IdentityLease:
     def bound(self) -> bool:
         return self.identity is not None and not self.superseded and (
             self._process_session is None or not self._token_lapsed)
+
+    @property
+    def nothing_to_take_up(self) -> bool:
+        """The last attempt found no identity of this session to take up, and made none because only a look had asked."""
+        return self._nothing_to_take_up and not self.bound
 
     def process_record(self) -> TokenFile | None:
         """Snapshot the current in-memory lease for sends and fenced operations."""
@@ -328,7 +365,10 @@ class IdentityLease:
 
     def due(self) -> bool:
         """Whether a heartbeat is due now (every second inside the startup window while unbound, else every 60). One is also
-        due at once after the wall clock stepped backwards, which would otherwise stall the schedule by the step."""
+        due at once after the wall clock stepped backwards, which would otherwise stall the schedule by the step. None is due
+        after a look (:func:`resume_only`) found nothing to take up: only a call asks again."""
+        if self._nothing_to_take_up:
+            return False
         now = self._clock()
         return now >= self._next_heartbeat or (self._last_wall is not None and now < self._last_wall)
 
@@ -376,6 +416,7 @@ class IdentityLease:
                 report.error = f"{type(exc).__name__}: {exc}"
                 _log.warning("identity_lease_tick_failed", error=report.error)
             report.superseded = self.superseded
+            report.nothing_to_take_up = self.nothing_to_take_up
         return report
 
     def _observe_wake(self, now: float) -> None:
@@ -645,23 +686,43 @@ class IdentityLease:
 
     # ── unbound: the pending bind ───────────────────────────────────────────
 
+    def _creating(self) -> bool:
+        """Whether this attempt may make an identity. Not while the work is a look (:func:`resume_only`) at a resumable
+        lease, whether or not a call has asked it before. Nor for a lease born of a look, or one a look found nothing for,
+        until a call asks (:meth:`ensure_live`)."""
+        facts = self._process_session
+        looking_at_it = _RESUME_ONLY.get() and facts is not None and facts.resumable
+        return self._may_create and not looking_at_it
+
     def _bind_process(self) -> bool:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
         facts = self._process_session
         assert facts is not None
         was_held, self._held_by = self._held_by is not None, None   # only the last answer counts: an outage forgets the holder
-        view = self._resume_process(facts) if facts.resumable else None
+        may_create = self._creating()     # read once: a call that asks while this runs makes its own attempt after it
+        self._nothing_to_take_up = False
+        view = self._resume_process(facts, may_create=may_create) if facts.resumable else None
         if isinstance(view, Held):
             if not was_held:
                 _log.info("identity_held_elsewhere", holder=view.holder, consequence="no identity is bound until the holder is gone")
             self._held_by = view.holder
             return False
         if view is None:
-            view = self._engine().create_ephemeral(
-                display_name=facts.name, created_by="session",
-                evidence=evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
-                                       **self._process_evidence()))
-        return self._adopt_process_view(facts, view)
+            if not may_create:
+                # After a look, no heartbeat may make one either, not even one already past due(): only the next call. Only a
+                # look takes the permission back: a heartbeat that did would overwrite what a call asked for while it ran.
+                if _RESUME_ONLY.get():
+                    self._may_create = False
+                self._nothing_to_take_up = True
+                return False
+            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                     **self._process_evidence())
+            client = self._engine()
+            if facts.resumable:
+                view = client.create_thread(facts.name, evidence)
+            else:
+                view = client.create_ephemeral(display_name=facts.name, created_by="session", evidence=evidence)
+        return self._adopt_process_view(self._process_session, view)
 
     def _adopt_process_view(self, facts: ProcessSession, view: dict[str, Any]) -> bool:
         token, life = token_contract.token_from_response(view)
@@ -682,40 +743,74 @@ class IdentityLease:
         verdict = check_holder(holder, procs=self._procs, host=facts.host, identity_dir=self._idir)
         return holder_process(holder) if verdict.state == GONE else None
 
-    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
-        """Take up the identity this session id was last bound to, for a session that outlives its process. None when
-        there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
-        process holds it with no verdict that it is gone, or a rival is taking it (:class:`Held`: the caller waits and asks
-        again; it mints no second identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
-        that verdict, as the SessionStart hook does."""
+    def _resume_process(self, facts: ProcessSession, *, may_create: bool) -> dict[str, Any] | Held | None:
+        """Resume the indexed ephemeral identity or the same thread's still-held seat. A session index is historical:
+        it can outlive a release, a change of holder or a move to another session. Never follow a seat across those
+        changes. Keep a contested seat pending so a fresh bind cannot overwrite its index during a restart. None when
+        there is nothing to resume: no indexed session, or (without *may_create*) an indexed one that would take a
+        replacement."""
         client = self._engine()
-        try:
-            indexed = client.session(facts.session_id)
-        except IdentityApiError as exc:
-            if exc.status == 404:
-                return None
-            raise
-        target = indexed["identity"]
-        view = client.show(target)
-        if view.get("kind") != "ephemeral" or view.get("state") == "ended":
-            return None
         for attempt in (1, 2):
-            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
-                                     holder_gone=self._holder_gone(view, facts), **self._process_evidence())
             try:
-                return client.bind(target, "resume", int(view["generation"]), evidence)
+                indexed = client.session(facts.session_id)
+            except IdentityApiError as exc:
+                if exc.status == 404:
+                    return None
+                raise
+            target = indexed["identity"]
+            view = client.show(target)
+            seat = view.get("kind") == "seat"
+
+            def replace_indexed() -> dict[str, Any] | None:
+                if not may_create:
+                    return None
+                return client.replace_thread(target, indexed["generation"], facts.name, evidence_body(
+                    session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
+
+            if not seat and (view.get("state") == "ended" or view.get("kind") != "ephemeral"):
+                return replace_indexed()
+            gone = self._holder_gone(view, facts)
+            process = facts
+            holder = view.get("holder")
+            if seat:
+                if indexed.get("current_generation") != view["generation"]:
+                    if attempt == 1:
+                        continue  # a concurrent restart between session and show
+                    raise IdentityApiError(409, "binding_changed", "inconsistent thread binding")
+                if (view.get("state") not in ("live", "lapsed") or not isinstance(holder, dict)
+                        or holder.get("session_id") != facts.session_id):
+                    return replace_indexed()
+                if indexed.get("generation") != view["generation"]:
+                    raise IdentityApiError(409, "binding_changed", "stale session index")
+                # The engine alone knows when a lapsed remote holder's reservation has elapsed.
+                remote_lapse = view["state"] == "lapsed" and holder.get("host") != facts.host
+                if gone is None and not remote_lapse:
+                    # LRU eviction drops the lease while this server still runs. Only this exact process and
+                    # session may reuse its logical start time. Never borrow another process's evidence.
+                    if (holder.get("host") != facts.host or holder.get("pid") != facts.pid
+                            or not facts.proc_start or holder.get("proc_start") != facts.proc_start
+                            or not isinstance(holder.get("started_at"), int)):
+                        return Held(holder)
+                    process = replace(facts, started_at=holder["started_at"])
+            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                     holder_gone=gone, host=process.host, pid=process.pid,
+                                     proc_start=process.proc_start, started_at=process.started_at)
+            try:
+                if seat:
+                    bound = client.resume_thread(target, int(view["generation"]), holder, evidence)
+                else:
+                    bound = client.bind_ephemeral_thread(target, "resume", int(view["generation"]), evidence)
             except IdentityApiError as exc:
                 if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
-                    view = client.show(target)
                     continue
                 if exc.status == 409 and exc.code in ("held", "holder_mismatch", "generation_conflict"):
                     # a live rival has the identity (``held``), took it between our verdict and our bind
                     # (``holder_mismatch``), or keeps binding it (a second lost compare-and-set): wait, never mint a second
                     holder = exc.body.get("holder") if isinstance(exc.body, Mapping) else None
                     return Held(holder if isinstance(holder, Mapping) else {})
-                if exc.status in (404, 409):
-                    return None
                 raise
+            self._process_session = process
+            return bound
         return None
 
     def _recover_lapse(self) -> bool:
@@ -730,21 +825,38 @@ class IdentityLease:
             identity, generation = self.identity, self.generation
         if identity is None or generation is None:
             return False
+        self._held_by = None
         try:
-            view = self._engine().bind(identity, "start", generation, evidence_body(
-                session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
+            # A release clears the holder without bumping the generation. A blind start would take back a
+            # deliberately released seat. Apply the same session and holder checks as a process restart.
+            client = self._engine()
+            if facts.resumable and client.show(identity).get("kind") == "seat":
+                view = self._resume_process(facts, may_create=self._creating())
+            else:
+                evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                         **self._process_evidence())
+                if facts.resumable:
+                    view = client.bind_ephemeral_thread(identity, "start", generation, evidence)
+                else:
+                    view = client.bind(identity, "start", generation, evidence)
         except IdentityApiError as exc:
             if exc.status not in (404, 409):
                 raise
             _log.warning("identity_lapse_not_recovered", identity=identity, error=str(exc))
+            view = None
+        if isinstance(view, Held):
+            self._held_by = view.holder
+            return False
+        if view is None:
             with self._lock:
                 self.identity = self.generation = self.token = self.token_expires_at = None
                 self.superseded = False
             return self._bind_process()
-        self._adopt_process_view(facts, view)
+        self._adopt_process_view(self._process_session, view)
         if not self._token_lapsed:
-            _log.info("identity_lapse_recovered", identity=identity)
-            self._notify(identity)
+            _log.info("identity_lapse_recovered", identity=self.identity)
+            if (self.identity, self.generation) == (identity, generation):  # _adopt notified a changed binding
+                self._notify(identity)
         return not self._token_lapsed
 
     def _ready(self) -> bool:
@@ -777,17 +889,28 @@ class IdentityLease:
         """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
         The work of a heartbeat, done now so a call after a sleep does not wait for the next one. A call that finds the
         lease unready tries at most once per :data:`ENSURE_RETRY_S`, and calls that arrive together share one attempt,
-        so a run of calls against an engine that is down is not a run of connect attempts."""
+        so a run of calls against an engine that is down is not a run of connect attempts. A call outside
+        :func:`resume_only` asks for the identity: from then on the lease may make one. A look that found nothing to take
+        up sets no back-off, and one that failed sets a back-off for looks only (a look makes nothing, so its attempt does
+        not stand for a call's): the first call after either is not made to wait."""
+        asking = not _RESUME_ONLY.get()
+        if asking:
+            self._may_create = True
         if self._process_session is None or self.superseded or self._closed or self._ready():
             return
         with self._ensure_lock:
-            if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
+            if asking:
+                self._may_create = True   # again: a look that held the lock may have taken it back
+            waiting = self._clock() < self._ensure_retry_at and not (asking and self._retry_set_by_look)
+            if self._closed or self._ready() or waiting:
                 return
             suspected = self._suspect
-            self.tick()
+            report = self.tick()
             # a lease taken for a suspect waits out the window even when it recovers: an engine that keeps refusing a fresh
             # token must not be asked to start the identity again at every prompt
-            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not self._ready() else 0.0
+            settled = self._ready() or report.nothing_to_take_up
+            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not settled else 0.0
+            self._retry_set_by_look = not asking
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
@@ -846,9 +969,12 @@ class IdentityLease:
                         self._token_lapsed = True      # nothing to prove the holder with: the next tick starts it again
                     _log.info("identity_release_retry", identity=identity, reason="no live token to prove the holder")
                     return RETRY
-                client.bind(identity, "release", generation,
-                            evidence_body(client_version=self._version, **self._process_evidence()), token=token,
-                            timeout=RELEASE_SEND_TIMEOUT_S)
+                facts = self._process_session
+                if facts is None or not facts.resumable:
+                    return REFUSED
+                evidence = evidence_body(session_id=facts.session_id, client_version=self._version, **self._process_evidence())
+                client.bind_ephemeral_thread(identity, "release", generation, evidence, token=token,
+                                             timeout=RELEASE_SEND_TIMEOUT_S)
             except IdentityUnavailableError as exc:
                 self._drop_engine()                    # the endpoint may have moved: resolve it again next time
                 _log.info("identity_release_retry", identity=identity, error=str(exc))

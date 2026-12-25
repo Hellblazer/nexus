@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  *       builds (an {@code on_complete} run of bounds on a chunk-family move). Not logged again for a later retry, and logged
  *       again only after the state has been left and is entered anew;</li>
  *   <li>{@code data_move_blocked_by_autovacuum label= step= pids= relations=}: WARN, on each {@code on_complete} lock timeout (55P03)
- *       whose only holders were ordinary autovacuum workers of {@code nexus.chunks} or a leaf ({@link AutovacuumBlockers}); it
+ *       whose only holders were ordinary autovacuum workers on the relations the move's read covers ({@link AutovacuumBlockers}); it
  *       is not counted toward {@value MoveRetryPolicy#NEEDS_OPERATOR_AT_ON_COMPLETE}, and the move needs an operator with the reason
  *       {@value MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM} after {@link MoveRetryPolicy#AUTOVACUUM_CEILING} of them in a row;</li>
  *   <li>{@code data_move_failed label= stage= tenant= sqlstate= error=}: the transition to failed, for good;</li>

@@ -6,7 +6,7 @@
 
 * sn/README.md said Context7 is pinned in ``.mcp.json``; the entry is the hosted HTTP endpoint with no version.
 * conexus/README.md and registry.yaml said ``/conexus:continuation`` writes under ``~/.cache/nexus/continuations/``;
-  the command writes under ``/tmp``, or the user's temp directory on Windows (``_continuation_dir``).
+  the command writes under ``<nexus config>/continuations/`` (``nexus.commands.continuation_target``).
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import re
 from pathlib import Path
 
 import pytest
+
+from nexus.identity.continuation import HEADINGS
 
 pytestmark = pytest.mark.lint
 
@@ -33,9 +35,12 @@ def test_sn_readme_pins_only_what_mcp_json_pins() -> None:
 
 def test_continuation_docs_name_the_directory_the_command_writes() -> None:
     command = (_REPO / "conexus" / "commands" / "continuation.md").read_text(encoding="utf-8")
-    assert "/tmp" in command and "~/.cache/nexus/continuations" not in command
+    assert "continuations/<identity>/<nonce>.md" in command and "/tmp" not in command
+    assert "~/.cache/nexus/continuations" not in command
+    for heading in HEADINGS:  # the headings a restart checks for are the ones the command asks for
+        assert f"**{heading}.**" in command, heading
     for rel in ("conexus/README.md", "conexus/registry.yaml"):
         lines = [ln for ln in (_REPO / rel).read_text(encoding="utf-8").splitlines() if "ontinuation" in ln or "handoff" in ln]
         assert lines, rel
         assert not [ln for ln in lines if "~/.cache/nexus/continuations" in ln], rel
-        assert any("/tmp" in ln and "temp directory on Windows" in ln for ln in lines), rel
+        assert any("continuations/" in ln and "nexus config" in ln for ln in lines), rel

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-w47y6.19 (RDR-270): ALTER INDEX ${schema}.${index} SET (m = ${m}, ef_construction = ${ef}), in Liquibase XML instead of a
+    Java SQL string (nexus-zrcj7: no SQL strings in Java, tests included). jOOQ has no ALTER INDEX ... SET.
+
+    The half of a rebuild that sets the index's options and leaves its graph alone: what a rebuild that failed in its REINDEX leaves
+    behind. The index is found by schema and name; m and ef are integers the test passes. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="alter-index-hnsw-options" author="nexus-w47y6.19" runAlways="true">
+        <sql>ALTER INDEX ${schema}.${index} SET (m = ${m}, ef_construction = ${ef})</sql>
+    </changeSet>
+</databaseChangeLog>

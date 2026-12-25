@@ -265,16 +265,18 @@ class _Live:
 
 
 def _counting_creates(codex: _Codex) -> list[str]:
-    """The identities the row's engine client made, as ``create_ephemeral`` returned them."""
+    """Count initial, replacement and legacy creates so a fallback cannot hide a duplicate."""
     made: list[str] = []
-    real = codex.client._client.create_ephemeral  # noqa: SLF001
 
-    def create(*args: Any, **kwargs: Any) -> dict:
-        view = real(*args, **kwargs)
-        made.append(view["id"])
-        return view
+    def counting(real):
+        def create(*args: Any, **kwargs: Any) -> dict:
+            view = real(*args, **kwargs)
+            made.append(view["id"])
+            return view
+        return create
 
-    codex.client.create_ephemeral = create  # type: ignore[attr-defined]
+    for method in ("create_thread", "replace_thread", "create_ephemeral"):
+        setattr(codex.client, method, counting(getattr(codex.client, method)))
     return made
 
 
@@ -467,7 +469,27 @@ def row_a_thread_let_go_for_the_cap_while_the_engine_is_down_is_released_when_it
         assert world.events(i1) == ["start", "release", "resume"]
 
 
+def row_named_seat_eviction_with_tenant_credential_keeps_the_mailbox(world: World) -> None:
+    thread, other = _thread(40), _thread(41)
+    with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        codex.client = _Flaky(IdentityClient.from_config())
+        assert codex.client._client.scope == SCOPE_TENANT  # noqa: SLF001
+        server, before = _start(codex, 5791, thread)
+        target = before["identity"]
+        name = world.q("named")
+        world.client.promote(target, name)
+        assert _call(server, other, "whoami")["identity"] not in (None, target)
+        assert thread_identity._IDENTITIES.wait_releases(30)  # noqa: SLF001
+        assert world.identity(target)["state"] == "live"
+        assert "release" not in world.events(target)
+        sent = codex.send(target, "waiting while evicted")
+        assert _call(server, thread, "whoami")["identity"] == target == world.client.alias(name)["identity"]
+        assert sent in _peek(server, thread)
+
+
 ROWS = (
+    row_named_seat_eviction_with_tenant_credential_keeps_the_mailbox,
     row_a_restart_that_rebinds_the_same_address_replies_from_it_with_the_fresh_token,
     row_a_lapse_that_rebinds_the_same_address_in_process_keeps_replies_and_the_subscription_on_it,
     row_a_thread_whose_identity_the_engine_ended_binds_a_new_address_and_replies_from_it,
