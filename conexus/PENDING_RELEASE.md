@@ -47,7 +47,9 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/scripts/_audience.py` — nexus-0bcjx, the user setting ask_notify_url (phone push for blocking asks), unset by default.
+- `codex/conexus/hooks/scripts/_audience.py` — nexus-0bcjx, the generated Codex mirror of that helper.
+- `codex/conexus/hooks/scripts-manifest.json` — nexus-0bcjx, regenerated for that helper.
+
 ## Deferred to the next client release
 
-- `conexus/commands/devonthink-index.md` — nexus-1gmnm, names `nx dt path` for viewing pages of an indexed PDF; the verb ships with the next client release.
-- `codex/conexus/skills/devonthink-index/SKILL.md` — nexus-1gmnm, the generated Codex mirror of that command.
