@@ -124,6 +124,11 @@ scope or at project scope for the session's cwd. Anywhere else, and with --keep-
 session already has a --channels of its own, the dev form stays and a first prompt that never lands is
 WARNed with the dialog named.
 
+Each restart is scored once its new session is an hour old (nexus-wxwk3, score_continuations.py): the
+handoff's next steps and open threads against what the new session did in that hour, one T2 record in project
+`continuations`, title <seat>-<nonce>. A roll starts it in the background as it begins; --score-pending runs it
+now. It never holds up or fails a roll.
+
 With --revive (after a reboot, when the sessions are gone and so is their
 ~/.claude/sessions/*.json) it resumes every session whose transcript
 (~/.claude/projects/*/<id>.jsonl) was written in the --since minutes before the
@@ -202,6 +207,7 @@ Usage:
   claude-restart-sessions --resume        # update plugins, restart all; each session resumes (refused unless a fresh ready round says go)
   claude-restart-sessions --force         # restart all although the ready round says not yet
   claude-restart-sessions --dry-run       # list what it would do
+  claude-restart-sessions --score-pending # score earlier restarts not yet scored; restarts nothing
   claude-restart-sessions --nx 7.88.0 --fresh   # upgrade, then handoff + fresh restart
   claude-restart-sessions --only nexus_911 --only labrun_092
   claude-restart-sessions --skip conexus-b8 --no-update --wait 900
@@ -1758,6 +1764,7 @@ def _load_by_path(name: str, path: Path):
 
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules[name] = module  # a dataclass in the module looks itself up here
     spec.loader.exec_module(module)  # type: ignore[union-attr]
     return module
 
@@ -1782,6 +1789,39 @@ def config_dir() -> Path:
 
 def continuations() -> Path:
     return _cont().continuations_root(config_dir())
+
+
+_SCORER_MODULE: object = None
+SCORER = Path(__file__).resolve().with_name("score_continuations.py")
+
+
+def _scorer():
+    """score_continuations.py, beside this script (nexus-wxwk3)."""
+    global _SCORER_MODULE
+    if _SCORER_MODULE is None:
+        _SCORER_MODULE = _load_by_path("_nx_score_continuations", SCORER)
+    return _SCORER_MODULE
+
+
+def _scorer_args() -> list[str]:
+    return ["--continuations", str(continuations()), "--projects", str(PROJECTS), "--nx", _nx_binary(),
+            "--claude", CLAUDE]
+
+
+def start_scoring() -> None:
+    """Score the earlier restarts that are due, in a process of its own: each takes a model call, and the roll does
+    not wait for them. Its lines go to the log. Never raises."""
+    try:
+        due = _scorer().pending(continuations(), now=time.time())
+        if not due:
+            return
+        with LOG.open("a", encoding="utf-8") as errors:
+            subprocess.Popen([sys.executable, str(SCORER), *_scorer_args(), "--log", str(LOG)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                             start_new_session=True)
+        log(f"continuation scoring started in the background: {len(due)} restart(s) over an hour old to check")
+    except Exception as e:  # noqa: BLE001 -- a score is never worth a roll
+        log(f"continuation scoring not started: {e}")
 
 
 def resume_draft_base(s: dict) -> str:
@@ -3618,6 +3658,9 @@ def main() -> int:
                          "never through Claude Code's own /restart")
     ap.add_argument("--no-wake", action="store_true",
                     help="do not give a resumed session its one wake prompt (it then sits idle until typed to)")
+    ap.add_argument("--score-pending", action="store_true",
+                    help="score each earlier restart that is over an hour old and not yet scored (what the fresh "
+                         "session did with its handoff), and restart nothing; a roll starts this itself")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--detached", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--caller-pane", default="", help=argparse.SUPPRESS)
@@ -3635,6 +3678,8 @@ def main() -> int:
         # `--group "$GROUP"` with the variable unset: an empty name must never read as no --group, a round of everyone.
         print("--group needs a group name and the one given is blank; nothing asked")
         return EXIT_REFUSED
+    if a.score_pending:
+        return _scorer().main(_scorer_args() + (["--dry-run"] if a.dry_run else []), emit=log)
     if a.from_plan:
         return revive_plan(a)
     if a.revive:
@@ -3784,6 +3829,7 @@ def main() -> int:
 
     t_ref = time.time()
     log(f"=== restart {len(found)} session(s): " + ", ".join(s.get("name") or "?" for s in found))
+    start_scoring()
     guard = None if a.force or a.no_ready_check else child_guard(a.ready_max_age, caller_pane, a.fresh, t_ref)
     # The ready round has done its work once the roll starts: every ask it mailed is taken back first
     # (before the plugin update, which can take minutes while an ask is re-announced every 150 s), in
