@@ -33,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests import _bounded_ps
 from tests._start_reap import drain_stale_roots_at_start
 from tests.conftest import reap_leaked_aspect_workers
 
@@ -327,6 +328,32 @@ class TestStaleRootDiscovery:
         monkeypatch.delenv("NX_TEST_TMP_ORIG")
         drain_stale_roots_at_start(tmp_path, **kwargs)
         assert seen == [[tmp_path / "orig"], []]
+
+    def test_on_windows_the_session_drain_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """Windows has no POSIX ``ps``, so an empty listing says nothing about the stale roots' daemons: the
+        notice must not claim they are running, and no listing or reap is attempted. No stale root, no notice."""
+        notices: list[str] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        # Recorded, not raised: the drain swallows whatever its listing raises.
+        probed: list[str] = []
+
+        def drain(roots: list[Path]) -> list[tuple[str, int]]:
+            return drain_stale_roots_at_start(
+                tmp_path, stale_roots_of=lambda *a, **k: roots,
+                list_procs=lambda: probed.append("list") or [], reap=lambda **k: probed.append("reap") or [],
+            )
+
+        assert drain([]) == [] and notices == []
+        assert drain([tmp_path / "pytest-0", tmp_path / "pytest-1"]) == []
+        assert probed == [], probed
+        assert len(notices) == 1, notices
+        assert "START reap was skipped for 2 stale pytest root(s)" in notices[0]
+        assert "unchecked" in notices[0]
+        assert "stay running" not in notices[0]
 
     def test_a_garbage_lock_skips_one_root_not_the_whole_scan(self, tmp_path: Path) -> None:
         """A lock naming a pid too large for kill() raises OverflowError, which

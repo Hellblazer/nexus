@@ -8,6 +8,7 @@ conftest module still steers the drain.
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -25,11 +26,19 @@ def drain_stale_roots_at_start(
 
     One process listing serves every stale root. An empty listing (a probe that gave up) skips the
     reap and says so in the terminal summary, with the number of roots left undrained.
+
+    Windows has no listing to give (no POSIX ``ps``, and the reap matches command lines, which
+    ``tasklist`` does not print), so nothing is probed there and the summary says the roots are unchecked.
     """
     orig_tmp = os.environ.get("NX_TEST_TMP_ORIG")  # tests/_tmp_root.py moved TMPDIR (nexus-kyujr)
     stale_roots = stale_roots_of(basetemp, extra_tempdirs=[Path(orig_tmp)] if orig_tmp else [])
     drained: list[tuple[str, int]] = []
-    if stale_roots:
+    if stale_roots and sys.platform == "win32":
+        _bounded_ps.add_notice(
+            f"process listing is not available on Windows, so this run's START reap was skipped for "
+            f"{len(stale_roots)} stale pytest root(s); whether any of their daemons is still running is unchecked"
+        )
+    elif stale_roots:
         try:
             snapshot = list_procs()
         except Exception:  # noqa: BLE001 -- a startup probe is never a verdict
