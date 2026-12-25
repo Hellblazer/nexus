@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -25,7 +27,7 @@ from click.testing import CliRunner
 
 from nexus import channel_launch
 from nexus.commands import tuple_cmd
-from nexus.commands.tuple_cmd import EXIT_CHANNEL_ACTIVE, REARM_HINT, tuple_group
+from nexus.commands.tuple_cmd import EXIT_CHANNEL_ACTIVE, rearm_hint, tuple_group
 from nexus.mailbox_arm import arm_block, mailbox_arm_instruction
 from nexus.tuple_wait import (
     DELIVERED,
@@ -576,7 +578,7 @@ class TestWaitCli:
         monkeypatch.setattr("nexus.tuple_wait.run_wait", refuse)
         result = CliRunner().invoke(tuple_group, ["wait", "--session", "s1", "--max-parks", "1"])
         assert result.exit_code == tuple_cmd.EXIT_ENGINE_TOO_OLD == 5, result.output
-        assert tuple_cmd.STOPPED_HINT in result.output and REARM_HINT not in result.output
+        assert tuple_cmd.STOPPED_HINT in result.output and "Act on these" not in result.output
 
     @pytest.mark.parametrize(
         ("reason", "says"),
@@ -595,13 +597,13 @@ class TestWaitCli:
         text = CliRunner().invoke(tuple_group, ["wait", "--session", "s1", "--max-parks", "1"])
         assert text.exit_code == 0, text.output
         assert says in text.output and "do not run it again" in text.output.lower()
-        assert REARM_HINT not in text.output
+        assert "Act on these" not in text.output
         js = CliRunner().invoke(
             tuple_group, ["wait", "--session", "s1", "--max-parks", "1", "--json"],
         )
         payload = json.loads(js.stdout)
         assert payload["reason"] == reason and payload["rerun"] is False
-        assert says in payload["hint"] and REARM_HINT not in payload["hint"]
+        assert says in payload["hint"] and "Act on these" not in payload["hint"]
 
     def test_a_delivery_under_json_says_to_rerun(self, monkeypatch) -> None:
         from nexus.tuple_wait import WaitOutcome  # noqa: PLC0415 — test-local
@@ -612,7 +614,7 @@ class TestWaitCli:
         )
         payload = json.loads(js.stdout)
         assert payload == {
-            "reason": DELIVERED, "notices": ["tuple 7 arrived"], "rerun": True, "hint": REARM_HINT,
+            "reason": DELIVERED, "notices": ["tuple 7 arrived"], "rerun": True, "hint": rearm_hint("s1"),
         }
 
     @staticmethod
@@ -671,7 +673,8 @@ def test_a_new_identity_for_the_same_session_asks_for_the_wait_again(monkeypatch
     text = CliRunner().invoke(tuple_group, ["wait", "--force", "--max-parks", "5", *named])
     assert text.exit_code == 0, text.output
     assert store.parks == 2, "the unreadable binding did not stop the wait; the new identity did"
-    assert "this session's identity is now i8; run `nx tuple wait` again with run_in_background" in text.output
+    command = f"nx tuple wait --session {session}" if flag else "nx tuple wait"
+    assert f"this session's identity is now i8; run `{command}` again with run_in_background" in text.output
     assert "replaced" not in text.output and "do not run it again" not in text.output.lower()
 
     bound("i7")
@@ -680,6 +683,53 @@ def test_a_new_identity_for_the_same_session_asks_for_the_wait_again(monkeypatch
     payload = json.loads(js.stdout)
     assert (payload["reason"], payload["rerun"], payload["notices"]) == (IDENTITY_CHANGED, True, [])
     assert "identity is now i8" in payload["hint"]
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["another process's file is newer", "the watched process rebinds"])
+def test_a_session_wait_holds_its_identity_while_a_running_process_names_it(monkeypatch, tmp_path, moved: bool) -> None:
+    """Two processes on one session id (a seat's beside its ephemeral) each rewrite their own token file, so which file is
+    newest alternates. A file a dead process left keeps nothing watched."""
+    from nexus.identity.token_file import TokenFile, identity_dir, token_path, write_token_file  # noqa: PLC0415 — test-local
+
+    session = str(uuid.uuid4())
+    exited = subprocess.Popen([sys.executable, "-c", ""])
+    exited.wait()
+    base = time.time() - 100
+
+    def bound(pid: int, identity: str, at: float) -> None:
+        path = token_path(identity_dir(tmp_path), pid, 1)
+        write_token_file(path, TokenFile(identity=identity, generation=1, token=None, expires_at=None, session_id=session,
+                                         pid=pid, started_at=1, proc_start=None))
+        os.utime(path, (base + at, base + at))
+
+    mine, other = os.getpid(), os.getppid()
+    bound(other, "i7", 1)
+    bound(exited.pid, "i8", 2)
+    bound(mine, "i8", 3)          # the newest: the one the wait starts on
+
+    class Store:
+        parks = 0
+
+        def wait(self, specs, timeout_s):
+            self.parks += 1
+            bound(other, "i7", 10 + self.parks)
+            if moved and self.parks == 1:
+                bound(mine, "i9", 20)
+            return []
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(tuple_cmd, "_board_entries_reader", lambda _sid: (lambda: []))
+    store = Store()
+    monkeypatch.setattr(tuple_cmd, "_store", lambda: store)
+    result = CliRunner().invoke(tuple_group, ["wait", "--force", "--max-parks", "3", "--json", "--session", session])
+    payload = json.loads(result.stdout)
+    if moved:
+        assert payload["reason"] == IDENTITY_CHANGED and "identity is now i9" in payload["hint"], payload
+    else:
+        assert (payload["reason"], store.parks) == (PARKS_EXHAUSTED, 3), payload
 
 
 def _cli_delivers_then_says_to_rearm(monkeypatch) -> None:
@@ -693,7 +743,8 @@ def _cli_delivers_then_says_to_rearm(monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert f"tuple {tid}" in result.output
-    assert REARM_HINT in result.output
+    assert rearm_hint(session_id) in result.output
+    assert f"run `nx tuple wait --session {session_id}` again" in result.output
 
 
 def _cli_nothing_new_exits_zero_and_says_so(monkeypatch) -> None:
@@ -706,7 +757,7 @@ def _cli_nothing_new_exits_zero_and_says_so(monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert "nothing new arrived" in result.output and "Do not run it again" in result.output
-    assert REARM_HINT not in result.output
+    assert "Act on these" not in result.output
 
 
 _ENGINE_SCENARIOS = (

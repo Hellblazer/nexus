@@ -359,12 +359,17 @@ class FakeEngine:
                 rec["state"], rec["holder"], rec["gone_at"] = "unheld", None, None
         elif event == "refresh":
             pass
+        elif event == "fork":          # the holder adds a session id to the identity it holds; same generation
+            if not held or not cur or any(cur.get(k) != ev.get(k) for k in ("host", "pid", "started_at")):
+                raise _refuse(409, "identity_not_held", "the process does not hold the identity")
+            rec["holder"] = {**cur, "session_id": ev["session_id"]}
+            self.sessions[ev["session_id"]] = (identity, rec["generation"])
         else:
             raise _refuse(400, "bad_event", event)
         self.logs[identity].append({"seq": len(self.logs[identity]) + 1, "event": event, "generation": rec["generation"],
                                     **{k: ev.get(k) for k in ("host", "pid", "started_at", "session_id", "client_version")}})
         out = {**self._view(rec), "event": event, "noop": noop}
-        if event in ("start", "resume", "takeover", "refresh"):
+        if event in ("start", "resume", "takeover", "refresh", "fork"):
             out["identity_token"] = self._token(identity, rec["generation"])
             out["identity_token_expires_in_seconds"] = 3600
         return out

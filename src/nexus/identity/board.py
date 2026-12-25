@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +52,19 @@ def identity_for_session(session_id: str, config_dir: Path | None = None) -> str
 SENDER_GRACE_S: float = 29 * 86_400.0
 
 
+def identity_to_watch(session_id: str, watched: str, config_dir: Path | None = None, *,
+                      alive: Callable[[int], bool]) -> str:
+    """The identity a waiter on *session_id* that watches *watched* should watch now: *watched* while a running process's
+    token file still names it for the session, at least as currently as any other file does; else
+    :func:`identity_for_session`. Two processes on one session id (a seat's beside its ephemeral) each rewrite their own
+    file, so which file is newest alternates and is no sign that the identity changed."""
+    found = _files_for_session(session_id, config_dir)
+    top = max((current for current, _, _ in found), default=0)
+    if any(current == top and str(record.identity) == watched and alive(record.pid) for current, _, record in found):
+        return watched
+    return identity_for_session(session_id, config_dir)
+
+
 def current_identity_for_session(session_id: str, config_dir: Path | None = None) -> str:
     """:func:`identity_for_session` for a caller that will act as the identity (``mailbox_send``'s default ``from``). An
     expired token file still names it (a session nothing refreshes, ``NX_IDENTITY_LEASE=0`` or Desktop, keeps sending as
@@ -87,8 +100,14 @@ def _ran_out(record: Any, *, grace_s: float = 0.0) -> bool:
 
 def _file_for_session(session_id: str, config_dir: Path | None) -> Any:
     """The token file that binds *session_id*, or None (:func:`binding_for_session` says which wins)."""
+    found = _files_for_session(session_id, config_dir)
+    return max(found, key=lambda f: f[:2])[2] if found else None
+
+
+def _files_for_session(session_id: str, config_dir: Path | None) -> list[tuple[int, float, Any]]:
+    """Every token file that names *session_id*, as ``(it is the file's current session, mtime, record)``."""
     if not session_id:
-        return None
+        return []
     from nexus.identity.token_file import identity_dir, read_token_file, token_files  # noqa: PLC0415 -- hook import cost
 
     if config_dir is None:
@@ -96,7 +115,7 @@ def _file_for_session(session_id: str, config_dir: Path | None) -> Any:
 
         config_dir = _nx_config.nexus_config_dir()
     want = session_id.lower()
-    best: tuple[int, float, Any] | None = None
+    found: list[tuple[int, float, Any]] = []
     for path in token_files(identity_dir(config_dir)):
         record = read_token_file(path)
         if record is None or not is_identity_id(str(record.identity or "")):
@@ -108,10 +127,8 @@ def _file_for_session(session_id: str, config_dir: Path | None) -> Any:
             stamp = path.stat().st_mtime
         except OSError:
             continue
-        is_current = int(bool(record.session_id) and record.session_id.lower() == want)
-        if best is None or (is_current, stamp) > best[:2]:
-            best = (is_current, stamp, record)
-    return best[2] if best else None
+        found.append((int(bool(record.session_id) and record.session_id.lower() == want), stamp, record))
+    return found
 
 
 #: The title word of an ephemeral identity launched with no display name (RDR-253 Step 5, nexus-hczdo.1.8). The RDR

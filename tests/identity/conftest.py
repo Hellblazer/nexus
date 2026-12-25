@@ -37,6 +37,7 @@ from typing import Any
 import httpx
 import pytest
 
+from nexus.hooks.identity_bind import launch_name_from_args
 from nexus.identity.binder import BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.bind_client import SCOPE_DATA, IdentityClient
 from nexus.identity.holder import normalise_instant
@@ -122,6 +123,7 @@ class World:
             entry = read_registry_entry(pid, self.procs.sessions_dir)
             assert entry is not None, f"process {pid} has no registry file; call world.process first"
             f.with_registry(entry)
+        f.name = launch_name_from_args(self.procs.command_line(pid))     # as the hook reads it: a seat is claimed by this
         return f
 
     def hook(self, pid: int, source: str, session_id: str, *, seat: str | None = None, client: IdentityClient | None = None,

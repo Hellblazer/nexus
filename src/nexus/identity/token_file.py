@@ -29,6 +29,17 @@ from nexus.daemon.replace_guard import replace_with_retry
 
 IDENTITY_DIR_NAME = "identity"
 _TOKEN_NAME = re.compile(r"^(?P<pid>[0-9]+)\.(?P<started_at>[0-9]+)\.token$")
+_LOCK_NAME = re.compile(r"^(?P<pid>[0-9]+)\.(?P<started_at>[0-9]+)\.token(\.bind)?\.lock$")
+
+#: How long a binder waits for the creation lock (:func:`creating_locked`) before it gives up. Its holder is another
+#: binder of the same Claude process making the same identity, a few round trips; a longer wait is a stuck holder, and the
+#: SessionStart hook has 40 s for everything it does (hooks.json).
+CREATE_LOCK_WAIT_S: float = 5.0
+CREATE_LOCK_POLL_S: float = 0.05
+
+
+class CreateLockBusy(Exception):
+    """Another binder of this process still held the creation lock at the deadline."""
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,13 @@ def parse_token_name(path: Path) -> tuple[int, int] | None:
     """``(pid, startedAt)`` from a token file's name, or None for any other name."""
     m = _TOKEN_NAME.match(Path(path).name)
     return (int(m["pid"]), int(m["started_at"])) if m else None
+
+
+def parse_lock_name(path: Path) -> tuple[int, Path] | None:
+    """``(pid, token file)`` from the name of a token file's write or creation lock, or None for any other name."""
+    path = Path(path)
+    m = _LOCK_NAME.match(path.name)
+    return (int(m["pid"]), path.with_name(f"{m['pid']}.{m['started_at']}.token")) if m else None
 
 
 def _publish(path: Path, record: TokenFile) -> None:
@@ -162,11 +180,32 @@ def read_token_file(path: Path) -> TokenFile | None:
 
 
 @contextlib.contextmanager
-def creating_locked(path: Path) -> Iterator[None]:
+def creating_locked(path: Path, *, wait_s: float | None = None) -> Iterator[None]:
     """Hold the lock under which an identity is created for the token file at *path*: a lock of its own
-    (``<name>.bind.lock``), since the writes made while it is held take the file's."""
-    with locked(Path(path).with_name(Path(path).name + ".bind")):
-        yield
+    (``<name>.bind.lock``), since the writes made while it is held take the file's. It is held across an engine call, so
+    it is never waited on without limit: after *wait_s* (:data:`CREATE_LOCK_WAIT_S`) it raises :class:`CreateLockBusy`."""
+    from nexus._locking import lock_fd, unlock_fd  # noqa: PLC0415 — deferred: hook import cost
+    from nexus._winsec import make_user_dir, open_private  # noqa: PLC0415
+
+    path = Path(path)
+    make_user_dir(path.parent)
+    fd = open_private(path.with_name(path.name + ".bind.lock"), os.O_CREAT | os.O_WRONLY)
+    try:
+        deadline = time.monotonic() + (CREATE_LOCK_WAIT_S if wait_s is None else wait_s)
+        while True:
+            try:
+                lock_fd(fd, blocking=False)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise CreateLockBusy(path.name) from None
+                time.sleep(CREATE_LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            unlock_fd(fd)
+    finally:
+        os.close(fd)
 
 
 def delete_token_file(path: Path) -> None:
@@ -178,9 +217,10 @@ def delete_token_file(path: Path) -> None:
 
 
 def delete_files_naming(directory: Path, pid: int, identity: str) -> None:
-    """Delete the token files of process *pid* that name *identity*, which the engine has no record of, each with its
-    write lock. Each is read and deleted under that lock, so a file a hook has just rewritten for another identity is left.
-    The process is still running and may bind again, so its creation lock stays. Best effort."""
+    """Delete the token files of process *pid* that name *identity*, which the engine has no record of. Each is read and
+    deleted under its write lock, so a file a hook has just rewritten for another identity is left. The lock files stay:
+    the process runs, a writer may hold or be waiting on one, and a new file under the same name would be a second lock
+    beside it. The sweep removes them once the process is gone. Best effort."""
     for path in token_files(directory):
         if parse_token_name(path)[0] != pid:
             continue
@@ -190,7 +230,6 @@ def delete_files_naming(directory: Path, pid: int, identity: str) -> None:
                 if record is None or record.identity != identity:
                     continue
                 path.unlink()
-            path.with_name(path.name + ".lock").unlink()   # once it is closed: Windows deletes no open file
 
 
 def token_files(directory: Path) -> list[Path]:

@@ -41,7 +41,9 @@ from nexus.identity.bind_client import (
 from nexus.identity.hostname import bindings_here
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process
 from nexus.identity.pending import remove_stale
-from nexus.identity.token_file import delete_token_file, parse_token_name, read_token_file, token_files, token_path
+from nexus.identity.token_file import (
+    delete_token_file, parse_lock_name, parse_token_name, read_token_file, token_files, token_path,
+)
 
 #: A temp file this old is a crashed writer's.
 TMP_MAX_AGE_S: float = 600.0
@@ -275,7 +277,8 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
 
 def clean_local_files(identity_dir: Path, procs: Processes | Any, *, host: str, own_token: Path | None = None,
                       report: SweepReport | None = None) -> SweepReport:
-    """Delete token files of gone processes and pending files that are stale. A token file the hook just wrote
+    """Delete token files of gone processes, the lock files a gone process left without one, and pending files that
+    are stale. A token file the hook just wrote
     (*own_token*) is never touched. A token file is deleted only after this run's sweep (*report*, from
     :func:`sweep_host`) has dealt with its holder: the engine recorded the gone (now or before), or its listing does not
     name the file's process as the holder of the file's identity (it ended, was released or was taken over, or a newer
@@ -302,6 +305,16 @@ def clean_local_files(identity_dir: Path, procs: Processes | Any, *, host: str, 
             delete_token_file(path)
             if path.name not in rep.token_files_removed:
                 rep.token_files_removed.append(path.name)
+
+    # lock files nothing else names: a bind that failed before it wrote its token file, a removed identity's file.
+    # Only a process that is not running: a lock removed under a holder or a waiter would let a second writer in.
+    try:
+        for entry in Path(identity_dir).iterdir():
+            parsed_lock = parse_lock_name(entry)
+            if parsed_lock is not None and not parsed_lock[1].exists() and not procs.alive(parsed_lock[0]):
+                entry.unlink()
+    except OSError:
+        pass
 
     # temp files a crashed writer left (a token file's, a pending file's): nothing is mid-write for ten minutes
     try:

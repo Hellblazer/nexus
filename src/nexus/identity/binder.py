@@ -45,7 +45,9 @@ from nexus.identity.holder import (
     GONE, Processes, RegistryEntry, check_holder, holder_process, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, history_here, holder_is_local
-from nexus.identity.token_file import TokenFile, creating_locked, read_token_file, token_path, update_token_file
+from nexus.identity.token_file import (
+    CreateLockBusy, TokenFile, creating_locked, read_token_file, token_path, update_token_file,
+)
 
 REGISTRY_WAIT_S: float = 5.0
 REGISTRY_POLL_S: float = 0.1
@@ -69,13 +71,12 @@ class LaunchFacts:
     claude_pid: int
     proc_start: str | None
     started_at: int | None = None
-    name: str | None = None
+    name: str | None = None  # the -n launch name: with NX_SEAT, the only thing that claims a seat
     entrypoint: str | None = None
     pane: str | None = None
     client_version: str | None = None
     seat: str | None = None  # NX_SEAT
-    #: A display name that only titles an ephemeral identity and never claims a seat, for a caller whose ``name`` is the
-    #: launch name alone (the registry's name is the current one, ``/rename`` included).
+    #: The registry's name, the current one, ``/rename`` included. It titles an ephemeral identity and claims no seat.
     title: str | None = None
 
     @property
@@ -88,7 +89,7 @@ class LaunchFacts:
 
     def with_registry(self, entry: RegistryEntry) -> None:
         self.started_at = entry.started_at
-        self.name = self.name or entry.name
+        self.title = self.title or entry.name
         self.entrypoint = self.entrypoint or entry.entrypoint
         self.pane = self.pane or entry.tmux
 
@@ -182,6 +183,10 @@ class SessionBinder:
         try:
             self._seen = self._file_identity(facts)
             return self._apply(facts)
+        except CreateLockBusy:
+            return BindOutcome("unbound", "create_locked", notices=[
+                "identity: not bound yet, another process of this session is still making its identity; the MCP server "
+                "binds this session on a later heartbeat"])
         except IdentityUnavailableError as exc:
             return BindOutcome("unbound", "engine_unavailable", notices=[f"identity: not bound, the engine is not answering ({exc})"])
         except IdentityApiError as exc:
@@ -521,6 +526,9 @@ class SessionBinder:
         not create: it applies the table again, and so keeps what the other one bound. When the process has moved on to
         another session meanwhile, what this bind knows is stale and the other one's binding is left as it is."""
         path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+        resolve = getattr(self._client, "credential", None)
+        if resolve is not None:
+            resolve()           # a data token mint can take a minute: not under the lock another binder waits on
         with creating_locked(path):
             record = read_token_file(path)
             current = record.identity if record is not None else None
@@ -555,8 +563,9 @@ class SessionBinder:
         update_token_file(path, record)
         outcome = BindOutcome(action, row, identity=view["id"], generation=int(view["generation"]), event=event,
                               kind=view.get("kind"), alias=view.get("name"), token_file=path)
-        if view.get("name") and facts.name and facts.name != view["name"]:
+        shown = facts.title or facts.name
+        if view.get("name") and shown and shown != view["name"]:
             outcome.notices.append(
-                f"identity: Claude Code's display name is '{facts.name}' but the seat is '{view['name']}'; "
+                f"identity: Claude Code's display name is '{shown}' but the seat is '{view['name']}'; "
                 f"/rename changes only the display name")
         return outcome

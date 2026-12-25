@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,13 +17,15 @@ import structlog
 
 from nexus import tuple_directory
 from nexus.hooks import identity_bind
+from nexus.identity import token_file as token_file_module
 from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.identity.binder import BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.board import SENDER_GRACE_S
+from nexus.identity.sweep import clean_local_files
 from nexus.identity.token_file import (
-    TokenFile, creating_locked, delete_files_naming, delete_token_file, identity_dir, read_token_file, token_files,
-    token_path, write_token_file,
+    CreateLockBusy, TokenFile, creating_locked, delete_files_naming, delete_token_file, identity_dir, locked,
+    read_token_file, token_files, token_path, write_token_file,
 )
 from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
@@ -107,7 +109,7 @@ def own_launch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.delenv("NX_SEAT", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     launched = ["claude"]
-    monkeypatch.setattr(identity_bind, "_claude_args", lambda pid: launched[0])
+    monkeypatch.setattr(FakeProcesses, "command_line", lambda self, pid: launched[0])
     return launched
 
 
@@ -366,8 +368,8 @@ def test_only_this_processs_files_that_name_the_removed_identity_are_deleted(box
     kept = {p.name for p in token_files(identity_dir(box.config))}
     assert kept == {f"{PID}.2.token", f"{PID + 1}.3.token"}
     left = {p.name for p in identity_dir(box.config).iterdir()}
-    assert f"{PID}.1.token.lock" not in left, "the deleted file's write lock goes with it"
-    assert f"{PID}.1.token.bind.lock" in left, "the running process may bind again under its creation lock"
+    assert {f"{PID}.1.token.lock", f"{PID}.1.token.bind.lock"} <= left, (
+        "the process runs: a writer may hold or be waiting on either lock, and a new file under the name would be a second lock")
     delete_token_file(token_path(identity_dir(box.config), PID, 1))
     assert not [p.name for p in identity_dir(box.config).iterdir() if p.name.startswith(f"{PID}.1.")]
 
@@ -559,6 +561,8 @@ def test_a_not_held_renewal_stops_the_server_naming_the_identity(box: Box, monke
     ("gone", identity_lease.RELEASED, "identity_removed"),
     ("there", identity_lease.REFUSED, "identity_release_refused"),
     ("unreachable", identity_lease.RETRY, None),
+    ("503", identity_lease.RETRY, None),
+    ("429", identity_lease.RETRY, None),
 ])
 def test_a_release_answered_401_reads_the_record_to_tell_a_removal_from_a_refusal(
         box: Box, record: str, outcome: str, shows: str | None) -> None:
@@ -570,10 +574,13 @@ def test_a_release_answered_401_reads_the_record_to_tell_a_removal_from_a_refusa
     def unreachable(identity: str):
         raise IdentityUnavailableError("the port is gone")
 
+    def failing(identity: str):
+        raise _refuse(int(record), "unavailable", "try again")
+
     def answered_401(*args, **kwargs):
         if record == "gone":
             box.engine.remove(held)
-        box.engine.show = unreachable if record == "unreachable" else show
+        box.engine.show = unreachable if record == "unreachable" else failing if record.isdigit() else show
         raise _refuse(401, "unauthorized", "unauthorized")
 
     box.engine.bind_ephemeral_thread = answered_401
@@ -621,3 +628,169 @@ def test_only_the_engines_unknown_identity_removes_an_identity(box: Box) -> None
     box.now[0] += 61
     report = lease.tick()
     assert not report.removed and lease.identity == first and box.token_file().identity == first
+
+
+# ── the creation lock is never waited on without limit ──────────────────────
+
+
+@pytest.fixture
+def short_lock_wait(monkeypatch: pytest.MonkeyPatch) -> float:
+    monkeypatch.setattr(token_file_module, "CREATE_LOCK_WAIT_S", 0.3)
+    return 0.3
+
+
+def _returns[T](call: Callable[[], T]) -> T:
+    """*call*'s result, from a thread of its own: a wait with no end fails here instead of hanging the run."""
+    out: list[T] = []
+    thread = threading.Thread(target=lambda: out.append(call()), daemon=True)
+    thread.start()
+    thread.join(10.0)
+    assert out, "still blocked after 10 s" if thread.is_alive() else "it raised"
+    return out[0]
+
+
+def _own_path(box: Box) -> Path:
+    return token_path(identity_dir(box.config), PID, STARTED)
+
+
+def _hook_leg(box: Box, source: str, session_id: str, *, env: dict[str, str] | None = None) -> identity_bind.IdentityResult:
+    """The SessionStart hook's whole identity leg, on a clock that moves only when it sleeps."""
+    box.procs.set_session(PID, session_id)
+    return identity_bind.bind_at_session_start(
+        session_id, source, env=env or {}, claude_pid=PID, procs=box.procs, client=box.engine, config_dir=box.config,
+        clock=lambda: box.now[0], sleep=lambda s: box.now.__setitem__(0, box.now[0] + s))
+
+
+def test_a_hook_that_finds_the_creation_lock_held_gives_up_and_leaves_the_bind_to_the_server(
+        box: Box, short_lock_wait: float) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    lease = box.claude()
+    with creating_locked(_own_path(box)):
+        started = time.monotonic()
+        result = _returns(lambda: _hook_leg(box, "startup", SID_1))
+        took = time.monotonic() - started
+        assert result.outcome is not None and (result.outcome.action, result.outcome.row) == ("unbound", "create_locked")
+        assert short_lock_wait <= took < 5.0, took
+        assert "not bound yet" in result.text() and box.created() == 0
+        assert not _returns(lease.tick).pending_bound and lease.identity is None, "the server waits no longer than the hook"
+    assert lease.tick().pending_bound and lease.identity is not None and box.created() == 1
+    assert box.token_file().session_id == SID_1
+
+
+def test_a_server_that_finds_the_creation_lock_held_binds_on_a_later_heartbeat(box: Box, short_lock_wait: float) -> None:
+    first, lease = box.claude_session()
+    box.engine.remove(first)
+    box.now[0] += 61
+    with creating_locked(_own_path(box)):
+        report = _returns(lease.tick)
+        assert report.removed and not report.rebound and report.error is None and lease.identity is None
+    box.now[0] += 61
+    assert lease.tick().rebound and lease.identity not in (None, first) and box.created() == 2
+
+
+def test_the_data_token_is_resolved_before_the_creation_lock_is_taken(box: Box) -> None:
+    """A mint can take a minute: it must not be another binder's wait."""
+    free: list[bool] = []
+
+    def lock_is_free() -> bool:
+        try:
+            with creating_locked(_own_path(box), wait_s=0):
+                return True
+        except CreateLockBusy:
+            return False
+
+    box.engine.credential = lambda: free.append(lock_is_free()) or "data-token"
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    box.hook("startup", SID_1)
+    assert free == [True] and box.created() == 1
+
+
+def test_the_sweep_removes_the_lock_files_a_gone_process_left(box: Box) -> None:
+    """A bind that failed before it wrote a token file leaves its creation lock, and a removed identity's file leaves its
+    write lock: nothing else names them."""
+    directory = identity_dir(box.config)
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    gone, running, gone_with_file = token_path(directory, 555, 1), token_path(directory, PID, 1), token_path(directory, 556, 1)
+    write_token_file(gone_with_file, TokenFile(identity="i7", generation=1, token="t", expires_at=None, session_id=SID_2,
+                                               pid=556, started_at=1, proc_start=T0, host=HOST))
+    for path in (gone, running, gone_with_file):
+        with creating_locked(path), locked(path):
+            pass
+    clean_local_files(directory, box.procs, host=HOST)
+    left = {p.name for p in directory.iterdir()}
+    assert not [name for name in left if name.startswith("555.")], left
+    for kept in (running, gone_with_file):
+        assert {kept.name + ".lock", kept.name + ".bind.lock"} <= left, (kept.name, left)
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["a first identity", "a replacement"])
+def test_an_eviction_during_the_lookup_stops_the_create(box: Box, indexed: bool) -> None:
+    lease = box.owned(resumable=True)
+    if indexed:
+        lease.tick()
+        box.engine.records[lease.identity].update(state="ended", holder=None)
+        lease = box.owned(resumable=True)          # the same thread, in a server that holds nothing yet
+    session, asked = box.engine.session, []
+
+    def evicted_while_looking(session_id: str):
+        asked.append(session_id)
+        lease.retire()
+        return session(session_id)
+
+    box.engine.session = evicted_while_looking
+    before = box.created()
+    lease.tick()
+    assert asked == [SID_1] and lease.identity is None and box.created() == before
+
+
+# ── the hook claims a seat only by NX_SEAT or the launch name ───────────────
+
+
+def _seat(box: Box, name: str = "board-keeper") -> str:
+    return box.engine.create_seat(name)["id"]
+
+
+@pytest.mark.parametrize("source", ["startup", "clear", "resume"])
+def test_the_hook_never_claims_a_seat_by_the_display_name(box: Box, source: str) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1, name="board-keeper")
+    seat = _seat(box)
+    now = box.engine.show(_hook_leg(box, source, SID_1).outcome.identity)
+    assert now["id"] != seat and now["kind"] == "ephemeral" and now["display_name"] == "board-keeper"
+
+
+def test_a_resume_in_a_bound_process_keeps_its_identity_whatever_the_session_is_renamed_to(box: Box) -> None:
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1)
+    first = _hook_leg(box, "startup", SID_1).outcome.identity
+    _seat(box)
+    _rename(box, "board-keeper")
+    outcome = _hook_leg(box, "resume", SID_2).outcome
+    assert (outcome.identity, outcome.row) == (first, "resume_unindexed_reuse")
+
+
+@pytest.mark.parametrize("source", ["startup", "resume"])
+def test_the_hook_claims_the_seat_the_launch_names(box: Box, own_launch: list, source: str) -> None:
+    own_launch[0] = "claude -n board-keeper"
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1, name="something else")
+    seat = _seat(box)
+    result = _hook_leg(box, source, SID_1)
+    assert result.outcome.identity == seat
+    assert "display name is 'something else' but the seat is 'board-keeper'" in result.text()
+
+
+def test_the_pending_bind_never_claims_a_seat_by_the_display_name(box: Box) -> None:
+    box.procs.start(PID, T0, registry=False)
+    seat = _seat(box)
+    assert "not bound yet" in _hook_leg(box, "startup", SID_1).text()
+    box.procs.write_registry(PID, STARTED, T0, session_id=SID_1, name="board-keeper")
+    lease = box.claude()
+    assert lease.tick().pending_bound and lease.identity not in (None, seat)
+    assert box.engine.show(lease.identity)["display_name"] == "board-keeper"
+
+
+@pytest.mark.parametrize(("renamed", "shown"), [("reviewing", "reviewing"), ("", "build")])
+def test_a_launch_name_that_is_no_seat_titles_only_until_the_session_is_renamed(
+        box: Box, own_launch: list, renamed: str, shown: str) -> None:
+    own_launch[0] = "claude -n build"
+    box.procs.start(PID, T0, started_at=STARTED, session_id=SID_1, name=renamed)
+    outcome = _hook_leg(box, "startup", SID_1).outcome
+    assert box.engine.show(outcome.identity)["display_name"] == shown

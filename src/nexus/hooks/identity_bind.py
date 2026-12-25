@@ -71,18 +71,13 @@ def launch_name_from_args(args: str) -> str | None:
 
 
 def _claude_args(pid: int) -> str:
-    """The command line of *pid* from the process table (``nexus.session`` reads it with a Windows branch)."""
-    try:
-        from nexus.session import _list_processes  # noqa: PLC0415 — deferred: hook import cost
-
-        return next((command for p, _parent, command in _list_processes() if p == pid), "")
-    except Exception:  # noqa: BLE001 — best effort: the registry file is the primary source
-        return ""
+    """The command line of the process *pid*, ``""`` when it cannot be read."""
+    return Processes().command_line(pid)
 
 
-def launch_name_of(pid: int) -> str | None:
+def launch_name_of(procs: Processes | Any, pid: int) -> str | None:
     """The ``-n`` name the Claude process *pid* was launched with, or None."""
-    return launch_name_from_args(_claude_args(pid))
+    return launch_name_from_args(procs.command_line(pid))
 
 
 def bind_at_session_start(
@@ -173,12 +168,18 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
+    def leave_to_the_server() -> None:
+        """The pending file the MCP server binds this session from, on a heartbeat."""
+        write_pending(directory, Pending(session_id=session_id, source=source, seat=facts.seat, name=facts.name,
+                                         os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),
+                      epoch_seconds(proc_start))
+
+    if source != "compact":
+        # NX_SEAT and this launch name are all that claim a seat; the registry's name, /rename included, only titles.
+        facts.name = launch_name_of(procs, claude_pid)
     if source != "compact" and not binder.await_registry(facts):
-        facts.name = facts.name or launch_name_of(claude_pid)
         if proc_start is not None:
-            write_pending(directory, Pending(session_id=session_id, source=source, seat=facts.seat, name=facts.name,
-                                             os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),
-                          epoch_seconds(proc_start))
+            leave_to_the_server()
             result.notices.append(_PENDING_NOTICE)
         else:
             result.notices.append("identity: not bound; neither the Claude registry file nor the process start time is readable")
@@ -194,6 +195,8 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     outcome = binder.bind(facts, env=env)
     result.outcome = outcome
     result.notices.extend(outcome.notices)
+    if outcome.row == "create_locked" and proc_start is not None:
+        leave_to_the_server()
     if outcome.action in ("unbound",):
         return
 

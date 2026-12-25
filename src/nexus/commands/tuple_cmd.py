@@ -35,6 +35,7 @@ Every subcommand calls through ``nexus.db.t2.http_tuple_store.HttpTupleStore``
 from __future__ import annotations
 
 import json
+import shlex
 from typing import Any
 
 import click
@@ -327,11 +328,15 @@ STOPPED_HINT: str = (
     "next prompt through the drain hook."
 )
 
-#: Printed after delivered rows: the wake is one-shot, so the session re-arms.
-REARM_HINT: str = (
-    "Act on these, then run `nx tuple wait` again with run_in_background to keep "
-    "receiving mail and board posts."
-)
+def _wait_command(session: str | None) -> str:
+    """The command that starts this wait again: with ``--session`` when the waiter was started with one, since without it
+    the session it watched may not be found."""
+    return f"nx tuple wait --session {shlex.quote(session)}" if session else "nx tuple wait"
+
+
+def rearm_hint(session: str | None) -> str:
+    """Printed after delivered rows: the wake is one-shot, so the session re-arms."""
+    return f"Act on these, then run `{_wait_command(session)}` again with run_in_background to keep receiving mail and board posts."
 
 
 def _resolve_wait_target(explicit: str | None, claude_pid: int) -> tuple[str, str] | None:
@@ -462,7 +467,13 @@ def tuple_wait_cmd(
     from nexus.identity.work import Label  # noqa: PLC0415 — deferred: CLI startup cost
 
     def binding() -> tuple[str, str] | None:
-        now = _resolve_wait_target(session, claude_pid)
+        if session:
+            from nexus import config as _nx_config  # noqa: PLC0415 — deferred: CLI startup cost
+            from nexus.identity.board import identity_to_watch  # noqa: PLC0415 — deferred: CLI startup cost
+
+            now = (session, identity_to_watch(session, identity, _nx_config.nexus_config_dir(), alive=pid_alive))
+        else:
+            now = _resolve_wait_target(session, claude_pid)
         return now if now and now[1] else None     # no file binds the session right now: cannot tell
 
     store = None
@@ -514,11 +525,11 @@ def tuple_wait_cmd(
     # instruction as text mode, never a bare reason.
     rerun = outcome.reason in (DELIVERED, IDENTITY_CHANGED)
     if outcome.reason == DELIVERED:
-        hint = REARM_HINT
+        hint = rearm_hint(session)
     elif outcome.reason == IDENTITY_CHANGED:
         hint = (
-            f"nx tuple wait: this session's identity is now {outcome.identity}; run `nx tuple wait` again with "
-            "run_in_background to keep receiving mail and board posts."
+            f"nx tuple wait: this session's identity is now {outcome.identity}; run `{_wait_command(session)}` again "
+            "with run_in_background to keep receiving mail and board posts."
         )
     elif outcome.reason in notes:
         hint = notes[outcome.reason]

@@ -152,6 +152,16 @@ class Processes:
     def os_start(self, pid: int) -> str | None:
         return os_start_time(pid, platform=self.platform, win_api=self.win_api)
 
+    def command_line(self, pid: int) -> str:
+        """The command line of *pid* from the process table (``nexus.session`` reads it with a Windows branch), ``""``
+        when it cannot be read."""
+        try:
+            from nexus.session import _list_processes  # noqa: PLC0415 — deferred: hook import cost
+
+            return next((command for p, _parent, command in _list_processes() if p == pid), "")
+        except Exception:  # noqa: BLE001 — best effort: the caller does without
+            return ""
+
 
 # ── the registry ────────────────────────────────────────────────────────────
 

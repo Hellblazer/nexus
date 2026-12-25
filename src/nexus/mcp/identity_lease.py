@@ -757,8 +757,9 @@ class IdentityLease:
         binder = self._binder()
         if not binder.read_registry(facts):
             return self._rebind_failed(["identity: not bound, the registry file is an earlier owner's of this pid"])
-        # The registry's name is the current one, /rename included: it titles the identity and claims nothing.
-        facts.title, facts.name = facts.name, _launch_name(self._claude_pid)
+        from nexus.hooks.identity_bind import launch_name_of  # noqa: PLC0415 -- only a rebind after a removal needs it
+
+        facts.name = launch_name_of(self._procs, self._claude_pid)
         outcome = binder.bind(facts)
         if outcome.token_file is None or read_token_file(outcome.token_file) is None:
             if outcome.row == "engine_unavailable":
@@ -803,7 +804,7 @@ class IdentityLease:
             self._held_by = view.holder
             return False
         if view is None:
-            if not may_create:
+            if not may_create or self._retired:     # again: an eviction can fall during the lookup above
                 # After a look, no heartbeat may make one either, not even one already past due(): only the next call. Only a
                 # look takes the permission back: a heartbeat that did would overwrite what a call asked for while it ran.
                 if _RESUME_ONLY.get():
@@ -857,7 +858,7 @@ class IdentityLease:
             seat = view.get("kind") == "seat"
 
             def replace_indexed() -> dict[str, Any] | None:
-                if not may_create:
+                if not may_create or self._retired:     # again: an eviction can fall during the lookups above
                     return None
                 return client.replace_thread(target, indexed["generation"], facts.name, evidence_body(
                     session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
@@ -1097,6 +1098,8 @@ class IdentityLease:
                     except IdentityApiError as record:
                         if self._drop_removed(record, identity, generation):
                             return RELEASED
+                        if record.status >= 500 or record.status in TRANSIENT_STATUSES:
+                            return RETRY               # the read gave no answer either way
                     except IdentityUnavailableError:
                         return RETRY
                 if exc.status >= 500 or exc.status in TRANSIENT_STATUSES or self._lapse(exc, identity, token):
@@ -1406,13 +1409,6 @@ def renewed_identity() -> str:
     if lease is None or lease._process_session is not None or not lease.bound or lease._not_held:
         return ""
     return lease.identity or ""
-
-
-def _launch_name(claude_pid: int) -> str | None:
-    """The ``-n`` name the Claude process *claude_pid* was launched with, or None."""
-    from nexus.hooks.identity_bind import launch_name_of  # noqa: PLC0415 -- only a rebind after a removal needs it
-
-    return launch_name_of(claude_pid)
 
 
 def _conexus_version(missing: type[Exception], read: Callable[[str], str]) -> str:
