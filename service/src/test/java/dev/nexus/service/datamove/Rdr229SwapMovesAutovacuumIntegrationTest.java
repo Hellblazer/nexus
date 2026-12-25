@@ -16,34 +16,21 @@ import org.slf4j.LoggerFactory;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * swap-autovacuum (Sam's ruling 2026-12-14), the 6e failure on a real server: the chunks swap's {@code on_complete} times out on its 700 ms lock bound behind
  * an AUTOVACUUM of a {@code nexus.chunks} leaf, which holds SHARE UPDATE EXCLUSIVE for as long as the leaf takes. PostgreSQL never cancels the autovacuum for
  * it (the bound is below {@code deadlock_timeout}), so before this change three attempts sent the move to needs-an-operator.
  *
- * <p><b>How the autovacuum is made to hold a leaf.</b> The server runs {@code autovacuum_naptime=1}. A tenant's 1500 chunks are written into their leaf and
- * deleted (dead tuples) while every leaf's autovacuum is off, and then every leaf is given {@code autovacuum_vacuum_threshold=0},
- * {@code autovacuum_vacuum_scale_factor=0}, {@code autovacuum_vacuum_cost_delay=100} and {@code autovacuum_vacuum_cost_limit=1} and switched on: only the leaf with
- * dead tuples qualifies, its worker is launched on the next nap and sleeps after nearly every page, so it keeps the leaf for minutes. The test waits until
- * {@code pg_locks} shows an autovacuum worker holding a leaf. It runs as the engine's NON-superuser role (the swap's own session); the test's superuser sets up and
- * lifts. The crawl is lifted by switching the leaves' autovacuum off from the superuser: that ALTER TABLE asks for SHARE UPDATE EXCLUSIVE, waits
- * {@code deadlock_timeout} and PostgreSQL cancels the autovacuum that blocks it.
+ * <p>The autovacuum is a real worker, held on the leaf by {@link AutovacuumTestSupport} (which says how). It runs as the engine's NON-superuser role (the
+ * swap's own session); the test's superuser sets up and lifts.
  *
  * <p>The retry cadence of an autovacuum-only failure is 60 s ({@link MoveRetryPolicy#AUTOVACUUM_RETRY}), read from the row; the test's clock steps it.
  */
 class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
 
-    private static final int BULK_CHUNKS = 1_500;
-
     private final DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
-    private static final List<String> CRAWL_OPTIONS = List.of("autovacuum_enabled", "autovacuum_vacuum_threshold", "autovacuum_vacuum_scale_factor",
-        "autovacuum_vacuum_cost_delay", "autovacuum_vacuum_cost_limit");
-    private boolean leavesTuned;
     private Connection holder;
 
     @AfterEach
@@ -53,99 +40,22 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
             holder.close();
             holder = null;
         }
-        AutovacuumTestSupport.alterSystemReset(su, "autovacuum_naptime");
-        if (leavesTuned) {
-            for (String leaf : chunkLeaves()) {
-                PgContainerHelper.resetTableStorageParams(su, table("nexus", leaf), CRAWL_OPTIONS.toArray(String[]::new));
-            }
-            leavesTuned = false;
-        }
+        AutovacuumTestSupport.restore(su);
     }
 
     // ── the scenario's fixtures ──────────────────────────────────────────────────────────────────────────────
 
-    private void setLeaves(Map<String, String> options) throws Exception {
-        leavesTuned = true;
-        for (String leaf : chunkLeaves()) {
-            PgContainerHelper.setTableStorageParams(su, table("nexus", leaf), options);
-        }
-    }
-
-    /**
-     * Writes and deletes {@link #BULK_CHUNKS} chunks of one tenant: dead tuples in that tenant's leaf, whose autovacuum is off until {@link #crawlingAutovacuum}.
-     * Returns the leaf: the one the server's statistics count dead tuples in (polled, as the statistics reach the view a moment after the delete).
-     */
-    private String deadTuplesInOneLeaf(String tag) throws Exception {
-        String tenant = "p33c-" + tag + "-bulk";
-        tenantsUsed.add(tenant);
-        String collection = StampMoveSeeds.collection(tenant, 0);
-        PgContainerHelper.insertCollection(ctx(), tenant, collection, BGE);
-        List<String> hashes = new ArrayList<>();
-        List<String> texts = new ArrayList<>();
-        List<float[]> vectors = new ArrayList<>();
-        List<Map<String, Object>> metas = new ArrayList<>();
-        for (int i = 0; i < BULK_CHUNKS; i++) {
-            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(("av-" + tag + "-" + i).getBytes());
-            hashes.add(HexFormat.of().formatHex(h));
-            texts.add("text " + i);
-            float[] v = new float[768];
-            java.util.Arrays.fill(v, 0.125f);
-            v[i % 768] += 0.01f * (1 + i / 768);
-            vectors.add(v);
-            metas.add(Map.of());
-        }
-        PgContainerHelper.insertChunks(ctx(), tenant, collection, hashes, texts, vectors, metas);
-        setLeaves(Map.of("autovacuum_enabled", "false"));
-        ctx().deleteFrom(DSL.table(DSL.name("nexus", "chunks"))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
-        var dead = DSL.field(DSL.name("n_dead_tup"), Long.class);
-        long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        while (System.nanoTime() < end) {
-            var leaf = ctx().select(DSL.field(DSL.name("relname"), String.class)).from(DSL.table(DSL.name("pg_catalog", "pg_stat_all_tables")))
-                .where(DSL.field(DSL.name("schemaname"), String.class).eq("nexus")).and(DSL.field(DSL.name("relname"), String.class).in(chunkLeaves()))
-                .and(dead.gt(0L)).orderBy(dead.desc()).fetchAny(0, String.class);
-            if (leaf != null) {
-                return leaf;
-            }
-            Thread.sleep(250);
-        }
-        throw new AssertionError("the server counted no dead tuples in any leaf after the delete");
-    }
-
     private record Crawl(int pid, String relation) { }
 
-    /** {@code leaf}'s autovacuum on and crawling (the other leaves have nothing to vacuum); returns the worker's pid once it holds the leaf (fails the test when none does within two minutes). */
-    private Crawl crawlingAutovacuum(String leaf) throws Exception {
-        AutovacuumTestSupport.alterSystemSet(su, "autovacuum_naptime", 1);
-        var options = new LinkedHashMap<String, String>();
-        options.put("autovacuum_enabled", "true");
-        options.put("autovacuum_vacuum_threshold", "0");
-        options.put("autovacuum_vacuum_scale_factor", "0");
-        options.put("autovacuum_vacuum_cost_delay", "100");
-        options.put("autovacuum_vacuum_cost_limit", "1");
-        setLeaves(options);
-        long end = System.nanoTime() + Duration.ofMinutes(2).toNanos();
-        while (System.nanoTime() < end) {
-            var pids = autovacuumPidsOn(leaf);
-            if (!pids.isEmpty()) {
-                return new Crawl(pids.iterator().next(), leaf);
-            }
-            Thread.sleep(250);
-        }
-        throw new AssertionError("no autovacuum worker held nexus." + leaf + " within two minutes: the crawl could not be made");
+    private Crawl crawlingAutovacuumOnADeadLeaf(String tag) throws Exception {
+        String tenant = "p33c-" + tag + "-bulk";
+        tenantsUsed.add(tenant);
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, tenant, tag);
+        return new Crawl(AutovacuumTestSupport.crawlingAutovacuum(su, leaf), leaf);
     }
 
-    /** The pids of the autovacuum workers that hold a granted lock on {@code leaf} now. */
     private java.util.Set<Integer> autovacuumPidsOn(String leaf) {
-        var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
-        var a = DSL.table(DSL.name("pg_catalog", "pg_stat_activity")).as("a");
-        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
-        var pid = DSL.field(DSL.name("l", "pid"), Integer.class);
-        return new java.util.TreeSet<>(ctx().select(pid).from(l)
-            .join(a).on(DSL.field(DSL.name("a", "pid")).eq(DSL.field(DSL.name("l", "pid"))))
-            .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("l", "relation"))))
-            .where(DSL.field(DSL.name("l", "granted"), Boolean.class).isTrue())
-            .and(DSL.field(DSL.name("a", "backend_type"), String.class).eq("autovacuum worker"))
-            .and(DSL.field(DSL.name("c", "relname"), String.class).eq(leaf)).fetch(pid));
+        return AutovacuumTestSupport.autovacuumPidsOn(su, leaf);
     }
 
     private DataMoveWorker productionWorkerOnClock() throws Exception {
@@ -187,7 +97,7 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
     void anAutovacuumOnALeaf_isNotAStrike_theEventNamesItsPid_andTheSwapCompletesOnceItIsGone() throws Exception {
         seed("av");
         registerSwaps();
-        Crawl crawl = crawlingAutovacuum(deadTuplesInOneLeaf("av"));
+        Crawl crawl = crawlingAutovacuumOnADeadLeaf("av");
         var w = productionWorkerOnClock();
 
         var held = new java.util.TreeSet<Integer>(autovacuumPidsOn(crawl.relation()));
@@ -215,7 +125,7 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
         }
 
         // lift the crawl: the superuser's request for a conflicting lock waits deadlock_timeout, and PostgreSQL cancels the autovacuum that blocks it
-        setLeaves(Map.of("autovacuum_enabled", "false"));
+        AutovacuumTestSupport.cancelCrawl(su);
         assertThat(autovacuumPidsOn(crawl.relation())).as("no autovacuum worker holds the leaf any more").isEmpty();
         cycle(w, CHUNKS_SWAP);
 
