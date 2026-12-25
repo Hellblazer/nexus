@@ -40,6 +40,7 @@ from nexus.backup.cloud_import import ImportClient
 from nexus.backup.pg_backup import BackupRefused
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.db.http_scratch_store import HttpScratchStore
+from nexus.db.pg_upgrade import engine_requests
 from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.db.t2.http_token_store import HttpTokenStore
 from nexus.db.client_identity import CLIENT_VERSION_HEADER, client_identity_headers, client_version
@@ -324,6 +325,32 @@ def _drive_import_delete(mp: pytest.MonkeyPatch, wire: _Wire) -> Callable[[], No
     return lambda: client._delete_quietly("sid", "/v1/tenant/import")
 
 
+def _drive_private_engine(mp: pytest.MonkeyPatch, wire: _Wire) -> Callable[[], None]:
+    """The PostgreSQL upgrade's pre-admission probes, over ``http.client`` to a loopback engine."""
+
+    class _Response(_FakeResponse):
+        status = 200
+
+        def read(self, limit: int = -1) -> bytes:
+            return b"{}"
+
+    class _Connection:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            pass
+
+        def request(self, method: str, path: str, body: str | None = None, headers: dict | None = None) -> None:
+            wire.record(headers or {})
+
+        def getresponse(self) -> _Response:
+            return _Response()
+
+        def close(self) -> None:
+            pass
+
+    mp.setattr(engine_requests, "HTTPConnection", _Connection)
+    return lambda: engine_requests._request(9, "/version", token="tok")
+
+
 #: Driver name -> driver. The export and import drivers say in their ids that sending the id to the cloud
 #: engine is intended: the id is a random per-invocation token, it names no tenant data, and the engine
 #: logs it so a failed cloud backup call can be tied to its client log line.
@@ -339,6 +366,7 @@ _DRIVERS: dict[str, Callable[[pytest.MonkeyPatch, _Wire], Callable[[], None]]] =
     "import_request": _drive_import_request,
     "import_probe": _drive_import_probe,
     "import_delete": _drive_import_delete,
+    "private_engine": _drive_private_engine,
 }
 #: The two clients that bake their headers into an ``httpx.Client`` when it is built.
 _BAKED = ("scratch", "token")
@@ -773,6 +801,7 @@ _WIRE_DRIVERS: dict[str, tuple[str, ...]] = {
     "nexus/db/t2/http_token_store.py": ("token",),
     "nexus/backup/cloud_export.py": ("export_request", "export_probe", "export_delete"),
     "nexus/backup/cloud_import.py": ("import_request", "import_probe", "import_delete"),
+    "nexus/db/pg_upgrade/engine_requests.py": ("private_engine",),
 }
 
 
@@ -813,8 +842,8 @@ def _wire_coverage_problems(src: Path = _SRC, drivers: dict[str, tuple[str, ...]
 
 def test_every_importer_of_client_identity_has_a_wire_driver_per_call_site() -> None:
     assert _wire_coverage_problems() == []
-    # non-vacuity: the real tree has the six importers and the sites the bead names (1+1+1+1+3+3)
-    assert sum(len(v) for v in _WIRE_DRIVERS.values()) == 10
+    # non-vacuity: the real tree has the seven importers and their sites (1+1+1+1+3+3+1)
+    assert sum(len(v) for v in _WIRE_DRIVERS.values()) == 11
     assert sorted(_WIRE_DRIVERS) == sorted(_census()[1])
 
 
