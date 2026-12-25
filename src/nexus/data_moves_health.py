@@ -209,10 +209,10 @@ def _autovacuum_advice(entry: dict) -> str:
     """The advice for a needs-an-operator move whose retries were blocked by autovacuum, worded from what paged it: the ceiling (the text says
     how long) or real failures that came after (it does not)."""
     m = _CEILING_MINUTES.search(str(entry.get("what") or ""))
-    head = (f"This one is blocked by autovacuum: the completion has timed out behind an autovacuum of the chunk table or a leaf "
+    head = (f"This one is blocked by autovacuum: the completion has timed out behind an autovacuum of a table it locks "
             f"for {m.group(1)} minutes and no other lock holder was found" if m else
             "This one failed repeatedly for other reasons, and its latest retry was blocked by autovacuum: the engine log has the reason of each retry")
-    return (head + " (event=data_move_blocked_by_autovacuum names the worker's pid and the leaf). The engine retries every minute and ends "
+    return (head + " (event=data_move_blocked_by_autovacuum names the worker's pid and the table). The engine retries every minute and ends "
             "no index build for the retries that autovacuum alone blocked; it completes about a minute after the autovacuum ends. Wait, "
             "or look at the worker in pg_stat_activity. The HNSW vacuums measured on file took 367.6 s, 145.0 s (on a PITR fork, with autovacuum's "
             "throttle) and 61.4 s (RDR-230); 30 minutes is the engine's own judgement and no measurement approaches it. The next retry time above "
@@ -389,8 +389,8 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
             rows.append(HealthResult(
                 label=row_label, ok=False, detail=f"blocked: {text}{_counts(entry)}",
                 fix_suggestions=[
-                    ("The completion is waiting behind an autovacuum of the chunk table or a leaf (the engine log has "
-                     "event=data_move_blocked_by_autovacuum with the worker's pid and the leaf). The engine retries every minute, ends no "
+                    ("The completion is waiting behind an autovacuum of a table it locks (the engine log has "
+                     "event=data_move_blocked_by_autovacuum with the worker's pid and the table). The engine retries every minute, ends no "
                      "index build for those retries and completes soon after the autovacuum ends; there is nothing to fix"
                      if av else
                      "The engine retries a blocked move by itself; fix what the reason names. The status carries no run, "

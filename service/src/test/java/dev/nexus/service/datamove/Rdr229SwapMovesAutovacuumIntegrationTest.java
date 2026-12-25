@@ -125,7 +125,7 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
         }
 
         // lift the crawl: the superuser's request for a conflicting lock waits deadlock_timeout, and PostgreSQL cancels the autovacuum that blocks it
-        AutovacuumTestSupport.cancelCrawl(su);
+        AutovacuumTestSupport.cancelCrawl(su, crawl.relation());
         assertThat(autovacuumPidsOn(crawl.relation())).as("no autovacuum worker holds the leaf any more").isEmpty();
         cycle(w, CHUNKS_SWAP);
 

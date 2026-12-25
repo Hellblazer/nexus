@@ -19,14 +19,15 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * What the swap-autovacuum tests share: the server setting they change ({@code ALTER SYSTEM}, behind {@link PgContainerHelper}'s validating helpers) and
- * the way a REAL autovacuum worker is made to hold a {@code nexus.chunks} leaf.
+ * What the swap-autovacuum tests share: the server setting they change ({@code ALTER SYSTEM}, behind {@link PgContainerHelper}'s validating helpers), the
+ * way a REAL autovacuum worker is made to hold a {@code nexus.chunks} leaf or {@code nexus.topic_assignments}, and the client transactions that hold a
+ * lock beside it.
  *
  * <p><b>How the autovacuum is made to hold a leaf.</b> The server runs {@code autovacuum_naptime=1}. A tenant's 1500 chunks are written into their leaf and
  * deleted (dead tuples) while every leaf's autovacuum is off ({@link #deadTuplesInOneLeaf}), and then every leaf is given {@code autovacuum_vacuum_threshold=0},
  * {@code autovacuum_vacuum_scale_factor=0}, {@code autovacuum_vacuum_cost_delay=100} and {@code autovacuum_vacuum_cost_limit=1} and switched on
- * ({@link #crawlingAutovacuum}): only the leaf with dead tuples qualifies, its worker is launched on the next nap and sleeps after nearly every page, so it
- * keeps the leaf for minutes. {@link #cancelCrawl} switches the leaves' autovacuum off from the superuser: that ALTER TABLE asks for SHARE UPDATE EXCLUSIVE,
+ * for that one relation ({@link #crawlingAutovacuum}): its worker is launched on the next nap and sleeps after nearly every page, so it
+ * keeps the relation for a long while. {@link #cancelCrawl} switches its autovacuum off from the superuser: that ALTER TABLE asks for SHARE UPDATE EXCLUSIVE,
  * waits {@code deadlock_timeout} and PostgreSQL cancels the autovacuum that blocks it.
  *
  * <p>Every {@code su} is a superuser connection in autocommit on the database under test.
@@ -34,8 +35,11 @@ import java.util.TreeSet;
 final class AutovacuumTestSupport {
 
     private static final int BULK_CHUNKS = 1_500;
+    /** Assignment rows written at {@code fillfactor=10}: a few rows a page, so the vacuum has enough pages to stay on the table. */
+    private static final int BULK_ASSIGNMENTS = 300;
+    private static final String ASSIGNMENTS = "topic_assignments";
     private static final List<String> CRAWL_OPTIONS = List.of("autovacuum_enabled", "autovacuum_vacuum_threshold", "autovacuum_vacuum_scale_factor",
-        "autovacuum_vacuum_cost_delay", "autovacuum_vacuum_cost_limit");
+        "autovacuum_vacuum_cost_delay", "autovacuum_vacuum_cost_limit", "fillfactor");
 
     private AutovacuumTestSupport() { /* static */ }
 
@@ -55,27 +59,32 @@ final class AutovacuumTestSupport {
         return IdKeyIndexProbe.leaves(ctx(su), IdKeyIndexProbe.CHUNKS).stream().map(Rdr229SwapMovesFixtures::bare).toList();
     }
 
+    private static void setOptions(Connection su, String relation, Map<String, String> options) throws Exception {
+        PgContainerHelper.setTableStorageParams(su, DataMoveIntegrationBase.table("nexus", relation), options);
+    }
+
     private static void setLeaves(Connection su, Map<String, String> options) throws Exception {
         for (String leaf : chunkLeaves(su)) {
-            PgContainerHelper.setTableStorageParams(su, DataMoveIntegrationBase.table("nexus", leaf), options);
+            setOptions(su, leaf, options);
         }
     }
 
-    /**
-     * Writes and deletes {@link #BULK_CHUNKS} chunks of {@code tenant}: dead tuples in that tenant's leaf, whose autovacuum is off until
-     * {@link #crawlingAutovacuum}. Returns the leaf: the one the server's statistics count dead tuples in (polled, as the statistics reach the view a moment
-     * after the delete).
-     */
-    static String deadTuplesInOneLeaf(Connection su, String tenant, String tag) throws Exception {
+    private static List<String> hashes(String tag, int count) throws Exception {
+        List<String> hashes = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            hashes.add(HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("av-" + tag + "-" + i).getBytes())));
+        }
+        return hashes;
+    }
+
+    /** One chunk per hash for {@code tenant} under one new collection, which is returned. */
+    private static String writeChunks(Connection su, String tenant, List<String> hashes) {
         String collection = StampMoveSeeds.collection(tenant, 0);
         PgContainerHelper.insertCollection(ctx(su), tenant, collection, StampMoveSeeds.BGE);
-        List<String> hashes = new ArrayList<>();
         List<String> texts = new ArrayList<>();
         List<float[]> vectors = new ArrayList<>();
         List<Map<String, Object>> metas = new ArrayList<>();
-        for (int i = 0; i < BULK_CHUNKS; i++) {
-            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(("av-" + tag + "-" + i).getBytes());
-            hashes.add(HexFormat.of().formatHex(h));
+        for (int i = 0; i < hashes.size(); i++) {
             texts.add("text " + i);
             float[] v = new float[768];
             java.util.Arrays.fill(v, 0.125f);
@@ -84,23 +93,71 @@ final class AutovacuumTestSupport {
             metas.add(Map.of());
         }
         PgContainerHelper.insertChunks(ctx(su), tenant, collection, hashes, texts, vectors, metas);
-        setLeaves(su, Map.of("autovacuum_enabled", "false"));
-        ctx(su).deleteFrom(DSL.table(DSL.name("nexus", "chunks"))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
+        return collection;
+    }
+
+    /** Waits until the server's statistics count dead tuples in {@code relation}: they reach the view a moment after the delete. */
+    private static void awaitDeadTuples(Connection su, String relation) throws Exception {
         var dead = DSL.field(DSL.name("n_dead_tup"), Long.class);
         long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (System.nanoTime() < end) {
-            var leaf = ctx(su).select(DSL.field(DSL.name("relname"), String.class)).from(DSL.table(DSL.name("pg_catalog", "pg_stat_all_tables")))
-                .where(DSL.field(DSL.name("schemaname"), String.class).eq("nexus")).and(DSL.field(DSL.name("relname"), String.class).in(chunkLeaves(su)))
-                .and(dead.gt(0L)).orderBy(dead.desc()).fetchAny(0, String.class);
-            if (leaf != null) {
-                return leaf;
+            if (ctx(su).fetchExists(DSL.table(DSL.name("pg_catalog", "pg_stat_all_tables")),
+                    DSL.field(DSL.name("schemaname"), String.class).eq("nexus")
+                        .and(DSL.field(DSL.name("relname"), String.class).eq(relation)).and(dead.gt(0L)))) {
+                return;
             }
             Thread.sleep(250);
         }
-        throw new AssertionError("the server counted no dead tuples in any leaf after the delete");
+        throw new AssertionError("the server counted no dead tuples in nexus." + relation + " after the delete");
     }
 
-    /** {@code leaf}'s autovacuum on and crawling (the other leaves have nothing to vacuum); returns the worker's pid once it holds the leaf (fails the test when none does within two minutes). */
+    /**
+     * Writes and deletes {@link #BULK_CHUNKS} chunks of {@code tenant}: dead tuples in that tenant's leaf, whose autovacuum is off until
+     * {@link #crawlingAutovacuum}. Returns the leaf.
+     */
+    static String deadTuplesInOneLeaf(Connection su, String tenant, String tag) throws Exception {
+        writeChunks(su, tenant, hashes(tag, BULK_CHUNKS));
+        setLeaves(su, Map.of("autovacuum_enabled", "false"));
+        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var t = DSL.table(DSL.name("nexus", "chunks")).as("t");
+        String leaf = ctx(su).select(DSL.field(DSL.name("c", "relname"), String.class)).from(t)
+            .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("t", "tableoid"))))
+            .where(DSL.field(DSL.name("t", "tenant_id"), String.class).eq(tenant)).limit(1).fetchOne(0, String.class);
+        ctx(su).deleteFrom(DSL.table(DSL.name("nexus", "chunks"))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
+        awaitDeadTuples(su, leaf);
+        return leaf;
+    }
+
+    /**
+     * Writes and deletes {@link #BULK_ASSIGNMENTS} assignment rows of {@code tenant}: dead tuples in {@code nexus.topic_assignments}, a table both drop
+     * moves lock that is not in the chunk tree. Its autovacuum, and every leaf's, is off until {@link #crawlingAutovacuum}. Returns the table's name.
+     */
+    static String deadTuplesInAssignments(Connection su, String tenant, String tag) throws Exception {
+        setOptions(su, ASSIGNMENTS, Map.of("autovacuum_enabled", "false", "fillfactor", "10"));
+        List<String> hashes = hashes(tag, BULK_ASSIGNMENTS);
+        String collection = writeChunks(su, tenant, hashes);
+        setLeaves(su, Map.of("autovacuum_enabled", "false"));
+        Long collectionId = StampMoveSeeds.id(ctx(su), tenant, collection);
+        var topics = dev.nexus.service.jooq.nexus.Tables.TOPICS;
+        long topic = ctx(su).insertInto(topics).set(topics.TENANT_ID, tenant).set(topics.LABEL, "av " + tag)
+            .set(topics.COLLECTION, collection).set(topics.COLLECTION_ID, collectionId)
+            .set(topics.CREATED_AT, java.time.OffsetDateTime.parse("2026-11-12T10:15:30Z")).returning(topics.ID).fetchOne(topics.ID);
+        for (String hash : hashes) {
+            ctx(su).insertInto(DSL.table(DSL.name("nexus", ASSIGNMENTS)))
+                .set(DSL.field(DSL.name("tenant_id"), String.class), tenant)
+                .set(DSL.field(DSL.name("doc_id"), byte[].class), HexFormat.of().parseHex(hash))
+                .set(DSL.field(DSL.name("topic_id"), Long.class), topic)
+                .set(DSL.field(DSL.name("source_collection"), String.class), collection)
+                .set(DSL.field(DSL.name("source_collection_id"), Long.class), collectionId)
+                .set(DSL.field(DSL.name("embedding_model"), String.class), StampMoveSeeds.BGE)
+                .execute();
+        }
+        ctx(su).deleteFrom(DSL.table(DSL.name("nexus", ASSIGNMENTS))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
+        awaitDeadTuples(su, ASSIGNMENTS);
+        return ASSIGNMENTS;
+    }
+
+    /** {@code leaf}'s autovacuum on and crawling; returns the worker's pid once it holds the relation (fails the test when none does within two minutes). */
     static int crawlingAutovacuum(Connection su, String leaf) throws Exception {
         alterSystemSet(su, "autovacuum_naptime", 1);
         var options = new LinkedHashMap<String, String>();
@@ -109,7 +166,7 @@ final class AutovacuumTestSupport {
         options.put("autovacuum_vacuum_scale_factor", "0");
         options.put("autovacuum_vacuum_cost_delay", "100");
         options.put("autovacuum_vacuum_cost_limit", "1");
-        setLeaves(su, options);
+        setOptions(su, leaf, options);
         long end = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < end) {
             var pids = autovacuumPidsOn(su, leaf);
@@ -135,16 +192,80 @@ final class AutovacuumTestSupport {
             .and(DSL.field(DSL.name("c", "relname"), String.class).eq(leaf)).fetch(pid));
     }
 
-    /** Ends the crawl: every leaf's autovacuum off, which cancels the worker that holds one (see the class note). */
-    static void cancelCrawl(Connection su) throws Exception {
-        setLeaves(su, Map.of("autovacuum_enabled", "false"));
+    /** Ends the crawl on {@code relation}: its autovacuum off, which cancels the worker that holds it (see the class note). */
+    static void cancelCrawl(Connection su, String relation) throws Exception {
+        setOptions(su, relation, Map.of("autovacuum_enabled", "false"));
     }
 
-    /** The naptime and the leaves' storage parameters back to the server's defaults: a test's {@code @AfterEach}, safe when it set none. */
+    /** The naptime and the storage parameters back to the server's defaults: a test's {@code @AfterEach}, safe when it set none. */
     static void restore(Connection su) throws Exception {
         alterSystemReset(su, "autovacuum_naptime");
-        for (String leaf : chunkLeaves(su)) {
-            PgContainerHelper.resetTableStorageParams(su, DataMoveIntegrationBase.table("nexus", leaf), CRAWL_OPTIONS.toArray(String[]::new));
+        List<String> relations = new ArrayList<>(chunkLeaves(su));
+        relations.add(ASSIGNMENTS);
+        for (String relation : relations) {
+            PgContainerHelper.resetTableStorageParams(su, DataMoveIntegrationBase.table("nexus", relation), CRAWL_OPTIONS.toArray(String[]::new));
         }
+    }
+
+    // ── the client transactions that hold a lock: {@code c} is a session of the caller's, not in autocommit ─────────────
+
+    /** A plain read of {@code nexus.relation}: ACCESS SHARE on it (and, of a partitioned table, on its partitions) until the transaction ends. */
+    static void read(Connection c, String relation) {
+        ctx(c).select(DSL.one()).from(DSL.table(DSL.name("nexus", relation))).limit(1).fetch();
+    }
+
+    /** A locking read of {@code nexus.relation}: ROW SHARE until the transaction ends. */
+    static void readForShare(Connection c, String relation) {
+        ctx(c).select(DSL.one()).from(DSL.table(DSL.name("nexus", relation))).limit(1).forShare().fetch();
+    }
+
+    /** A write to {@code nexus.relation} that matches no row: ROW EXCLUSIVE until the transaction ends. */
+    static void write(Connection c, String relation) {
+        var tenant = DSL.field(DSL.name("tenant_id"), String.class);
+        ctx(c).update(DSL.table(DSL.name("nexus", relation))).set(tenant, tenant).where(tenant.eq("av-no-such-tenant")).execute();
+    }
+
+    /**
+     * {@code reader} reads {@code relation} {@code into} the wait, once {@code poll} has seen a session waiting for ACCESS EXCLUSIVE: its transaction
+     * starts after the drop has asked for its locks, its read queues behind that request and is granted when the drop gives up. The future ends when
+     * the read returns.
+     */
+    static java.util.concurrent.CompletableFuture<Void> readOnceADropWaits(Connection poll, Connection reader, String relation, Duration into) {
+        return java.util.concurrent.CompletableFuture.runAsync(() -> {
+            var waiting = DSL.field(DSL.name("granted"), Boolean.class).isFalse()
+                .and(DSL.field(DSL.name("mode"), String.class).eq("AccessExclusiveLock"));
+            long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (!ctx(poll).fetchExists(DSL.table(DSL.name("pg_catalog", "pg_locks")), waiting)) {
+                if (System.nanoTime() > end) {
+                    throw new AssertionError("no session ever waited for ACCESS EXCLUSIVE");
+                }
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            try {
+                Thread.sleep(into);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            read(reader, relation);
+        });
+    }
+
+    /** The {@code nexus} tables and views on which {@code c}'s own open transaction holds ACCESS EXCLUSIVE. */
+    static List<String> lockedExclusively(Connection c) {
+        var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
+        var k = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+        return ctx(c).select(DSL.field(DSL.name("c", "relname"), String.class)).from(l)
+            .join(k).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("l", "relation"))))
+            .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
+            .and(DSL.field(DSL.name("l", "pid")).eq(DSL.function("pg_backend_pid", Integer.class)))
+            .and(DSL.field(DSL.name("l", "mode"), String.class).eq("AccessExclusiveLock"))
+            .and(DSL.field(DSL.name("c", "relkind"), String.class).in("r", "p", "v", "m"))
+            .fetch(0, String.class);
     }
 }

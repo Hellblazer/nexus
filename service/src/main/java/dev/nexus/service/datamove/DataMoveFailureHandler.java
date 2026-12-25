@@ -147,6 +147,11 @@ public final class DataMoveFailureHandler implements FailureHandler {
     }
 
     @Override
+    public void deferred(String label) {
+        runs.endAutovacuumChain(label);
+    }
+
+    @Override
     public void retainOnly(java.util.Collection<String> openLabels) {
         runs.retainOnly(openLabels);
     }
