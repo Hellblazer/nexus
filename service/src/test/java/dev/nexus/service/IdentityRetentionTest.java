@@ -100,7 +100,8 @@ class IdentityRetentionTest {
         var audit = env.audit(t, "identity_tombstone");
         assertThat(audit).hasSize(1);
         assertThat(audit.get(0).get(0)).isEqualTo("engine");
-        assertThat(audit.get(0).get(1)).contains(id).contains("board_entries").contains("\"ended_at\":\"" + T0 + "\"");
+        assertThat(audit.get(0).get(1)).contains(id).contains("board_entries").contains("\"ended_at\":\"" + T0 + "\"")
+            .as("only a released identity has a release time").contains("\"released_at\":null");
         // A second pass finds nothing more.
         assertThat(env.repo.runRetention(t)).containsEntry("tombstoned", 0);
         assertThat(count(t, IDENTITY_COUNTERS, IDENTITY_COUNTERS.TENANT_ID)).as("the counter stays").isEqualTo(1);
@@ -149,7 +150,7 @@ class IdentityRetentionTest {
         assertThat(env.tupleCount(t, "mailbox/" + id)).as("mailbox").isZero();
         assertThat(env.audit(t, "identity_tombstone")).hasSize(1);
         assertThat(env.audit(t, "identity_tombstone").get(0).get(1)).as("the audit row says which rule: a lapse, no verdict")
-            .contains("\"lapsed_at\":\"" + lapsed + "\"").contains("\"gone_at\":null");
+            .contains("\"lapsed_at\":\"" + lapsed + "\"").contains("\"gone_at\":null").contains("\"released_at\":null");
         // A holder that wakes now finds no identity: its renewal and its start are refused, so it binds a new one.
         assertThat(env.post(t, "/" + id + "/renew", Map.of("generation", 1)).status()).isEqualTo(404);
         assertThat(env.post(t, "/" + id + "/bind", Map.of("event", "start", "expected_generation", 1,
