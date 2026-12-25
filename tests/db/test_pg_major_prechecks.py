@@ -1,0 +1,370 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The refusals of the PostgreSQL 17 to 19 migration, all made before anything is stopped (nexus-3rc7t.10).
+
+The unit half builds a fake config directory (data dir, extracted 17 tree, staged 19 tree) and injects the rest.
+The live half runs the SQL and tablespace checks against a real throwaway cluster from the test PG bundle.
+"""
+from __future__ import annotations
+
+import dataclasses
+import getpass
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from nexus.db import pg_provision
+from nexus.db.pg_upgrade import prechecks as pc
+from tests import _engine_substrate as substrate
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the migration refuses Windows (D4), and its fake trees and socket-only cluster are POSIX",
+)
+
+GIB = 1024**3
+_SHA = "sha256=" + "a" * 64 + "\n"
+_UPGRADE_TOOLS = ("pg_upgrade", "vacuumdb", "pg_controldata")
+
+
+def _tree(root: Path, extensions: dict[str, str], *, more_tools: tuple[str, ...] = ()) -> Path:
+    """An extracted bundle tree, as ``pg_bundle`` recognises one: marker, binaries and control files."""
+    bin_dir = root / "bundle" / "bin"
+    bin_dir.mkdir(parents=True)
+    bins = pg_provision.PgBinaries.from_dir(bin_dir)
+    for path in (bins.initdb, bins.pg_ctl, bins.psql, bins.createdb, *(bin_dir / name for name in more_tools)):
+        path.write_text("")
+    share = root / "bundle" / "share" / "postgresql" / "extension"
+    share.mkdir(parents=True)
+    for name, version in extensions.items():
+        (share / f"{name}.control").write_text(f"default_version = '{version}'\n")
+    (root / ".nx_bundle_extracted").write_text(_SHA)
+    return root
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> pc.PrecheckInputs:
+    """Inputs of an install that passes every check."""
+    config_dir = tmp_path / "config"
+    pgdata = config_dir / "postgres"
+    (pgdata / "pg_tblspc").mkdir(parents=True)
+    (pgdata / "PG_VERSION").write_text("17\n")
+    _tree(config_dir / "pg-bundle", {"vector": "0.8.7", "pg_background": "2.0"})
+    next_tree = _tree(
+        config_dir / "pg-bundle.next", {"vector": "1.0.0", "amcheck": "1.5"}, more_tools=_UPGRADE_TOOLS,
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    return pc.PrecheckInputs(
+        config_dir=config_dir,
+        pgdata=pgdata,
+        next_tree=next_tree,
+        work_dir=work,
+        query=lambda sql: [],
+        environ={},
+        euid=1000,
+        pinned_tag="engine-service-v1.0.3",
+        platform="linux",
+        busy_reason=lambda: None,
+        tree_outdated=lambda config, tag: False,
+        bin_major=lambda bin_dir: 19 if "pg-bundle.next" in bin_dir.parts else 17,
+        free_bytes=lambda path: 100 * GIB,
+        tree_bytes=lambda path: GIB,
+    )
+
+
+def _refused(inputs: pc.PrecheckInputs, check: str) -> pc.Refusal:
+    """The one refusal *inputs* draws, which must be *check*'s and must say a reason and a fix."""
+    refusals = pc.run_prechecks(inputs)
+    assert [r.check for r in refusals] == [check], refusals
+    assert refusals[0].reason.strip() and refusals[0].remedy.strip()
+    return refusals[0]
+
+
+def _with(inputs: pc.PrecheckInputs, **changes: object) -> pc.PrecheckInputs:
+    return dataclasses.replace(inputs, **changes)
+
+
+def test_a_ready_install_passes_every_check(world: pc.PrecheckInputs) -> None:
+    assert pc.run_prechecks(world) == ()
+
+
+def test_every_check_is_evaluated_and_reported_together(world: pc.PrecheckInputs) -> None:
+    (world.pgdata / "pg_tblspc" / "16400").mkdir()
+    refusals = pc.run_prechecks(_with(
+        world,
+        euid=0,
+        environ={"NEXUS_PG_BIN": "/opt/pg/bin"},
+        busy_reason=lambda: "1 index build or vacuum is running",
+        free_bytes=lambda path: 0,
+    ))
+    assert [r.check for r in refusals] == ["root", "override", "tablespaces", "engine_idle", "disk_data", "disk_logs"]
+
+
+def test_windows_is_refused_and_names_the_later_release(world: pc.PrecheckInputs) -> None:
+    # The fake trees hold no .exe, so a win32 run over them also reports the 19 tree; the platform comes first.
+    refusal = pc.run_prechecks(_with(world, platform="win32", euid=None))[0]
+    assert refusal.check == "platform" and "later release" in refusal.remedy
+
+
+def test_root_is_refused(world: pc.PrecheckInputs) -> None:
+    assert "root" in _refused(_with(world, euid=0), "root").reason
+
+
+@pytest.mark.parametrize("name", ["NEXUS_PG_BIN", "NEXUS_PG_BUNDLE"])
+def test_an_override_variable_is_refused_by_name(world: pc.PrecheckInputs, name: str) -> None:
+    refusal = _refused(_with(world, environ={name: "/somewhere"}), "override")
+    assert name in refusal.reason and name in refusal.remedy
+
+
+def test_an_empty_override_variable_is_not_an_override(world: pc.PrecheckInputs) -> None:
+    assert pc.run_prechecks(_with(world, environ={"NEXUS_PG_BIN": " ", "NEXUS_PG_BUNDLE": ""})) == ()
+
+
+@pytest.mark.parametrize("tag", ["engine-service-v1.0.1", "engine-service-v0.1.217", None, "latest"])
+def test_an_engine_pin_below_1_0_2_is_refused(world: pc.PrecheckInputs, tag: str | None) -> None:
+    assert "1.0.2" in _refused(_with(world, pinned_tag=tag), "engine_pin").reason
+
+
+def test_an_engine_pin_from_the_environment_says_to_unset_it(world: pc.PrecheckInputs) -> None:
+    inputs = _with(world, pinned_tag="engine-service-v1.0.1", environ={"NEXUS_SERVICE_TAG": "engine-service-v1.0.1"})
+    assert "NEXUS_SERVICE_TAG" in _refused(inputs, "engine_pin").remedy
+
+
+@pytest.mark.parametrize(("marker", "word"), [("16\n", "pg-upgrade --old-bin"), ("19\n", "nothing to migrate")])
+def test_a_cluster_that_is_not_17_is_refused(world: pc.PrecheckInputs, marker: str, word: str) -> None:
+    (world.pgdata / "PG_VERSION").write_text(marker)
+    assert word in _refused(world, "cluster_version").remedy
+
+
+def test_a_data_directory_with_no_cluster_is_refused(world: pc.PrecheckInputs) -> None:
+    (world.pgdata / "PG_VERSION").unlink()
+    assert "no PostgreSQL cluster" in _refused(world, "cluster_version").reason
+
+
+def test_no_extracted_17_bundle_is_refused(world: pc.PrecheckInputs) -> None:
+    (world.config_dir / "pg-bundle" / ".nx_bundle_extracted").unlink()
+    assert "install-binary engine-service-v1.0.3" in _refused(world, "source_tree").remedy
+
+
+def test_an_extracted_bundle_of_another_major_is_refused(world: pc.PrecheckInputs) -> None:
+    assert "PostgreSQL 19" in _refused(_with(world, bin_major=lambda bin_dir: 19), "source_tree").reason
+
+
+@pytest.mark.parametrize(("vector", "word"), [("0.8.2", "nx upgrade"), ("1.0.0", "cannot be migrated")])
+def test_a_17_bundle_with_another_pgvector_is_refused(world: pc.PrecheckInputs, vector: str, word: str) -> None:
+    control = world.config_dir / "pg-bundle" / "bundle" / "share" / "postgresql" / "extension" / "vector.control"
+    control.write_text(f"default_version = '{vector}'\n")
+    refusal = _refused(world, "source_tree")
+    assert vector in refusal.reason and word in refusal.remedy
+
+
+def test_an_outdated_17_bundle_is_refused(world: pc.PrecheckInputs) -> None:
+    refusal = _refused(_with(world, tree_outdated=lambda config, tag: True), "source_tree")
+    assert "nx upgrade" in refusal.remedy
+
+
+def test_the_default_currency_check_is_the_bundle_refreshs(
+    world: pc.PrecheckInputs, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real ``bundle_outdated``: a 17 tree without pg_background is behind."""
+    monkeypatch.setenv("NX_LOCAL", "1")
+    (world.config_dir / "pg-bundle" / "bundle" / "share" / "postgresql" / "extension" / "pg_background.control").unlink()
+    fields = {f.name: getattr(world, f.name) for f in dataclasses.fields(world) if f.name != "tree_outdated"}
+    assert "behind" in _refused(pc.PrecheckInputs(**fields), "source_tree").reason
+
+
+def test_an_external_tablespace_is_refused(world: pc.PrecheckInputs) -> None:
+    (world.pgdata / "pg_tblspc" / "16400").mkdir()
+    refusal = _refused(world, "tablespaces")
+    assert "16400" in refusal.reason and "DROP TABLESPACE" in refusal.remedy
+
+
+def test_a_prepared_transaction_is_refused(world: pc.PrecheckInputs) -> None:
+    query = lambda sql: ["tx-1 (database nexus)"] if "pg_prepared_xacts" in sql else []  # noqa: E731
+    refusal = _refused(_with(world, query=query), "prepared_transactions")
+    assert "tx-1" in refusal.reason and "ROLLBACK PREPARED" in refusal.remedy
+
+
+def test_a_replication_slot_is_refused(world: pc.PrecheckInputs) -> None:
+    query = lambda sql: ["standby_1"] if "pg_replication_slots" in sql else []  # noqa: E731
+    refusal = _refused(_with(world, query=query), "replication_slots")
+    assert "standby_1" in refusal.reason and "pg_drop_replication_slot" in refusal.remedy
+
+
+def test_a_busy_engine_is_refused(world: pc.PrecheckInputs) -> None:
+    refusal = _refused(_with(world, busy_reason=lambda: "the engine reports background work (x)"), "engine_idle")
+    assert "background work (x)" in refusal.reason
+
+
+def test_a_check_that_cannot_look_refuses_and_the_rest_still_run(world: pc.PrecheckInputs) -> None:
+    def query(sql: str) -> list[str]:
+        raise RuntimeError("connection refused")
+
+    refusals = pc.run_prechecks(_with(world, query=query, euid=0))
+    assert [r.check for r in refusals] == ["root", "prepared_transactions", "replication_slots"]
+    assert all("could not check" in r.reason and "connection refused" in r.reason for r in refusals[1:])
+    assert all("nx daemon service start" in r.remedy for r in refusals[1:])
+
+
+@pytest.mark.parametrize(("marker", "word"), [(None, "no staged"), ("name=x\n", "not verified")])
+def test_a_19_bundle_that_is_not_staged_and_verified_is_refused(
+    world: pc.PrecheckInputs, marker: str | None, word: str,
+) -> None:
+    path = world.next_tree / ".nx_bundle_extracted"
+    path.unlink() if marker is None else path.write_text(marker)
+    assert word in _refused(world, "target_tree").reason
+
+
+def test_a_staged_bundle_of_another_major_is_refused(world: pc.PrecheckInputs) -> None:
+    assert "PostgreSQL 17" in _refused(_with(world, bin_major=lambda bin_dir: 17), "target_tree").reason
+
+
+@pytest.mark.parametrize("missing", [*_UPGRADE_TOOLS, "psql", "amcheck"])
+def test_an_incomplete_19_bundle_is_refused_by_name(world: pc.PrecheckInputs, missing: str) -> None:
+    bundle = world.next_tree / "bundle"
+    path = (bundle / "share" / "postgresql" / "extension" / "amcheck.control" if missing == "amcheck"
+            else bundle / "bin" / missing)
+    path.unlink()
+    assert missing in _refused(world, "target_tree").reason
+
+
+def test_free_disk_must_hold_the_copy_the_19_tree_and_a_gibibyte(world: pc.PrecheckInputs) -> None:
+    data, tree = 10 * GIB, 300 * 1024**2
+    need = 11 * GIB + tree + GIB
+    sizes = {world.pgdata: data, world.next_tree: tree}
+    measured: list[Path] = []
+
+    def inputs(free: int) -> pc.PrecheckInputs:
+        def free_bytes(path: Path) -> int:
+            measured.append(path)
+            return free if path == world.pgdata.parent else 100 * GIB
+
+        return _with(world, tree_bytes=sizes.__getitem__, free_bytes=free_bytes)
+
+    assert pc.run_prechecks(inputs(need)) == ()
+    refusal = _refused(inputs(need - 1), "disk_data")
+    assert str(world.pgdata.parent) in refusal.reason
+    assert world.pgdata.parent in measured  # where postgres.next is written
+
+
+def test_the_copy_margin_rounds_up(world: pc.PrecheckInputs) -> None:
+    sizes = {world.pgdata: 1, world.next_tree: 0}
+    inputs = _with(world, tree_bytes=sizes.__getitem__)
+    assert pc.run_prechecks(_with(inputs, free_bytes=lambda path: GIB + 2)) == ()
+    refusals = pc.run_prechecks(_with(inputs, free_bytes=lambda path: GIB + 1))
+    assert [r.check for r in refusals] == ["disk_data"]
+
+
+def test_a_work_directory_with_no_room_for_logs_is_refused(world: pc.PrecheckInputs) -> None:
+    free = {world.work_dir: pc.LOG_SPACE_BYTES - 1}
+    refusal = _refused(_with(world, free_bytes=lambda path: free.get(path, 100 * GIB)), "disk_logs")
+    assert str(world.work_dir) in refusal.reason
+
+
+def test_the_disk_probes_measure_a_real_directory(tmp_path: Path) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b" / "f").write_bytes(b"x" * 100_000)
+    assert 100_000 <= pc.tree_bytes(tmp_path) < 1_000_000
+    assert pc.free_bytes(tmp_path) > 0
+    with pytest.raises(OSError):
+        pc.tree_bytes(tmp_path / "absent")
+
+
+def test_a_data_directory_that_is_a_symlink_is_measured_through_it(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "f").write_bytes(b"x" * 100_000)
+    link = tmp_path / "postgres"
+    try:
+        link.symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not create symlinks")
+    assert pc.tree_bytes(link) >= 100_000
+
+
+# ── against a real cluster ───────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def cluster() -> Iterator[tuple[Path, Path]]:
+    """``(pgdata, bin_dir)`` of a running cluster that allows prepared transactions and replication slots."""
+    with substrate.throwaway_pg_cluster(prefix="nx_prechk_") as pgdata:
+        bin_dir = substrate._pg_bin()  # noqa: SLF001 — the bundle the cluster above was made from
+        with (pgdata / "postgresql.conf").open("a") as conf:
+            conf.write("wal_level = replica\nmax_wal_senders = 2\nmax_replication_slots = 2\n"
+                       "max_prepared_transactions = 2\n")
+        _bundle_run(
+            [str(bin_dir / "pg_ctl"), "-D", str(pgdata), "-l", str(pgdata / "pg.log"), "-m", "fast", "-w", "restart"],
+        )
+        yield pgdata, bin_dir
+
+
+def _bundle_run(argv: list[str]) -> None:
+    """Run a bundle binary with its own libraries on the loader path (the bundle carries no RPATH). No pipes:
+    a restarted postmaster would inherit them."""
+    subprocess.run(  # noqa: S603 — fixed argv from the test's own PG bundle
+        argv, env=pg_provision._bundle_lib_env(argv, None),  # noqa: SLF001 — the product's own loader rule
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60,
+    )
+
+
+def _live(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> pc.PrecheckInputs:
+    pgdata, bin_dir = cluster
+    query = pc.psql_query(bin_dir / "psql", host=str(pgdata), port=5432, user=getpass.getuser(), password=None)
+    # The cluster's own directory for the tablespace check; the version marker stays the fake world's 17.
+    (world.pgdata / "pg_tblspc").rmdir()
+    (world.pgdata / "pg_tblspc").symlink_to(pgdata / "pg_tblspc", target_is_directory=True)
+    return _with(world, query=query)
+
+
+def _sql(cluster: tuple[Path, Path], *statements: str) -> None:
+    pgdata, bin_dir = cluster
+    commands = [arg for statement in statements for arg in ("-c", statement)]
+    _bundle_run(
+        [str(bin_dir / "psql"), "-X", "-w", "-v", "ON_ERROR_STOP=1", "-h", str(pgdata), "-d", "postgres", *commands],
+    )
+
+
+def test_live_a_clean_cluster_passes(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> None:
+    assert pc.run_prechecks(_live(world, cluster)) == ()
+
+
+def test_live_a_prepared_transaction_is_refused(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> None:
+    _sql(cluster, "BEGIN", "CREATE TABLE precheck_2pc (i int)", "PREPARE TRANSACTION 'precheck-tx'")
+    try:
+        assert "precheck-tx" in _refused(_live(world, cluster), "prepared_transactions").reason
+    finally:
+        _sql(cluster, "ROLLBACK PREPARED 'precheck-tx'")
+
+
+def test_live_a_replication_slot_is_refused(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> None:
+    _sql(cluster, "SELECT pg_create_physical_replication_slot('precheck_slot')")
+    try:
+        assert "precheck_slot" in _refused(_live(world, cluster), "replication_slots").reason
+    finally:
+        _sql(cluster, "SELECT pg_drop_replication_slot('precheck_slot')")
+
+
+def test_live_an_external_tablespace_is_refused(world: pc.PrecheckInputs, cluster: tuple[Path, Path]) -> None:
+    location = Path(tempfile.mkdtemp(prefix="nx_prechk_ts_", dir=cluster[0].parent))
+    try:
+        _sql(cluster, f"CREATE TABLESPACE precheck_ts LOCATION '{location}'")
+        try:
+            _refused(_live(world, cluster), "tablespaces")
+        finally:
+            _sql(cluster, "DROP TABLESPACE precheck_ts")
+    finally:
+        shutil.rmtree(location, ignore_errors=True)
+
+
+def test_live_a_stopped_server_is_refused_not_passed(
+    world: pc.PrecheckInputs, cluster: tuple[Path, Path], tmp_path: Path,
+) -> None:
+    query = pc.psql_query(cluster[1] / "psql", host=str(tmp_path), port=5432, user=getpass.getuser(), password=None)
+    refusals = pc.run_prechecks(_with(world, query=query))
+    assert [r.check for r in refusals] == ["prepared_transactions", "replication_slots"]
+    assert all("could not check" in r.reason for r in refusals)
