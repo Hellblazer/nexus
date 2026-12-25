@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Consent for the local PG17 upgrade is separate from ladder consent."""
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -81,13 +80,15 @@ def test_no_prompt_or_job(install, monkeypatch, flag):
         monkeypatch.setattr(pg, "_attended", install.attended)
     elif flag.startswith("NX_"):
         monkeypatch.setenv(flag, "1")
-    logs = []
-    monkeypatch.setattr(pg, "_log", SimpleNamespace(info=lambda event, **kw: logs.append(kw)))
     result = invoke(*([flag] if flag.startswith("--") else []))
     assert result.exit_code == 0, result.exception
     assert install.calls == ["ladder"]
     assert "[y/N]" not in result.output
-    assert "nx daemon service pg-upgrade" in (json.dumps(logs) if flag == "--auto" else result.output)
+    command = "nx daemon service pg-upgrade"
+    if flag in ("--auto", "NX_UPGRADE_UNATTENDED"):
+        assert command in result.stderr and command not in result.stdout
+    else:
+        assert command in result.stdout
 
 
 def test_busy_defers(install, monkeypatch):
@@ -135,3 +136,22 @@ def test_unreadable_mode_does_not_prompt_or_break_other_steps(install, monkeypat
     result = invoke()
     assert result.exit_code == 0, result.exception
     assert install.calls == ["ladder"] and "[y/N]" not in result.output
+
+
+@pytest.mark.parametrize("step", ["plan", "run"])
+def test_refusal_message_survives_the_job_boundary(install, step):
+    class Refused(Exception):
+        code = "busy"
+        message = "index build in progress"
+
+    def refuse(*args, **kwargs):
+        raise Refused()
+
+    install.api.PgUpgradeRefused = Refused
+    setattr(install.api, step, refuse)
+    result = invoke()
+    assert "busy: index build in progress" in result.output
+    if step == "run":
+        assert result.exit_code == 1 and "ladder" not in install.calls
+    else:
+        assert result.exit_code == 0 and "[y/N]" not in result.output

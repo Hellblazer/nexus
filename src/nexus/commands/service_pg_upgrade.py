@@ -125,10 +125,9 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
     from nexus.upgrade_ladder.unattended import env_unattended, is_unattended  # noqa: PLC0415
 
     def pending(detail: str) -> None:
-        if auto_mode:
-            _log.info("upgrade_precondition_pending", axis="pg-major", detail=detail)
-        else:
-            click.echo(f"Precondition [pg-major] pending: {detail}")
+        # Both detached hooks discard stdout and retain stderr in their logs.
+        click.echo(f"Precondition [pg-major] pending: {detail}",
+                   err=auto_mode or env_unattended() or is_unattended())
 
     try:
         if not _config.is_local_mode():
@@ -155,7 +154,7 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
     try:
         plan = job.plan(root)
     except job.PgUpgradeRefused as exc:
-        pending(f"{exc}. {report.detail}")
+        pending(f"{exc.code}: {exc.message}. {report.detail}")
         return
     if plan.current_major != 17 or plan.target_major != 19 or plan.state not in (None, "rolled_back"):
         pending("Cluster state changed. Check nx daemon service pg-upgrade --status.")
@@ -171,7 +170,7 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
     try:
         result = job.run(root, progress=click.echo)
     except job.PgUpgradeRefused as exc:
-        raise click.ClickException(str(exc)) from None
+        raise click.ClickException(f"{exc.code}: {exc.message}") from None
     _show_result(result)
 
 
