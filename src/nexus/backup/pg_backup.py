@@ -19,6 +19,12 @@ The output is written to a ``.partial`` sibling, checked with the bundled ``pg_r
 moved into place only when both succeeded and nothing exists at the destination; any failure or
 interrupt removes the partial.
 
+Beside each archive goes its manifest (``<archive>.manifest.json``, :mod:`nexus.backup.manifest`,
+nexus-3rc7t.38). ``pg_dump`` and the row counts read ONE exported snapshot (:func:`dump_snapshot`),
+so writes made while the engine keeps serving cannot make them disagree. The manifest is published
+before the archive: a visible archive always has one. :func:`nexus.backup.verify.verify_backup`
+restores an archive and holds it to the manifest.
+
 Restore is deliberately not a verb (a restore over a live database is destructive). The runbook
 (``docs/operations/backup-restore.md``) restores into a FRESH database and swaps names;
 :func:`restore_sections` renders its commands, the ``nx backup`` epilogue prints them with the
@@ -28,7 +34,9 @@ real bundle path, and the runbook's fenced blocks are tested to equal the placeh
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -43,6 +51,7 @@ from typing import Any
 
 import structlog
 
+from nexus.backup.manifest import BackupManifest, ManifestError, count_tables, manifest_path, sha256_file
 from nexus.redact import redact_credentials
 
 _log = structlog.get_logger(__name__)
@@ -56,6 +65,10 @@ _REAP_TIMEOUT_S = 5.0
 #: pg_dump gives up on a table lock after this long instead of waiting behind a migration forever.
 LOCK_WAIT_TIMEOUT = "60s"
 _VERIFY_TIMEOUT_S = 300.0
+#: How long the session that exports the snapshot gets to connect and print it.
+_SNAPSHOT_TIMEOUT_S = 60.0
+#: Counting every table's rows: a full scan of each, so as generous as the dump of a large store needs.
+_COUNT_TIMEOUT_S = 3600.0
 
 MANAGED_REFUSAL = (
     "This resolver finds the LOCAL engine's database, and this install is in managed (cloud) mode, which has "
@@ -134,6 +147,22 @@ class DumpResult:
     path: Path
     size: int
     seconds: float
+    manifest_path: Path
+    manifest: BackupManifest
+
+
+@dataclass(frozen=True)
+class DumpSnapshot:
+    """The exported snapshot a dump and its row counts share, and what was read when it was taken."""
+
+    snapshot_id: str
+    created_at: str
+    system_identifier: str
+    pg_major: int
+    roles: tuple[str, ...]
+    superusers: tuple[str, ...]
+    #: ``count_rows(lock_timeout)``: every table's row count as of the snapshot.
+    count_rows: Callable[[str], dict[str, int]]
 
 
 def default_destination(*, now: datetime | None = None) -> Path:
@@ -170,7 +199,7 @@ def resolve_target(config_dir: Path | None = None) -> BackupTarget:
         bins.bin_dir, platform=None, host="127.0.0.1", port=port, user=pgp.bootstrap_superuser(),
         dbname=pgp.NEXUS_DB_NAME, password=creds.get(pgp.SUPERUSER_PASS_KEY) or None,
     )
-    for tool in (target.pg_dump, target.pg_restore):
+    for tool in (target.pg_dump, target.pg_restore, target.psql):
         if not tool.is_file():
             raise BackupRefused(
                 f"The Postgres bundle at {bins.bin_dir} has no {tool.name}, so nx backup cannot dump or "
@@ -309,6 +338,148 @@ def _verify(target: BackupTarget, path: Path) -> None:
         raise BackupFailed(f"the finished dump does not verify ({target.pg_restore.name} -l said: {first})", detail)
 
 
+def _psql_argv(target: BackupTarget, *extra: str) -> list[str]:
+    return [
+        str(target.psql), "-X", "-w", "-q", "-t", "-A", "-h", target.host, "-p", str(target.port),
+        "-U", target.user, "-d", target.dbname, "-v", "ON_ERROR_STOP=1", *extra,
+    ]
+
+
+def _run_script(target: BackupTarget, script: str) -> str:
+    from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 - deferred, as above
+
+    try:
+        proc = run_bounded(
+            _psql_argv(target, "-f", "-"), input=script, timeout=_COUNT_TIMEOUT_S,
+            env=_client_env(target, target.psql),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise BackupFailed(f"could not count the tables' rows with {target.psql.name}: {exc}") from None
+    if proc.returncode != 0:
+        detail = redact_credentials((proc.stderr or "").strip())
+        first = detail.splitlines()[0] if detail else f"exit {proc.returncode}"
+        raise BackupFailed(f"could not count the tables' rows: {first}", detail)
+    return proc.stdout
+
+
+_SNAPSHOT_SCRIPT = """SET statement_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET transaction_timeout = 0;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT jsonb_build_object(
+  'snapshot', pg_export_snapshot(),
+  'system_identifier', (SELECT system_identifier::text FROM pg_control_system()),
+  'server_version_num', current_setting('server_version_num')::int,
+  'roles', (SELECT jsonb_agg(rolname ORDER BY rolname) FROM pg_roles WHERE rolname !~ '^pg_'),
+  'superusers', (SELECT jsonb_agg(rolname ORDER BY rolname) FROM pg_roles WHERE rolsuper AND rolname !~ '^pg_'));
+"""
+
+
+@contextlib.contextmanager
+def dump_snapshot(target: BackupTarget) -> Iterator[DumpSnapshot]:
+    """Hold a repeatable-read transaction open and export its snapshot, for as long as the block runs.
+
+    A ``psql`` session of its own stays in the transaction; the dump (``pg_dump --snapshot``) and the counts
+    (``SET TRANSACTION SNAPSHOT``) import what it exported. Closing its input ends it. :class:`BackupFailed`
+    when the snapshot cannot be taken."""
+    from nexus.bounded_subprocess import kill_child_and_descendants  # noqa: PLC0415 - deferred, as above
+    from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 - deferred, as above
+    from nexus.util.process_group import contain, isolation_popen_kwargs, release  # noqa: PLC0415 - deferred, as above
+
+    errors = tempfile.TemporaryFile()  # noqa: SIM115 - closed in the finally below
+    proc: subprocess.Popen[bytes] | None = None
+    job: int | None = None
+    try:
+        with _interrupts_held():
+            try:
+                proc = subprocess.Popen(  # noqa: S603 - argv is a list built from resolved paths
+                    argv_off_cwd(_psql_argv(target)), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                    env=_client_env(target, target.psql),
+                    cwd=target.psql.parent,  # the bundle's own folder: it exists, and a deleted worktree is not the cwd
+                    **isolation_popen_kwargs(),
+                )
+            except OSError as exc:
+                raise BackupFailed(f"could not start {target.psql}: {exc}") from None
+            job = contain(proc)
+        # read before the snapshot exists, so it is never later than the data: a gate that wants a backup
+        # taken after some moment cannot be passed by one whose data is older
+        created_at = datetime.now(UTC).isoformat()
+        line = _first_line(proc, _SNAPSHOT_SCRIPT)
+        try:
+            facts = json.loads(line)
+            snapshot = DumpSnapshot(
+                snapshot_id=facts["snapshot"],
+                created_at=created_at,
+                system_identifier=facts["system_identifier"],
+                pg_major=facts["server_version_num"] // 10000,
+                roles=tuple(facts["roles"]),
+                superusers=tuple(facts["superusers"]),
+                count_rows=lambda lock_timeout: count_tables(
+                    lambda script: _run_script(target, script),
+                    snapshot=facts["snapshot"], lock_timeout=lock_timeout,
+                ),
+            )
+        except (ValueError, KeyError, TypeError):
+            detail = _stderr_text(errors)
+            first = detail.splitlines()[0] if detail else "psql printed no snapshot"
+            raise BackupFailed(f"could not take a snapshot of the database: {first}", detail) from None
+        yield snapshot
+    finally:
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()  # end of input: psql exits and the transaction rolls back
+            try:
+                proc.wait(timeout=_REAP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                kill_child_and_descendants(proc, job)
+                job = None
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=_REAP_TIMEOUT_S)
+            proc.stdout.close()
+        if job is not None:
+            release(job)
+        errors.close()
+
+
+def _first_line(proc: subprocess.Popen[bytes], script: str) -> str:
+    """Send *script* to *proc* and return the first line it prints, or ``""`` when it prints none in time. A
+    thread reads it: a pipe cannot be selected on under Windows."""
+    lines: queue.Queue[bytes] = queue.Queue()
+    reader = threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True)
+    try:
+        proc.stdin.write(script.encode("utf-8"))
+        proc.stdin.flush()
+    except OSError:
+        return ""  # psql is already gone; its stderr says why
+    reader.start()
+    try:
+        return lines.get(timeout=_SNAPSHOT_TIMEOUT_S).decode("utf-8", errors="replace").strip()
+    except queue.Empty:
+        proc.kill()  # ends the reader's readline
+        return ""
+    finally:
+        reader.join(timeout=_REAP_TIMEOUT_S)
+
+
+def engine_version() -> str | None:
+    """The version of the engine whose data this is: what the running local engine answers on ``/version``, or,
+    when none answers, the installed binary's receipt. None when neither says (a dev jar reports none)."""
+    from urllib.parse import urlsplit  # noqa: PLC0415 - one use
+
+    from nexus.config import nexus_config_dir  # noqa: PLC0415 - deferred, as above
+    from nexus.daemon.binary_lifecycle import fetch_service_version, read_installed_provenance  # noqa: PLC0415 - deferred: daemon package
+    from nexus.db.service_endpoint import discover_lease  # noqa: PLC0415 - deferred: heavy resolver
+
+    url, _token = discover_lease()
+    if url:
+        parts = urlsplit(url)
+        served = fetch_service_version(parts.hostname or "127.0.0.1", parts.port)
+        if served is not None:
+            return str(served.get("release_version") or "") or None
+    receipt = read_installed_provenance(nexus_config_dir())
+    return str((receipt or {}).get("version") or "") or None
+
+
 def run_dump(
     target: BackupTarget,
     dest: Path,
@@ -317,11 +488,13 @@ def run_dump(
     poll_s: float = 0.5,
     lock_wait_timeout: str = LOCK_WAIT_TIMEOUT,
 ) -> DumpResult:
-    """Dump *target* to *dest* (``pg_dump -Fc``, uncompressed), calling ``on_progress(bytes_written)`` every *poll_s*.
+    """Dump *target* to *dest* (``pg_dump -Fc``, uncompressed), calling ``on_progress(bytes_written)`` every *poll_s*,
+    and write *dest*'s manifest beside it.
 
-    Refuses an existing or unwritable *dest* (:class:`BackupRefused`). Any other failure is
-    :class:`BackupFailed`; an interrupt propagates. In every failure case pg_dump is gone and no partial
-    file remains. The finished file is checked with the bundled ``pg_restore -l`` before it is published.
+    Refuses an existing or unwritable *dest*, or an existing manifest for it (:class:`BackupRefused`). Any other
+    failure is :class:`BackupFailed`; an interrupt propagates. In every failure case pg_dump is gone and neither a
+    partial file nor a manifest without its archive remains. The finished file is checked with the bundled
+    ``pg_restore -l`` before it is published.
     *lock_wait_timeout* is pg_dump's ``--lock-wait-timeout`` (a test seam: the verb always uses the default).
     """
     from nexus._winsec import open_private  # noqa: PLC0415 - the one place that makes a file owner-only on both platforms
@@ -330,8 +503,10 @@ def run_dump(
     from nexus.util.process_group import contain, isolation_popen_kwargs, release  # noqa: PLC0415 - deferred, as above
 
     try:
-        if os.path.lexists(dest):
-            raise already_there(dest)
+        sidecar = manifest_path(dest)
+        for path in (dest, sidecar):
+            if os.path.lexists(path):
+                raise already_there(path)
         parent = dest.parent
         if not parent.exists():
             parent.mkdir(parents=True)
@@ -340,6 +515,7 @@ def run_dump(
         tmp = parent / f".{dest.name}.partial-{os.getpid()}"
         fd = open_private(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)  # owner-only before the first byte, Windows too
         os.close(fd)
+        sidecar_tmp = parent / f".{sidecar.name}.partial-{os.getpid()}"
     except (OSError, ValueError) as exc:  # a read-only or missing parent, a too-long name, a NUL byte
         raise cannot_write(dest, exc) from None
     started = time.monotonic()
@@ -351,35 +527,47 @@ def run_dump(
     proc: subprocess.Popen[bytes] | None = None
     job: int | None = None
     try:
-        with _interrupts_held():
+        with dump_snapshot(target) as snapshot:
+            argv.insert(-1, f"--snapshot={snapshot.snapshot_id}")
+            with _interrupts_held():
+                try:
+                    proc = subprocess.Popen(  # noqa: S603 - argv is a list built from resolved paths
+                        argv_off_cwd(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                        env=_client_env(target, target.pg_dump), cwd=parent,  # the destination's folder: it exists, and a deleted worktree is not the cwd
+                        **isolation_popen_kwargs(),
+                    )
+                except OSError as exc:
+                    raise BackupFailed(f"could not start {target.pg_dump}: {exc}") from None
+                job = contain(proc)
+            while True:
+                returncode = proc.poll()
+                if on_progress is not None:
+                    on_progress(_size(tmp))
+                if returncode is not None:
+                    break
+                time.sleep(poll_s)
+            if returncode != 0:
+                detail = _stderr_text(errors)
+                first = detail.splitlines()[0] if detail else f"pg_dump exited {returncode}"
+                if is_lock_timeout(detail):
+                    first = LOCK_TIMEOUT_HINT.format(timeout=lock_wait_timeout)
+                raise BackupFailed(first, detail)
+            size = _size(tmp)
+            if size == 0:
+                raise BackupFailed("pg_dump exited 0 but wrote nothing")
+            _verify(target, tmp)
             try:
-                proc = subprocess.Popen(  # noqa: S603 - argv is a list built from resolved paths
-                    argv_off_cwd(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
-                    env=_client_env(target, target.pg_dump), cwd=parent,  # the destination's folder: it exists, and a deleted worktree is not the cwd
-                    **isolation_popen_kwargs(),
-                )
-            except OSError as exc:
-                raise BackupFailed(f"could not start {target.pg_dump}: {exc}") from None
-            job = contain(proc)
-        while True:
-            returncode = proc.poll()
-            if on_progress is not None:
-                on_progress(_size(tmp))
-            if returncode is not None:
-                break
-            time.sleep(poll_s)
-        if returncode != 0:
-            detail = _stderr_text(errors)
-            first = detail.splitlines()[0] if detail else f"pg_dump exited {returncode}"
-            if is_lock_timeout(detail):
-                first = LOCK_TIMEOUT_HINT.format(timeout=lock_wait_timeout)
-            raise BackupFailed(first, detail)
-        size = _size(tmp)
-        if size == 0:
-            raise BackupFailed("pg_dump exited 0 but wrote nothing")
-        _verify(target, tmp)
-        _publish(tmp, dest)
-        return DumpResult(dest, size, time.monotonic() - started)
+                tables = snapshot.count_rows(lock_wait_timeout)
+            except ManifestError as exc:
+                raise BackupFailed(f"could not count the tables' rows: {exc}") from None
+        manifest = BackupManifest(
+            archive=dest.name, archive_sha256=sha256_file(tmp), archive_bytes=size,
+            created_at=snapshot.created_at, system_identifier=snapshot.system_identifier,
+            pg_major=snapshot.pg_major, engine_version=engine_version(), database=target.dbname,
+            roles=snapshot.roles, superusers=snapshot.superusers, tables=tables,
+        )
+        _publish_both(tmp, dest, sidecar_tmp, sidecar, manifest)
+        return DumpResult(dest, size, time.monotonic() - started, sidecar, manifest)
     except BaseException:
         if proc is not None and proc.poll() is None:
             kill_child_and_descendants(proc, job)
@@ -391,8 +579,29 @@ def run_dump(
         if job is not None:
             release(job)
         errors.close()
+        for leftover in (tmp, sidecar_tmp):
+            with contextlib.suppress(OSError):
+                leftover.unlink()  # gone after a publish; the partials after anything else
+
+
+def _publish_both(tmp: Path, dest: Path, sidecar_tmp: Path, sidecar: Path, manifest: BackupManifest) -> None:
+    """Publish the manifest, then the archive, neither over anything: a visible archive always has its
+    manifest. When the archive cannot be published the manifest is taken back."""
+    from nexus._winsec import open_private  # noqa: PLC0415 - as in run_dump
+
+    try:
+        fd = open_private(sidecar_tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(manifest.to_json())
+    except OSError as exc:
+        raise cannot_write(sidecar, exc) from None
+    _publish(sidecar_tmp, sidecar)
+    try:
+        _publish(tmp, dest)
+    except BaseException:
         with contextlib.suppress(OSError):
-            tmp.unlink()  # gone after a publish; the partial after anything else
+            sidecar.unlink()  # this run's own: _publish never writes over a file
+        raise
 
 
 #: The signals the verb turns into KeyboardInterrupt (backup_cmd): held while pg_dump is spawned.

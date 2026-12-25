@@ -38,6 +38,7 @@ from nexus.config import nexus_config_dir
 from nexus.db.pg_provision import PgBinaries
 from nexus import _winsec
 from nexus.backup import pg_backup
+from nexus.backup.manifest import manifest_path
 from nexus.backup.pg_backup import (
     LOCK_WAIT_TIMEOUT,
     ONLY_COPY_SENTENCE,
@@ -77,6 +78,22 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_targets_have_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A :func:`_stub_target` has no server to take a snapshot of or count rows in; a real target still does both."""
+    real = pg_backup.dump_snapshot
+
+    def snapshot(target: BackupTarget):  # noqa: ANN202 - a context manager
+        if target.bin_dir.name != "stubbin":
+            return real(target)
+        return contextlib.nullcontext(pg_backup.DumpSnapshot(
+            snapshot_id="00000000-00000000-1", created_at="2026-12-25T00:00:00+00:00", system_identifier="1",
+            pg_major=17, roles=("u",), superusers=("u",), count_rows=lambda lock_timeout: {"public.t": 1},
+        ))
+
+    monkeypatch.setattr(pg_backup, "dump_snapshot", snapshot)
 
 
 #: A pg_dump stand-in that writes a dump, and records its argv and environment when NX_TEST_RECORD is set.
@@ -234,7 +251,7 @@ def test_without_hard_links_the_dump_is_still_published(tmp_path: Path, monkeypa
     dest = tmp_path / "out" / "x.dump"
     result = run_dump(_stub_target(tmp_path), dest, poll_s=0.01)
     assert dest.read_bytes() == b"PGDMP stand-in dump" and result.size == len(b"PGDMP stand-in dump")
-    _no_siblings(dest.parent, {"x.dump"})
+    _no_siblings(dest.parent, {"x.dump", "x.dump.manifest.json"})
 
 
 @posix_only
@@ -252,6 +269,7 @@ def test_the_dump_and_the_directory_it_creates_are_owner_only(
     finally:
         os.umask(previous)
     assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert stat.S_IMODE(manifest_path(dest).stat().st_mode) == 0o600
     assert stat.S_IMODE(dest.parent.stat().st_mode) == 0o700
 
 
@@ -382,6 +400,7 @@ def test_the_dump_is_uncompressed_custom_format_with_a_lock_timeout_and_the_pass
     argv = Path(f"{record}.argv").read_text().splitlines()
     env = Path(f"{record}.env").read_text()
     assert "-Fc" in argv and "--compress=0" in argv, argv
+    assert "--snapshot=00000000-00000000-1" in argv and argv[-1] == "d", "the dump must read the snapshot the counts read"
     assert f"--lock-wait-timeout={LOCK_WAIT_TIMEOUT}" in argv, argv
     assert "PGPASSWORD=s3cr3t-pw-9f2c" in env.splitlines()
     assert not any("s3cr3t-pw-9f2c" in a for a in argv), "the password is on the command line"
@@ -842,7 +861,7 @@ def test_a_backup_restores_into_a_fresh_database_through_the_runbooks_own_comman
         assert result.exit_code == 0, result.output
         assert dest.is_file() and dest.stat().st_size > 0
         assert dest.read_bytes()[:5] == b"PGDMP", "not a pg_dump custom-format archive"
-        _no_siblings(dest.parent, {"round.dump"})
+        _no_siblings(dest.parent, {"round.dump", "round.dump.manifest.json"})
         out = _flat(result.output)
         assert str(dest) in out and "on disk" in out and ONLY_COPY_SENTENCE in out
         printed = restore_sections(str(target.bin_dir), target.port, target.user, str(dest), platform="posix")

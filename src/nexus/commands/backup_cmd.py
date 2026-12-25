@@ -91,7 +91,9 @@ def backup(ctx: click.Context, to: Path | None, check: Path | None) -> None:
     consistent snapshot of every tenant's data while the engine keeps serving, checked with
     `pg_restore -l` before it is kept. The dump is NOT compressed (the bundle is built without zlib):
     expect a file about the size of the database. A failed, interrupted or killed run leaves
-    no partial file.
+    no partial file. Beside the dump it writes `<file>.manifest.json` (owner-readable only): the dump's
+    SHA-256, every table's row count as of the dump's own snapshot, the database's system identifier and
+    PostgreSQL major, the engine version and the time. Keep the two together.
 
     Cloud mode (managed service) asks the engine for an export of YOUR tenant, one consistent snapshot read page by
     page with your tenant or data token, and writes it to a `.nxtenant` file (owner-readable only), checked
@@ -168,6 +170,13 @@ def backup(ctx: click.Context, to: Path | None, check: Path | None) -> None:
 
     click.echo(f"Backup written: {result.path}")
     click.echo(f"Size: {format_bytes(result.size)}, in {format_duration(result.seconds)}")
+    manifest = result.manifest
+    click.echo(f"Manifest written: {result.manifest_path}")
+    click.echo(
+        f"  {_plural(sum(manifest.tables.values()), 'row')} in {_plural(len(manifest.tables), 'table')}, "
+        f"PostgreSQL {manifest.pg_major}, engine {manifest.engine_version or 'version unknown'}. "
+        "Keep it beside the dump."
+    )
     click.echo("")
     click.echo(ONLY_COPY_SENTENCE)
     click.echo("")
