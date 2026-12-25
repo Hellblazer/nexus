@@ -953,10 +953,16 @@ constants:
   evidence: 'product: the user-visible message around LOST_LINE, with what to do'
   target_state: as is
   phase: '-'
-- id: hooks/scripts/_lost_start.py:MODEL_NOTICE
+- id: hooks/scripts/_lost_start.py:ADVICE_CLEAR
   audience: EVERY-USER
   gate: data
-  evidence: 'product: the model line beside USER_NOTICE'
+  evidence: 'product: the advice after a lost startup or clear'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:ADVICE_KEEP
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the advice where /clear would drop a conversation'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.board_due:HEADING

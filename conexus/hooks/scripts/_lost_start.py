@@ -5,7 +5,8 @@ The CLI's ``session-start`` verb writes a marker before anything slow and remove
 (``nexus.hooks.session_start_runs``, which this mirrors for reading; it cannot be imported: a plugin hook runs on a machine
 with no ``nexus``, and on every prompt the import would cost more than the check). A marker of this Claude process
 (``CLAUDE_PID``) whose hook process is gone, or that is tagged crashed, is moved to ``hook-runs/unfinished/`` and returned
-as one notice, so it is said once. ``settings_notice.py`` prints it.
+as one notice, so it is said once. ``settings_notice.py`` prints it. An unattended run's marker is left alone (nobody is
+told of those), as are a finished run's (a ``.done`` file beside it) and one an earlier holder of this pid left.
 
 With no such marker the cost is one directory listing. Standard library only; :func:`notice` never raises.
 """
@@ -19,6 +20,7 @@ import time
 
 PREFIX = "session-start."
 SUFFIX = ".json"
+DONE_SUFFIX = ".done"
 HISTORY_LIMIT = 20
 MAX_MARKER_BYTES = 4096
 MAX_PID = 2**31 - 1
@@ -33,9 +35,11 @@ EFFECT_CLEAR = "its session guidance and resume line were lost and its T1 handof
 EFFECT_HANDOFF = "its session guidance was lost and its T1 handoff may not have run"
 EFFECT_GUIDANCE = "its session guidance was lost"
 
-#: What the user reads, and what the model is told beside it.
-USER_NOTICE = "conexus: {line} Run /clear to start again, or `nx brief me` for your startup note."
-MODEL_NOTICE = "{line} The user was shown this."
+#: What the user reads; the model is told the line alone, since nothing here says whether the message was shown.
+USER_NOTICE = "conexus: {line} {advice}"
+#: ``/clear`` is advised only where the lost start had no conversation behind it.
+ADVICE_CLEAR = "Run /clear to start again, or `nx brief me` for your startup note."
+ADVICE_KEEP = "Run `nx brief me` for your startup note; /clear would drop this conversation."
 
 
 def _config_dir() -> str:
@@ -106,10 +110,14 @@ def _read(path: str) -> "dict | None":
     return body
 
 
+def _latest(runs: list) -> dict:
+    return max(runs, key=lambda body: body["started_at"])
+
+
 def _line(runs: list) -> str:
     """``session_start_runs.report_line``: one line naming the latest. A marker is a file, so only a known source and id
     characters are printed."""
-    latest = max(runs, key=lambda body: body["started_at"])
+    latest = _latest(runs)
     source = latest.get("source")
     source = source if source in SOURCES else "unknown source"
     session = "".join(c for c in str(latest.get("session_id") or "") if c.isascii() and (c.isalnum() or c in "-_"))[:8]
@@ -149,11 +157,14 @@ def _claim_lost() -> list:
     history = os.path.join(runs_dir, "unfinished")
     for name in names:
         path = os.path.join(runs_dir, name)
-        if not os.path.isfile(path):
+        if not os.path.isfile(path) or os.path.exists(path + DONE_SUFFIX):
             continue
         body = _read(path)
-        if body is None or not _lost(body):
+        if body is None or body.get("attended") is False or not _lost(body):
             continue
+        recorded = body.get("claude_start")
+        if isinstance(recorded, str) and start_token(claude) not in (None, recorded):
+            continue  # another Claude process once had this pid: the next session start says it
         os.makedirs(history, mode=0o700, exist_ok=True)
         try:
             os.replace(path, os.path.join(history, name))
@@ -172,6 +183,7 @@ def notice() -> "tuple[str, str] | None":
         if not runs:
             return None
         line = _line(runs)
-        return USER_NOTICE.format(line=line), MODEL_NOTICE.format(line=line)
+        advice = ADVICE_CLEAR if _latest(runs).get("source") in ("startup", "clear") else ADVICE_KEEP
+        return USER_NOTICE.format(line=line, advice=advice), line
     except BaseException:  # noqa: BLE001 -- a UserPromptSubmit hook never fails the prompt
         return None

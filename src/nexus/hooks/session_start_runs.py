@@ -16,18 +16,21 @@ Who says it:
 
 * the plugin's prompt notice (``hooks/scripts/_lost_start.py``, a stdlib mirror of the reading half of this module) tells
   the user at the next prompt of the same Claude process;
-* the next ``session-start`` of another Claude process adds one line to the model's context (of the same process too, when
-  the plugin is too old to ship the notice);
+* a later ``session-start`` adds one line to the model's context, but only for a marker no prompt will tell
+  (``notice_due``: the plugin ships the notice, the run was attended and ``CLAUDE_PID`` named its Claude process) or whose
+  Claude process is gone, so that one session never takes the report of another that is still waiting to be prompted;
 * ``nx doctor`` counts them.
 
 Whoever says it first moves the marker to ``hook-runs/unfinished/`` (the newest :data:`HISTORY_LIMIT` are kept). The verb
 claims at the END of a run, not where it finds one: a run that is stopped too, or that finishes after the limit, shows
-nothing it printed, so it leaves the older markers for the next one.
+nothing it printed, so it leaves the older markers for the next one. A run that finished but could not remove its marker
+leaves a ``.done`` file beside it.
 
 Only a run Claude Code started as a plugin hook takes part: the limit is read from that plugin's own
 ``hooks/hooks.json`` (``CLAUDE_PLUGIN_ROOT``). A hand run has no limit and consumes no report. An unattended session
-(``CLAUDE_CODE_SESSION_ATTENDED=0``, a ``claude -p`` child) records its own run, prunes and caps, and reports nothing.
-A stop before the verb runs (``uv`` or the interpreter still starting) leaves nothing to find.
+(``CLAUDE_CODE_SESSION_ATTENDED=0``, a ``claude -p`` child) reports nothing, and nothing is ever said to any session about
+a lost start of one: the next run of the verb moves it to the history, for ``nx doctor``. A stop before the verb runs
+(``uv`` or the interpreter still starting) leaves nothing to find.
 
 Plain files, never a database. Standard library only at module scope: it runs on every session start.
 """
@@ -40,7 +43,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from nexus._hook_runtime._io import _emit  # noqa: PLC2701 -- the shared never-stdout logging spine
@@ -56,6 +59,9 @@ HISTORY_LIMIT = 20
 
 _PREFIX = "session-start."
 _SUFFIX = ".json"
+#: Beside a marker: its run finished, and only the removal of the marker failed.
+_DONE_SUFFIX = ".done"
+_PROC_PIDTBSDINFO = 3
 #: An unreadable marker or a leftover temp file older than this is removed.
 _LITTER_AGE_S = 86400.0
 _MAX_MARKER_BYTES = 4096
@@ -91,6 +97,10 @@ class Run:
     started_at: float
     timeout_s: float
     crashed: bool
+    #: The start token of the Claude process, recorded when its next prompt is to tell its user.
+    claude_start: str | None = None
+    attended: bool = True
+    notice_due: bool = False
 
 
 def hook_timeout_s(plugin_root: str | None) -> float | None:
@@ -114,10 +124,35 @@ def hook_timeout_s(plugin_root: str | None) -> float | None:
     return None
 
 
+def _libproc_start(pid: int) -> str | None:
+    """The start time macOS's libproc holds for *pid*, spelled as ``os_start_time`` spells it; None when it cannot say
+    (no such process, another user's). It starts no child process, as ``ps`` does."""
+    import ctypes  # noqa: PLC0415 -- macOS hook runs only
+
+    from nexus.identity.holder import format_instant  # noqa: PLC0415 -- as above
+
+    class BsdInfo(ctypes.Structure):  # struct proc_bsdinfo, <sys/proc_info.h>
+        _fields_ = [("head", ctypes.c_uint32 * 12), ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
+                    ("tail", ctypes.c_uint32 * 6), ("start_tvsec", ctypes.c_uint64), ("start_tvusec", ctypes.c_uint64)]
+
+    try:
+        proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+        proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        info = BsdInfo()
+        size = ctypes.sizeof(info)
+        if proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.byref(info), size) != size:
+            return None
+        return format_instant(datetime.fromtimestamp(info.start_tvsec, tz=timezone.utc))
+    except (OSError, AttributeError, ValueError, OverflowError):
+        return None
+
+
 def process_start_token(pid: int) -> str | None:
     """When the process *pid* started, as an opaque string equal for one process and different for the next holder of the
     pid; None when it cannot be read. Linux counts ticks since boot, which a clock change does not move; elsewhere it is
-    the OS start time (:func:`nexus.identity.holder.os_start_time`)."""
+    the OS start time (:func:`nexus.identity.holder.os_start_time`), which macOS is asked for through libproc first."""
+    if sys.platform == "darwin" and (token := _libproc_start(pid)) is not None:
+        return token
     if sys.platform == "win32" or not sys.platform.startswith("linux"):
         from nexus.identity.holder import os_start_time  # noqa: PLC0415 -- only a hook run or doctor reads it
 
@@ -130,16 +165,21 @@ def process_start_token(pid: int) -> str | None:
         return None
 
 
-def _still_running(run: Run) -> bool:
-    """Whether the process that wrote *run* is still there. A start time that cannot be read reads as running."""
+def _process_is(pid: int, start: str | None) -> bool:
+    """Whether *pid* still runs as the process that started at *start*. A start time that cannot be read, or was not
+    recorded, reads as running."""
     from nexus.daemon.service_registry import pid_alive  # noqa: PLC0415 -- the one liveness probe; a heavy module
 
-    if not pid_alive(run.hook_pid):
+    if pid <= 0 or not pid_alive(pid):
         return False
-    if run.hook_start is None:
+    if start is None:
         return True
-    token = process_start_token(run.hook_pid)
-    return token is None or token == run.hook_start
+    token = process_start_token(pid)
+    return token is None or token == start
+
+
+def _done_flag(marker: Path) -> Path:
+    return marker.with_name(marker.name + _DONE_SUFFIX)
 
 
 def runs_dir(config_dir: Path) -> Path:
@@ -154,15 +194,17 @@ def _read_json(path: Path) -> object:
 def _read_run(path: Path) -> Run | None:
     try:
         body = _read_json(path)
-        hook_start = body["hook_start"]
+        hook_start, claude_start = body["hook_start"], body.get("claude_start")
         run = Run(path, str(body["session_id"] or ""), str(body["source"] or ""), int(body["claude_pid"]),
                   int(body["hook_pid"]), hook_start if isinstance(hook_start, str) else None,
-                  float(body["started_at"]), float(body["timeout_s"]), body.get("crashed") is True)
+                  float(body["started_at"]), float(body["timeout_s"]), body.get("crashed") is True,
+                  claude_start if isinstance(claude_start, str) else None,
+                  body.get("attended") is not False, body.get("notice_due") is True)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return None
     # A time no clock can format would break the report that names it, and a number no pid can be would break the probe.
     if not (0 < run.started_at < 1e11 and math.isfinite(run.timeout_s) and run.timeout_s > 0
-            and 0 < run.hook_pid <= _MAX_PID):
+            and 0 < run.hook_pid <= _MAX_PID and 0 <= run.claude_pid <= _MAX_PID):
         return None
     return run
 
@@ -179,16 +221,28 @@ def _is_marker(name: str) -> bool:
     return name.startswith(_PREFIX) and name.endswith(_SUFFIX)
 
 
-def unfinished_runs(config_dir: Path, *, now: float, prune: bool = False) -> list[Run]:
-    """The unreported lost starts, oldest first. With *prune*, also remove unreadable markers and leftover temp files older
-    than a day."""
+def unfinished_runs(config_dir: Path, *, now: float, prune: bool = False, skip: Path | None = None) -> list[Run]:
+    """The unreported lost starts, oldest first; *skip* is the caller's own marker. With *prune*, also remove unreadable
+    markers and leftover temp files older than a day, and try again on the markers of finished runs."""
     found: list[Run] = []
-    for entry in _files(runs_dir(config_dir)):
+    entries = _files(runs_dir(config_dir))
+    names = {e.name for e in entries}
+    for entry in entries:
+        if skip is not None and entry.name == skip.name:
+            continue
+        if _is_marker(entry.name) and entry.name + _DONE_SUFFIX in names:  # it finished: never a lost start
+            if prune:
+                try:
+                    os.unlink(entry.path)  # first: the flag stays for as long as the marker does
+                    os.unlink(entry.path + _DONE_SUFFIX)
+                except OSError:
+                    pass
+            continue
         run = _read_run(Path(entry.path)) if _is_marker(entry.name) else None
         if run is not None:
-            if run.crashed or not _still_running(run):
+            if run.crashed or not _process_is(run.hook_pid, run.hook_start):
                 found.append(run)
-        elif prune:
+        elif prune and not (entry.name.endswith(_DONE_SUFFIX) and entry.name.removesuffix(_DONE_SUFFIX) in names):
             try:
                 if now - entry.stat().st_mtime > _LITTER_AGE_S:
                     os.unlink(entry.path)
@@ -224,14 +278,21 @@ def _publish(path: Path, body: Mapping[str, object]) -> None:
 
 
 def write_marker(config_dir: Path, *, session_id: str, source: str, claude_pid: int, timeout_s: float, now: float,
-                 hook_pid: int | None = None, hook_start: str | None = None) -> Path:
-    """Publish one run's marker. Without *hook_pid* it names this process. Raises OSError when it cannot."""
+                 hook_pid: int | None = None, hook_start: str | None = None, attended: bool = True,
+                 notice_due: bool = False) -> Path:
+    """Publish one run's marker. Without *hook_pid* it names this process. *notice_due*: the next prompt of the Claude
+    process will tell its user. Raises OSError when it cannot."""
     if hook_pid is None:
         hook_pid = os.getpid()
         hook_start = process_start_token(hook_pid)
-    path = runs_dir(config_dir) / f"{_PREFIX}{claude_pid}.{int(now * 1000)}{_SUFFIX}"
+    name_ms = int(now * 1000)
+    while (path := runs_dir(config_dir) / f"{_PREFIX}{claude_pid}.{name_ms}{_SUFFIX}").exists():
+        name_ms += 1  # a coarse clock, or two quick runs: never write over another run's marker
     _publish(path, {"session_id": session_id, "source": source, "claude_pid": claude_pid, "hook_pid": hook_pid,
-                    "hook_start": hook_start, "started_at": now, "timeout_s": timeout_s, "crashed": False})
+                    "hook_start": hook_start, "started_at": now, "timeout_s": timeout_s, "crashed": False,
+                    "attended": attended, "notice_due": notice_due,
+                    # Only the reader that leaves a marker for that prompt needs it.
+                    "claude_start": process_start_token(claude_pid) if notice_due else None})
     return path
 
 
@@ -311,13 +372,18 @@ def report_line(runs: list[Run]) -> str | None:
     return line + MORE_LOST.format(more=len(runs) - 1) if len(runs) > 1 else line
 
 
-def _claude_pid(env: Mapping[str, str]) -> int:
-    """Claude Code names itself to its hooks in ``CLAUDE_PID``; the process-tree walk is the fallback."""
+def _named_claude_pid(env: Mapping[str, str]) -> int:
+    """The pid Claude Code names itself by to its hooks (``CLAUDE_PID``), or 0. The prompt notice knows no other."""
     try:
         pid = int(env.get("CLAUDE_PID", ""))
     except ValueError:
-        pid = 0
-    if pid > 0:
+        return 0
+    return pid if 0 < pid <= _MAX_PID else 0
+
+
+def _claude_pid(env: Mapping[str, str]) -> int:
+    """:func:`_named_claude_pid`; the process-tree walk is the fallback."""
+    if pid := _named_claude_pid(env):
         return pid
     from nexus.session import find_immediate_claude_pid  # noqa: PLC0415 -- only without CLAUDE_PID
 
@@ -333,12 +399,13 @@ class StartWatch:
     a limit it does nothing."""
 
     def __init__(self, *, config_dir: Path | None = None, timeout_s: float | None = None, claude_pid: int = 0,
-                 prompt_notice: bool = False, mono: Callable[[], float] = time.monotonic,
+                 attended: bool = True, notice_due: bool = False, mono: Callable[[], float] = time.monotonic,
                  platform: str = sys.platform) -> None:
         self._config_dir = config_dir
         self._timeout_s = timeout_s
         self._claude_pid = claude_pid
-        self._prompt_notice = prompt_notice
+        self._attended = attended
+        self._notice_due = notice_due
         self._mono = mono
         self._platform = platform
         self._began = mono()
@@ -360,14 +427,16 @@ class StartWatch:
             from nexus.config import nexus_config_dir  # noqa: PLC0415 -- heavy; the run imports it anyway
 
             config_dir = nexus_config_dir()
-            watch = cls(config_dir=config_dir, timeout_s=timeout_s, claude_pid=_claude_pid(env),
-                        prompt_notice=(Path(plugin_root) / PROMPT_NOTICE_PATH).is_file(), mono=mono, platform=platform)
+            attended = env.get("CLAUDE_CODE_SESSION_ATTENDED") != "0"
+            notice_due = bool(attended and _named_claude_pid(env) and (Path(plugin_root) / PROMPT_NOTICE_PATH).is_file())
+            watch = cls(config_dir=config_dir, timeout_s=timeout_s, claude_pid=_claude_pid(env), attended=attended,
+                        notice_due=notice_due, mono=mono, platform=platform)
             error = watch.mark(session_id=session_id or "", source=source or "", now=clock())
             try:
                 _publish(config_dir / LAST_START_NAME, {"at": clock(), "error": error})
             except Exception as exc:  # noqa: BLE001 -- the detector never costs the session start anything
                 _warn("session_start_stamp_failed", exc)
-            watch._scan(now=clock(), report=env.get("CLAUDE_CODE_SESSION_ATTENDED") != "0")
+            watch._scan(now=clock())
         except Exception as exc:  # noqa: BLE001 -- as above
             _warn("session_start_detector_failed", exc)
         return watch
@@ -378,18 +447,22 @@ class StartWatch:
             return None
         try:
             self._marker = write_marker(self._config_dir, session_id=session_id, source=source,
-                                        claude_pid=self._claude_pid, timeout_s=self._timeout_s, now=now)
+                                        claude_pid=self._claude_pid, timeout_s=self._timeout_s, now=now,
+                                        attended=self._attended, notice_due=self._notice_due)
         except Exception as exc:  # noqa: BLE001 -- as above
             _warn("session_start_marker_failed", exc)
             return f"{type(exc).__name__}: {str(exc)[:160]}"
         return None
 
-    def _scan(self, *, now: float, report: bool) -> None:
-        found = unfinished_runs(self._config_dir, now=now, prune=True)
+    def _scan(self, *, now: float) -> None:
+        found = unfinished_runs(self._config_dir, now=now, prune=True, skip=self._marker)
+        if silent := [r for r in found if not r.attended]:  # no session is ever told of these; doctor counts them
+            claim(self._config_dir, silent)
+            found = [r for r in found if r.attended]
         if len(found) > HISTORY_LIMIT:  # where nobody is ever told, they must not pile up
             claim(self._config_dir, found[:-HISTORY_LIMIT])
             found = found[-HISTORY_LIMIT:]
-        self._found = found if report else []
+        self._found = found if self._attended else []
 
     def _late(self) -> bool:
         if self._timeout_s is None:
@@ -401,8 +474,9 @@ class StartWatch:
         """*output* with the line about the lost starts this run claims, or *output* unchanged."""
         if self._config_dir is None or self._late():
             return output
-        # The prompt that follows in this Claude process tells its user; leave those for it.
-        found = [r for r in self._found if not (self._prompt_notice and r.claude_pid == self._claude_pid)]
+        # A start whose Claude process still runs is told to its user at that process's next prompt, this one's or
+        # another's; only once that process is gone does it fall to whoever starts next.
+        found = [r for r in self._found if not (r.notice_due and _process_is(r.claude_pid, r.claude_start))]
         if not found:
             return output
         try:
@@ -436,3 +510,7 @@ class StartWatch:
             _remove(self._marker)
         except OSError as exc:
             _warn("session_start_marker_left", exc)
+            try:  # the run finished, so no reader may call it lost
+                _publish(_done_flag(self._marker), {})
+            except Exception as flag_exc:  # noqa: BLE001 -- as above
+                _warn("session_start_marker_unflagged", flag_exc)

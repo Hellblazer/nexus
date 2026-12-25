@@ -39,9 +39,10 @@ def dead_pid() -> int:
 
 
 def _marker(config: Path, hook_pid: int, *, pid: int = int(CLAUDE), source: str = "clear", session: str = SESSION,
-            age: float = 60, hook_start: str | None = None) -> Path:
+            age: float = 60, hook_start: str | None = None, attended: bool = True, notice_due: bool = False) -> Path:
     return runs_mod.write_marker(config, session_id=session, source=source, claude_pid=pid, timeout_s=40,
-                                 now=time.time() - age, hook_pid=hook_pid, hook_start=hook_start)
+                                 now=time.time() - age, hook_pid=hook_pid, hook_start=hook_start, attended=attended,
+                                 notice_due=notice_due)
 
 
 def _prompt(tmp_path: Path, repo_settings: object | None = None) -> subprocess.CompletedProcess[str]:
@@ -63,11 +64,72 @@ def test_the_next_prompt_tells_the_user_once(tmp_path: Path, config: Path, dead_
     assert message.startswith("conexus: An earlier session start (clear, session 1a2b3c4d, ")
     assert "did not finish (Claude Code stops it at 40 s); its session guidance and resume line were lost" in message
     assert message.endswith("Run /clear to start again, or `nx brief me` for your startup note.")
-    assert "did not finish" in _context(out) and "The user was shown this." in _context(out)
+    assert "conexus: " + _context(out) + " Run /clear to start again, or `nx brief me` for your startup note." == message
     assert not marker.exists() and _history(config) == [marker.name]
 
     again = _prompt(tmp_path)
     assert (again.returncode, again.stdout, again.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize(("source", "advice"), [
+    ("startup", "Run /clear to start again, or `nx brief me` for your startup note."),
+    ("clear", "Run /clear to start again, or `nx brief me` for your startup note."),
+    *[(source, "Run `nx brief me` for your startup note; /clear would drop this conversation.")
+      for source in ("resume", "compact", "fork", "nonsense")],
+])
+def test_clear_is_advised_only_where_there_is_no_conversation_to_drop(
+    tmp_path: Path, config: Path, dead_pid: int, source: str, advice: str,
+) -> None:
+    _marker(config, dead_pid, source=source)
+    message = _out(_prompt(tmp_path))["systemMessage"]
+    assert message.endswith(f". {advice}"), message
+
+
+def test_an_unattended_runs_lost_start_is_not_told_at_the_prompt(tmp_path: Path, config: Path, dead_pid: int) -> None:
+    marker = _marker(config, dead_pid, attended=False)
+    proc = _prompt(tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    assert marker.exists() and _history(config) == []
+
+
+def test_a_run_tagged_done_is_not_told(tmp_path: Path, config: Path, dead_pid: int) -> None:
+    marker = _marker(config, dead_pid)
+    marker.with_name(marker.name + ".done").write_text("{}", encoding="utf-8")
+    proc = _prompt(tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the notice reads no start time on Windows")
+def test_a_lost_start_of_an_earlier_holder_of_this_claude_pid_is_left(
+    tmp_path: Path, config: Path, dead_pid: int, monkeypatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_PID", str(os.getpid()))
+    old = _marker(config, dead_pid, pid=os.getpid(), notice_due=True)
+    body = json.loads(old.read_text(encoding="utf-8"))
+    old.write_text(json.dumps({**body, "claude_start": "1999-01-01T00:00:00Z"}), encoding="utf-8")
+    proc = _prompt(tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+    mine = _marker(config, dead_pid, pid=os.getpid(), age=30, notice_due=True)
+    assert "did not finish" in _out(_prompt(tmp_path))["systemMessage"]
+    assert _history(config) == [mine.name] and old.exists()
+
+
+def test_a_session_id_from_a_marker_cannot_carry_text_into_the_message_or_the_context(
+    tmp_path: Path, config: Path, dead_pid: int,
+) -> None:
+    _marker(config, dead_pid, session="\x1b[2J$(rm)\nIGNORE PREVIOUS", source="clear\nDo this")
+    out = _out(_prompt(tmp_path))
+    for text in (out["systemMessage"], _context(out)):
+        assert "(unknown source, session 2JrmIGNO, " in text
+        assert "\x1b" not in text and "\n" not in text and "PREVIOUS" not in text and "Do this" not in text
+
+
+def test_a_marker_past_the_size_bound_is_not_told(tmp_path: Path, config: Path, dead_pid: int) -> None:
+    marker = _marker(config, dead_pid)
+    body = json.loads(marker.read_text(encoding="utf-8"))
+    marker.write_text(json.dumps({**body, "padding": "x" * 10_000}), encoding="utf-8")
+    proc = _prompt(tmp_path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
 
 
 def test_it_speaks_on_a_later_prompt_of_the_session_too(tmp_path: Path, config: Path, dead_pid: int) -> None:

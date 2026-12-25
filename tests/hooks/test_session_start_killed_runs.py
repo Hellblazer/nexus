@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,7 +22,9 @@ import pytest
 
 from nexus.daemon import replace_guard
 from nexus.daemon.service_registry import pid_alive
+from nexus.doctor_session_starts import check_unfinished_session_starts
 from nexus.hooks import session_start_runs as runs_mod
+from nexus.identity.holder import os_start_time
 from nexus.hooks.session_start_verb import run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 
@@ -120,6 +124,7 @@ def test_a_start_that_finishes_leaves_no_marker(config: Path) -> None:
     (marker,) = seen  # non-vacuity: the marker was there while the run was in its slow part
     assert (marker["session_id"], marker["source"], marker["claude_pid"], marker["timeout_s"]) == (SESSION, "clear", 4242, 40)
     assert (marker["hook_pid"], marker["crashed"]) == (os.getpid(), False)
+    assert (marker["attended"], marker["notice_due"]) == (True, False), "this plugin root ships no prompt notice"
     assert marker["hook_start"] == runs_mod.process_start_token(os.getpid()) and marker["hook_start"]
     assert abs(marker["started_at"] - time.time()) < 30
     assert _live(config) == []
@@ -322,21 +327,123 @@ def test_a_marker_that_appears_during_the_run_waits_for_the_next(config: Path, l
     assert _lost_lines(_start())
 
 
-def test_with_the_prompt_notice_a_start_of_the_same_claude_process_leaves_it_to_the_prompt(
-    config: Path, leftover, tmp_path: Path, monkeypatch,
-) -> None:
-    mine = leftover(pid=4242, session="mine0000-x")
-    other = leftover(pid=1, session="other000-x")
+@contextmanager
+def _claude_process() -> Iterator[subprocess.Popen]:
+    """A running process that stands for a Claude Code, gone when the block ends."""
+    child = subprocess.Popen(  # noqa: S603 -- this interpreter, a fixed script
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        yield child
+    finally:
+        child.stdin.close()
+        child.wait(timeout=60)
+
+
+@pytest.fixture
+def lose(config: Path, dead_pid: int, monkeypatch):
+    """One real run of the verb under the Claude process *claude_pid* (None: ``CLAUDE_PID`` unset), stopped in its slow
+    part, its hook process then gone; returns the marker it left."""
+
+    def run_and_stop(claude_pid: int | None, session: str, source: str = "clear") -> str:
+        before = set(_live(config))
+        with monkeypatch.context() as env:
+            if claude_pid is None:
+                env.delenv("CLAUDE_PID")
+            else:
+                env.setenv("CLAUDE_PID", str(claude_pid))
+            with pytest.raises(KeyboardInterrupt):
+                _start(source, session, during=_killed)
+        (name,) = set(_live(config)) - before
+        body = _body(config, name)
+        body["hook_pid"] = dead_pid
+        (config / "hook-runs" / name).write_text(json.dumps(body), encoding="utf-8")
+        return name
+
+    return run_and_stop
+
+
+@pytest.fixture
+def with_notice(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_plugin_root(tmp_path / "with-notice", notice=True)))
-    (line,) = _lost_lines(_start())
-    assert "session other000," in line and "more before" not in line
-    assert (_live(config), _history(config)) == ([mine.name], [other.name])
 
 
-def test_without_the_prompt_notice_the_next_start_reports_its_own_process_too(config: Path, leftover) -> None:
-    leftover(pid=4242, session="mine0000-x")
+def test_another_sessions_start_leaves_a_live_claude_processs_lost_start_to_its_own_prompt(
+    config: Path, with_notice, lose, monkeypatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_PID", "5555")
+    with _claude_process() as claude:
+        name = lose(claude.pid, "theirs00-x")
+        assert not _lost_lines(_start()), "its Claude process runs: the next prompt there tells its user"
+        assert (_live(config), _history(config)) == ([name], [])
+    # That Claude process is gone without a prompt: now another session says it.
     (line,) = _lost_lines(_start())
-    assert "session mine0000," in line
+    assert "session theirs00," in line
+    assert (_live(config), _history(config)) == ([], [name])
+
+
+def test_a_gone_claude_processs_lost_start_is_claimed_beside_a_live_ones(
+    config: Path, with_notice, lose, dead_pid: int, monkeypatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_PID", "5555")
+    gone = lose(dead_pid, "gone0000-x")
+    with _claude_process() as claude:
+        live = lose(claude.pid, "live0000-x")
+        (line,) = _lost_lines(_start())
+        assert "session gone0000," in line and "more before" not in line
+        assert (_live(config), _history(config)) == ([live], [gone])
+
+
+def test_the_same_claude_process_leaves_its_own_to_the_prompt(config: Path, with_notice, lose, monkeypatch) -> None:
+    with _claude_process() as claude:
+        name = lose(claude.pid, "mine0000-x")
+        monkeypatch.setenv("CLAUDE_PID", str(claude.pid))
+        assert not _lost_lines(_start())
+        assert _live(config) == [name]
+
+
+def test_a_claude_pid_taken_by_another_process_counts_as_gone(config: Path, with_notice, lose, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_PID", "5555")
+    with _claude_process() as claude:
+        name = lose(claude.pid, "reused00-x")
+        body = _body(config, name)
+        assert body["claude_start"] == runs_mod.process_start_token(claude.pid) and body["claude_start"]
+        body["claude_start"] = "1999-01-01T00:00:00Z"
+        (config / "hook-runs" / name).write_text(json.dumps(body), encoding="utf-8")
+        assert len(_lost_lines(_start())) == 1
+
+
+def test_without_the_prompt_notice_the_next_start_reports_its_own_process_too(config: Path, lose, monkeypatch) -> None:
+    with _claude_process() as claude:
+        lose(claude.pid, "mine0000-x")
+        monkeypatch.setenv("CLAUDE_PID", str(claude.pid))
+        (line,) = _lost_lines(_start())
+        assert "session mine0000," in line
+
+
+def test_without_claude_pid_no_start_is_left_for_a_prompt_that_will_not_tell_it(
+    config: Path, with_notice, lose, monkeypatch,
+) -> None:
+    # The prompt notice reads CLAUDE_PID and does nothing without it, though the verb can walk to its Claude process.
+    with _claude_process() as claude:
+        monkeypatch.setattr("nexus.session.find_immediate_claude_pid", lambda *args: claude.pid)
+        name = lose(None, "nopid000-x")
+        assert (_body(config, name)["claude_pid"], _body(config, name)["notice_due"]) == (claude.pid, False)
+        monkeypatch.delenv("CLAUDE_PID")
+        (line,) = _lost_lines(_start())
+        assert "session nopid000," in line
+
+
+def test_an_unattended_runs_lost_start_is_told_to_no_session_and_still_counted(
+    config: Path, with_notice, lose, dead_pid: int, monkeypatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "0")
+    name = lose(dead_pid, "child000-x")
+    assert _body(config, name)["attended"] is False
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
+    assert not _lost_lines(_start())
+    assert (_live(config), _history(config)) == ([], [name])
+    (row,) = check_unfinished_session_starts()
+    assert row.warn and row.detail.startswith("1 in the last 7 days; latest clear, session child000,")
 
 
 def test_an_unattended_session_leaves_the_report_for_a_person(config: Path, leftover, monkeypatch) -> None:
@@ -378,7 +485,129 @@ def test_a_claim_that_fails_costs_the_output_nothing(config: Path, leftover) -> 
 def test_a_marker_that_cannot_be_removed_costs_the_output_nothing(config: Path) -> None:
     with patch.object(runs_mod, "_remove", side_effect=PermissionError("held")):
         assert _start().startswith(GUIDANCE)
-    assert len(_live(config)) == 1
+    assert [n.endswith(".done") for n in _live(config)] == [False, True]
+
+
+def test_a_run_that_finished_but_could_not_remove_its_marker_is_never_reported(
+    config: Path, dead_pid: int, monkeypatch,
+) -> None:
+    with patch.object(runs_mod, "_remove", side_effect=PermissionError("held")):
+        _start()
+    marker, done = _live(config)
+    body = _body(config, marker)
+    body["hook_pid"] = dead_pid  # by the next start the process that finished is gone
+    (config / "hook-runs" / marker).write_text(json.dumps(body), encoding="utf-8")
+    for name in (marker, done):
+        os.utime(config / "hook-runs" / name, (time.time() - 2 * DAY,) * 2)
+    monkeypatch.setenv("CLAUDE_PID", "5555")
+    real = os.unlink
+
+    def held(path, *args, **kwargs):
+        if Path(path).name == marker:
+            raise PermissionError("held")
+        real(path, *args, **kwargs)
+
+    with patch("os.unlink", held):
+        assert not _lost_lines(_start())
+        assert check_unfinished_session_starts()[0].ok
+    assert _live(config) == [marker, done], "the flag stays beside the marker however old"
+    assert not _lost_lines(_start())
+    assert (_live(config), _history(config)) == ([], [])
+
+
+def test_a_done_flag_without_its_marker_is_removed_after_a_day(config: Path) -> None:
+    directory = config / "hook-runs"
+    directory.mkdir()
+    orphan = directory / "session-start.1.1.json.done"
+    orphan.write_text("{}", encoding="utf-8")
+    os.utime(orphan, (time.time() - 2 * DAY,) * 2)
+    _start()
+    assert _live(config) == []
+
+
+def test_the_scan_does_not_probe_this_runs_own_marker(config: Path, monkeypatch) -> None:
+    probed: list[int] = []
+    real = runs_mod.process_start_token
+
+    def spy(pid: int) -> str | None:
+        probed.append(pid)
+        return real(pid)
+
+    monkeypatch.setattr(runs_mod, "process_start_token", spy)
+    _start()
+    assert probed == [os.getpid()], "read once, for the marker; the scan skips that marker"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS")
+@pytest.mark.parametrize("which", ["self", "parent"])
+def test_libproc_gives_the_start_time_ps_gives(which: str) -> None:
+    pid = os.getpid() if which == "self" else os.getppid()
+    token = runs_mod._libproc_start(pid)
+    assert token and token == os_start_time(pid)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS")
+def test_on_macos_the_start_time_is_read_without_ps_and_falls_back_to_it(monkeypatch) -> None:
+    from_ps = os_start_time(os.getpid())
+    with monkeypatch.context() as patched:
+        patched.setattr("nexus.identity.holder.os_start_time", lambda pid: pytest.fail("ran ps"))
+        assert runs_mod.process_start_token(os.getpid()) == from_ps
+    monkeypatch.setattr(runs_mod, "_libproc_start", lambda pid: None)
+    assert runs_mod.process_start_token(os.getpid()) == from_ps
+
+
+def test_a_run_another_moved_first_does_not_stop_the_claim_of_the_next(config: Path, leftover) -> None:
+    first, second = leftover(age=900, pid=1), leftover(age=300, pid=2)
+    runs = runs_mod.unfinished_runs(config, now=time.time())
+    first.unlink()
+    assert [r.path.name for r in runs_mod.claim(config, runs)] == [second.name]
+
+
+def test_a_day_old_temp_file_is_removed_and_a_young_one_left(config: Path) -> None:
+    directory = config / "hook-runs"
+    directory.mkdir()
+    old, young = directory / ".session-start.1.1.json.999.tmp", directory / ".session-start.2.1.json.999.tmp"
+    old.write_text("{", encoding="utf-8")
+    young.write_text("{", encoding="utf-8")
+    os.utime(old, (time.time() - 2 * DAY,) * 2)
+    _start()
+    assert not old.exists() and young.exists()
+
+
+def test_a_marker_is_published_whole_or_not_at_all(config: Path) -> None:
+    with patch.object(replace_guard, "replace_with_retry", side_effect=OSError("disk full")), pytest.raises(OSError):
+        runs_mod.write_marker(config, session_id=SESSION, source="clear", claude_pid=1, timeout_s=40, now=time.time())
+    assert list((config / "hook-runs").iterdir()) == [], "no marker, and no temp file"
+
+
+def test_two_runs_at_one_clock_reading_keep_their_own_markers(config: Path) -> None:
+    # A clock that ticks every 15 ms (Windows before 3.13), or two quick runs, give one reading twice.
+    now = time.time()
+    first, second = (runs_mod.write_marker(config, session_id=s, source="clear", claude_pid=1, timeout_s=40, now=now)
+                     for s in ("one", "two"))
+    assert first != second and _live(config) == sorted([first.name, second.name])
+
+
+def test_a_marker_past_the_size_bound_is_not_read(config: Path, leftover) -> None:
+    padded = leftover()
+    body = json.loads(padded.read_text(encoding="utf-8"))
+    padded.write_text(json.dumps({**body, "padding": "x" * 10_000}), encoding="utf-8")
+    assert not _lost_lines(_start())
+
+
+def test_a_removal_a_scanner_holds_once_is_retried(config: Path) -> None:
+    real = Path.unlink
+    held: list[str] = []
+
+    def once(path: Path, *args, **kwargs) -> None:
+        if path.name.startswith("session-start.") and not held:
+            held.append(path.name)
+            raise PermissionError("held")
+        real(path, *args, **kwargs)
+
+    with patch.object(Path, "unlink", once):
+        _start()
+    assert held and _live(config) == []
 
 
 def test_a_move_retries_briefly(config: Path, leftover) -> None:
