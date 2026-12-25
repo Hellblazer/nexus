@@ -22,6 +22,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "tests" / "e2e" / "fresh-install-mvv.sh"
 PG_PROVISION = REPO_ROOT / "src" / "nexus" / "db" / "pg_provision.py"
+PG_MANAGED_CONF = REPO_ROOT / "src" / "nexus" / "db" / "pg_managed_conf" / "__init__.py"
 
 _BEGIN = 'MVV_TMP="${TMPDIR:-/tmp}"'
 _END = "trap 'exit 143' TERM"
@@ -147,14 +148,15 @@ def test_no_hardcoded_tmp_mktemp_remains() -> None:
 
 def test_journey_creates_no_unix_socket() -> None:
     """The premise that lets WORK sit under a long TMPDIR (macOS 104-byte
-    sun_path limit): Postgres is TCP-only, so pg_provision keeps
-    ``unix_socket_directories`` empty and its cluster start passes no ``-k``.
+    sun_path limit): Postgres is TCP-only, so pg_managed_conf keeps
+    ``unix_socket_directories`` empty and pg_provision's cluster start passes no ``-k``.
     The script's own text is not scanned for a socket."""
-    pg = PG_PROVISION.read_text(encoding="utf-8")
-    assert "f\"unix_socket_directories = ''\"" in pg, (
-        "pg_provision must keep unix_socket_directories empty; if a socket is "
+    conf = PG_MANAGED_CONF.read_text(encoding="utf-8")
+    assert "f\"unix_socket_directories = ''\"" in conf, (
+        "pg_managed_conf must keep unix_socket_directories empty; if a socket is "
         "ever added, its dir must be short and OUTSIDE $WORK in fresh-install-mvv.sh"
     )
+    pg = PG_PROVISION.read_text(encoding="utf-8")
     start = pg[pg.index("# No \"-k <pgdata>\""):]
     start = start[: start.index("timeout=_PG_CTL_WAIT_TIMEOUT_S")]
     assert '"-k"' not in start

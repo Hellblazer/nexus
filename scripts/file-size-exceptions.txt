@@ -91,7 +91,7 @@ src/nexus/daemon/service_registry.py 3176
 src/nexus/daemon/storage_service_daemon.py 4509
 src/nexus/db/data_token.py 2323
 src/nexus/db/http_vector_client.py 7702
-src/nexus/db/pg_provision.py 3758
+src/nexus/db/pg_provision.py 3542
 src/nexus/db/t1.py 1947
 src/nexus/db/t2/http_taxonomy_store.py 2881
 src/nexus/db/t2/http_telemetry_store.py 2196
