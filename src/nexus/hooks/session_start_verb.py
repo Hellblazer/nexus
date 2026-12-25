@@ -68,21 +68,17 @@ def run(payload: dict | None) -> HookResult:
         session_id = sid if isinstance(sid, str) and sid else None
         src = payload.get("source")
         source = src if isinstance(src, str) and src else None
-    # nexus-fban1: before the slow parts, look for runs Claude Code killed and write this run's marker.
+    # nexus-fban1: before the slow parts, write this run's marker and look for starts that did not finish.
     watch = StartWatch.begin(session_id=session_id, source=source)
-    finished = False
     try:
         output = hooks.session_start(claude_session_id=session_id, source=source)
         output = watch.with_report(with_resume(with_curation(output, payload), payload))
-        finished = True
-        return HookResult(stdout=output)
     except Exception:
-        finished = True  # a crash is a run that ended: never_fail logs it
+        watch.crashed()  # it printed nothing: the marker stays, tagged
         raise
-    finally:
-        # An interrupt or exit (how a signal can surface) is not an end: the marker stays and the next start reports it.
-        if finished:
-            watch.finish()
+    # An interrupt or exit (how a signal can surface) reaches neither line: the marker stays too.
+    watch.finish()
+    return HookResult(stdout=output)
 
 
 def with_curation(output: str | None, payload: dict | None) -> str | None:

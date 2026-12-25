@@ -4266,16 +4266,22 @@ supervisor process, not the Java engine it runs. Memory reads on Linux and
 macOS; on Windows only CPU and threads. With no supervised daemon running the
 row passes and says so. The console's health panel shows the same row.
 
-**Killed session starts row (nexus-fban1).** Claude Code cancels the
-`session-start` hook at the timeout its `hooks.json` entry states, and the
-session then starts without the guidance, the resume line or the T1 handoff.
-"Killed session starts" counts such kills of the last 7 days and names the
-latest (source, session, local time). It warns when there are any; it never
-fails the sweep. The next session start that finishes in an attended session
-also prints one line about them. The markers are under `<config>/hook-runs/`,
-and the 20 newest reported ones are kept in `hook-runs/killed/`, so a count
-past that reads "at least". A kill before the hook's Python verb started (a
-slow `uv` or interpreter start) leaves no marker and is not counted.
+**Unfinished session starts row (nexus-fban1).** Claude Code cancels the
+`session-start` hook at the timeout its `hooks.json` entry states, and a hook
+that is cancelled or crashes prints nothing: the session then starts without
+the guidance, the resume line or the T1 handoff. The row counts such starts of
+the last 7 days and names the latest (source, session, local time); with none
+it says when the last session start was recorded, or "no session start
+recorded" when the detector has never run. It warns when there are any, when
+the last start could not write its marker, and when the markers cannot be read;
+it never fails the sweep. The user of the affected session is also told at its
+next prompt, and the next session start of another Claude process adds one
+line about it for the model. The markers are under `<config>/hook-runs/`, and
+the 20 newest reported ones are kept in `hook-runs/unfinished/`, so a count
+past that reads "at least". A start stopped before the hook's Python verb ran
+(a slow `uv` or interpreter start) leaves no marker and is not counted. The
+Codex session start (`nx-hook codex-session-start`, 10 s limit) is not covered:
+it writes no marker, so a Codex start that is cancelled goes unnoticed.
 
 **Config directory access row (Windows only, nexus-f9bgu.50).** "Config
 directory access (non-elevated)" fails when the config directory's access list has

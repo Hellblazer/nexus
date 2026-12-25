@@ -26,8 +26,8 @@ Conditional lines, each with its own allowance on top of the ceilings (a start t
 by at most that much, and the tests below hold each and all of them together):
 
 * the resume line on ``clear`` (402 B);
-* one line about ``session-start`` hooks Claude Code killed at their limit (nexus-fban1), printed once by the next start
-  that finishes (under 300 B, pinned in ``test_session_start_killed_runs.py``);
+* one line about earlier ``session-start`` hooks that did not finish (nexus-fban1), printed once by a later start (its
+  allowance is 300 B and the blank line before it);
 * the fire-only T2 line, ``WARNING: T2 memory unreachable`` or the stale-substrate warning, capped at
   ``t2_prefix_scan.REACHABILITY_LINE_MAX`` (nexus-8fvp2: T2 trouble is never silent, so the probe survived the scan's move);
 * ``bd prime`` for a project whose beads plugin is off (nexus-dg7i6.4: its only primer), here the 992-byte repo
@@ -45,7 +45,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus.hooks import identity_notes, session_context, t2_prefix_scan
+from nexus.hooks import identity_notes, session_context, session_start_runs, t2_prefix_scan
 
 #: Sam's ceilings (T2 nexus/sam-ruling-clear-start-bytes-2026-11-20): 3,200 B for every start but /clear, 3,600 B for /clear,
 #: which also prints the resume line. Measured on the progressive-disclosure build: guidance 1,900 B + hook 1,279 B = 3,179 B,
@@ -63,6 +63,7 @@ _HOOK_ALWAYS_ON_BUDGET_BYTES = 1160
 
 #: The conditional lines' allowances (see the module docstring). Each is its cap plus the join before it.
 _T2_LINE_ALLOWANCE = t2_prefix_scan.REACHABILITY_LINE_MAX + 1
+_LOST_START_ALLOWANCE = 300 + 2
 _BD_PRIME_REPO_FILE = Path(__file__).resolve().parents[2] / ".beads" / "PRIME.md"
 
 _SN_SESSION_START_SECTION = (
@@ -257,6 +258,15 @@ def test_every_conditional_line_together_stays_inside_the_bounded_ceiling_plus_t
     prime = [_BD_PRIME_REPO_FILE.read_text(encoding="utf-8").strip(), ""]
     worst_t2 = [t2_prefix_scan._one_capped_line("WARNING: T2 memory unreachable: " + "x" * 5000)]
     hook = _bytes(_real_hook_output(monkeypatch, tmp_path, t2_line=worst_t2, prime=prime))
-    total = (_bytes(_real_guidance_emitter_output()) + hook + len(_SN_SESSION_START_SECTION.read_bytes()) + 402)
-    ceiling = _BOUNDED_SESSIONSTART_BUDGET_BYTES + 402 + _T2_LINE_ALLOWANCE + _bytes(prime[0]) + 2
+    lost = _bytes(_worst_lost_start_line())
+    assert lost + 2 <= _LOST_START_ALLOWANCE, f"the lost-start line is {lost}B"
+    total = (_bytes(_real_guidance_emitter_output()) + hook + len(_SN_SESSION_START_SECTION.read_bytes()) + 402 + lost + 2)
+    ceiling = (_BOUNDED_SESSIONSTART_BUDGET_BYTES + 402 + _T2_LINE_ALLOWANCE + _bytes(prime[0]) + 2
+               + _LOST_START_ALLOWANCE)
     assert total < ceiling, f"{total}B >= {ceiling}B"
+
+
+def _worst_lost_start_line() -> str:
+    """The longest line about lost starts, through the real render: a clear start, more before it, a long limit."""
+    run = session_start_runs.Run(Path("m"), "f" * 36, "clear", 1, 1, None, 4_000_000_000.0, 99999.0, False)
+    return session_start_runs.report_line([run] * 100)

@@ -329,14 +329,15 @@ def test_the_real_sweep_carries_the_setup_row_and_settles_it_after_every_row_is_
     once, read from ``<config dir>/setup``, and ``_settle_setup_row`` is called once, with every row the sweep
     returns already in the list: a call moved under a condition, ahead of a later check or dropped fails here.
 
-    It also holds the "Killed session starts" row's place in the sweep (nexus-fban1), so that row needs no second real
+    It also holds the "Unfinished session starts" row's place in the sweep (nexus-fban1), so that row needs no second real
     sweep and no second tenant; the row itself is ``test_doctor_session_starts_row.py``'s."""
     import nexus.health as health  # noqa: PLC0415
     from nexus.hooks.session_start_runs import write_marker  # noqa: PLC0415
 
     config = tmp_path / "config"
     config.mkdir()
-    write_marker(config, session_id="abcd1234-x", source="clear", claude_pid=7, timeout_s=40, now=time.time() - 60)
+    write_marker(config, session_id="abcd1234-x", source="clear", claude_pid=7, timeout_s=40, now=time.time() - 60,
+                 hook_pid=2**31 - 1)  # a pid no process has
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(config))
     monkeypatch.chdir(tmp_path)
     setup = build_setup_dir(config, CASES["failed"])
@@ -352,8 +353,8 @@ def test_the_real_sweep_carries_the_setup_row_and_settles_it_after_every_row_is_
     assert len(seen) == 1, "the sweep settles the row exactly once"
     assert seen[0] == [r.label for r in results], "a row was added after the setup row was settled"
     assert len(results) > 20, "premise: this is the whole sweep, not a stub"
-    (killed,) = [r for r in results if r.label == "Killed session starts"]
-    assert killed.warn and killed.detail.startswith("1 in the last 7 days; ")
+    (lost,) = [r for r in results if r.label == "Unfinished session starts"]
+    assert lost.warn and lost.detail.startswith("1 in the last 7 days; ")
     (row,) = [r for r in results if r.label == _LABEL]
     assert "the last setup run" in row.detail and str(setup / "setup.log") in row.detail
     others_fine = all(r.ok or health._benign_warning(r) for r in results if r is not row)

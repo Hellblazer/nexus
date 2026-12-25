@@ -346,9 +346,10 @@ registrations:
   - hooks/scripts/settings_notice.py
   modules:
   - hooks/scripts/settings_notice.py
+  - hooks/scripts/_lost_start.py
   audience: EVERY-USER
   gate: data
-  evidence: 'RDR-259 Decision 4: the settings problem notice, the first prompt of a session and only when a settings file has a problem (a data gate on the user''s own files)'
+  evidence: 'RDR-259 Decision 4: the settings problem notice, the first prompt of a session and only when a settings file has a problem (a data gate on the user''s own files); and, on any prompt, one notice when a session start of this Claude process did not finish (nexus-fban1; a data gate on its own marker)'
   target_state: as is
   phase: '-'
 - key: PreCompact hooks/scripts/compact_checkpoint.py pre
@@ -450,6 +451,9 @@ codex_registrations:
   phase: '-'
 modules:
   hooks/scripts/nx_setup_notice.py:
+    wrapper: none
+    predicates: []
+  hooks/scripts/_lost_start.py:
     wrapper: none
     predicates: []
   hooks/scripts/settings_notice.py:
@@ -859,22 +863,100 @@ constants:
   evidence: 'Sam 2026-12-10, RDR facts from T2: one bullet of the routing imperative, sent only where the project has an RDR directory (hooks._project_has_rdr_dir, which fails closed); a project with no RDRs gets GUIDANCE_IMPERATIVE alone'
   target_state: as is
   phase: '-'
-- id: nexus.hooks.session_start_runs:KILLED_LINE
+- id: nexus.hooks.session_start_runs:LOST_LINE
   audience: EVERY-USER
   gate: data
-  evidence: 'product: one line, printed only when an earlier session-start hook of this user was killed at its limit (nexus-fban1)'
+  evidence: 'product: one line, printed only when an earlier session-start hook of this user did not finish (nexus-fban1)'
   target_state: as is
   phase: '-'
-- id: nexus.hooks.session_start_runs:MORE_KILLED
+- id: nexus.hooks.session_start_runs:DID_NOT_FINISH
   audience: EVERY-USER
   gate: data
-  evidence: 'product: the tail of KILLED_LINE when more than one run was killed'
+  evidence: 'product: the outcome inside LOST_LINE for a run stopped before it finished'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:CRASHED
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the outcome inside LOST_LINE for a run that raised'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:MORE_LOST
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the tail of LOST_LINE when more than one run did not finish'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.session_start_runs:EFFECT_CLEAR
   audience: EVERY-USER
   gate: data
-  evidence: 'product: what a killed clear start lost, inside KILLED_LINE'
+  evidence: 'product: what a lost clear start cost, inside LOST_LINE'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:EFFECT_HANDOFF
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: what a lost resume or fork start cost, inside LOST_LINE'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.session_start_runs:EFFECT_GUIDANCE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: what any other lost start cost, inside LOST_LINE'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:LOST_LINE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of session_start_runs:LOST_LINE, shown at the next prompt (nexus-fban1)'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:DID_NOT_FINISH
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:CRASHED
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:MORE_LOST
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:EFFECT_CLEAR
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:EFFECT_HANDOFF
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:EFFECT_GUIDANCE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the plugin copy of the CLI text'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:USER_NOTICE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the user-visible message around LOST_LINE, with what to do'
+  target_state: as is
+  phase: '-'
+- id: hooks/scripts/_lost_start.py:MODEL_NOTICE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: the model line beside USER_NOTICE'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.board_due:HEADING
