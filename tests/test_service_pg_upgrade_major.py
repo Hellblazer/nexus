@@ -3,6 +3,8 @@
 import inspect
 import json
 import sys
+from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +15,8 @@ from nexus.commands import service_pg_upgrade as command
 from nexus.daemon.pg_bundle_source import pg_upgrade_command, pg_upgrade_text
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import Phase, read_state, state_path
-from tests.db._pg_major_job_fakes import FakeSteps, make_install, patch_controldata
+from nexus.health import _human_bytes
+from tests.db._pg_major_job_fakes import TARGET_ID, FakeSteps, make_install, patch_controldata
 
 
 class Refused(Exception):
@@ -67,7 +70,7 @@ def invoke(root, *args):
 def test_default_plan(tmp_path, job):
     result = invoke(tmp_path)
     assert result.exit_code == 0, result.exception
-    for word in ("17", "19", "enough space", "918000000", "2000000000", "1440000000", "estimate", "--apply", "--check-only"):
+    for word in ("17", "19", "enough space", "875.5 MiB", "1.9 GiB", "1.3 GiB", "estimate", "--apply", "--check-only"):
         assert word in result.output
     assert not job[1]
     assert "--old-bin" not in pg_upgrade_command(17, tmp_path)
@@ -125,7 +128,7 @@ def test_plan_reports_the_reclaimable_copy(tmp_path, job):
     plan.sizes.reclaimable_bytes = 1234567
     job[0].plan = lambda root: plan
     out = invoke(tmp_path)
-    assert out.exit_code == 0 and "reclaimable 1234567" in out.output
+    assert out.exit_code == 0 and "reclaimable 1.2 MiB" in out.output
 
 
 @pytest.mark.parametrize("current, state_, offered", [
@@ -254,7 +257,7 @@ def test_apply_then_rollback_through_the_real_job(real):
     row = json.loads(invoke(real.root, "--status").stdout)
     assert row["job"]["reclaimable_bytes"] > 0 and row["phase"] == "restored"
     shown = invoke(real.root)
-    assert f"reclaimable {row['job']['reclaimable_bytes']}" in shown.output
+    assert f"reclaimable {_human_bytes(row['job']['reclaimable_bytes'])}" in shown.output
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
@@ -262,3 +265,35 @@ def test_finalize_through_the_real_job_streams_its_lines(real):
     assert invoke(real.root, "--apply").exit_code == 0
     out = invoke(real.root, "--finalize")
     assert out.exit_code == 1 and "no_backup" in out.output
+
+    archive = real.root / "nexus.dump"
+    archive.write_bytes(b"dump")
+    admitted = read_state(real.root).admitted_at
+    assert admitted is not None
+    Path(f"{archive}.manifest.json").write_text(json.dumps({
+        "archive": archive.name, "archive_sha256": "0" * 64, "archive_bytes": 4,
+        "created_at": datetime.fromtimestamp(admitted + 1, UTC).isoformat(), "system_identifier": TARGET_ID,
+        "pg_major": 19, "engine_version": None, "database": "nexus", "roles": [], "superusers": [],
+        "tables": {}, "manifest_version": 1,
+    }), encoding="utf-8")
+
+    done = invoke(real.root, "--finalize", "--backup", str(archive))
+
+    assert done.exit_code == 0, (done.output, done.exception)
+    streamed = [f"restoring {archive} into a scratch cluster to check it",
+                "the backup restores; removing the PostgreSQL 17 copy", "finalized: the PostgreSQL 17 copy"]
+    assert [done.output.find(line) for line in streamed] == sorted(done.output.find(line) for line in streamed)
+    assert all(line in done.output for line in streamed)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
+@pytest.mark.parametrize("mode", ["--apply", "--check-only"])
+def test_a_cluster_already_on_19_is_answered_before_anything_starts(real, mode):
+    (real.root / "postgres/PG_VERSION").write_text("19\n")
+
+    out = invoke(real.root, mode)
+
+    assert out.exit_code == 0, (out.output, out.exception)
+    assert "already PostgreSQL 19" in out.output
+    assert real.steps.events == [] and not (real.root / "service/pg19-pending").exists()
+    assert not (real.root / "pg-upgrade-status.json").exists()

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from nexus.daemon.service_registry import ServiceRegistry, StartFencedError
-from nexus.db.pg_upgrade import cutover, job, source_check, start_fence, state
+from nexus.db.pg_upgrade import cutover, job, prechecks, source_check, start_fence, state
 from nexus.db.pg_upgrade.local_steps import engine_tag_version, settings_not_carried
 from nexus.db.pg_upgrade.state import Phase
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
@@ -740,6 +740,19 @@ def test_plan_reads_and_writes_nothing(root, steps):
     assert "--apply" in found.next_action
     assert sorted(str(p) for p in root.rglob("*")) == before
     assert steps.names() == ["plan_checks"]
+
+
+def test_plan_peak_counts_the_19_tree_still_to_be_unpacked(root, steps, monkeypatch):
+    (root / "pg-bundle/binary").write_bytes(b"x" * 10_000_000)
+
+    sizes = upgrade(root, steps).plan().sizes
+    tree = prechecks.tree_bytes(root / "pg-bundle")
+    assert tree >= 10_000_000
+    assert sizes.copy_peak_bytes == prechecks.copy_space_needed(sizes.data_bytes) + tree
+
+    monkeypatch.setattr(job, "staged_is_from", lambda _root, _tag: True)  # already unpacked: nothing to add
+    sizes = upgrade(root, steps).plan().sizes
+    assert sizes.copy_peak_bytes == prechecks.copy_space_needed(sizes.data_bytes)
 
 
 def test_plan_after_the_upgrade_runs_no_prechecks(root, upgraded):

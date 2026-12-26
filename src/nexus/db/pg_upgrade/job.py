@@ -46,8 +46,8 @@ from nexus._locking import lock_fd, unlock_fd
 from nexus._winsec import open_private
 from nexus.backup.manifest import MANIFEST_SUFFIX, ManifestError, read_manifest
 from nexus.backup.verify import BackupVerificationError, VerifiedBackup
-from nexus.daemon.binary_install import BinaryVerificationError
-from nexus.daemon.pg_bundle_next import StagedBundle
+from nexus.daemon.binary_install import BinaryVerificationError, resolve_service_tag
+from nexus.daemon.pg_bundle_next import StagedBundle, staged_is_from
 from nexus.daemon.replace_quiesce import ReplaceBlockedError
 from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, SpawnLockHold, StartFencedError
 from nexus.db import pg_bundle
@@ -97,7 +97,8 @@ class JobResult:
 class Sizes:
     data_bytes: int
     free_bytes: int
-    #: What the copy needs on the data directory's filesystem, beyond what is there now.
+    #: What the upgrade needs on the data directory's filesystem, beyond what is there now: the copy, and the
+    #: PostgreSQL 19 tree when the staged one is not of the pinned release (about the 17 tree's size).
     copy_peak_bytes: int
     #: The size of a 19 copy an earlier run left, which the next run removes before it copies.
     reclaimable_bytes: int = 0
@@ -154,8 +155,12 @@ class UpgradeJob:
     # -- the commands ----------------------------------------------------------
 
     def run(self, *, check_only: bool = False) -> JobResult:
-        with self._job_lock(), interrupts_raise(), self._observed("prechecks"):
-            return self._ended(self._run(check_only))
+        with self._job_lock(), interrupts_raise():
+            # A cluster made on 19 has nothing to upgrade: say so before anything is published, started or staged.
+            if self._read() is None and pg_bundle.cluster_major(self.root) == TARGET_MAJOR:
+                return JobResult("current", True, "the cluster is already PostgreSQL 19: nothing to do")
+            with self._observed("prechecks"):
+                return self._ended(self._run(check_only))
 
     def _run(self, check_only: bool) -> JobResult:
         record = self._read()
@@ -811,7 +816,11 @@ class UpgradeJob:
     def _sizes(self, data: Path, record: MigrationState | None) -> Sizes:
         used = prechecks.tree_bytes(data) if data.is_dir() else 0
         free = prechecks.free_bytes(data.parent if data.parent.is_dir() else self.root)
-        return Sizes(used, free, prechecks.copy_space_needed(used), self._reclaimable(record))
+        tree = pg_bundle.bundle_extract_root(self.root)
+        unpack = 0
+        if tree.is_dir() and not staged_is_from(self.root, resolve_service_tag()):
+            unpack = prechecks.tree_bytes(tree)
+        return Sizes(used, free, prechecks.copy_space_needed(used) + unpack, self._reclaimable(record))
 
     def _reclaimable(self, record: MigrationState | None) -> int:
         """The size of a 19 copy left beside the data directory by a rollback or by a run that died."""

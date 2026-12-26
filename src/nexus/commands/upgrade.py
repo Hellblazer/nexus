@@ -63,9 +63,9 @@ def upgrade(
     """Run pending database migrations and upgrade steps.
     \f
     ``--yes`` is NOT a general "say yes to everything" switch, and must not
-    become one: the only prompt the ladder can raise is the billed Voyage
-    re-embed (source-gone and
-    rollback DEFER rather than ask). It exists because `nx upgrade` is the one
+    become one. It answers the billed Voyage re-embed (source-gone and
+    rollback DEFER rather than ask). It does not answer the PostgreSQL 17 to 19
+    offer, which only a person at a terminal can accept. It exists because `nx upgrade` is the one
     verb and an ancient install must still converge UNATTENDED (SC-1) — without
     a consent channel, making the cost gate actually fire traded a
     silent bill for a silent hang on a `click.confirm` no hook can answer.

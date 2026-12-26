@@ -21,6 +21,7 @@ from yaml import YAMLError
 from nexus import config as _config
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands._help_links import link_epilog
+from nexus.progress.step_report import heartbeat_paused
 
 _log = structlog.get_logger(__name__)
 
@@ -39,18 +40,9 @@ def _nx_service(verb: str, config_dir: Path) -> int:
     return run_bounded(argv, timeout=_SERVICE_VERB_TIMEOUT_S, env=env, stdout=None, stderr=None).returncode
 
 
-class _Unavailable(click.ClickException):
-    """A build without the major job still supports legacy observations."""
-
-
 def _job() -> ModuleType:
     """Load the major job only when the selected mode needs it."""
-    try:
-        return import_module("nexus.db.pg_upgrade.job")
-    except ModuleNotFoundError as exc:
-        if exc.name != "nexus.db.pg_upgrade.job":
-            raise
-        raise _Unavailable("PostgreSQL 19 migration job unavailable in this build") from None
+    return import_module("nexus.db.pg_upgrade.job")
 
 
 def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback: bool,
@@ -61,13 +53,7 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
     if sys.platform == "win32" and not status:
         raise click.ClickException("This migration does not run on Windows yet. "
                                    "Until Windows support arrives, keep using the PostgreSQL 17 cluster.")
-    try:
-        job = _job()
-    except _Unavailable:
-        if not status:
-            raise
-        click.echo(json.dumps({**read_status(root), "job": {"phase": "unknown", "reason": "job unavailable"}}))
-        return
+    job = _job()
     try:
         if status:
             snapshot = job.status(root)
@@ -86,7 +72,7 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
             _show_plan(plan)
             if any(not ok for _, ok, _ in plan.prechecks):
                 raise click.ClickException("Prechecks failed")
-            # Elsewhere "Next action" already names the command, and --check-only would refuse.
+            # These two commands are for a start from 17. In any recorded phase "Next action" names what to run.
             if plan.current_major != plan.target_major and plan.state in (None, "rolled_back"):
                 cmd = pg_upgrade_command(17, root)
                 click.echo(f"{cmd} --check-only")
@@ -98,10 +84,12 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
 
 
 def _show_plan(plan: Any) -> None:
+    from nexus.health import _human_bytes  # noqa: PLC0415 — defer: health is heavy
+
     sizes = plan.sizes
     click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
-    click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}, "
-               f"reclaimable {sizes.reclaimable_bytes}")
+    click.echo(f"Disk: data {_human_bytes(sizes.data_bytes)}, free {_human_bytes(sizes.free_bytes)}, "
+               f"peak {_human_bytes(sizes.copy_peak_bytes)}, reclaimable {_human_bytes(sizes.reclaimable_bytes)}")
     # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
     scale = sizes.data_bytes / 918_000_000
     click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")
@@ -155,6 +143,9 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
         return
     report = _pg_major_report(root)
     if report.current:
+        # A finished upgrade that still keeps the 17 copy says so to a person, never to the session hooks.
+        if report.detail and not auto_mode:
+            click.echo(f"Precondition [pg-major] done: {report.detail}")
         return
     if (not report.applicable or auto_mode or dry_run or skip_t3 or assume_yes
             or env_unattended() or is_unattended() or not _attended()):
@@ -163,11 +154,7 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
     if busy := engine_busy_reason(root):
         pending(f"{busy}. {report.detail}")
         return
-    try:
-        job = _job()
-    except _Unavailable as exc:
-        pending(f"{exc}. {report.detail}")
-        return
+    job = _job()
     try:
         plan = job.plan(root)
     except job.PgUpgradeRefused as exc:
@@ -180,20 +167,44 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
     if any(not ok for _, ok, _ in plan.prechecks):
         pending(report.detail)
         return
-    click.echo("Search and indexing stop during migration. The old cluster stays on disk until finalization.")
-    if not click.confirm("Upgrade PostgreSQL 17 to 19?", default=False):
+    click.echo("Search, indexing, memory, scratch and tuples stop during migration. "
+               "The old cluster stays on disk until finalization.")
+    with heartbeat_paused():  # the answer takes as long as it takes: nothing is redrawn over the prompt
+        consented = click.confirm("Upgrade PostgreSQL 17 to 19?", default=False)
+    if not consented:
         pending(report.detail)
         return
     try:
-        result = job.run(root, progress=click.echo)
-    except job.PgUpgradeRefused as exc:
-        raise click.ClickException(f"{exc.code}: {exc.message}") from None
-    _show_result(result, job, root)
+        try:
+            result = job.run(root, progress=click.echo)
+        except job.PgUpgradeRefused as exc:
+            raise click.ClickException(f"{exc.code}: {exc.message}") from None
+        _show_result(result, job, root)
+    except BaseException as exc:
+        _name_apply_as_remedy(exc, root)
+        raise
+
+
+def _name_apply_as_remedy(exc: BaseException, root: Path) -> None:
+    """A run that leaves an upgrade recorded is finished by ``--apply``: ``nx upgrade`` offers only a fresh start,
+    so the step reporter must not tell the user to run it again."""
+    from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415 — defer until a failure
+    from nexus.db.pg_upgrade import state  # noqa: PLC0415 — defer until a failure
+
+    try:
+        record = state.read_state(root)
+    except state.MigrationStateError:
+        return  # the failure itself names the unreadable record
+    if record is not None and record.phase not in (state.Phase.ROLLED_BACK, state.Phase.FINALIZED):
+        exc.remedy = f"Run `{pg_upgrade_command(17, root)} --apply` to finish the PostgreSQL upgrade."
 
 
 @click.command(
     "pg-upgrade",
-    epilog=link_epilog("Upgrading a local cluster older than PostgreSQL 17", "runbooks/local-cluster-older-than-pg17.md"),
+    epilog="\n\n".join((
+        link_epilog("Upgrading PostgreSQL 17 to 19", "runbooks/local-pg17-to-19.md"),
+        link_epilog("Upgrading a local cluster older than PostgreSQL 17", "runbooks/local-cluster-older-than-pg17.md"),
+    )),
 )
 @click.option(
     "--old-bin",

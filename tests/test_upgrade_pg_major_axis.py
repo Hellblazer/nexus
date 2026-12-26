@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Consent for the local PG17 upgrade is separate from ladder consent."""
+import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -8,8 +10,16 @@ from click.testing import CliRunner
 from nexus.commands import service_pg_upgrade as pg
 from nexus.commands import upgrade as up
 from nexus.daemon import pg_bundle_refresh
-from nexus.db.pg_upgrade.state import state_path
+from nexus.daemon.pg_bundle_source import pg_upgrade_command
+from nexus.db.pg_upgrade import cutover
+from nexus.db.pg_upgrade import job as pg_job
+from nexus.db.pg_upgrade.state import read_state, state_path
+from nexus.progress.step_report import StepReporter, no_ticker
 from nexus.upgrade_ladder import preconditions
+from tests._module_seam import setattr_in
+from tests.db._pg_major_job_fakes import FakeSteps, make_install, patch_controldata
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 
 
 @pytest.fixture
@@ -64,11 +74,88 @@ def invoke(*args, answer="y\n"):
     return CliRunner().invoke(up.upgrade, list(args), input=answer)
 
 
+@pytest.fixture
+def real_job(install, monkeypatch):
+    """The ``install`` fixture with the real job behind the offer: record, locks and cutover are real, the
+    programs are faked."""
+    make_install(install.root)
+    patch_controldata(monkeypatch.setattr)
+    monkeypatch.delenv(pg_job.FAIL_VALIDATION_ENV, raising=False)
+    steps = FakeSteps(install.root)
+    monkeypatch.setattr(pg_job, "LocalSteps", lambda root, say: steps)
+    monkeypatch.setattr(pg, "_job", lambda: pg_job)
+    return steps
+
+
+@posix_only
+@pytest.mark.parametrize("auto", [False, True])
+def test_a_finished_upgrade_is_not_called_pending(install, real_job, auto):
+    assert invoke().exit_code == 0
+    assert read_state(install.root).phase.value == "retained"
+
+    again = invoke(*(["--auto"] if auto else []))
+
+    assert again.exit_code == 0, again.exception
+    assert "[y/N]" not in again.output and "[pg-major] pending" not in again.output
+    if auto:
+        assert "pg-major" not in again.output and "--finalize" not in again.output
+    else:
+        assert "PostgreSQL 19 upgrade is done" in again.stdout
+        assert "PostgreSQL 17 copy is kept" in again.stdout and "nx backup" in again.stdout
+        assert f"{pg_upgrade_command(17, install.root)} --finalize" in again.stdout
+
+
+@posix_only
+@pytest.mark.parametrize("phase", ["admitted", "swapping", "rolling_back"])
+def test_a_failure_past_the_swap_names_apply(install, real_job, monkeypatch, phase):
+    """``nx upgrade`` does not resume a recorded upgrade, so "run it again" would be the wrong remedy."""
+    if phase == "admitted":
+        def fail():
+            raise RuntimeError("the service did not answer")
+
+        real_job.hooks["smoke_live_19"] = fail
+    else:
+        real, renames = cutover.replace_with_retry, []
+
+        def rename(src, dst, **kwargs):
+            renames.append(src)
+            if len(renames) > 1:  # Ctrl-C leaves the swap half done; a disk that stays gone, the rollback of it
+                raise KeyboardInterrupt if phase == "swapping" else OSError("the disk went away")
+            real(src, dst, **kwargs)
+
+        monkeypatch.setattr(cutover, "replace_with_retry", rename)
+
+    result = invoke()
+
+    assert result.exit_code == 1, result.output
+    assert read_state(install.root).phase.value == phase
+    assert f"Run `{pg_upgrade_command(17, install.root)} --apply`" in result.output
+    assert "Run `nx upgrade` again" not in result.output
+
+
+def test_no_heartbeat_over_the_consent_prompt(install, monkeypatch):
+    """The prompt waits as long as the user takes; a redraw meanwhile would write over it."""
+    now, echoed, stream = [0.0], [], io.StringIO()
+    reporter = StepReporter(1, echo=echoed.append, stream=stream, tty=True, clock=lambda: now[0], ticker=no_ticker)
+    with reporter.step("Run the upgrade ladder's data steps") as step:
+        def answer_after_an_hour(*_args, **_kwargs):
+            now[0] += 3600
+            step.tick()
+            return False
+
+        setattr_in(monkeypatch, pg, "click.confirm", answer_after_an_hour)
+        pg.offer_pg_major(dry_run=False, auto_mode=False, skip_t3=False, assume_yes=False)
+
+        assert not [line for line in echoed if "elapsed" in line] and "elapsed" not in stream.getvalue()
+        step.tick()
+        assert [line for line in echoed if "elapsed" in line]  # it beats again after the answer
+
+
 @pytest.mark.parametrize("answer", ["n\n", "\n", "y\n"])
 def test_only_explicit_yes_starts_job(install, answer):
     result = invoke(answer=answer)
     assert result.exit_code == 0, (result.output, result.exception)
-    for word in ("918000000", "9000000000", "1500000000", "estimate", "Upgrade PostgreSQL 17 to 19? [y/N]"):
+    for word in ("875.5 MiB", "8.4 GiB", "1.4 GiB", "estimate", "Upgrade PostgreSQL 17 to 19? [y/N]"):
         assert word in result.output
     if answer == "y\n":
         assert install.calls == ["plan", "run", "ladder"]
@@ -101,7 +188,7 @@ def test_the_prompt_says_what_an_earlier_copy_holds_and_when_it_goes(install):
     install.plan.next_action = "upgrade (--apply). A copy is kept; the next --apply removes it just before it copies"
     result = invoke(answer="n\n")
     assert result.exit_code == 0, result.exception
-    assert f"reclaimable {2 * 1024**3}" in result.output and "removes it just before it copies" in result.output
+    assert "reclaimable 2.0 GiB" in result.output and "removes it just before it copies" in result.output
 
 
 def test_a_run_that_rolled_back_says_what_the_copy_holds(install):
@@ -109,6 +196,7 @@ def test_a_run_that_rolled_back_says_what_the_copy_holds(install):
     install.api.status = lambda root: SimpleNamespace(reclaimable_bytes=1024**3)
     result = invoke()
     assert result.exit_code == 1 and "1.0 GiB" in result.output and "next --apply removes it" in result.output
+    assert "Run `nx upgrade` again" in result.output  # rolled back: the offer comes round again
 
 
 def test_busy_defers(install, monkeypatch):
