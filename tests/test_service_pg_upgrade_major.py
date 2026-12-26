@@ -167,11 +167,11 @@ def test_conflict(tmp_path, job, args):
 
 
 def test_status(tmp_path, job):
-    assert json.loads(invoke(tmp_path, "--status").output)["job"]["phase"] is None
+    assert json.loads(invoke(tmp_path, "--status").stdout)["job"]["phase"] is None
     state = job[0].status(tmp_path)
     state.phase = "retained"
     job[0].status = lambda root: state
-    row = json.loads(invoke(tmp_path, "--status").output)
+    row = json.loads(invoke(tmp_path, "--status").stdout)
     assert row["job"]["phase"] == "retained" and row["state"] == "unknown"
     assert row["job"]["reclaimable_bytes"] == 0
     assert not job[1]
@@ -251,7 +251,7 @@ def test_apply_then_rollback_through_the_real_job(real):
         assert line in back.output
     assert (real.root / "postgres.next").is_dir()
 
-    row = json.loads(invoke(real.root, "--status").output)
+    row = json.loads(invoke(real.root, "--status").stdout)
     assert row["job"]["reclaimable_bytes"] > 0 and row["phase"] == "restored"
     shown = invoke(real.root)
     assert f"reclaimable {row['job']['reclaimable_bytes']}" in shown.output
