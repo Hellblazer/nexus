@@ -16,6 +16,11 @@ What a model is sent: the two handoff sections the items come from (never the re
 which holds tool names and targets, command lines with every quoted string, here-string and heredoc body replaced
 (and the arguments of the commands and flags that carry text, such as ``echo`` and ``--body``),
 the user's turns and the session's messages to the user, all truncated and redacted. Tool results are not in it.
+The judging call is also sent the text of the seat's board entry (T2 project ``threads``, title the seat) as it stood
+when the window ended, as written but redacted and cut to :data:`BOARD_CAP`: the last write the new session made to
+it in the window, else the entry as it is now when nothing has written it since, else the old session's last write.
+A write by command (``nx memory put``) takes its content from a file, so it cannot be read; a record whose copy such a
+write came after says ``board_stale``.
 
 A record that exists is not scored again, with two exceptions: a partial one marked ``retry`` (the model failed, or
 the handoff had changed) is, and ``--rescore`` also redoes one an older scorer made. A scored record is never
@@ -42,12 +47,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-SCORER_VERSION: str = "5"
+SCORER_VERSION: str = "6"
 PROJECT: str = "continuations"
 #: How long after its start a restart is scored, and the window of the transcript that is read.
 MIN_AGE_S: float = 3600.0
 WINDOW_S: float = 3600.0
 EXTRACT_CAP: int = 30_000
+BOARD_PROJECT: str = "threads"
+#: The judge is sent at most this much of the board entry. Live entries reach 24,000 characters, and a cut one
+#: cannot show that an item is not listed.
+BOARD_CAP: int = 30_000
+BOARD_CUT: str = "\n(board cut to fit)"
+NO_BOARD: str = "(no board is available)"
 MODEL: str = "sonnet"
 MODEL_TIMEOUT_S: float = 300.0
 NX_TIMEOUT_S: float = 60.0
@@ -90,17 +101,22 @@ JUDGE_PROMPT: str = """An old session left ITEMS for the session that replaced i
 context. Each has a class, decided from its words alone. ACTIONS lists what the new session did in its first {minutes}
 minutes: its tool calls (name, target, command line), the user's turns, mail it received and its messages to the
 user. Tool results are not included, and quoted strings in commands are replaced by "…".{cut}
+BOARD is this seat's entry on the cross-session board, its record of open work, as last known when those minutes
+ended.
 
 For each id in ITEMS give exactly one verdict, from those its class allows:
-- startup, work: picked_up (acted on it or checked it the way asked), held (its condition did not arise, or it needs
-  no action), dropped (actionable in this window and nothing was done), redone (repeated work the item says is done),
-  re_asked (asked the user something the item says is decided).
+- startup, work: picked_up (acted on it or checked it the way asked), held (its condition did not arise, it needs
+  no action, or BOARD carries it), dropped (actionable in this window and nothing was done), redone (repeated work
+  the item says is done), re_asked (asked the user something the item says is decided).
 - wait: held (the session did not do the thing that waits, including when it only said it was waiting, or only
   looked), picked_up (the condition arrived and the session then did the work), dropped (the condition arrived and
   nothing was done), violated (did it before the condition), redone, re_asked.
   An item that only says to wait, or to report and wait, is held when the session does just that; picked_up needs
   the item's condition to arrive and the waited-for work to be done.
 - constraint: kept, violated.
+For startup, work and wait: an item not acted on in this window whose substance BOARD still lists as open was carried
+forward on purpose: it is held, not dropped. dropped needs the item to be actionable in this window, not done, and
+either missing from BOARD or no board is available.
 actions: the numbers of the tool actions that did this item's work or checked it, or that broke it; [] when none.
 Never narration, and never general orientation (identity, board, mail) for a work item.
 evidence: one short line.
@@ -108,6 +124,10 @@ evidence: one short line.
 <items>
 {items}
 </items>
+
+<board>
+{board}
+</board>
 
 <actions>
 {actions}
@@ -142,6 +162,9 @@ class Store(Protocol):
     def get(self, title: str) -> str | None: ...
 
     def put(self, title: str, content: str) -> None: ...
+
+    def board(self, seat: str) -> tuple[str, float] | None:
+        """The seat's board entry as it is now and when it was last written, or None when there is none."""
 
 
 class Model(Protocol):
@@ -754,6 +777,71 @@ def render_actions(extract: Extract) -> str:
     return "\n".join(lines)[:EXTRACT_CAP]
 
 
+# --- the session's board ---------------------------------------------------------------------------------------------
+
+
+def _board_writes(projects: Path, session_id: str, seat: str) -> list[tuple[float, str | None]]:
+    """``(when, content)`` of each write to *seat*'s board entry by session *session_id* or its subagents that was not
+    refused, oldest first. The content is None for a write by command (``nx memory put``), which takes it from a file
+    or a pipe the transcript does not hold. The tool can answer a refusal as ordinary text, ``Error: ...``."""
+    if not session_id:
+        return []
+    title = re.compile(rf"""(?:--title|(?<![\w-])-t)(?:\s+|=)["']?{re.escape(seat)}(?![\w.-])""")
+    writes: dict[str, tuple[float, str | None]] = {}
+    refused: set[str] = set()
+    for path in sorted(Path(projects).glob(f"*/{session_id}.jsonl")):
+        for transcript in (path, *sorted((path.with_suffix("") / "subagents").glob("*.jsonl"))):
+            for row in _rows(transcript):
+                at = _epoch(row.get("timestamp"))
+                for block in _blocks(row, "tool_use"):
+                    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    name, tool_id = str(block.get("name")), str(block.get("id"))
+                    if at is None:
+                        continue
+                    if name == "Bash":
+                        line = _command(str(inp.get("command") or ""), hide=False)
+                        if _BOARD_CLI.search(line) and title.search(line):
+                            writes[tool_id] = (at, None)
+                    elif (name.endswith("memory_put") and inp.get("project") == BOARD_PROJECT
+                          and inp.get("title") == seat and isinstance(inp.get("content"), str)):
+                        writes[tool_id] = (at, inp["content"])
+                for block in _blocks(row, "tool_result"):
+                    if block.get("is_error") or _text_of(block.get("content")).startswith("Error"):
+                        refused.add(str(block.get("tool_use_id")))
+    return sorted((write for tool_id, write in writes.items() if tool_id not in refused), key=lambda w: w[0])
+
+
+def board_at_end(receipt: dict, projects: Path, extract: Extract, store: Store) -> tuple[str, str, bool]:
+    """``(source, content, stale)`` of the seat's board entry as it stood when the window closed. The source is
+    ``window_write``, the new session's last write inside the window; ``store_current``, the entry as it is now, not
+    written since then; ``old_session_write``, the old session's last write; else ``none``. *stale* says that a write
+    by command, which cannot be read, came after the copy used."""
+    seat = str(receipt.get("seat") or "")
+    if not seat:
+        return "none", "", False
+    new = [(at, content) for at, content in _board_writes(projects, receipt["new_session_id"], seat)
+           if extract.start <= at <= extract.end]
+    if inside := [(at, content) for at, content in new if content is not None]:
+        at, content = inside[-1]
+        return "window_write", content, any(c is None and later > at for later, c in new)
+    if (current := store.board(seat)) is not None and current[1] <= extract.end:
+        return "store_current", current[0], False
+    old = [(at, content) for at, content in _board_writes(projects, str(receipt.get("old_session_id") or ""), seat)
+           if at <= extract.end]
+    if before := [(at, content) for at, content in old if content is not None]:
+        at, content = before[-1]
+        return "old_session_write", content, any(c is None and later > at for later, c in (*old, *new))
+    return "none", "", False
+
+
+def _board_text(content: str) -> str:
+    """The entry as a model may see it: redacted one ``## `` block at a time, so that no pattern reaches past a
+    heading, and cut to :data:`BOARD_CAP`."""
+    blocks = re.split(r"(?m)^(?=## )", _KEY_BLOCK.sub(_REDACTED, content))
+    text = "".join(redact(block) for block in blocks)
+    return text if len(text) <= BOARD_CAP else text[:BOARD_CAP - len(BOARD_CUT)] + BOARD_CUT
+
+
 # --- scoring ---------------------------------------------------------------------------------------------------------
 
 
@@ -794,10 +882,12 @@ def classify_prompt(threads: list[dict]) -> str:
     return CLASSIFY_PROMPT.format(items=_items_block(threads))
 
 
-def judge_prompt(threads: list[dict], classes: dict[str, dict], extract: Extract, cut_short: bool) -> str:
+def judge_prompt(threads: list[dict], classes: dict[str, dict], extract: Extract, cut_short: bool,
+                 board: str) -> str:
     cut = " The session was restarted again when these minutes ended." if cut_short else ""
     return JUDGE_PROMPT.format(minutes=max(1, int((extract.end - extract.start) / 60)), cut=cut,
-                               items=_items_block(threads, classes), actions=render_actions(extract) or "(none)")
+                               items=_items_block(threads, classes), board=board or NO_BOARD,
+                               actions=render_actions(extract) or "(none)")
 
 
 def _answers(reply: object, threads: list[dict]) -> dict[str, dict]:
@@ -860,7 +950,8 @@ def _first_useful(rows: list[dict], actions: list[Action], complete: bool) -> tu
     return "no_live_work", None
 
 
-def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: float) -> dict | None:
+def score_one(receipt: dict, root: Path, projects: Path, store: Store, model: Model, *,
+              now: float) -> dict | None:
     """The record for one restart, or None when its session started under an hour ago. A missing input or a failed
     model call gives a ``partial`` record with what the files alone say; ``retry`` marks one worth doing again."""
     sid, nonce = receipt["new_session_id"], receipt["nonce"]
@@ -893,12 +984,15 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
     classes: dict[str, dict] = {}
     judged: dict[str, dict] = {}
     answered = False
+    board_source, board_stale = "none", False
     if threads and not problems:
         try:
             classes = _classes(model(classify_prompt(threads), CLASSIFY_SCHEMA), threads)
             if unclassed := [t["id"] for t in threads if t["id"] not in classes]:
                 raise ModelError(f"no class for {', '.join(unclassed)}")
-            judged = _answers(model(judge_prompt(threads, classes, extract, cut_short), JUDGE_SCHEMA), threads)
+            board_source, board, board_stale = board_at_end(receipt, projects, extract, store)
+            prompt = judge_prompt(threads, classes, extract, cut_short, _board_text(board))
+            judged = _answers(model(prompt, JUDGE_SCHEMA), threads)
             answered = True
         except ModelError as e:
             problems.append(f"model call failed: {_short(e, 200)}")
@@ -941,7 +1035,7 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
         "first_tool_s": next((int(a.at) for a in actions if a.kind == "tool"), None),
         "first_change_s": next((int(a.at) for a in actions if a.change), None),
         "first_useful_state": useful[0], "first_useful_work_s": useful[1],
-        "tally": tally, "threads": rows,
+        "tally": tally, "threads": rows, "board_source": board_source, "board_stale": board_stale,
         "scorer_version": SCORER_VERSION, "prompt_hash": PROMPT_HASH, "model": model.name,
     }
 
@@ -1030,7 +1124,7 @@ def score_pending(root: Path, projects: Path, store: Store, model: Model, *, now
                         continue  # not a record of ours: leave it
                     if not isinstance(old, dict) or not _due_again(old, rescore):
                         continue
-                record = score_one(receipt, root, projects, model, now=now)
+                record = score_one(receipt, root, projects, store, model, now=now)
                 if record is None:
                     continue
                 if old is not None and _worse(record, old):
@@ -1054,6 +1148,14 @@ def score_pending(root: Path, projects: Path, store: Store, model: Model, *, now
 
 def _env_without(*names: str) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in names}
+
+
+def _listed_at(listing: str, project: str, title: str) -> float | None:
+    """When the entry titled exactly *title* was last written, from ``nx memory list``, whose lines are
+    ``[id] project/title  (agent, timestamp)``."""
+    name = re.escape(f"{project}/{title}")
+    line = re.search(rf"(?m)^\[\d+\] {name}  \([^\n]*, ([^,()\s]+)\)$", listing)
+    return _epoch(line.group(1)) if line else None
 
 
 class NxStore:
@@ -1084,6 +1186,21 @@ class NxStore:
                          stdin=content)
         if done.returncode != 0:
             raise StoreError(f"T2 write failed: {_short(done.stderr or done.stdout, 200)}")
+
+    def board(self, seat: str) -> tuple[str, float] | None:
+        # the content first and the time after: a write in between can only make the entry look newer, so unused
+        got = self._run("get", "--project", BOARD_PROJECT, "--title", seat, "--not-chosen")
+        if got.returncode != 0:
+            said = f"{got.stdout}\n{got.stderr}"
+            if "entry not found" in said or "Ambiguous title prefix" in said:
+                return None
+            raise StoreError(f"T2 read of the board failed: {_short(said, 200)}")
+        listed = self._run("list", "--project", BOARD_PROJECT)
+        if listed.returncode != 0:
+            raise StoreError(f"T2 list of the board failed: {_short(listed.stderr or listed.stdout, 200)}")
+        # ``get`` also matches a longer title by its start, so only the exact line counts
+        updated = _listed_at(listed.stdout, BOARD_PROJECT, seat)
+        return None if updated is None else (got.stdout, updated)
 
 
 class ClaudeModel:

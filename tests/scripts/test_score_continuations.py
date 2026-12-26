@@ -172,6 +172,9 @@ class FakeStore:
     def put(self, title: str, content: str) -> None:
         self.records[title] = content
 
+    def board(self, seat: str) -> tuple[str, float] | None:
+        return None
+
 
 IDS = ("N1", "N2", "T1", "T2", "T3", "T4")
 #: What the classifier says about HANDOFF's items.
@@ -502,7 +505,7 @@ def test_a_scored_restart_is_one_record_that_can_be_audited(home) -> None:
     assert list(store.records) == [f"marginalia-{NONCE}"]
     record = _record(store)
     assert record["status"] == "scored" and record["retry"] is False
-    assert record["scorer_version"] == sc.SCORER_VERSION == "5"
+    assert record["scorer_version"] == sc.SCORER_VERSION == "6"
     assert (record["seat"], record["identity"], record["generation"]) == ("marginalia", "i5", 36)
     assert (record["old_session_id"], record["new_session_id"]) == (OLD, NEW)
     assert record["restart_at"] == "2026-12-25T18:00:10Z"
@@ -713,13 +716,13 @@ def test_rescore_overwrites_a_record_from_an_older_scorer_under_the_same_title(h
     _old_record(store)
     assert _run(home, store, FakeModel()) == [], "not without --rescore"
     _run(home, store, FakeModel(), rescore=True)
-    assert list(store.records) == [f"marginalia-{NONCE}"] and _record(store)["scorer_version"] == "5"
+    assert list(store.records) == [f"marginalia-{NONCE}"] and _record(store)["scorer_version"] == "6"
 
 
 def test_a_record_from_a_newer_scorer_is_left_alone(home) -> None:
     home.restart(rows=_rows())
     store = FakeStore()
-    _old_record(store, scorer_version="6")
+    _old_record(store, scorer_version="7")
     assert _run(home, store, FakeModel(), rescore=True) == []
 
 
