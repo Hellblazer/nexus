@@ -21,7 +21,7 @@ from nexus.db.pg_upgrade.local_steps import LocalSteps, SourceFacts
 SOURCE_ID, TARGET_ID = "123", "456"
 OMITTED = ("voyage-code-3",)
 OLD_ARCHIVE, NEW_ARCHIVE = b"old-bundle", b"new-bundle"
-OK = SimpleNamespace(ok=True, failures=(), repaired=())
+OK = SimpleNamespace(ok=True, failures=(), repaired=(), probes=())
 
 
 def control(identifier: str) -> str:
