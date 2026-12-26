@@ -24,6 +24,9 @@ from typing import Any
 #: The manifest's name is the archive's name plus this.
 MANIFEST_SUFFIX = ".manifest.json"
 MANIFEST_VERSION = 1
+#: Where ``nx backup`` writes by default: this directory under the user's home, outside the engine's data
+#: directory. Here, not beside the dump code, so a reader of the archives does not import the thing that makes them.
+BACKUP_DIRNAME = "nexus-backups"
 
 #: Tables counted per transaction, so one transaction never holds a lock on every partition of a large store.
 _COUNT_BATCH = 200

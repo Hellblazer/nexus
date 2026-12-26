@@ -26,7 +26,7 @@ import structlog
 
 from nexus._winsec import make_user_dir, open_private
 from nexus.backup import verify as backup_verify
-from nexus.backup.pg_backup import BACKUP_DIRNAME
+from nexus.backup.manifest import BACKUP_DIRNAME
 from nexus.backup.verify import VerifiedBackup
 from nexus.daemon import binary_install, replace_quiesce
 from nexus.daemon.pg_bundle_next import StagedBundle, next_bundle_root, stage_next

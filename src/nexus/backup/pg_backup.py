@@ -51,13 +51,18 @@ from typing import Any
 
 import structlog
 
-from nexus.backup.manifest import BackupManifest, ManifestError, count_tables, manifest_path, sha256_file
+from nexus.backup.manifest import (
+    BACKUP_DIRNAME,
+    BackupManifest,
+    ManifestError,
+    count_tables,
+    manifest_path,
+    sha256_file,
+)
 from nexus.redact import redact_credentials
 
 _log = structlog.get_logger(__name__)
 
-#: The default destination directory, under the user's home and outside the engine's data directory.
-BACKUP_DIRNAME = "nexus-backups"
 #: pg_dump gets this long to reach the cluster before it gives up (seconds).
 _CONNECT_TIMEOUT_S = "10"
 _SIZE_QUERY_TIMEOUT_S = 30.0
