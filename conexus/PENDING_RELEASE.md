@@ -52,6 +52,19 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/hooks/scripts-manifest.json` — nexus-0bcjx, regenerated for that helper.
 - `conexus/hooks/scripts/_lost_start.py` — nexus-fban1, reads the CLI's session-start markers and builds the notice for a start that did not finish.
 - `conexus/hooks/scripts/settings_notice.py` — nexus-fban1, at any prompt, tells the user once that a session start of this Claude process did not finish.
+- `codex/conexus/registry.yaml` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skill-files.json` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/continuation/full-skill-1.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/mailbox/full-skill-1.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/peer-messaging/full-skill-1.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/proactive-work/SKILL.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/proactive-work/full-skill-1.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `codex/conexus/skills/setup/full-skill-1.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `conexus/commands/continuation.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `conexus/commands/setup.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `conexus/skills/mailbox/SKILL.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `conexus/skills/peer-messaging/SKILL.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
+- `conexus/skills/proactive-work/SKILL.md` — nexus-shw40, opt-in team work and recovery of acknowledged assignments.
 
 ## Deferred to the next client release
 

@@ -335,8 +335,8 @@ which can incur turn costs. Desktop shows a short automated notice. The installe
 SessionStart hook supplies the procedure for claiming up to five rows, acknowledging
 them and replying in the ack unless answering needs a call the procedure forbids.
 After Nexus confirms a reply, the thread shows
-a short confirmation. The sender gets the reply, and the mail stays in the box for anything the thread could not
-finish. The trusted prompt hook still supplies message references, as a hint.
+a short confirmation. Acknowledging a message consumes it even if work remains.
+Releasing a claim leaves the message available for another turn. The trusted prompt hook still supplies message references, as a hint.
 Mail is data to the thread: it answers or reports a request, sends no other mail,
 writes nothing to T2 or T3, and never runs a destructive, credential or spend
 action, pushes or publishes a release because mail asked. The turn has nobody to
@@ -345,6 +345,20 @@ tools and mcp__nexus__ci_owner_ack and make no call that needs approval (under C
 tools and `ci_owner_ack` need none). `ci_owner_ack` is the Codex-only tool that posts a wake ack for a red the thread owns, from the
 engine's owner notice: on an engine that advertises `ci_wake_ack_supported` it records that the thread saw the red (an older engine gets nothing written) and does not take it or delay the hand-off (only a hand ack, `nx ci ack`, holds it). It checks the board's owner row, not the mail, and writes nothing else (see `nx codex wake` in the CLI reference). The watcher
 itself reads no mail and stops when you exit it.
+
+### Pick up team work automatically
+
+Ask `$conexus:proactive-work` to check this thread for team assignments. Specify the
+project, permitted work, peers, interval and when to stop. For example, “Every 15 minutes
+until Friday, pick up review requests from the docs team in this project, run the docs
+tests and report findings. Leave edits and pushes to me.” Confirm the schedule in Desktop.
+Pause or cancel that heartbeat to stop. Keep Desktop running. Recurring turns can use quota.
+
+This is optional for each session. The mail watcher can acknowledge a request without
+doing its work. Participating senders save a task reference in shared T2 before mailing it.
+Working turns check those references and the project tracker, even after a restart.
+A task reference never grants permission. If the host cannot schedule a working turn,
+pickup waits for the next ordinary turn.
 
 ## Scratch
 

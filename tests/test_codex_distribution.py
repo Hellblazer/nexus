@@ -72,6 +72,19 @@ def test_codex_mail_distinguishes_waiting_from_waking(delivered_skills: Path, na
     assert "claimant" not in request and "lease_s" not in request
 
 
+def test_proactive_handoff_examples_ship_in_both_plugins(delivered_skills: Path) -> None:
+    source = ROOT / "conexus/skills/proactive-work/SKILL.md"
+    examples = _handoff_examples(source)
+    assert _handoff_examples(delivered_skills / "proactive-work/SKILL.md") == examples
+    assert examples["offer"]["project"] == examples["list"]["project"] == "handoffs-i123"
+    assert examples["offer"]["title"] != examples["progress"]["title"] == examples["done"]["title"]
+    assert examples["list"].get("title", "") == ""
+
+
+def _handoff_examples(path: Path) -> dict[str, dict]:
+    return json.loads(skill_text(path).split("```json\n", 1)[1].split("```", 1)[0])
+
+
 def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
         delivered_skills: Path, t2_service_env: str, tmp_path: Path) -> None:
     """Run the rendered example through Codex's thread metadata, including a fenced claim."""
@@ -101,7 +114,14 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             assert mailbox.startswith("mailbox/i")
             me = mailbox.removeprefix("mailbox/")
             request = json.loads(example.replace("i123", me))
-            await call(sender, "mailbox_send", to=me, body="older", correlation_id="other")
+            # Persist the sender's reference before notification. Use the shipped
+            # examples, scoped to this receiver and a unique assignment.
+            handoff = _handoff_examples(delivered_skills / "proactive-work/SKILL.md")
+            key = uuid.uuid4().hex
+            args = json.loads(json.dumps(handoff).replace("i123", me).replace("task42", key))
+            stored, = await call(sender, "memory_put", **args["offer"])
+            assert stored.startswith("Stored:"), stored
+            await call(sender, "mailbox_send", to=me, body="older", correlation_id=key)
             first, = map(json.loads, await call(owner, "tuple_rd", **request))
             sent, = map(json.loads, await call(sender, "mailbox_send", to=me, body="reply", correlation_id="wanted"))
             assert sent["from"] != me and sent["to"] == me
@@ -115,6 +135,26 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             await call(owner, "tuple_release", claim_id=claim["claim_id"], claimant=me)
             retained = list(map(json.loads, await call(owner, "tuple_rd", **request)))
             assert [(r["id"], r["claim_state"]) for r in retained] == [(first["id"], None), (row["id"], None)]
+
+            # A receipt-only wake consumes the message without doing the work.
+            claim, = map(json.loads, await call(owner, "tuple_in", subspace=mailbox, keys_pattern={"to": me},
+                                               claimant=me, lease_s=120))
+            assert claim["tuple"]["dims"]["correlation_id"] == key
+            receipt, = await call(owner, "tuple_ack", claim_id=claim["claim_id"], claimant=me)
+            assert receipt.startswith("Acked claim"), receipt
+            assert all(json.loads(r)["id"] != first["id"] for r in await call(owner, "tuple_rd", **request))
+
+            # A later turn can discover the offer with only its identity, and
+            # progress updates leave the original sender's record intact.
+            listing, = await call(owner, "memory_get", **args["list"])
+            assert args["offer"]["title"] in listing and args["progress"]["title"] not in listing
+            for step in ("progress", "done"):
+                result, = await call(owner, "memory_put", **args[step])
+                assert result.startswith("Stored:"), result
+                current, = await call(owner, "memory_get", **args["list"], title=args["progress"]["title"])
+                assert args[step]["content"] in current
+            original, = await call(owner, "memory_get", **args["list"], title=args["offer"]["title"])
+            assert args["offer"]["content"] in original
 
     asyncio.run(exercise())
 

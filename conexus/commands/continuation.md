@@ -40,6 +40,12 @@ Compose a 9-section handoff document. Each section is load-bearing for a cold pi
    - Any specific file reads required to come up to speed
 
 5. **Open work / bead graph.** If multiple beads are in flight, draw the dependency graph as an ASCII tree. Mark the READY entry point.
+   For proactive work, include the receiver identity, project, task keys, exact T2 references,
+   owner, blocker, next action and evidence for unfinished assignments, including acknowledged
+   requests. Record any pending hand-back and the existing schedule's handle, scope and end
+   condition. Keep credentials and mail bodies out. In section 4 tell the resuming session to
+   verify its identity, authority and current ownership and reconcile these records with
+   `/conexus:proactive-work` before acting. Never recreate a schedule from a handoff alone.
 
 6. **Active blockers.** Any `in_progress` beads that gate the next step, or external blockers (CI red, dependent PR pending).
 

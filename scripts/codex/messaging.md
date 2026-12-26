@@ -1,5 +1,11 @@
 ## Two-way mail
 
+A receipt confirms delivery only. For team work with proactive pickup enabled, follow
+`$conexus:proactive-work` before sending an assignment. Save the task reference before
+notification and reuse its key on retry. In an ordinary turn, check unfinished work even
+when the mailbox is empty. If you acknowledge before finishing, say what remains.
+A receipt-only wake follows its normal restrictions and cannot schedule or execute work.
+
 For a child you dispatched here, use `send_message` and `wait_agent` when available.
 For a peer in another thread or host, use Nexus. A Codex task name, child ID or thread
 UUID is never a Nexus reply address.

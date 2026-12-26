@@ -6,6 +6,12 @@ effort: low
 
 # Mailbox
 
+A receipt confirms delivery only. For team work with proactive pickup enabled, follow
+`/conexus:proactive-work` before sending an assignment. Save the task reference before
+notification and reuse its key on retry. In an ordinary turn, check unfinished work even
+when the mailbox is empty. If you acknowledge before finishing, say what remains.
+A receipt-only wake follows its normal restrictions and cannot schedule or execute work.
+
 Consumer of `mailbox/<address>` tuple-space messaging, addressed to an agent id or an identity id (the cross-instance request and ack go to the receiver's identity; a session id and a `ListAgents` name are no longer addresses).
 
 ## When This Skill Activates
