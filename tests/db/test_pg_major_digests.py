@@ -74,7 +74,8 @@ def test_every_reader_takes_the_record_made_from_either_form(
     assert probe.actions == ["control", "start", "query", "fast"]
 
     row = json.loads(st.state_path(tmp_path).read_text())
-    st.state_path(tmp_path).write_text(json.dumps({**row, "phase": Phase.RETAINED.value}))
+    times = {**row["phase_times"], Phase.ADMITTED.value: 1.0, Phase.RETAINED.value: 2.0}
+    st.state_path(tmp_path).write_text(json.dumps({**row, "phase": Phase.RETAINED.value, "phase_times": times}))
     pending = pg_bundle_dest(tmp_path).parent / "pg19-pending" / pg_bundle_asset_name()
     assert st.bundle_change_refusal(tmp_path, pending) is None
     assert st.bundle_change_refusal(tmp_path, pg_bundle_dest(tmp_path)) is not None
