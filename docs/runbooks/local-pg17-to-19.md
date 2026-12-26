@@ -1,8 +1,9 @@
 # Upgrade a local PostgreSQL 17 cluster to 19
 
 Use this procedure for a Nexus-managed local cluster on Linux or macOS.
-**Schedule downtime for the copy and validation.** Search and indexing stop
-during the migration. You can postpone it and keep working on PostgreSQL 17.
+**Schedule downtime for the copy and validation.** The storage service is
+down during the migration, so search, indexing, memory, scratch and tuples
+all stop. You can postpone it and keep working on PostgreSQL 17.
 
 On Windows, keep the current cluster until the Windows migration ships.
 For an older source, follow [A local cluster older than PostgreSQL 17](local-cluster-older-than-pg17.md).
@@ -28,10 +29,15 @@ target without switching clusters. Leave out `--old-bin` for a 17 source.
   the bundles. The free-space check on the data volume requires 1.1 times
   the current data size plus the extracted 19 bundle and 1 GiB. A 19 copy
   that an earlier rollback left counts as free for the new copy, though the
-  bundle has to fit before that copy is removed. Allow 256 MiB for working logs. Separately reserve room for a backup and a
-  temporary restore of the Nexus database.
-* **Time.** Use the estimate for this machine. A 918 MB lab cluster took
-  about 3 to 4 seconds for the copy alone. Reading the source, collecting
+  bundle has to fit before that copy is removed. A run that fails or rolls
+  back keeps the downloaded 19 archive in `service/pg19-pending`, and a
+  rollback after the switch also keeps the unpacked 19 binaries at
+  `pg-bundle.next`; both stay for the next attempt. Allow 256 MiB for
+  working logs. Separately reserve room for a backup and a temporary
+  restore of the Nexus database.
+* **Time.** The plan's figure is a lab speed scaled by the size of your
+  data, for the copy alone. A 918 MB lab cluster took about 3 to 4 seconds
+  to copy. Reading the source, collecting
   statistics, checking indexes and comparing searches add downtime. A
   store with many indexes can spend longer checking them than copying data.
 * **Refusals.** Resolve each reported issue before retrying. Use refreshed
@@ -95,7 +101,7 @@ to start. Wait for a running job to finish before issuing another command.
 
 | Recorded phase | What to do once the job has stopped |
 |---|---|
-| `planned`, `fenced`, `staged`, `copied`, `validated` | Keep the logs, correct the cause and rerun `--apply`. The job can discard the incomplete copy and start again from 17. |
+| `planned`, `fenced`, `staged`, `copied`, `validated` | Keep the logs and correct the cause. Run `nx daemon service start`: it abandons the dead run and brings 17 back. Then rerun `--apply` when you are ready; `--apply` alone also discards the incomplete copy and starts again from 17. |
 | `swapping`, `swapped` | Normal startup is blocked. Use `--apply` to finish the switch or `--rollback` to return to 17. |
 | `admitted` | Use `--apply` to finish starting and checking 19. Assume writes are possible even if the previous start reported an error. |
 | `retained` | Keep running 19 while you verify it. If finalization already started, resume with `--finalize`. |
@@ -133,9 +139,18 @@ kept data copy as reclaimable space (`job.reclaimable_bytes`), and
 `nx doctor` mentions it. It costs about one extra cluster of disk until the
 next `--apply`, which removes it after the service and PostgreSQL 17 are
 stopped, just before it makes a new copy. `--check-only` keeps it, and so
-does a run that refuses before that point. Do not rely on it as a backup.
+does a run that refuses before that point. The unpacked binaries at
+`pg-bundle.next` and the downloaded archive in `service/pg19-pending` take
+disk as well, and the next run uses them again when they are of the pinned
+release. Do not rely on the kept copy as a backup.
 
 ## Verify a backup and reclaim space
+
+From the switch to 19 until `--finalize`, the PostgreSQL bundle is frozen.
+`nx upgrade` and the bundle refresh do not replace the 19 binaries or the
+recovery archive, because `--rollback` and `--finalize` work from them.
+`nx upgrade` also stops mentioning the migration as pending; it says the
+upgrade is done and names `--finalize`.
 
 **Starting finalization ends the rollback window.** First run the service
 successfully on 19. Make a fresh backup outside the migration directories
@@ -166,9 +181,10 @@ they stay off. Enabling them later with PostgreSQL 19's
 `pg_checksums --enable` is a separate offline operation. Plan another
 outage, take a backup and confirm a clean shutdown before doing it.
 
-* **Release N** ships the migration and offers it through `nx upgrade`.
-* **N+1**, after field testing, is planned to ask on every attended run
-  while 17 remains and stop routine downloads of new 17 bundles.
+* **Release N** ships the migration. An attended `nx upgrade` asks while
+  17 remains.
+* **N+1**, after field testing, is planned to stop routine downloads of new
+  17 bundles.
 * **N+2** is planned to retire routine 17 bundle support and route older
   clusters directly to 19. Published recovery assets remain available for
   an installation that lost its 17 binaries.
@@ -176,5 +192,4 @@ outage, take a backup and confirm a clean shutdown before doing it.
 The engine's minimum PostgreSQL version stays at 17 while the managed
 service runs 17. The local retirement schedule does not change that floor.
 
-See [RDR-272](../rdr/rdr-272-postgresql-19-and-pgvector-1.md) and the
-migration plan (T2 `nexus/pg19-migration-plan-2026-12-25`, record 66449).
+See [RDR-272](../rdr/rdr-272-postgresql-19-and-pgvector-1.md) for the design.

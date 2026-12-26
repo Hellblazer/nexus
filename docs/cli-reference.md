@@ -5315,12 +5315,15 @@ nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
 nx daemon service pg-upgrade --finalize [--backup PATH]
 ```
 
-The default dry run reports prechecks, data size, free space, peak space,
-the space a kept PostgreSQL 19 copy would give back (`reclaimable`) and an
-approximate copy time based on a lab run. Allow additional time for
+The default dry run reports prechecks, data size, free space, peak space
+(the copy, and the 19 bundle while it is not yet unpacked), the space a kept
+PostgreSQL 19 copy would give back (`reclaimable`) and an approximate copy
+time, a lab speed scaled by your data size. Allow additional time for
 validation and startup. `--check-only` stages the PostgreSQL 19 bundle, runs
 the prechecks and `pg_upgrade --check` against a temporary cluster, and
-stops nothing. `--apply` starts or resumes the migration. `--apply`,
+stops nothing. `--apply` starts or resumes the migration; on a cluster that
+is already PostgreSQL 19 with no upgrade recorded, `--apply` and
+`--check-only` say so and start nothing. `--apply`,
 `--check-only`, `--rollback` and `--finalize` print a line for each step.
 
 `--status` prints JSON without starting the service. The `job` object has the
@@ -5340,7 +5343,13 @@ a second data directory. The next `--apply` removes it, just before it
 copies, after the storage service and PostgreSQL 17 have stopped. A refused
 `--apply` or `--check-only` keeps it, and the disk precheck counts its space
 as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
-report its size.
+report its size. The unpacked 19 binaries at `pg-bundle.next` and the
+downloaded archive in `service/pg19-pending` take disk as well; the next run
+uses them again when they are of the pinned release.
+
+From admission until `--finalize`, the PostgreSQL bundle is not replaced:
+`--rollback` and `--finalize` work from the 19 binaries and the recovery
+archive.
 
 Before admission use `--rollback` to restore PostgreSQL 17. After admission,
 rollback requires `--discard-writes-since-upgrade` and **loses subsequent
@@ -5952,8 +5961,10 @@ On a local PostgreSQL 17 installation on Linux or macOS, an attended
 `nx upgrade` shows the migration plan when the engine is idle and the
 prechecks permit it. Answer **y** to migrate to PostgreSQL 19. Press Enter
 or answer **n** to leave the cluster on 17 and continue the other steps.
-Search and indexing stop during the migration. The copy estimate excludes
-validation and startup.
+Search, indexing, memory, scratch and tuples stop during the migration. The
+copy estimate excludes validation and startup. After the migration, an
+attended run says the upgrade is done and that `--finalize` removes the kept
+17 copy; automatic runs say nothing about it.
 
 A busy engine, redirected input or output, `--dry-run`, `--auto`, `--skip-t3`,
 `--yes`, `NX_ASSUME_YES=1` and `NX_UPGRADE_UNATTENDED=1` leave the migration
