@@ -16,12 +16,18 @@ What a model is sent: the two handoff sections the items come from (never the re
 which holds tool names and targets, command lines with every quoted string, here-string and heredoc body replaced
 (and the arguments of the commands and flags that carry text, such as ``echo`` and ``--body``),
 the user's turns and the session's messages to the user, all truncated and redacted. Tool results are not in it.
-The judging call may also be sent one more thing: the board entry (T2 project ``threads``, title the seat) that the
-new session itself wrote inside the window, its last ``memory_put`` there, redacted and cut to :data:`BOARD_CAP`. It
-is sent only when no write by command (``nx memory put``, whose content the transcript does not hold) came after it in
-the window. No other copy of the entry is sent, since a listing the session did not write says nothing about its
-choice to carry an item. A record says ``board_sent``, with ``board_sha256`` and ``board_chars`` of the text sent and
-never the text; ``board_source`` (``window_write``, ``old_session_write``, ``none``) and ``board_stale`` say what was
+The judging call may also be sent parts of one more thing: the board entry (T2 project ``threads``, title the seat) that
+the new session itself wrote inside the window, its last ``memory_put`` there. Of that, only the sections (``#`` to
+``###``) that are new or differ from the old session's last ``memory_put`` are sent, redacted. Nothing is sent when
+either copy may have been written over since (a command that may put or delete a T2 entry, or a tool that deletes,
+replaces or merges it), when the old session left no copy, or when the text is over :data:`BOARD_CAP`. A listing the
+session did not write or change says nothing about its choice to carry an item.
+
+An item the judge holds because of the board must come with words of the text sent, which are checked; if they are not
+there the verdict is taken back. A record says ``board_sent``, with ``board_sha256``, ``board_chars`` and
+``board_sections_sent`` of ``board_sections_total``; it does not hold the board's text, except that a row's
+``board_quote`` and ``evidence`` may each quote up to about 200 characters of it. ``board_source`` (``window_write``,
+``old_session_write``, ``none``), ``board_stale``, ``board_cut`` and ``command_board_write_in_window`` say what was
 found, sent or not.
 
 A record that exists is not scored again, with two exceptions: a partial one marked ``retry`` (the model failed, or
@@ -47,7 +53,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 SCORER_VERSION: str = "6"
 PROJECT: str = "continuations"
@@ -56,11 +62,12 @@ MIN_AGE_S: float = 3600.0
 WINDOW_S: float = 3600.0
 EXTRACT_CAP: int = 30_000
 BOARD_PROJECT: str = "threads"
-#: The judge is sent at most this much of the board entry. Live entries reach 24,000 characters, and a cut one
-#: cannot show that an item is not listed.
+#: A board text longer than this is not sent: a cut one cannot show that an item is not listed. Live entries reach
+#: 24,000 characters.
 BOARD_CAP: int = 30_000
-BOARD_CUT: str = "\n(board cut to fit)"
-NO_BOARD: str = "No board written in this window is available."
+#: A quote of the board shorter than this could be found in almost any board.
+BOARD_QUOTE_MIN: int = 12
+NO_BOARD: str = "No board written in this window is available: leave board_quote and without_board empty."
 MODEL: str = "sonnet"
 MODEL_TIMEOUT_S: float = 300.0
 NX_TIMEOUT_S: float = 60.0
@@ -129,11 +136,14 @@ evidence: one short line.
 """
 
 #: Added to the judging prompt only when a board is sent; :data:`NO_BOARD` stands in its place otherwise.
-BOARD_RULE: str = """BOARD, below, is the entry the new session itself wrote to the cross-session board in these \
-minutes, its own record of open work. For startup, work and wait: an item not acted on in this window whose substance
-BOARD lists as open was carried forward: the session wrote it there, so it is held, not dropped. dropped needs the item
-to be actionable in this window, not done and not on BOARD. The evidence line of an item held because of BOARD quotes,
-in double quotes and under 200 characters, the words of the BOARD line relied on."""
+BOARD_RULE: str = """BOARD, below, holds the sections the new session itself added or changed on its board entry in \
+these minutes, its own record of open work. Nothing else on its board is shown.
+For a startup or work item that nothing was done on, and for a wait item whose condition arrived and nothing was done:
+if BOARD lists its substance as open, the session carried it forward on purpose, and it is held, not dropped. This rule
+wins over the wait rule for dropped. A wait item whose condition did not arrive is held by the wait rules alone.
+When BOARD is what makes an item held, board_quote is the words of BOARD that show it, copied exactly, several words
+and under 200 characters, and without_board is the verdict the item would have without BOARD. Leave both empty for
+every other item."""
 
 PROMPT_HASH: str = hashlib.sha256(
     (SYSTEM_PROMPT + CLASSIFY_PROMPT + JUDGE_PROMPT + BOARD_RULE + NO_BOARD).encode()).hexdigest()[:16]
@@ -149,7 +159,8 @@ CLASSIFY_SCHEMA: dict[str, Any] = _rows_schema({"class": {"type": "string", "enu
                                                 "after": {"type": "array", "items": {"type": "string"}}})
 JUDGE_SCHEMA: dict[str, Any] = _rows_schema({"verdict": {"type": "string", "enum": list(VERDICTS)},
                                              "evidence": {"type": "string"},
-                                             "actions": {"type": "array", "items": {"type": "integer"}}})
+                                             "actions": {"type": "array", "items": {"type": "integer"}},
+                             "board_quote": {"type": "string"}, "without_board": {"type": "string"}})
 
 
 class ModelError(Exception):
@@ -778,73 +789,155 @@ def render_actions(extract: Extract) -> str:
 
 # --- the session's board ---------------------------------------------------------------------------------------------
 
+#: Before each heading that opens a section of a board entry, as ``nexus.console.threads`` reads them.
+_BOARD_SECTION = re.compile(r"(?m)^(?=#{1,3} )")
+_BOARD_HEADER = re.compile(r"(?m)^(?:identity|session):.*$")
+_MEMORY_CHANGE = re.compile(r"\bmemory\W+(put|delete)\b")
 
-def _board_writes(projects: Path, session_id: str, seat: str) -> list[tuple[float, str | None]]:
-    """``(when, content)`` of each write to *seat*'s board entry by session *session_id* or its subagents, oldest
-    first. The content is None for a write by command (``nx memory put``), which takes it from a file or a pipe the
-    transcript does not hold. A refused write is left out; the tool can answer a refusal as ordinary text,
-    ``Error: ...``. A failed compound command stays: which part of it failed is not known, so its write may have
-    landed."""
+
+class _Touch(NamedTuple):
+    """One thing a session did to a board entry."""
+
+    at: float
+    content: str | None  # the text of a memory_put; None for what may have changed the entry and cannot be read
+    by_command: bool = False  # a command that wrote this seat's entry
+
+
+@dataclass
+class Board:
+    """What was found of the session's board at the end of the window, and the text to send, empty for none."""
+
+    source: str = "none"
+    stale: bool = False
+    text: str = ""
+    sections_sent: int = 0
+    sections_total: int = 0
+    cut: bool = False
+    command_write: bool = False
+
+
+def _may_change_board(command: str) -> bool:
+    """Whether *command* may have written or deleted a board entry: it names a T2 put or delete, and the ``threads``
+    project, a ``$`` expansion that could stand for it or, deleting, an ``--id``. The line is not parsed, so a mention
+    counts too: a false match only withholds a board."""
+    text = command.replace("\\\n", " ")
+    verbs = set(_MEMORY_CHANGE.findall(text))
+    return bool(verbs) and ("threads" in text or "$" in text or ("delete" in verbs and "--id" in text))
+
+
+def _wrote_by_command(command: str, seat: str) -> bool:
+    """Whether *command* runs a T2 put, outside any quoted text, and names the ``threads`` project and *seat*."""
+    text = command.replace("\\\n", " ")
+    return bool(re.search(r"\bmemory\s+put\b", _command(text, hide=True))) and "threads" in text and seat in text
+
+
+def _board_touches(projects: Path, session_id: str, seat: str) -> list[_Touch]:
+    """What session *session_id* and its subagents did that wrote, or may have written, *seat*'s board entry, oldest
+    first: each ``memory_put`` to it that was not refused, with its text (the tool can answer a refusal as ordinary
+    text, ``Error: ...``); and, with no text, each command :func:`_may_change_board` takes, whatever came of it, and
+    each tool call that deletes, replaces or merges the entry."""
     if not session_id:
         return []
-    title = re.compile(rf"""(?:--title|(?<![\w-])-t)(?:\s+|=)["']?{re.escape(seat)}(?![\w.-])""")
-    writes: dict[str, tuple[float, str | None]] = {}
+    touches: dict[str, _Touch] = {}
     refused: set[str] = set()
     compound: set[str] = set()
     for path in sorted(Path(projects).glob(f"*/{session_id}.jsonl")):
         for transcript in (path, *sorted((path.with_suffix("") / "subagents").glob("*.jsonl"))):
             for row in _rows(transcript):
                 at = _epoch(row.get("timestamp"))
-                for block in _blocks(row, "tool_use"):
-                    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    name, tool_id = str(block.get("name")), str(block.get("id"))
-                    if at is None:
-                        continue
-                    if name == "Bash":
-                        command = str(inp.get("command") or "")
-                        line = _command(command, hide=False)
-                        if _BOARD_CLI.search(line) and title.search(line):
-                            writes[tool_id] = (at, None)
-                            if _COMPOUND.search(_command(command, hide=True).strip()):
-                                compound.add(tool_id)
-                    elif (name.endswith("memory_put") and inp.get("project") == BOARD_PROJECT
-                          and inp.get("title") == seat and isinstance(inp.get("content"), str)):
-                        writes[tool_id] = (at, inp["content"])
                 for block in _blocks(row, "tool_result"):
                     if block.get("is_error") or _text_of(block.get("content")).startswith("Error"):
                         refused.add(str(block.get("tool_use_id")))
-    return sorted((write for tool_id, write in writes.items() if tool_id in compound or tool_id not in refused),
-                  key=lambda w: w[0])
+                for block in _blocks(row, "tool_use"):
+                    if at is None:
+                        continue
+                    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    name, tool_id = str(block.get("name")), str(block.get("id"))
+                    on_board = inp.get("project") == BOARD_PROJECT
+                    if name == "Bash":
+                        command = str(inp.get("command") or "")
+                        if _may_change_board(command):
+                            touches[tool_id] = _Touch(at, None, _wrote_by_command(command, seat))
+                            if _COMPOUND.search(_command(command, hide=True).strip()):
+                                compound.add(tool_id)
+                    elif not on_board:
+                        continue
+                    elif name.endswith("memory_put") and inp.get("title") == seat:
+                        if isinstance(inp.get("content"), str):
+                            touches[tool_id] = _Touch(at, inp["content"])
+                    elif (name.endswith("memory_put") and inp.get("replaces") == seat
+                          or name.endswith("memory_delete") and inp.get("title") == seat
+                          or name.endswith("memory_consolidate")):
+                        touches[tool_id] = _Touch(at, None)
+    made: list[_Touch] = []
+    for tool_id, touch in touches.items():
+        # which part of a failed compound command ran is not known; one command that failed wrote nothing
+        failed = tool_id in refused and tool_id not in compound
+        if touch.content is None:
+            made.append(touch._replace(by_command=touch.by_command and not failed))
+        elif not failed:
+            made.append(touch)
+    return sorted(made, key=lambda t: t.at)
 
 
-def board_at_end(receipt: dict, projects: Path, extract: Extract) -> tuple[str, str, bool]:
-    """``(source, content, stale)`` of the last readable write to the seat's board entry by the end of the window:
-    ``window_write`` by the new session inside the window, ``old_session_write`` by the old session, else ``none``.
-    *stale* says that a write by command came after it. Only a ``window_write`` that is not stale is sent to the
-    judge; the rest is recorded."""
+def _last_copy(touches: list[_Touch], before: float | None = None) -> tuple[_Touch | None, bool]:
+    """The last readable write among *touches* (made before *before*, when given), and whether something that cannot
+    be read came after it."""
+    copies = [t for t in touches if t.content is not None and (before is None or t.at < before)]
+    if not copies:
+        return None, False
+    return copies[-1], any(t.content is None and t.at >= copies[-1].at for t in touches)
+
+
+def _sections(content: str) -> list[str]:
+    """The sections of a board entry, the text before its first heading among them when it says more than whose the
+    entry is."""
+    return [part for part in _BOARD_SECTION.split(content) if _BOARD_HEADER.sub("", part).strip()]
+
+
+def _changed_sections(copy: str, base: str) -> list[str]:
+    """The sections of *copy* that *base* does not hold, spacing apart."""
+    held = {" ".join(section.split()) for section in _sections(base)}
+    return [section for section in _sections(copy) if " ".join(section.split()) not in held]
+
+
+def _board_text(sections: list[str]) -> str:
+    """The sections as a model may see them, each redacted on its own so that no pattern reaches past a heading."""
+    shown = []
+    for section in sections:
+        body = section.rstrip("\n")
+        shown.append(redact(_KEY_BLOCK.sub(_REDACTED, body)) + section[len(body):])
+    return "".join(shown).rstrip("\n")
+
+
+def board_at_end(receipt: dict, projects: Path, extract: Extract) -> Board:
+    """The seat's board as the window left it. ``source`` is ``window_write`` when the new session wrote it readably in
+    the window, ``old_session_write`` when only the old session's copy can be read, else ``none``; ``stale`` says that
+    something unreadable came after that copy. ``text`` holds the sections of a fresh ``window_write`` that differ from
+    a fresh copy the old session left, and is empty in every other case."""
     seat = str(receipt.get("seat") or "")
     if not seat:
-        return "none", "", False
-    source = "window_write"
-    writes = [(at, content) for at, content in _board_writes(projects, receipt["new_session_id"], seat)
-              if extract.start <= at <= extract.end]
-    if all(content is None for _at, content in writes):
-        source = "old_session_write"
-        old = _board_writes(projects, str(receipt.get("old_session_id") or ""), seat)
-        writes = [*((at, content) for at, content in old if at <= extract.end), *writes]
-    readable = [(at, content) for at, content in writes if content is not None]
-    if not readable:
-        return "none", "", False
-    at, content = readable[-1]
-    return source, content, any(later > at and other is None for later, other in writes)
-
-
-def _board_text(content: str) -> str:
-    """The entry as a model may see it: redacted one ``## `` block at a time, so that no pattern reaches past a
-    heading, and cut to :data:`BOARD_CAP`."""
-    blocks = re.split(r"(?m)^(?=## )", _KEY_BLOCK.sub(_REDACTED, content))
-    text = "".join(redact(block) for block in blocks)
-    return text if len(text) <= BOARD_CAP else text[:BOARD_CAP - len(BOARD_CUT)] + BOARD_CUT
+        return Board()
+    new = [t for t in _board_touches(projects, receipt["new_session_id"], seat)
+           if extract.start <= t.at <= extract.end]
+    old = [t for t in _board_touches(projects, str(receipt.get("old_session_id") or ""), seat) if t.at <= extract.end]
+    board = Board(command_write=any(t.by_command for t in new))
+    copy, stale = _last_copy(new)
+    if copy is None:
+        before, board.stale = _last_copy([*old, *new])
+        board.source = "none" if before is None else "old_session_write"
+        return board
+    board.source, board.stale = "window_write", stale
+    board.sections_total = len(_sections(copy.content))
+    base, base_stale = _last_copy(old, before=extract.start)
+    if stale or base is None or base_stale:
+        return board
+    changed = _changed_sections(copy.content, base.content)
+    text = _board_text(changed)
+    board.cut = len(text) > BOARD_CAP
+    if text and not board.cut:
+        board.text, board.sections_sent = text, len(changed)
+    return board
 
 
 # --- scoring ---------------------------------------------------------------------------------------------------------
@@ -929,6 +1022,20 @@ def _verdict(klass: str, row: dict, actions: list[Action]) -> dict:
             "evidence": _short(row.get("evidence") or "", 300), "numbers": numbers}
 
 
+def _rest_on_board(klass: str, row: dict, said: dict, sent: str) -> dict:
+    """Whether a held verdict rests on the board. The quote the judge gives for that is checked against the text sent;
+    when it is not there the verdict in *said* is taken back: dropped, or for a waiting item what the judge says it is
+    without the board."""
+    quote = " ".join(str(row.get("board_quote") or "").split()).strip(" \"'\u201c\u201d")
+    if not sent or said["verdict"] != "held" or not quote:
+        return {"held_by_board": False, "board_quote_verified": None, "board_quote": ""}
+    verified = len(quote) >= BOARD_QUOTE_MIN and quote in " ".join(sent.split())
+    if not verified:
+        without = row.get("without_board")
+        said["verdict"] = without if klass == "wait" and without in ALLOWED["wait"] else "dropped"
+    return {"held_by_board": True, "board_quote_verified": verified, "board_quote": _short(quote, 200)}
+
+
 def _blocked_by(tid: str, after: dict[str, list[str]], verdicts: dict[str, str]) -> str | None:
     """The dropped item *tid* sits behind, directly or through others, or None."""
     seen, todo = {tid}, list(after.get(tid, []))
@@ -945,14 +1052,15 @@ def _blocked_by(tid: str, after: dict[str, list[str]], verdicts: dict[str, str])
 
 def _first_useful(rows: list[dict], actions: list[Action], complete: bool) -> tuple[str, int | None]:
     """(state, seconds): the earliest tool action cited for a picked-up work item. ``no_live_work`` when the window
-    had no work item to pick up or drop, ``not_started`` when it had and none was picked up."""
+    had no work item to pick up or drop, ``not_started`` when it had and none was picked up. An item held because the
+    board lists it was such an item."""
     work = [r for r in rows if r["class"] == "work"]
     cited = [actions[n - 1].at for r in work if r["verdict"] == "picked_up" for n in r["numbers"]]
     if cited:
         return "measured", int(min(cited))
     if not complete or any(r["verdict"] == "picked_up" for r in work):
         return "unknown", None
-    if any(r["verdict"] in ("dropped", "redone", "re_asked") for r in work):
+    if any(r["verdict"] in ("dropped", "redone", "re_asked") or r["held_by_board"] for r in work):
         return "not_started", None
     return "no_live_work", None
 
@@ -990,15 +1098,14 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
     classes: dict[str, dict] = {}
     judged: dict[str, dict] = {}
     answered = False
-    board_source, board_stale, sent = "none", False, ""
+    board = Board()
     if threads and not problems:
         try:
             classes = _classes(model(classify_prompt(threads), CLASSIFY_SCHEMA), threads)
             if unclassed := [t["id"] for t in threads if t["id"] not in classes]:
                 raise ModelError(f"no class for {', '.join(unclassed)}")
-            board_source, board, board_stale = board_at_end(receipt, projects, extract)
-            sent = _board_text(board) if board_source == "window_write" and not board_stale else ""
-            prompt = judge_prompt(threads, classes, extract, cut_short, sent)
+            board = board_at_end(receipt, projects, extract)
+            prompt = judge_prompt(threads, classes, extract, cut_short, board.text)
             judged = _answers(model(prompt, JUDGE_SCHEMA), threads)
             answered = True
         except ModelError as e:
@@ -1011,11 +1118,12 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
         klass = classes.get(tid, {}).get("class", UNKNOWN_CLASS)
         said = (_verdict(klass, judged[tid], actions) if tid in judged
                 else {"verdict": UNSCORED, "verdict_said": "", "evidence": "", "numbers": []})
+        rests = _rest_on_board(klass, judged.get(tid, {}), said, board.text)
         tokens = _mention_tokens(thread["text"])
         rows.append({"id": tid, "kind": thread["kind"], "class": klass, "text": thread["text"],
                      "after": classes.get(tid, {}).get("after", []),
                      "actions_naming_its_ids": (sum(any(t in a.target.lower() for t in tokens) for a in actions)
-                                                if tokens else None), **said})
+                                                if tokens else None), **said, **rests})
     if answered and (unscored := [r["id"] for r in rows if r["verdict"] == UNSCORED]):
         problems.append(f"model gave no usable verdict for {', '.join(unscored)}")
         retry = True
@@ -1043,9 +1151,11 @@ def score_one(receipt: dict, root: Path, projects: Path, model: Model, *, now: f
         "first_change_s": next((int(a.at) for a in actions if a.change), None),
         "first_useful_state": useful[0], "first_useful_work_s": useful[1],
         "tally": tally, "threads": rows,
-        "board_source": board_source, "board_stale": board_stale, "board_sent": bool(sent),
-        "board_sha256": hashlib.sha256(sent.encode()).hexdigest() if sent else None,
-        "board_chars": len(sent) if sent else None,
+        "board_source": board.source, "board_stale": board.stale, "board_sent": bool(board.text),
+        "board_sha256": hashlib.sha256(board.text.encode()).hexdigest() if board.text else None,
+        "board_chars": len(board.text) if board.text else None,
+        "board_sections_sent": board.sections_sent, "board_sections_total": board.sections_total,
+        "board_cut": board.cut, "command_board_write_in_window": board.command_write,
         "scorer_version": SCORER_VERSION, "prompt_hash": PROMPT_HASH, "model": model.name,
     }
 
