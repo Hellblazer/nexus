@@ -37,6 +37,8 @@ Approved by Sam on 2026-12-25 (T2 `nexus/sam-ruling-pg19-decisions-2026-12-25` [
 - D8: the upgrade rehearsal gains a start from 8.11.0 on 17 and a rollback leg.
 - D9: after the admission mark, rollback needs `--discard-writes-since-upgrade` and loses every write made on 19.
 
+**The 19 copy a rollback leaves** (added with the copy job, nexus-3rc7t.15, 2026-12-25). A rollback after the first rename keeps `postgres.next` and `pg-bundle.next`. The next `--apply` removes the data copy only after the service and PostgreSQL 17 are stopped, just before it initializes the new target, so a run that is refused at any earlier point, and `--check-only`, leave it in place. A run that fails removes only what it made itself. The cost is one extra cluster's worth of disk from the rollback until that next run. The disk precheck counts the kept copy as free space for the new copy. It does not count it for unpacking a 19 bundle, which happens before the copy is removed. A bundle staged there from another release is counted the same way. The dry run and `--status` report the kept data copy as reclaimable space.
+
 **Phase 1B beads.** The numbers are the numbered items of each bead's description. "Decided" means this route answers the item and a bead of that plan builds it. Nothing in the table is done.
 
 | Bead | Decided by this route | Replaced or dropped | Still open |
@@ -151,7 +153,7 @@ The local migration has one switch. Persist the fence before stopping writers an
 
 ### Consequences
 
-Maintaining two 17 builds and one 19 build costs disk and testing time. The 17 build with vector 1.0.0 keeps the extension change measurable in qualification and is the managed service's working pre-cutover environment. A migrated local install holds two copies of its data until `--finalize`. No speed improvement is assumed.
+Maintaining two 17 builds and one 19 build costs disk and testing time. The 17 build with vector 1.0.0 keeps the extension change measurable in qualification and is the managed service's working pre-cutover environment. A migrated local install holds two copies of its data until `--finalize`, and a rolled-back one holds two until the next `--apply`. No speed improvement is assumed.
 
 ### Local risks and failure modes
 
@@ -165,6 +167,7 @@ Use the admission mark. Once it is set, no recovery is automatic: repair forward
 | A rename fails, or the process ends between the first rename and the admission mark | Starts refuse. The next run reads the directories and the recorded phase, then finishes admission or reverses the renames. It records the reversal before the first reverse rename. |
 | The cutover is reversed before the admission mark | Restore the 17 recovery pair. Validate the preserved 17 cluster with vector 0.8.7 (cluster ID, authentication, binaries, extension version as recorded and indexed search) before admitting writes. |
 | Admission marked | No automatic rollback. Repair forward. `--rollback` refuses unless `--discard-writes-since-upgrade` is given. It then reverses the renames and restores the 17 pair, and every write made on 19 is lost. |
+| A rollback has put 17 back | Keep the 19 copy beside it until a later run has stopped the service and 17 and is about to copy again. |
 | Existing index damage survives the copy | Rebuild an index that amcheck reports from validated heap data on the private target, then check it again and compare exact results before admission. HNSW has no amcheck check; the search comparison covers it. Any other failed comparison discards the target. |
 
 ## Implementation Plan
