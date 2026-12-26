@@ -291,10 +291,11 @@ _SUBPROCESS_CALLS = frozenset({
 #: never run a postmaster: its size is report mode (RDR-258 Phase 0 step 5, nexus-2jomg.1): ``NOT_A_CLUSTER_BASELINE`` is today's
 #: 9 entries, the number each run reports against, and ``NOT_A_CLUSTER_ALARM_LINE`` is Sam's line, 11 (2026-12-04, T2
 #: ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 4); the check fails only above it.
-#: The six files whose clusters come from ``pg_provision.provision(config_dir)`` (nexus-0ajjm): ``config_dir`` is a
+#: The files whose clusters come from ``pg_provision.provision(config_dir)`` (nexus-0ajjm): ``config_dir`` is a
 #: ``pg_data_tempdir`` dir, the cluster sits at ``<config_dir>/postgres`` and the owner-record sweep reads that. ONE
 #: definition: the lint test and ``tests/test_integration_pg_cluster.py`` (the conf census) both read it. Repo-relative.
 PROVISION_DRIVEN: tuple[str, ...] = (
+    "tests/daemon/_major_cluster.py",
     "tests/db/test_pg_provision.py",
     "tests/db/test_pg_provision_ca3_bundle.py",
     "tests/db/test_pg_provision_dml_utils_bootstrap.py",
