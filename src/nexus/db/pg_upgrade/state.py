@@ -313,6 +313,14 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         raise TypeError("smoke_omitted_groups is not a list of str")
     if target_identifier is not None and type(target_identifier) is not str:
         raise TypeError("target_system_identifier is not a str")
+    times = {key: _number(value, key) for key, value in _typed(row, "phase_times", dict).items()}
+    # Every write stamps its phase. An absent admission time would read as "never admitted", and a rollback would
+    # leave the target's recovery pair in place.
+    needed = {phase.value}
+    if phase in (Phase.ADMITTED, Phase.RETAINED, Phase.FINALIZED):
+        needed.add(Phase.ADMITTED.value)
+    if missing := sorted(needed - times.keys()):
+        raise ValueError(f"phase_times has no {', '.join(missing)}")
     return MigrationState(
         phase=phase,
         system_identifier=_typed(row, "system_identifier", str),
@@ -323,7 +331,7 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         tree_path=_absolute(row, "tree_path"),
         data_checksums=_typed(row, "data_checksums", bool),
         target_archive_digest=target_digest,
-        phase_times={key: _number(value, key) for key, value in _typed(row, "phase_times", dict).items()},
+        phase_times=times,
         renames=tuple(renames),
         finalize_started_at=None if finalize is None else _number(finalize, "finalize_started_at"),
         smoke_passed=passed,

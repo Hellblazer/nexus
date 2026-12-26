@@ -303,6 +303,7 @@ def test_a_torn_or_foreign_file_refuses_and_is_never_overwritten(world: World, c
 @pytest.mark.parametrize("changes", [
     dict(system_identifier=...), dict(source_major="17"), dict(target_major=True), dict(data_checksums=0),
     dict(data_path="postgres"), dict(tree_path=7), dict(phase_times=[]), dict(phase_times={"planned": "x"}),
+    dict(phase_times={}),
     dict(renames="retire_data"), dict(target_archive_digest=5), dict(finalize_started_at="soon"),
     dict(smoke_passed=1), dict(smoke_omitted_groups="bge-768"), dict(smoke_omitted_groups=[1]),
     dict(target_system_identifier=7), dict(source_vector_version=8),
@@ -311,6 +312,19 @@ def test_a_torn_or_foreign_file_refuses_and_is_never_overwritten(world: World, c
 def test_a_wrong_or_missing_field_refuses(world: World, changes: dict) -> None:
     world.begin()
     _rewrite(world, **changes)
+    _assert_refuses_and_keeps(world, says="cannot be read")
+
+
+@pytest.mark.parametrize("phase,lost", [
+    (Phase.ADMITTED, "admitted"), (Phase.RETAINED, "admitted"), (Phase.RETAINED, "retained"),
+    (Phase.FINALIZED, "admitted"), (Phase.SWAPPED, "swapped"),
+], ids=str)
+def test_a_record_without_the_time_of_what_it_says_happened_refuses(world: World, phase: Phase, lost: str) -> None:
+    """No admission time would read as "never admitted": a rollback would leave the 19 recovery pair in place."""
+    world.at(phase)
+    times = dict(world.read().phase_times)
+    del times[lost]
+    _rewrite(world, phase_times=times)
     _assert_refuses_and_keeps(world, says="cannot be read")
 
 

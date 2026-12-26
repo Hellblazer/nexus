@@ -139,7 +139,7 @@ def record_job_process(config_dir: Path, pid: int, cwd: Path) -> None:
     PostgreSQL server needs no entry: its data directory names it. A process that leads its own group (spawn it
     with ``start_new_session=True``) is stopped with its children."""
     path = job_processes_path(config_dir)
-    rows = [*_job_processes(config_dir), {"pid": pid, "cwd": str(cwd)}]
+    rows = [*_job_processes(config_dir), {"pid": pid, "cwd": str(Path(cwd).absolute())}]
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.tmp")
     with temp.open("w", encoding="utf-8") as stream:
@@ -160,16 +160,25 @@ def clear_job_processes(config_dir: Path) -> None:
 
 
 def _job_processes(config_dir: Path) -> list[dict]:
+    """The recorded processes, ``[]`` when there is no record. Anything but a JSON list of pid and absolute directory
+    raises: a record that cannot be understood must not read as "nothing is running"."""
     path = job_processes_path(config_dir)
     try:
         rows = json.loads(path.read_bytes())
-        if not all(type(row["pid"]) is int and type(row["cwd"]) is str for row in rows):
-            raise TypeError("not a list of pid and cwd")
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise st.MigrationStateError(f"the upgrade's process record {path} cannot be read ({type(exc).__name__})") from exc
+    if type(rows) is not list or not all(_is_job_process(row) for row in rows):
+        raise st.MigrationStateError(f"the upgrade's process record {path} cannot be read (not a list of pid and cwd)")
     return rows
+
+
+def _is_job_process(row: object) -> bool:
+    if type(row) is not dict:
+        return False
+    pid, cwd = row.get("pid"), row.get("cwd")
+    return type(pid) is int and pid > 1 and type(cwd) is str and os.path.isabs(cwd)
 
 
 # -- abandoning ----------------------------------------------------------------
@@ -224,8 +233,8 @@ def _stop_leftovers(config_dir: Path, record: st.MigrationState) -> None:
 
 def live_server(data: Path) -> int | None:
     """The pid of the PostgreSQL running on *data*, or ``None``: the one ``postmaster.pid`` names, while it is a
-    live process of this user working there. Raises :class:`~nexus.db.pg_upgrade.state.MigrationStateError` when a
-    live process's directory cannot be read."""
+    live process of this user working there. Raises :class:`~nexus.db.pg_upgrade.state.MigrationStateError` when the
+    file names no process, or a live process's directory cannot be read."""
     pid = _postmaster_pid(data)
     return pid if pid is not None and _works_in(pid, data) else None
 
@@ -263,14 +272,22 @@ def _stop_job_process(pid: int) -> None:
 
 
 def _postmaster_pid(data: Path) -> int | None:
+    """The pid in *data*'s ``postmaster.pid``, ``None`` when there is no file. An empty or unreadable first line raises,
+    as PostgreSQL refuses it: a server may be starting. A standalone backend writes its pid negated."""
+    lock = data / "postmaster.pid"
     try:
-        first = (data / "postmaster.pid").read_text(encoding="ascii", errors="replace").split("\n", 1)[0]
+        first = lock.read_text(encoding="ascii", errors="replace").split("\n", 1)[0]
     except FileNotFoundError:
         return None
     try:
-        return int(first)
+        pid = int(first)
     except ValueError:
-        return None
+        pid = 0
+    if pid == 0:
+        raise st.MigrationStateError(
+            f"{lock} names no process, so a PostgreSQL may be running on {data}: remove the file once none is"
+        )
+    return abs(pid)
 
 
 def _stop_server(tree: Path, data: Path, pid: int) -> None:

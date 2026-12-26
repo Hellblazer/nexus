@@ -7,6 +7,7 @@ refused the migration, and CI's Windows set does not select this file.
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -135,6 +136,139 @@ def test_a_process_whose_directory_cannot_be_read_keeps_the_fence(
 
         assert pid_running(left.pid)
     assert _phase(cfg) is Phase.STAGED and verified == []
+
+
+# -- a record that cannot be understood is not "nothing is running" ------------
+
+_MALFORMED_PROCESS_RECORDS = {
+    "empty_object": "{}",
+    "empty_string": '""',
+    "number": "42",
+    "null": "null",
+    "object_of_one_process": '{"pid": 101, "cwd": "/tmp"}',
+    "list_holding_a_number": "[42]",
+    "list_holding_a_string": '["101"]',
+    "a_good_row_then_a_bad_one": '[{"pid": 101, "cwd": "/tmp"}, {}]',
+    "no_cwd": '[{"pid": 101}]',
+    "pid_as_text": '[{"pid": "101", "cwd": "/tmp"}]',
+    "pid_as_bool": '[{"pid": true, "cwd": "/tmp"}]',
+    "pid_zero": '[{"pid": 0, "cwd": "/tmp"}]',
+    "relative_cwd": '[{"pid": 101, "cwd": "work"}]',
+    "empty_cwd": '[{"pid": 101, "cwd": ""}]',
+    "torn": '[{"pid": 101, "cwd": "/tm',
+    "empty_file": "",
+    "deeply_nested": "[" * 100_000,
+}
+
+
+def _assert_kept_fenced(cfg: Path, verified: list, *, says: str) -> None:
+    """A start on a dead COPIED run refuses naming *says*: no start, the record unmoved, the copy kept."""
+    before = st.state_path(cfg).read_bytes()
+    with pytest.raises(StartFencedError) as refused, start_fence.pg_start(cfg):
+        pytest.fail("PostgreSQL was started")
+    assert says in str(refused.value)
+    assert st.state_path(cfg).read_bytes() == before
+    assert (cfg / "postgres.next").is_dir() and (cfg / "pg-bundle.next").is_dir()
+    assert verified == []
+
+
+@pytest.mark.parametrize("content", list(_MALFORMED_PROCESS_RECORDS.values()), ids=list(_MALFORMED_PROCESS_RECORDS))
+def test_a_malformed_process_record_keeps_the_fence_and_the_copy(cfg: Path, verified: list, content: str) -> None:
+    record(cfg, Phase.COPIED)
+    path = start_fence.job_processes_path(cfg)
+    path.write_text(content, encoding="utf-8")
+
+    _assert_kept_fenced(cfg, verified, says=str(path))
+
+    assert path.read_text(encoding="utf-8") == content
+    with pytest.raises(st.MigrationStateError, match="process record"):
+        start_fence.record_job_process(cfg, 102, cfg)
+
+
+def test_a_valid_process_record_of_a_gone_process_is_abandoned(cfg: Path, tmp_path: Path, verified: list) -> None:
+    record(cfg, Phase.COPIED)
+    with child(tmp_path) as gone:
+        pass
+    start_fence.record_job_process(cfg, gone.pid, tmp_path)
+
+    with start_fence.pg_start(cfg):
+        pass
+
+    assert _phase(cfg) is Phase.ROLLED_BACK and verified == [Phase.COPIED]
+    assert not (cfg / "postgres.next").exists() and not start_fence.job_processes_path(cfg).exists()
+
+
+def test_a_relative_directory_is_recorded_as_an_absolute_one(
+    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the job writes, a later start must be able to read."""
+    monkeypatch.chdir(tmp_path)
+    start_fence.record_job_process(cfg, 101, Path("work"))
+    start_fence.record_job_process(cfg, 102, tmp_path)
+
+    rows = json.loads(start_fence.job_processes_path(cfg).read_text(encoding="utf-8"))
+
+    assert [Path(row["cwd"]) for row in rows] == [Path.cwd() / "work", tmp_path]
+
+
+@pytest.mark.parametrize("content", ["", "\n", "postmaster\n", "0\n"], ids=["empty", "blank", "words", "zero"])
+@pytest.mark.parametrize("data", ["postgres", "postgres.next"])
+def test_a_postmaster_pid_that_names_no_process_keeps_the_fence(
+    cfg: Path, verified: list, data: str, content: str,
+) -> None:
+    """PostgreSQL itself refuses such a lock file: another server may be starting."""
+    record(cfg, Phase.COPIED)
+    lock = cfg / data / "postmaster.pid"
+    lock.write_text(content, encoding="ascii")
+
+    _assert_kept_fenced(cfg, verified, says=str(lock))
+
+
+def test_a_standalone_backends_negated_pid_is_a_running_server(cfg: Path, verified: list) -> None:
+    record(cfg, Phase.COPIED)
+    data = cfg / "postgres"
+    with child(data) as backend:
+        (data / "postmaster.pid").write_text(f"-{backend.pid}\n", encoding="ascii")
+
+        assert start_fence.live_server(data) == backend.pid
+
+
+# -- what cannot be stopped keeps the fence -----------------------------------
+
+
+def test_a_recorded_process_that_will_not_stop_keeps_the_fence(
+    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: list,
+) -> None:
+    record(cfg, Phase.COPIED)
+    with child(tmp_path) as left:
+        start_fence.record_job_process(cfg, left.pid, tmp_path)
+        monkeypatch.setattr(start_fence, "safe_killpg_group", lambda *_a: True)
+        monkeypatch.setattr(start_fence, "wait_for_exit", lambda pids, **_kw: list(pids))
+
+        _assert_kept_fenced(cfg, verified, says=f"could not stop process {left.pid}")
+
+
+@pytest.mark.parametrize("pg_ctl", ["does_nothing", "absent"])
+def test_a_server_that_will_not_stop_keeps_the_fence(
+    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: list, pg_ctl: str,
+) -> None:
+    record(cfg, Phase.COPIED)
+    log = tmp_path / "pg_ctl.log"
+    if pg_ctl == "does_nothing":
+        bin_dir = pg_bundle.bundle_bin_dir(cfg / "pg-bundle")
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "pg_ctl").write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n', encoding="utf-8")
+        (bin_dir / "pg_ctl").chmod(0o700)
+    monkeypatch.setattr(start_fence, "wait_for_exit", lambda pids, **_kw: list(pids))
+    data = cfg / "postgres"
+    with child(data) as server:
+        (data / "postmaster.pid").write_text(f"{server.pid}\n{data}\n", encoding="ascii")
+
+        _assert_kept_fenced(cfg, verified, says="could not stop the PostgreSQL left running")
+
+        assert pid_running(server.pid)
+    if pg_ctl == "does_nothing":
+        assert [line.split("-m ")[1].split()[0] for line in log.read_text().splitlines()] == ["fast", "immediate"]
 
 
 def _fake_pg_ctl(tree: Path, log: Path) -> None:
