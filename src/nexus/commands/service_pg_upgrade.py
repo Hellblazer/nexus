@@ -71,13 +71,14 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
     try:
         if status:
             snapshot = job.status(root)
-            fields = ("phase", "started_at", "updated_at", "job_alive", "retained_until", "finalize_ready", "reason")
+            fields = ("phase", "started_at", "updated_at", "job_alive", "retained_until", "finalize_ready", "reason",
+                      "reclaimable_bytes")
             click.echo(json.dumps({**read_status(root), "job": {k: getattr(snapshot, k) for k in fields}}, default=str))
             return
         if rollback:
-            result = job.rollback(root, discard_writes=discard)
+            result = job.rollback(root, discard_writes=discard, progress=click.echo)
         elif finalize:
-            result = job.finalize(root, backup=backup)
+            result = job.finalize(root, backup=backup, progress=click.echo)
         elif apply or check_only:
             result = job.run(root, check_only=check_only, progress=click.echo)
         else:
@@ -85,19 +86,22 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
             _show_plan(plan)
             if any(not ok for _, ok, _ in plan.prechecks):
                 raise click.ClickException("Prechecks failed")
-            cmd = pg_upgrade_command(17, root)
-            click.echo(f"{cmd} --check-only")
-            click.echo(f"{cmd} --apply")
+            # Elsewhere "Next action" already names the command, and --check-only would refuse.
+            if plan.current_major != plan.target_major and plan.state in (None, "rolled_back"):
+                cmd = pg_upgrade_command(17, root)
+                click.echo(f"{cmd} --check-only")
+                click.echo(f"{cmd} --apply")
             return
     except job.PgUpgradeRefused as exc:
         raise click.ClickException(f"{exc.code}: {exc.message}") from None
-    _show_result(result)
+    _show_result(result, job, root)
 
 
 def _show_plan(plan: Any) -> None:
     sizes = plan.sizes
     click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
-    click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}")
+    click.echo(f"Bytes: data {sizes.data_bytes}, free {sizes.free_bytes}, peak {sizes.copy_peak_bytes}, "
+               f"reclaimable {sizes.reclaimable_bytes}")
     # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
     scale = sizes.data_bytes / 918_000_000
     click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")
@@ -106,12 +110,25 @@ def _show_plan(plan: Any) -> None:
     click.echo(f"Next action: {plan.next_action}")
 
 
-def _show_result(result: Any) -> None:
+def _kept_copy_line(job: ModuleType, root: Path) -> str:
+    """What the PostgreSQL 19 copy a rollback left costs, and what removes it; empty when there is none."""
+    from nexus.health import _human_bytes  # noqa: PLC0415 — defer: health is heavy
+
+    if not (size := job.status(root).reclaimable_bytes):
+        return ""
+    return (f"The PostgreSQL 19 copy holds {_human_bytes(size)} of disk; the next --apply removes it just before "
+            "it copies.")
+
+
+def _show_result(result: Any, job: ModuleType, root: Path) -> None:
     if result.smoke_omitted_groups:
         click.echo("Smoke checks omitted: " + ", ".join(result.smoke_omitted_groups))
+    kept = _kept_copy_line(job, root) if result.phase == "rolled_back" else ""
     if not result.ok:
-        raise click.ClickException(f"{result.phase}: {result.message}")
+        raise click.ClickException("\n".join(filter(None, (f"{result.phase}: {result.message}", kept))))
     click.echo(f"{result.phase}: {result.message}")
+    if kept:
+        click.echo(kept)
 
 
 def _attended() -> bool:
@@ -171,7 +188,7 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
         result = job.run(root, progress=click.echo)
     except job.PgUpgradeRefused as exc:
         raise click.ClickException(f"{exc.code}: {exc.message}") from None
-    _show_result(result)
+    _show_result(result, job, root)
 
 
 @click.command(

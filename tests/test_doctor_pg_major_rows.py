@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,6 +80,27 @@ def test_ongoing_job_takes_precedence_over_cluster_version(world: World, phase: 
     if phase is Phase.ADMITTED:
         assert "--rollback" not in text
     assert (world.file().read_bytes(), world.names()) == before
+
+
+def test_a_rolled_back_copy_is_reported_with_its_size_and_how_it_goes(world: World) -> None:
+    world.at(Phase.ROLLED_BACK)
+    copy = world.read().data_next_path
+    copy.mkdir(exist_ok=True)
+    (copy / "relation").write_bytes(b"a" * 2 * 1024**2)
+    before = world.file().read_bytes()
+    text = _render()
+    assert "PostgreSQL 19 copy" in text and "2.0 MiB" in text
+    assert "next" in text and "--apply" in text and "removes it" in text
+    assert "nx upgrade" in text and world.file().read_bytes() == before and copy.is_dir()
+
+
+def test_a_rolled_back_record_without_a_copy_says_nothing_about_one(world: World) -> None:
+    world.at(Phase.ROLLED_BACK)
+    copy = world.read().data_next_path
+    if copy.is_dir():
+        shutil.rmtree(copy)
+    text = _render()
+    assert "PostgreSQL 17" in text and "copy" not in text.lower()
 
 
 def test_retained_size_includes_data_bundle_and_recovery_pair(world: World) -> None:

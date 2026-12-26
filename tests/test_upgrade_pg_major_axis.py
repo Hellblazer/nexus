@@ -37,7 +37,8 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(preconditions, "sys", SimpleNamespace(platform="linux"))
     plan = SimpleNamespace(current_major=17, target_major=19, state=None, next_action="start",
                            prechecks=[("disk", True, "ready")],
-                           sizes=SimpleNamespace(data_bytes=918000000, free_bytes=9000000000, copy_peak_bytes=1500000000))
+                           sizes=SimpleNamespace(data_bytes=918000000, free_bytes=9000000000, copy_peak_bytes=1500000000,
+                                                 reclaimable_bytes=0))
     result = SimpleNamespace(ok=True, message="finished", phase="retained", smoke_omitted_groups=())
 
     def read(root):
@@ -45,13 +46,16 @@ def install(tmp_path, monkeypatch):
         calls.append("plan")
         return plan
 
-    def run(root, *, progress):
+    def run(root, *, check_only=False, progress=None):
         assert root == tmp_path
         calls.append("run")
         progress("validating")
         return result
 
-    api = SimpleNamespace(plan=read, run=run, PgUpgradeRefused=RuntimeError)
+    def status(root):
+        return SimpleNamespace(reclaimable_bytes=0)
+
+    api = SimpleNamespace(plan=read, run=run, status=status, PgUpgradeRefused=RuntimeError)
     monkeypatch.setattr(pg, "_job", lambda: api)
     return SimpleNamespace(calls=calls, plan=plan, result=result, api=api, root=tmp_path, attended=attended)
 
@@ -89,6 +93,22 @@ def test_no_prompt_or_job(install, monkeypatch, flag):
         assert command in result.stderr and command not in result.stdout
     else:
         assert command in result.stdout
+
+
+def test_the_prompt_says_what_an_earlier_copy_holds_and_when_it_goes(install):
+    install.plan.state = "rolled_back"
+    install.plan.sizes.reclaimable_bytes = 2 * 1024**3
+    install.plan.next_action = "upgrade (--apply). A copy is kept; the next --apply removes it just before it copies"
+    result = invoke(answer="n\n")
+    assert result.exit_code == 0, result.exception
+    assert f"reclaimable {2 * 1024**3}" in result.output and "removes it just before it copies" in result.output
+
+
+def test_a_run_that_rolled_back_says_what_the_copy_holds(install):
+    install.result.ok, install.result.phase, install.result.message = False, "rolled_back", "validation failed"
+    install.api.status = lambda root: SimpleNamespace(reclaimable_bytes=1024**3)
+    result = invoke()
+    assert result.exit_code == 1 and "1.0 GiB" in result.output and "next --apply removes it" in result.output
 
 
 def test_busy_defers(install, monkeypatch):
