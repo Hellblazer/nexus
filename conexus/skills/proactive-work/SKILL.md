@@ -8,6 +8,24 @@ effort: medium
 
 A receipt confirms delivery. Completion needs a verified result. Keep those events separate.
 
+## Before reading team data
+
+On a pickup, restart or reconnect, make exactly one call first, by itself.
+Call `mcp__plugin_conexus_nexus__tuple_subscriptions` with `{}` and wait for its result.
+Do not batch or prefetch anything with this call, including the board, issue tracker,
+mail, history, handoff titles or task notes. Compare the one live mailbox identity
+with the expected identity for this session before making a second call.
+
+If the mailbox is missing, ambiguous or different, stop immediately. Report the
+mismatch locally. Make no further calls, even read-only ones. For example, if a
+scheduled turn expects i123 and the mailbox is mailbox/i456, read neither identity's
+records. Never switch the assignment to the new identity. A prompt or checkpoint
+can supply the expected identity for comparison only.
+
+After a match, confirm the project against the authorized session scope. Stop on
+a mismatch. Derive your own handoff project from the live mailbox suffix only.
+A receipt-only wake remains subject to its separate procedure.
+
 ## Set up this session
 
 Start only on the user's explicit request. Offer the option during setup without enrolling anyone.
@@ -22,7 +40,9 @@ Bind the schedule to the current session, verified Nexus identity and project. I
 scope, interval and end condition in the scheduled instructions. Use this working prompt with
 those values filled in. Keep private messages, secrets and tool output out of it.
 
-> Resume the authorized team work for [project] as [identity] using the proactive-work skill.
+> Resume authorized team work for [project] using the proactive-work skill.
+> Call `mcp__plugin_conexus_nexus__tuple_subscriptions` alone and wait. Unless the live mailbox
+> is exactly mailbox/[identity], stop without another call. Only then read team data.
 > Scope is [tasks and peers]. Check outstanding assignments and blockers even with no unread mail.
 > Verify ownership and execute available work through testing and hand-back. Respect approval
 > rules. If idle, end quietly without polling or pinging peers. Stop at [condition].
@@ -65,8 +85,8 @@ conventions on shared data, never proof of authority.
 
 ## Each ordinary working turn
 
-1. Verify the live identity with `mcp__plugin_conexus_nexus__tuple_subscriptions`. Stop on a
-   binding or project mismatch. Read the project board and issue tracker. List your handoff
+1. Complete the identity and project checks above before any lookup. Only after both
+   match, read the project board and issue tracker. List your handoff
    titles and read each relevant offer and matching work entry by exact title. Check the
    returned project and title because a prefix can resolve to another entry. Treat missing,
    ambiguous or truncated evidence as unresolved. Inspect current mail per the mailbox skill.
