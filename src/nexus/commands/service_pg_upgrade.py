@@ -90,6 +90,8 @@ def _show_plan(plan: Any) -> None:
     click.echo(f"PostgreSQL {plan.current_major} to {plan.target_major}, phase {plan.state or 'not started'}")
     click.echo(f"Disk: data {_human_bytes(sizes.data_bytes)}, free {_human_bytes(sizes.free_bytes)}, "
                f"peak {_human_bytes(sizes.copy_peak_bytes)}, reclaimable {_human_bytes(sizes.reclaimable_bytes)}")
+    click.echo(f"--finalize later needs about {_human_bytes(sizes.data_bytes)} free under the config directory, "
+               "to restore the backup into a scratch cluster.")
     # .15 spike 0 [66481], 918 MB in 2.5 to 3.9 s. Excludes validation and startup.
     scale = sizes.data_bytes / 918_000_000
     click.echo(f"Copy estimate {2.5 * scale:.1f}–{3.9 * scale:.1f} seconds at lab speed, excluding validation and startup.")

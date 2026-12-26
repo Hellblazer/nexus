@@ -37,8 +37,10 @@ target without switching clusters. Leave out `--old-bin` for a 17 source.
   restore of the Nexus database. Finalizing restores that backup into a
   scratch cluster under the config directory while both clusters are still
   there, so budget about three times the data size plus the archive by
-  then. Nothing checks this space before `--finalize` starts, and running
-  out of it can stop the running PostgreSQL 19.
+  then. The plan names what the restore needs, and `--finalize` refuses,
+  removing nothing, when less than the size of the data directory is free
+  under the config directory. Running out during the restore can stop the
+  running PostgreSQL 19.
 * **Time.** The plan's figure is a lab speed scaled by the size of your
   data, for the copy alone. A 918 MB lab cluster took about 3 to 4 seconds
   to copy. Reading the source, collecting
