@@ -32,6 +32,7 @@ from pathlib import Path
 import structlog
 
 from nexus._locking import lock_fd, unlock_fd
+from nexus._winsec import open_private
 from nexus.backup.manifest import MANIFEST_SUFFIX, ManifestError, read_manifest
 from nexus.backup.verify import BackupVerificationError, VerifiedBackup
 from nexus.daemon.binary_install import BinaryVerificationError
@@ -588,7 +589,7 @@ class UpgradeJob:
     def _job_lock(self) -> Iterator[None]:
         path = self._lock_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        descriptor = open_private(path, os.O_WRONLY | os.O_CREAT)
         try:
             for attempt in range(_LOCK_TRIES):
                 try:

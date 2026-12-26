@@ -25,7 +25,12 @@ from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, bundle_source
 from nexus.daemon.storage_service_daemon import stop_storage_service
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.pg_upgrade import cutover, job, state
-from tests._child_process import java_executable, pg_data_tempdir, stop_and_remove_cluster
+from tests._child_process import (
+    apply_reloadable_throwaway_conf,
+    java_executable,
+    pg_data_tempdir,
+    stop_and_remove_cluster,
+)
 from tests.db._service_fixture import _SERVICE_JAR, substrate_cache_root
 from tests.db.test_pg_major_validate_live import PG19_TAG, _pg17_bin_dir, _pg19_bin_dir
 
@@ -100,6 +105,12 @@ class Install:
     def phase(self) -> str | None:
         return job.status(self.cfg).phase
 
+    def pg_ctl(self, data: Path) -> Path:
+        """The ``pg_ctl`` of the major *data* was made by; 17's when it holds no cluster."""
+        version = data / "PG_VERSION"
+        major = version.read_text(encoding="ascii").strip() if version.is_file() else "17"
+        return self.trees[major] / "bundle" / "bin" / "pg_ctl"
+
 
 def _recovery_pair(directory: Path, cache: Path, tag: str) -> str:
     """The archive and receipt an install keeps of its bundle, copied from the substrate cache. Returns the digest."""
@@ -141,8 +152,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Iterator[Install]:
     # Where the run stages the 19 bundle from; it reuses a verified archive already here.
     _recovery_pair(cfg / "service" / "pg19-pending", cache19, PG19_TAG)
     made = Install(cfg, {"17": pg_bundle.bundle_extract_root(cache17), "19": pg_bundle.bundle_extract_root(cache19)})
+    bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(made.trees["17"]))
+    config_dir = cfg
     try:
-        pg_provision.provision(cfg)
+        pg_provision.provision(config_dir)
+        apply_reloadable_throwaway_conf(bins.pg_ctl, config_dir)
         from nexus.commands.daemon import ensure_storage_supervisor  # noqa: PLC0415 - CLI import, heavy
 
         ensure_storage_supervisor(cfg)
@@ -151,11 +165,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Iterator[Install]:
         try:
             stop_storage_service(config_dir=cfg)
         finally:
-            for data in sorted(cfg.glob("postgres*")):
-                if (version := data / "PG_VERSION").is_file():
-                    bins = made.trees[version.read_text(encoding="ascii").strip()] / "bundle" / "bin"
-                    stop_and_remove_cluster(bins / "pg_ctl", data)
-            shutil.rmtree(cfg, ignore_errors=True)
+            for data in (cfg / "postgres.next", cfg / "postgres.pg17"):
+                if data.is_dir():
+                    stop_and_remove_cluster(made.pg_ctl(data), data, remove_dir=data)
+            stop_and_remove_cluster(made.pg_ctl(made.data), made.data, remove_dir=cfg)
 
 
 def test_an_install_upgrades_rolls_back_and_finalizes_with_the_same_search_results(

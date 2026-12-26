@@ -301,6 +301,7 @@ PROVISION_DRIVEN: tuple[str, ...] = (
     "tests/db/test_pg_bundle_relocation.py",
     "tests/db/test_pg_scram_auth.py",
     "tests/daemon/test_storage_service_daemon_pg_monitor_backfill.py",
+    "tests/db/test_pg_major_job_live.py",
 )
 NOT_A_CLUSTER_BASELINE = 9
 NOT_A_CLUSTER_ALARM_LINE = 11

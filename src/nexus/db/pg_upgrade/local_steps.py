@@ -24,7 +24,7 @@ from pathlib import Path
 
 import structlog
 
-from nexus._winsec import make_user_dir
+from nexus._winsec import make_user_dir, open_private
 from nexus.backup import verify as backup_verify
 from nexus.backup.pg_backup import BACKUP_DIRNAME
 from nexus.backup.verify import VerifiedBackup
@@ -255,7 +255,7 @@ class LocalSteps:
                             user=pg_provision.bootstrap_superuser(), password=self._password())
         manifest = validate.take_manifest(runner)
         path = self._work_dir() / "source-manifest.json"
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        descriptor = open_private(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(manifest.to_dict(), stream)
         return manifest

@@ -10,13 +10,16 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import structlog
 
+from nexus.daemon.service_registry import service_identity
 from nexus.db import pg_provision
+from nexus.util.nx_argv import argv_off_cwd
 from nexus.util.process_group import safe_killpg_group
 
 _log = structlog.get_logger(__name__)
@@ -139,7 +142,7 @@ def run_program(
 
     try:
         proc = subprocess.Popen(
-            list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            argv_off_cwd(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             start_new_session=True,
         )
     except OSError as exc:
@@ -270,6 +273,6 @@ def _clear_stale_socket(path: Path) -> None:
         raise ProgramFailed(f"another server is listening on {path}: stop it, then run this again")
     finally:
         probe.close()
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if sys.platform != "win32" and str(info.st_uid) != service_identity():
         raise ProgramFailed(f"{path} belongs to another user: remove it, then run this again")
     path.unlink(missing_ok=True)
