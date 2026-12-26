@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Route the managed major upgrade without invoking a live copy job."""
+import inspect
 import json
 import sys
 from types import SimpleNamespace
@@ -10,7 +11,9 @@ from click.testing import CliRunner
 from nexus.cli import main
 from nexus.commands import service_pg_upgrade as command
 from nexus.daemon.pg_bundle_source import pg_upgrade_command, pg_upgrade_text
-from nexus.db.pg_upgrade.state import state_path
+from nexus.db.pg_upgrade import job as pg_job
+from nexus.db.pg_upgrade.state import Phase, read_state, state_path
+from tests.db._pg_major_job_fakes import FakeSteps, make_install, patch_controldata
 
 
 class Refused(Exception):
@@ -25,22 +28,30 @@ def job(tmp_path, monkeypatch):
     calls = []
     result = SimpleNamespace(ok=True, phase="admitted", message="complete", smoke_omitted_groups=["images"])
 
-    def run(root, *, check_only, progress):
+    # The job's own signatures, so a fake cannot accept a call the job would refuse.
+    def run(root, *, check_only=False, progress=None):
         calls.append((root, check_only))
         progress("checking")
         return result
 
-    def finish(root, **kwargs):
-        calls.append((root, kwargs))
+    def rollback(root, *, discard_writes=False, progress=None):
+        calls.append((root, {"discard_writes": discard_writes}))
+        progress("putting PostgreSQL 17 back")
+        return result
+
+    def finalize(root, *, backup=None, progress=None):
+        calls.append((root, {"backup": backup}))
+        progress("restoring the backup")
         return result
 
     api = SimpleNamespace(
-        PgUpgradeRefused=Refused, run=run, rollback=finish, finalize=finish,
+        PgUpgradeRefused=Refused, run=run, rollback=rollback, finalize=finalize,
         plan=lambda root: SimpleNamespace(current_major=17, target_major=19, state=None,
             prechecks=[("disk", True, "enough space")], next_action="apply",
-            sizes=SimpleNamespace(data_bytes=918000000, free_bytes=2000000000, copy_peak_bytes=1440000000)),
+            sizes=SimpleNamespace(data_bytes=918000000, free_bytes=2000000000, copy_peak_bytes=1440000000,
+                                  reclaimable_bytes=0)),
         status=lambda root: SimpleNamespace(phase=None, started_at=None, updated_at=None,
-            job_alive=False, retained_until=None, finalize_ready=False, reason="no job"),
+            job_alive=False, retained_until=None, finalize_ready=False, reason="no job", reclaimable_bytes=0),
     )
     # Exercise the supported dispatch path on every host. The Windows
     # contract below checks the platform gate before loading the job.
@@ -74,6 +85,60 @@ def test_dispatch(tmp_path, job, args, expected):
     assert result.exit_code == 0, result.exception
     assert job[1] == [(tmp_path, expected)]
     assert "complete" in result.output and "images" in result.output
+    progress = {"--apply": "checking", "--check-only": "checking", "--rollback": "putting PostgreSQL 17 back",
+                "--finalize": "restoring the backup"}[args[0]]
+    assert progress in result.output
+
+
+@pytest.mark.parametrize("name", ["run", "rollback", "finalize", "plan", "status"])
+def test_the_fakes_take_what_the_job_takes(tmp_path, job, name):
+    real = inspect.signature(getattr(pg_job, name)).parameters
+    fake = inspect.signature(getattr(job[0], name)).parameters
+    assert [(p.name, p.kind) for p in fake.values()] == [(p.name if p.name != "config_dir" else "root", p.kind)
+                                                        for p in real.values()]
+
+
+@pytest.mark.parametrize("args", [["--rollback"], ["--apply"]])
+def test_a_kept_copy_is_said_with_its_size(tmp_path, job, args):
+    """After a rollback, or an apply that rolled itself back, the user learns what the 19 copy holds."""
+    result_ = SimpleNamespace(ok=args == ["--rollback"], phase="rolled_back", message="PostgreSQL 17 is restored",
+                              smoke_omitted_groups=())
+    job[0].rollback = lambda root, *, discard_writes=False, progress=None: result_
+    job[0].run = lambda root, *, check_only=False, progress=None: result_
+    status = job[0].status(tmp_path)
+    status.reclaimable_bytes = 3 * 1024**3
+    job[0].status = lambda root: status
+    out = invoke(tmp_path, *args)
+    assert out.exit_code == (0 if args == ["--rollback"] else 1), out.output
+    assert "3.0 GiB" in out.output and "next --apply removes it" in out.output
+
+
+def test_no_kept_copy_is_said_when_there_is_none(tmp_path, job):
+    job[0].rollback = lambda root, *, discard_writes=False, progress=None: SimpleNamespace(
+        ok=True, phase="rolled_back", message="restored", smoke_omitted_groups=())
+    out = invoke(tmp_path, "--rollback")
+    assert out.exit_code == 0 and "disk" not in out.output.lower()
+
+
+def test_plan_reports_the_reclaimable_copy(tmp_path, job):
+    plan = job[0].plan(tmp_path)
+    plan.sizes.reclaimable_bytes = 1234567
+    job[0].plan = lambda root: plan
+    out = invoke(tmp_path)
+    assert out.exit_code == 0 and "reclaimable 1234567" in out.output
+
+
+@pytest.mark.parametrize("current, state_, offered", [
+    (19, "retained", False), (19, "finalized", False), (19, None, False), (17, "swapped", False),
+    (17, "rolled_back", True), (17, None, True),
+])
+def test_the_plan_names_apply_only_where_it_starts_an_upgrade(tmp_path, job, current, state_, offered):
+    plan = job[0].plan(tmp_path)
+    plan.current_major, plan.state, plan.prechecks, plan.next_action = current, state_, [], "what the job says"
+    job[0].plan = lambda root: plan
+    out = invoke(tmp_path)
+    assert out.exit_code == 0 and "what the job says" in out.output
+    assert ("--check-only" in out.output) is offered
 
 
 def test_19_with_archive(tmp_path, job):
@@ -108,6 +173,7 @@ def test_status(tmp_path, job):
     job[0].status = lambda root: state
     row = json.loads(invoke(tmp_path, "--status").output)
     assert row["job"]["phase"] == "retained" and row["state"] == "unknown"
+    assert row["job"]["reclaimable_bytes"] == 0
     assert not job[1]
 
 
@@ -147,3 +213,52 @@ def test_failed_precheck_and_result(tmp_path, job):
     job[0].run = lambda *a, **kw: SimpleNamespace(ok=False, message="stopped", phase="copied", smoke_omitted_groups=[])
     result = invoke(tmp_path, "--apply")
     assert result.exit_code == 1 and "stopped" in result.output
+
+
+# -- the real job, with its programs faked ---------------------------------------
+
+
+@pytest.fixture
+def real(tmp_path, monkeypatch):
+    """A stopped 17 install driven by the real job: the record, the locks and the cutover are real."""
+    make_install(tmp_path)
+    patch_controldata(monkeypatch.setattr)
+    monkeypatch.delenv(pg_job.FAIL_VALIDATION_ENV, raising=False)
+    steps = FakeSteps(tmp_path)
+
+    def build(root, say):
+        steps.said.clear()
+        return steps
+
+    monkeypatch.setattr(pg_job, "LocalSteps", build)
+    return SimpleNamespace(root=tmp_path, steps=steps)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
+def test_apply_then_rollback_through_the_real_job(real):
+    applied = invoke(real.root, "--apply")
+    assert applied.exit_code == 0, (applied.output, applied.exception)
+    for line in ("staging the PostgreSQL 19 bundle", "pg_upgrade --copy", "upgraded to PostgreSQL 19"):
+        assert line in applied.output
+
+    refused = invoke(real.root, "--rollback")
+    assert refused.exit_code == 1 and "discard_writes_required" in refused.output
+
+    back = invoke(real.root, "--rollback", "--discard-writes-since-upgrade")
+    assert back.exit_code == 0, (back.output, back.exception)
+    assert read_state(real.root).phase is Phase.ROLLED_BACK
+    for line in ("putting PostgreSQL 17 back in place", "PostgreSQL 19 copy", "next --apply removes it"):
+        assert line in back.output
+    assert (real.root / "postgres.next").is_dir()
+
+    row = json.loads(invoke(real.root, "--status").output)
+    assert row["job"]["reclaimable_bytes"] > 0 and row["phase"] == "restored"
+    shown = invoke(real.root)
+    assert f"reclaimable {row['job']['reclaimable_bytes']}" in shown.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
+def test_finalize_through_the_real_job_streams_its_lines(real):
+    assert invoke(real.root, "--apply").exit_code == 0
+    out = invoke(real.root, "--finalize")
+    assert out.exit_code == 1 and "no_backup" in out.output

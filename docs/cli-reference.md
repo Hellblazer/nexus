@@ -5315,15 +5315,32 @@ nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
 nx daemon service pg-upgrade --finalize [--backup PATH]
 ```
 
-The default dry run reports prechecks, data size, free space, peak space
-and an approximate copy time based on a lab run. Allow additional time for
-validation and startup. `--check-only` runs prechecks and verifies staging
-without fencing writers. `--apply` starts or resumes the migration.
+The default dry run reports prechecks, data size, free space, peak space,
+the space a kept PostgreSQL 19 copy would give back (`reclaimable`) and an
+approximate copy time based on a lab run. Allow additional time for
+validation and startup. `--check-only` stages the PostgreSQL 19 bundle, runs
+the prechecks and `pg_upgrade --check` against a temporary cluster, and
+stops nothing. `--apply` starts or resumes the migration. `--apply`,
+`--check-only`, `--rollback` and `--finalize` print a line for each step.
 
-`--status` prints JSON without starting the service. Check the `job` object
-for the phase, timestamps, liveness, retention deadline and readiness to
-finalize. The top-level observation describes the last reported operation
-and can be stale.
+`--status` prints JSON without starting the service. The `job` object has the
+phase, timestamps, liveness, readiness to finalize, the reason and
+`reclaimable_bytes`. Its `retained_until` is always null: the retained
+PostgreSQL 17 copy has no expiry. The top-level fields describe the last
+command and can be stale. Their `phase` is one of these while a command runs:
+`staging`, `prechecks`, `stopping`, `manifest`, `initdb`, `check`, `copy`,
+`extensions`, `analyze`, `validating`, `smoke`, `swapping`,
+`starting_service`, `rollback`, `finalizing`. It is one of these after the
+command ends: `refused`, `checked`, `complete`, `restored`, `finalized`,
+`followup_failed`, `rollback_incomplete`, `interrupted`.
+
+A rollback keeps the PostgreSQL 19 data directory beside the restored one, as
+`<data>.next`, with everything written on 19. It costs about as much disk as
+a second data directory. The next `--apply` removes it, just before it
+copies, after the storage service and PostgreSQL 17 have stopped. A refused
+`--apply` or `--check-only` keeps it, and the disk precheck counts its space
+as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
+report its size.
 
 Before admission use `--rollback` to restore PostgreSQL 17. After admission,
 rollback requires `--discard-writes-since-upgrade` and **loses subsequent
