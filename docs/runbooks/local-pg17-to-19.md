@@ -19,15 +19,16 @@ nx daemon service pg-upgrade
 nx daemon service pg-upgrade --check-only
 ```
 
-The command without flags shows the plan, including sizes, free space and
-estimated duration. The check runs `pg_upgrade --check` against a temporary
+The command without flags shows the plan: sizes, free space, the prechecks
+and an estimate of the copy time alone. The check runs `pg_upgrade --check` against a temporary
 target without switching clusters. Leave out `--old-bin` for a 17 source.
 
 * **Disk.** Both data directories and both binary trees stay on disk until
   you finalize. Budget roughly twice the current data size in total, plus
   the bundles. The free-space check on the data volume requires 1.1 times
-  the current data size plus the extracted 19 bundle and 1 GiB. Allow
-  256 MiB for working logs. Separately reserve room for a backup and a
+  the current data size plus the extracted 19 bundle and 1 GiB. A 19 copy
+  that an earlier rollback left counts as free for the new copy, though the
+  bundle has to fit before that copy is removed. Allow 256 MiB for working logs. Separately reserve room for a backup and a
   temporary restore of the Nexus database.
 * **Time.** Use the estimate for this machine. A 918 MB lab cluster took
   about 3 to 4 seconds for the copy alone. Reading the source, collecting
@@ -87,8 +88,9 @@ search. Keep the old copy until you are satisfied with the result.
 
 ## Recover after an interruption
 
-Run `nx daemon service pg-upgrade --status` first. Read the recorded phase
-in the JSON output. A heartbeat alone cannot tell you which cluster is safe
+Run `nx daemon service pg-upgrade --status` first. Read `job.phase`, the
+recorded phase, in the JSON output. The top-level `phase` is the step the
+last command was on. A heartbeat alone cannot tell you which cluster is safe
 to start. Wait for a running job to finish before issuing another command.
 
 | Recorded phase | What to do once the job has stopped |
@@ -121,9 +123,17 @@ you accept that loss and finalization has not started, run
 nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
 ```
 
-Verify the service with `nx doctor` and a search. The discarded 19 copy
-may remain at `postgres.next` until the next attempt. Do not rely on it
-as a backup.
+Verify the service with `nx doctor` and a search.
+
+### The PostgreSQL 19 copy a rollback leaves
+
+A rollback after the switch keeps the 19 cluster at `postgres.next` and its
+binaries at `pg-bundle.next`. The plan and `--status` report the size of the
+kept data copy as reclaimable space (`job.reclaimable_bytes`), and
+`nx doctor` mentions it. It costs about one extra cluster of disk until the
+next `--apply`, which removes it after the service and PostgreSQL 17 are
+stopped, just before it makes a new copy. `--check-only` keeps it, and so
+does a run that refuses before that point. Do not rely on it as a backup.
 
 ## Verify a backup and reclaim space
 
