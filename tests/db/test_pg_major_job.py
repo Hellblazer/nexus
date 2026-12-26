@@ -717,6 +717,21 @@ def test_finalize_without_an_eligible_backup_keeps_the_copy(root, upgraded):
     assert upgraded.verified == [] and (root / "postgres.pg17").is_dir()
 
 
+def test_finalize_refuses_before_the_restore_when_the_scratch_cluster_would_not_fit(root, upgraded, monkeypatch):
+    archive(upgraded, "good.dump", made=record(root).admitted_at + 1)
+    need = prechecks.tree_bytes(root / "postgres")
+    monkeypatch.setattr(prechecks, "free_bytes", lambda path: need - 1 if path == root else 0)
+
+    with pytest.raises(job.PgUpgradeRefused, match="scratch cluster") as refusal:
+        upgrade(root, upgraded).finalize()
+
+    assert refusal.value.code == "disk" and "Nothing was removed" in refusal.value.message
+    assert not upgraded.verified and version(root / "postgres.pg17") == "17"
+    assert record(root).phase is Phase.RETAINED and record(root).finalize_started_at is None
+    monkeypatch.setattr(prechecks, "free_bytes", lambda _path: need)  # exactly enough
+    assert upgrade(root, upgraded).finalize().phase == "finalized"
+
+
 def test_finalize_takes_the_newest_eligible_backup_that_restores(root, upgraded):
     admitted = record(root).admitted_at
     assert admitted is not None

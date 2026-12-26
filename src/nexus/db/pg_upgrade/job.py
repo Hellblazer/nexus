@@ -257,6 +257,7 @@ class UpgradeJob:
                     self.say("finishing the removal of the PostgreSQL 17 copy")
                     done = cutover.finalize(self.root)
                 else:
+                    self._require_restore_space(record)
                     check = self.steps.verify_backup
                     if backup is None:
                         backup, proof = self._newest_verified(record)
@@ -279,6 +280,20 @@ class UpgradeJob:
             except (MigrationStateError, OSError) as exc:
                 raise PgUpgradeRefused("finalize", str(exc)) from None
             return self._ended(self._finalized(done, "the PostgreSQL 17 copy was removed"))
+
+    def _require_restore_space(self, record: MigrationState) -> None:
+        """The backup is restored into a scratch cluster under the config directory, which needs about the live
+        database's size there, with both clusters still on disk; running out can stop the running PostgreSQL 19."""
+        from nexus.health import _human_bytes  # noqa: PLC0415 - defer: health is heavy
+
+        need, free = prechecks.tree_bytes(record.data_path), prechecks.free_bytes(self.root)
+        if free < need:
+            raise PgUpgradeRefused(
+                "disk",
+                f"--finalize restores the backup into a scratch cluster under {self.root}, which needs about the size "
+                f"of the live database there ({_human_bytes(need)}), and {_human_bytes(free)} is free. Nothing was "
+                "removed: free the space and run `--finalize` again.",
+            )
 
     def _finalized(self, record: MigrationState, message: str) -> JobResult:
         """A finalized upgrade no longer needs the source manifest, which holds embeddings of user text."""

@@ -230,6 +230,7 @@ def test_only_explicit_yes_starts_job(install, answer):
     assert result.exit_code == 0, (result.output, result.exception)
     for word in ("875.5 MiB", "8.4 GiB", "1.4 GiB", "estimate", "Upgrade PostgreSQL 17 to 19? [y/N]"):
         assert word in result.output
+    assert "--finalize later needs about 875.5 MiB free under the config directory" in result.output
     if answer == "y\n":
         assert install.calls == ["plan", "run", "ladder"]
         assert "validating" in result.output and "retained" in result.output

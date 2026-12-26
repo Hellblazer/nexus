@@ -5364,7 +5364,10 @@ rollback requires `--discard-writes-since-upgrade` and **loses subsequent
 writes to PostgreSQL 19**. To keep PostgreSQL 19, run `nx backup` after
 admission. Finalization verifies the specified archive or the newest
 eligible backup of this cluster before removing the retained PostgreSQL 17
-copy. That removal ends the rollback option.
+copy. That removal ends the rollback option. The restore runs in a scratch
+cluster under the config directory: `--finalize` refuses before it creates
+it when less than the size of the data directory is free there, and the dry
+run names that figure.
 
 Exit code 0 means the requested operation completed, 1 indicates a refusal
 or failure, and 2 indicates invalid command usage. A successful status read
