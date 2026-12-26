@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The published bundles and engine the PostgreSQL 17-to-19 real-bundle gate runs with.
 
-Layout: ``<root>/<tag>/service/`` holds each bundle archive with the installer's receipt. A pair missing from the
-per-tag test substrate cache is fetched through the product's download, which verifies the release SHA-256 and the
+Layout: ``<root>/<tag>/service/`` holds each default bundle archive with the installer's receipt, and
+``<root>/<tag>-pg17.12-pair/service/`` the PostgreSQL 17 variant. A pair missing from the test substrate cache is fetched through the product's download, which verifies the release SHA-256 and the
 Sigstore signature before it writes the receipt. Every run reads the receipt and rehashes the archive. Set
 NX_TEST_MAJOR_PG_BUNDLE_CACHE to read an isolated, already filled cache instead: nothing is fetched into it.
 
@@ -27,6 +27,8 @@ _CACHE_ENV: str = "NX_TEST_MAJOR_PG_BUNDLE_CACHE"
 _OLD_TAG: str = "engine-service-v0.1.156"  # PostgreSQL 17.5, pgvector 0.8.2
 _SOURCE_TAG: str = "engine-service-v1.0.2"  # Its 17.12 / 0.8.7 variant
 _TARGET_TAG: str = ENGINE_TAG  # PostgreSQL 19.0, pgvector 1.0.0, and the engine the gate runs
+#: The variant's own slot: ``<root>/<tag>`` is where the substrate keeps that tag's default (PostgreSQL 19) bundle.
+_SOURCE_SLOT: str = f"{_SOURCE_TAG}-pg17.12-pair"
 
 
 @dataclass(frozen=True)
@@ -38,8 +40,8 @@ class MajorAssets:
     target: Path
 
 
-def _verified_archive(root: Path, tag: str, local_name: str, release_name: str) -> Path:
-    archive = root / tag / "service" / local_name
+def _verified_archive(root: Path, tag: str, local_name: str, release_name: str, *, slot: str | None = None) -> Path:
+    archive = root / (slot or tag) / "service" / local_name
     receipt = archive.parent / binary_install._PG_SIDECAR_NAME  # noqa: SLF001 - installer's cache format
     source_url = binary_install.release_asset_url(tag, release_name)
     prepare = (
@@ -74,10 +76,11 @@ def _verified_archive(root: Path, tag: str, local_name: str, release_name: str) 
 
 
 def _provision(root: Path, tag: str, *, variant17: bool = False) -> None:
-    """Fetch *tag*'s bundle pair into ``root/tag`` through the product, unless its receipt is already there."""
-    slot = root / tag
+    """Fetch *tag*'s bundle pair into its slot through the product, unless its receipt is already there."""
+    name = _SOURCE_SLOT if variant17 else tag
+    slot = root / name
     root.mkdir(parents=True, exist_ok=True)
-    with (root / f"{tag}.provision.lock").open("a+") as handle:  # the substrate's lock for this tag
+    with (root / f"{name}.provision.lock").open("a+") as handle:  # for a default bundle, the substrate's own lock
         lock_file(handle, blocking=True)
         try:
             if (slot / "service" / binary_install._PG_SIDECAR_NAME).is_file():  # noqa: SLF001
@@ -120,6 +123,6 @@ def assets() -> MajorAssets:
     variant = f"{name.removesuffix('.txz')}-pg17.12-vector0.8.7-pgbg2.0.5.txz"
     return MajorAssets(
         old=_verified_archive(root, _OLD_TAG, name, name),
-        source=_verified_archive(root, _SOURCE_TAG, name, variant),
+        source=_verified_archive(root, _SOURCE_TAG, name, variant, slot=_SOURCE_SLOT),
         target=_verified_archive(root, _TARGET_TAG, name, name),
     )
