@@ -76,17 +76,21 @@ def _env(monkeypatch: pytest.MonkeyPatch, **seconds: int) -> None:
 
 
 def _job(tmp_path: Path, nx_path: str) -> tuple[int, dict, str, str]:
-    """``class_a_bg.py job`` as its own process with its output in the log, as the launcher starts it: ``(exit code, verdict, log, tip)``."""
+    """One job over a fresh repository: ``(exit code, verdict, log, tip)``."""
     repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
-    directory = _bg._private(tmp_path)
-    log, verdict, lock = directory / "job.log", directory / "job.verdict.json", directory / "job.lock"
+    return (*_run(_bg._private(tmp_path), repo, base, tip, tree, nx_path), tip)
+
+
+def _run(directory: Path, repo: Path, base: str, tip: str, tree: str, nx_path: str, to: str = "i7") -> tuple[int, dict, str]:
+    """``class_a_bg.py job`` as its own process with its output in the log, as the launcher starts it: ``(exit code, verdict, log)``."""
+    log, verdict, lock = (directory / f"{tree[:12]}-{to}.{kind}" for kind in ("log", "verdict.json", "lock"))
     command = [sys.executable, str(_bg.REPO_ROOT / "scripts" / "class_a_bg.py"), "job", "--repo", str(repo), "--base", base, "--tip", tip, "--tree", tree,
-               "--verdict", str(verdict), "--log", str(log), "--lock", str(lock), "--nx", nx_path, "--to", "i7"]
+               "--verdict", str(verdict), "--log", str(log), "--lock", str(lock), "--nx", nx_path, "--to", to]
     with log.open("ab") as fh:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=cb.gate._env(), start_new_session=True, timeout=200, check=False)
     text = log.read_text()
     assert verdict.exists(), f"no verdict (exit {done.returncode}); the log ends:\n{text[-3000:]}"
-    return done.returncode, json.loads(verdict.read_text()), text, tip
+    return done.returncode, json.loads(verdict.read_text()), text
 
 
 def test_time_queued_for_the_grant_does_not_count_against_the_run_bound_or_the_watchdog(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,6 +144,70 @@ def test_a_granted_run_past_the_run_bound_is_a_timeout(tmp_path: Path, nx, monke
     code, verdict, text, _tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "timeout" and code == 1, f"{verdict}\n{text[-3000:]}"
     assert "20s bound" in verdict["detail"] and verdict["mail"] == "mailed", verdict
+
+
+#: A lab-remote that stays queued while *flag* exists, and otherwise notes the command and runs the reporter here.
+_QUEUED_OR_RUN = '''\
+import json, os
+if os.path.exists({flag!r}):
+    err({gate!r})
+    time.sleep(600)
+cmd, run, j = argv[argv.index("--") + 1:], [], 0
+while j < len(cmd):
+    if cmd[j:j + 3] == ["uv", "run", "python"]:
+        run.append(sys.executable)
+        j += 3
+    else:
+        run.append(cmd[j])
+        j += 1
+open({calls!r}, "a").write(json.dumps(cmd) + "\\n")
+os.execvp(run[0], run)
+'''
+
+
+def _commit(repo: Path, files: dict[str, str], message: str) -> tuple[str, str]:
+    _bg._write(repo, files)
+    return _bg._commit_all(repo, message)
+
+
+def test_a_deferred_range_is_owed_the_next_job_scans_it_and_mails_the_deferred_push_its_items(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    flag, calls = tmp_path / "queued", tmp_path / "calls.log"
+    flag.touch()
+    _lab_remote(tmp_path, monkeypatch, _QUEUED_OR_RUN.format(flag=str(flag), gate=GATE, calls=str(calls)))
+    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=3)
+    repo, base, deferred, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_FAILS})
+    directory = _bg._private(tmp_path)
+    code, verdict, text = _run(directory, repo, base, deferred, tree, nx_path, "i7")
+    assert verdict["result"] == "deferred" and code == 1, f"{verdict}\n{text[-3000:]}"
+
+    flag.unlink()
+    tip, tree2 = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "next push")      # its own range reaches test_probe_b only
+    code, verdict, text = _run(directory, repo, deferred, tip, tree2, nx_path, "i9")
+    assert code == 0, f"{verdict}\n{text[-3000:]}"
+    (ran,) = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert {"tests/test_probe_a.py", "tests/test_probe_b.py"} <= set(ran), f"the deferred range's file was not scanned: {ran}"
+    owed = [_bg._body(m) for m in _bg._mail(log) if "mailbox/i7" in m and "for your push" in _bg._body(m)]
+    assert len(owed) == 1 and deferred[:12] in owed[0] and "deferred" in owed[0] and "superseded" not in owed[0], owed
+    assert "tests/test_probe_a.py:2" in owed[0], owed[0]
+    assert cb.read_owed(directory, repo) == [], "a completed scan clears what was owed"
+
+
+def test_the_scan_starts_from_the_oldest_owed_base_whatever_order_the_pushes_were_recorded_in(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deferred job records its range when it gives up, which can be after a newer push was superseded and recorded."""
+    nx_path, _log = nx
+    calls = tmp_path / "calls.log"
+    _lab_remote(tmp_path, monkeypatch, _QUEUED_OR_RUN.format(flag=str(tmp_path / "never"), gate=GATE, calls=str(calls)))
+    repo, base, older, _tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    newer, _ = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "newer push, superseded")
+    tip, tree = _commit(repo, {"tests/test_probe_c.py": _bg.PROBE_CLEAN}, "the push that runs")
+    directory = _bg._private(tmp_path)
+    cb.add_owed(directory, repo, {"tip": newer, "base": older, "to": "i8", "at": time.time() - 100})
+    cb.add_owed(directory, repo, {"tip": older, "base": base, "to": "i7", "at": time.time() - 50})
+    code, verdict, text = _run(directory, repo, newer, tip, tree, nx_path, "i9")
+    assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
+    (ran,) = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert {f"tests/test_probe_{x}.py" for x in "abc"} <= set(ran), f"an owed range was not scanned: {ran}"
 
 
 def test_the_queued_state_follows_what_lab_run_has_streamed(tmp_path: Path) -> None:
