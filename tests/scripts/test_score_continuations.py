@@ -172,9 +172,6 @@ class FakeStore:
     def put(self, title: str, content: str) -> None:
         self.records[title] = content
 
-    def board(self, seat: str) -> tuple[str, float] | None:
-        return None
-
 
 IDS = ("N1", "N2", "T1", "T2", "T3", "T4")
 #: What the classifier says about HANDOFF's items.

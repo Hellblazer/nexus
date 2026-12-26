@@ -1,7 +1,8 @@
 ### Fixed
 
-- **An item a restarted session carried on its board is no longer scored as dropped.** The continuation judge
-  is now sent the seat's board entry as it stood when the scored window ended, redacted and capped, and counts an
-  item still listed there as held. Each record says where that copy came from (`board_source`) and whether a
-  later write the scorer cannot read superseded it (`board_stale`), and `--rescore` redoes records made before
-  this scorer version (nexus-wxwk3).
+- **An item a restarted session wrote onto its board is no longer scored as dropped.** When the new session
+  wrote its board entry inside the scored window, the continuation judge is now sent that text, redacted and
+  capped, counts an item listed there as held and quotes the line it relied on. No other copy of the entry is
+  sent, and neither is one a later `nx memory put` superseded. Each record says whether a board was sent
+  (`board_sent`, with its hash and length), and `--rescore` redoes records made before this scorer version
+  (nexus-wxwk3).
