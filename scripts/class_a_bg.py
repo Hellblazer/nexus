@@ -5,7 +5,7 @@
 # class: A
 # REPORT MODE (AGENTS.md hot rule, RDR-258 rule (h)): owner release. The incident it answers: the stdlib-patch offenders of one push sat as
 # CLASS_A_ITEM lines in develop CI's advisory test-class-a-report job (8838afc035) and nobody read them. It refuses nothing and has no value or alarm
-# line. The only numbers are time bounds (JOB_TIMEOUT_S, MARGIN_S, QUEUE_S), which stop a wedged job from running for ever; they are bounds, not alarm lines.
+# line. The only numbers are time bounds (JOB_TIMEOUT_S, QUEUE_WAIT_S, MARGIN_S, QUEUE_S), which stop a wedged job from running for ever; they are bounds, not alarm lines.
 """The class-A report as a detached job after PUSH_OK (nexus-zzbtl).
 
 ``scripts/git-push-develop.sh`` runs ``class_a_bg.py launch`` after PUSH_OK, after it has released the push lock and written the push record, next to the
@@ -24,12 +24,15 @@ another ``job`` command, so the lifetime handling is that job's, not a copy of i
   and ends ``superseded`` (nothing run, nothing mailed) when a newer tip has been launched (``latest.json`` is written only once the newer job has
   started); it is not dropped: its tip, base and identity go to the owed file, the job that runs scans from the oldest owed base and mails the items in
   each superseded push's changed files to that push's identity, and the owed entries are removed once a scan has completed; a job that waits
-  ``QUEUE_S`` ends ``unverified``;
-* a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter:
-  past it the child's whole process group is killed (the selection runs on a thread the job abandons) and the verdict is ``timeout``;
+  ``QUEUE_S`` + ``QUEUE_WAIT_S`` (the holder may itself be queued for its grant; ``NX_CLASS_A_QUEUE_S`` replaces the sum) ends ``unverified``;
+* a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter,
+  NOT counting the time lab-run keeps the remote run waiting for its grant (read from the streamed output, :class:`LabQueue`): past it the child's
+  whole process group is killed (the selection runs on a thread the job abandons) and the verdict is ``timeout``;
+* that grant wait has its own cap, ``QUEUE_WAIT_S`` (1800 s; ``NX_CLASS_A_QUEUE_WAIT_S``): a run still queued at it is killed the same way, the
+  verdict is ``deferred`` (nothing was judged) and a note is mailed;
 * a WATCHDOG over every phase (the worktree add, ``outbound_paths``, the interpreter probe, the selection, the reporter, the cleanup, the mail, the
-  verdict): at ``QUEUE_S`` + ``JOB_TIMEOUT_S`` + ``MARGIN_S`` (60 s; ``NX_CLASS_A_MARGIN_S``) after the start it writes a ``timeout`` verdict naming
-  the phase it was in, mails a note and KILLs the reporter child (it has a session of its own) and the job's own process group, so a hung ``git``
+  verdict): at the flight-lock wait + ``QUEUE_WAIT_S`` + ``JOB_TIMEOUT_S`` + ``MARGIN_S`` (60 s; ``NX_CLASS_A_MARGIN_S``) after the start it writes a
+  ``timeout`` verdict naming the phase it was in, mails a note and KILLs the reporter child (it has a session of its own) and the job's own process group, so a hung ``git``
   cannot outlive the bound;
 * its own temp worktree of the pushed TIP (``gate.Tree``, a detached ``git worktree add`` of the tip sha, never the pusher's checkout, which moves
   on), removed on every exit path but a KILL; the NEXT LAUNCH then removes a temp directory older than twice the longest a job can live and this
@@ -44,13 +47,13 @@ not run it; with neither, nothing is run and the verdict is ``unverified``. The 
 
 What it does, in the tip's tree (``_push_check_class_a``): the test files the pushed range reaches (``select_affected_tests``) that carry the
 ``class_a`` mark run through ``scripts/class_a_report.py``, serially, with the floors of ``ci.yml``'s ``test-class-a-report`` step. Outcomes:
-``clean`` (nothing reached, or no item: nothing is mailed, as the meta-tests job mails nothing on a pass), ``findings``, ``timeout``, ``error``,
+``clean`` (nothing reached, or no item: nothing is mailed, as the meta-tests job mails nothing on a pass), ``findings``, ``timeout``, ``deferred``, ``error``,
 ``aborted``, ``unverified`` and ``superseded``. Findings are mailed to ``mailbox/<the pusher's identity>`` with ``nx tuple out`` (kind
 ``class-a-report``, the first line saying it is the push job's machine-generated report): the items in a file the push changed in full, marked
 ``[in a file you changed]`` (PATH-BASED: it says nothing about whether this diff caused the item); the items in files it did not change
 (``[in a file you did not change]``) in full only when that set differs from the last one mailed to that identity (kept in the private directory) or
 that mail is a day old (``SEEN_TTL_S``), else one count line, and no mail at all when there is nothing new; a clean scan clears the set, and while it
-is not empty every stage 0 prints ``N class-A items at base, last mailed <age> ago``. A timeout, a crash or a signal is mailed as a note with the output tail. The
+is not empty every stage 0 prints ``N class-A items at base, last mailed <age> ago``. A timeout or a crash is mailed as a note with the output tail, a deferred run or a signal as a note. The
 launcher resolves the identity from ``nx identity show`` in the pusher's own session, before the push lock, because the job runs in none; with none,
 the launch prints ``no mailbox: class-A results go to <log>``, and the next stage 0 announces any unmailed verdict (``PUSH_CLASS_A_UNMAILED``). The
 meta-tests job mails nothing and writes no push-record entry, so this job writes none either.
@@ -84,8 +87,11 @@ DEFERRED = "PUSH_CLASS_A_DEFERRED class-a: the detached job starts after PUSH_OK
 #: How long the job lets the selection and the reporter run together once it holds the flight lock (``NX_CLASS_A_TIMEOUT_S`` replaces it): a bound, not an
 #: alarm line. A serial wide run took about 200 s and a cold selection up to about 75 s (2026-12-17).
 JOB_TIMEOUT_S = 600
+#: How long a remote run may wait, in all, for lab-run to give it its grant (``NX_CLASS_A_QUEUE_WAIT_S``). That wait is not part of ``JOB_TIMEOUT_S``:
+#: hand runs queue behind CI, for up to hours.
+QUEUE_WAIT_S = 1800
 #: How much longer the watchdog lets any phase hang before it kills the job (``NX_CLASS_A_MARGIN_S``), and how long a job waits behind another one
-#: (``NX_CLASS_A_QUEUE_S``).
+#: whose run is not queued for a grant (``NX_CLASS_A_QUEUE_S`` replaces the whole wait: :func:`queue_s`).
 MARGIN_S = 60
 QUEUE_S = 600
 MAIL_BYTES = 3900                  # the mailbox template's body limit is 4096 bytes
@@ -116,8 +122,18 @@ def margin_s() -> int:
     return _seconds("NX_CLASS_A_MARGIN_S", MARGIN_S)
 
 
+def queue_wait_s() -> int:
+    return _seconds("NX_CLASS_A_QUEUE_WAIT_S", QUEUE_WAIT_S)
+
+
 def queue_s() -> int:
-    return _seconds("NX_CLASS_A_QUEUE_S", QUEUE_S)
+    """The wait for the flight lock: by default long enough for a holder that is itself queued for its grant."""
+    return _seconds("NX_CLASS_A_QUEUE_S", QUEUE_S + queue_wait_s())
+
+
+def life_s() -> int:
+    """The longest a job can live: the flight-lock wait, the grant wait, the run bound and the margin."""
+    return queue_s() + queue_wait_s() + bound_s() + margin_s()
 
 
 def tmp_root() -> Path:
@@ -164,11 +180,11 @@ def _worktree_paths(repo: Path) -> list[str]:
 
 
 def reap_stale(repo: Path) -> None:
-    """What a KILLed job left: a ``class-a-job.*`` temp directory older than twice the longest a job can live (queue + bound + margin) has this
+    """What a KILLed job left: a ``class-a-job.*`` temp directory older than twice the longest a job can live (:func:`life_s`) has this
     checkout's worktree entries inside it removed (``git worktree remove --force`` on those paths only, never a prune of the whole repository), then
     the directory itself. Never raises."""
     try:
-        cutoff = time.time() - 2 * (queue_s() + bound_s() + margin_s())
+        cutoff = time.time() - 2 * life_s()
         listed = _worktree_paths(repo)
         for old in tmp_root().glob("class-a-job.*"):
             try:
@@ -284,7 +300,7 @@ class Superseded(Exception):
 
 
 class QueueTimeout(Exception):
-    """The flight lock stayed with another job for ``QUEUE_S``."""
+    """The flight lock stayed with another job for :func:`queue_s`."""
 
 
 def _superseded(directory: Path, repo: Path, tip: str, since: float) -> bool:
@@ -394,6 +410,49 @@ def _select(repo: Path, base: str, tree: Path, paths: set[str], deadline: float)
     return box["files"]
 
 
+class LabQueue:
+    """Whether the remote run is still waiting for its grant, read from what it has streamed into the job's *log* since *mark* (call it to ask).
+
+    lab-run (the labrun repository's ``host/lab-run``) writes each notice as a ``lab-run:`` line on stderr, and every wait notice says ``waiting``
+    and ``grant``: at its CI gate (repeated each minute) and while its request is not yet placed (``waiting for a lab-s grant on ...``). The run is
+    queued from the first such line until ``lab-run: granted after`` or the first line that is neither lab-run's nor lab-remote's, which is the
+    command speaking (lab-run prints no "granted after" when only its gate waited). Once granted it stays granted, so a command that prints a
+    lab-run line cannot stop the clock."""
+
+    _OURS = ("lab-run:", "lab-remote:")
+
+    def __init__(self, log: Path, mark: int) -> None:
+        self._log, self._pos, self._partial = log, mark, ""
+        self._waiting = self._granted = False
+        self.last_wait = ""          # lab-run's newest wait notice: it names the host and why
+
+    def _see(self, line: str) -> None:
+        if line.startswith("lab-run:"):
+            if line.startswith("lab-run: granted after"):
+                self._granted = True
+            elif "waiting" in line and "grant" in line:
+                self._waiting, self.last_wait = True, line
+        elif line.strip() and not line.startswith("lab-remote:") and self._waiting:
+            self._granted = True
+
+    def __call__(self) -> bool:
+        if not self._granted:
+            try:
+                with self._log.open("rb") as fh:
+                    fh.seek(self._pos)
+                    data = fh.read()
+            except OSError:
+                data = b""
+            self._pos += len(data)
+            *lines, self._partial = (self._partial + data.decode("utf-8", "replace")).split("\n")
+            for line in lines:
+                self._see(line)
+            # A line still being written counts once it cannot be one of ours (pytest's dots carry no newline until the row is full).
+            if self._partial and not any(p.startswith(self._partial) or self._partial.startswith(p) for p in self._OURS):
+                self._see(self._partial)
+        return self._waiting and not self._granted
+
+
 def remote_command(lab_remote: str, files: list[str], kept: list[tuple[str, int]]) -> list[str]:
     """The lab-remote line: a wait for the host's copy of bound/120 minutes (at least one), no ``--host``, the same reporter command the local route
     runs (``uv run python``) with the substrate pinned on the host."""
@@ -453,7 +512,14 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
     left = max(1, int(deadline - time.monotonic()))
     mark = _log_size(log)                  # the job's own log: what the reporter printed starts here
     if route == "remote":
-        code = meta.run_bounded(remote_command(lab_remote, files, kept), gate._env(), path, keep, True, left)
+        queue = LabQueue(log, mark)
+        try:
+            code = meta.run_bounded(remote_command(lab_remote, files, kept), gate._env(), path, keep, True, left, queued=queue, queue_cap_s=queue_wait_s())
+        except meta.StillQueued as held:
+            detail = (f"the {REMOTE_CLASS} grant was still queued after {held.waited:.0f}s (lab-run waits behind CI and for room on the host); "
+                      f"nothing was judged. Its last notice: {queue.last_wait[:meta.MAX_DETAIL_CHARS]}")
+            result.update(result="deferred", detail=detail)
+            return 1, note_mail(tip, "deferred", detail)
     else:
         interpreter = gate.pytest_python(repo, sys.executable, path, io.StringIO())
         env = gate._env()
@@ -500,7 +566,7 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
 def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None, nx: str, to: str,
             launched: float = 0.0) -> int:
     """The job: queue behind any other class-A job of this checkout, select, run and judge in the tip's own worktree, mail the outcome and write the
-    verdict. Returns 0 for clean, findings and superseded, 1 for an error, a timeout or an unverified run, 128+signal for a signal, 3 when another job
+    verdict. Returns 0 for clean, findings and superseded, 1 for an error, a timeout, a deferred or an unverified run, 128+signal for a signal, 3 when another job
     holds this tree's lock and nothing was done."""
     try:
         os.nice(NICE)                 # the selection and the reporter child run under nice
@@ -526,14 +592,14 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
         return {"version": VERSION, "tip": tip, "tree": tree_sha, "base": base_sha, "seconds": round(time.monotonic() - started, 1),
                 "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "log": str(log), **extra}
 
-    def expired(phase: str) -> None:       # the watchdog: the job outlived queue + bound + margin in *phase*
+    def expired(phase: str) -> None:       # the watchdog: the job outlived life_s() in *phase*
         if state["written"]:
             return
-        detail = f"phase {phase!r} was still running {queue_s() + bound_s() + margin_s()}s after the start: the job killed its own process group"
+        detail = f"phase {phase!r} was still running {life_s()}s after the start: the job killed its own process group"
         mailed = send_mail(nx, to, tip, note_mail(tip, "timeout", detail))
         handover.write_private_json(verdict, body_of({**result, "result": "timeout", "detail": detail, "mail": mailed or "mailed"}))
 
-    watch = Watchdog(queue_s() + bound_s() + margin_s(), expired)
+    watch = Watchdog(life_s(), expired)
     watch.start()
     workdir: Path | None = None
     tree: gate.Tree | None = None

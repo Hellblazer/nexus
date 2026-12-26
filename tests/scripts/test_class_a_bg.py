@@ -334,7 +334,7 @@ def test_a_hang_before_the_selection_still_ends_within_the_bound_plus_the_margin
     nx_path, log = nx
     pidfile = tmp_path / "hung-git.pid"
     _wrap_git(tmp_path, monkeypatch, f'case " $* " in *" diff "*) echo $$ > {pidfile}; exec sleep 300;; esac')    # outbound_paths never returns
-    for name, value in (("NX_CLASS_A_TIMEOUT_S", "3"), ("NX_CLASS_A_MARGIN_S", "2"), ("NX_CLASS_A_QUEUE_S", "1")):
+    for name, value in (("NX_CLASS_A_TIMEOUT_S", "3"), ("NX_CLASS_A_MARGIN_S", "2"), ("NX_CLASS_A_QUEUE_S", "1"), ("NX_CLASS_A_QUEUE_WAIT_S", "1")):
         monkeypatch.setenv(name, value)
     repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_FAILS})
     started_at = time.monotonic()
@@ -530,7 +530,7 @@ def test_the_next_launch_removes_only_the_dead_jobs_own_worktree_entries_and_pru
     dead = cb.tmp_root() / "class-a-job.dead"
     (dead / "pc-x").mkdir(parents=True)
     _git("worktree", "add", "-q", "--detach", str(dead / "pc-x" / "tree"), tip, cwd=repo)
-    old = time.time() - 3 * (cb.queue_s() + cb.bound_s() + cb.margin_s())
+    old = time.time() - 3 * cb.life_s()
     os.utime(dead, (old, old))
     young = cb.tmp_root() / "class-a-job.young"
     young.mkdir()

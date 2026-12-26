@@ -325,6 +325,14 @@ class Aborted(Exception):
         self.signum = signum
 
 
+class StillQueued(Exception):
+    """The child of :func:`run_bounded` was still queued for its grant when its queue cap ran out."""
+
+    def __init__(self, waited: float) -> None:
+        super().__init__(waited)
+        self.waited = waited
+
+
 _CHILD: list[subprocess.Popen] = []
 
 
@@ -508,16 +516,22 @@ def _stop_child(child: subprocess.Popen, graceful: bool) -> None:
     child.wait()
 
 
-def run_bounded(command: list[str], env: dict[str, str], cwd: Path, keep: tuple[int, ...], graceful: bool, bound_s: int) -> int | None:
+def run_bounded(command: list[str], env: dict[str, str], cwd: Path, keep: tuple[int, ...], graceful: bool, bound_s: int, *,
+                queued: Callable[[], bool] | None = None, queue_cap_s: int = 0) -> int | None:
     """*command* in *cwd*, its output to the job's log: its exit code, or None past *bound_s* (its whole process group is killed). Raises
     Aborted for a signal that arrives meanwhile. The child starts with the signals unblocked (the mask is inherited), in its own session so the
     kill reaches what it started; *graceful* asks it to stop with TERM first (lab-remote closes its ssh). The meta-tests job and the class-A
-    job (``scripts/class_a_bg.py``) both run their child through this."""
+    job (``scripts/class_a_bg.py``) both run their child through this.
+
+    With *queued* (asked every ``POLL_S``; the class-A job's), the time for which it says True does not count against *bound_s*; it counts against
+    *queue_cap_s* instead, and past that the group is killed the same way and StillQueued raised. Without it (the meta-tests job) every second counts."""
     _say("$ " + " ".join(command))
     child = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, pass_fds=keep,
                              preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS))  # noqa: PLW1509 -- single-threaded job
     _CHILD.append(child)
-    deadline = time.monotonic() + bound_s
+    last = time.monotonic()
+    deadline = last + bound_s
+    waited = 0.0
     try:
         while True:
             if (arrived := _pending()) is not None:
@@ -526,6 +540,15 @@ def run_bounded(command: list[str], env: dict[str, str], cwd: Path, keep: tuple[
             try:
                 return child.wait(timeout=POLL_S)
             except subprocess.TimeoutExpired:
+                if queued is not None:
+                    now = time.monotonic()
+                    if queued():
+                        waited += now - last
+                        deadline += now - last
+                        if waited >= queue_cap_s:
+                            _stop_child(child, graceful)
+                            raise StillQueued(waited)
+                    last = now
                 if time.monotonic() >= deadline:
                     _stop_child(child, graceful)
                     return None
