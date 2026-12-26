@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import class_a_bg as cb
+import stage0_meta_bg as meta
 
 
 def _load(name: str, file: str):  # noqa: ANN202 -- a module object
@@ -189,6 +190,33 @@ def test_a_deferred_range_is_owed_the_next_job_scans_it_and_mails_the_deferred_p
     assert {"tests/test_probe_a.py", "tests/test_probe_b.py"} <= set(ran), f"the deferred range's file was not scanned: {ran}"
     owed = [_bg._body(m) for m in _bg._mail(log) if "mailbox/i7" in m and "for your push" in _bg._body(m)]
     assert len(owed) == 1 and deferred[:12] in owed[0] and "deferred" in owed[0] and "superseded" not in owed[0], owed
+    assert "tests/test_probe_a.py:2" in owed[0], owed[0]
+    assert cb.read_owed(directory, repo) == [], "a completed scan clears what was owed"
+
+
+def test_a_job_that_gave_up_waiting_for_the_flight_lock_is_owed_and_the_next_job_scans_its_range(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    calls = tmp_path / "calls.log"
+    _lab_remote(tmp_path, monkeypatch, _QUEUED_OR_RUN.format(flag=str(tmp_path / "never"), gate=GATE, calls=str(calls)))
+    repo, base, waited, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_FAILS})
+    directory = _bg._private(tmp_path)
+    holder = meta._open_lock(cb.flight_path(directory, repo))       # another class-A job of this checkout is running
+    try:
+        assert meta._try_lock(holder)
+        _env(monkeypatch, QUEUE=2)
+        code, verdict, text = _run(directory, repo, base, waited, tree, nx_path, "i7")
+    finally:
+        os.close(holder)
+    assert verdict["result"] == "unverified" and code == 1 and not calls.exists(), f"{verdict}\n{text[-3000:]}"
+
+    monkeypatch.delenv("NX_CLASS_A_QUEUE_S")
+    tip, tree2 = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "next push")
+    code, verdict, text = _run(directory, repo, waited, tip, tree2, nx_path, "i9")
+    assert code == 0, f"{verdict}\n{text[-3000:]}"
+    (ran,) = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert {"tests/test_probe_a.py", "tests/test_probe_b.py"} <= set(ran), f"the unjudged range's file was not scanned: {ran}"
+    owed = [_bg._body(m) for m in _bg._mail(log) if "mailbox/i7" in m and "for your push" in _bg._body(m)]
+    assert len(owed) == 1 and waited[:12] in owed[0] and "gave up waiting" in owed[0] and "superseded" not in owed[0], owed
     assert "tests/test_probe_a.py:2" in owed[0], owed[0]
     assert cb.read_owed(directory, repo) == [], "a completed scan clears what was owed"
 

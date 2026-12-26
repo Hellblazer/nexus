@@ -22,9 +22,9 @@ another ``job`` command, so the lifetime handling is that job's, not a copy of i
   note of its child or inside the cleanup: it stops the child, mails a note and ends with an ``aborted`` verdict;
 * ONE job at a time per checkout (a ``flock`` on ``<repo>.class-a.flight.lock``): a job whose tip is no longer the newest launched waits in the queue,
   and ends ``superseded`` (nothing run, nothing mailed) when a newer tip has been launched (``latest.json`` is written only once the newer job has
-  started); it is not dropped: its tip, base and identity go to the owed file, as do those of a ``deferred`` job (it judged nothing). The job that runs
-  next scans from the oldest owed base (the merge base of the owed bases and its own) and mails the items in each owed push's changed files to that
-  push's identity, and the owed entries are removed once a scan has completed; a job that waits
+  started); it is not dropped: its tip, base and identity go to the owed file, as do those of a ``deferred`` job and of one that gave up waiting for
+  the flight lock (neither judged anything). The job that runs next scans from the oldest owed base (the merge base of the owed bases and its own) and mails the items in each owed push's changed files to that
+  push's identity, and the owed entries are removed once a scan has completed. A job that waits
   ``QUEUE_S`` + ``QUEUE_WAIT_S`` (the holder may itself be queued for its grant; ``NX_CLASS_A_QUEUE_S`` replaces the sum) ends ``unverified``;
 * a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter,
   NOT counting the time lab-run keeps the remote run waiting for its grant (read from the streamed output, :class:`LabQueue`): past it the child's
@@ -337,8 +337,8 @@ class _OwedLock:
 
 
 def read_owed(directory: Path, repo: Path) -> list[dict]:
-    """The pushes whose report never ran, superseded by a newer tip or deferred in the lab queue (three days at most): each ``{"tip", "base", "to",
-    "at"}``, a deferred one with ``"deferred": true``."""
+    """The pushes whose report never ran (three days at most): each ``{"tip", "base", "to", "at"}`` for one a newer tip superseded, plus ``"why"`` for
+    one that was ``deferred`` in the lab queue or gave up waiting for the flight ``lock``."""
     body = handover.read_json(owed_path(directory, repo))
     rows = body.get("owed") if isinstance(body, dict) else None
     now = time.time()
@@ -490,13 +490,17 @@ def _log_size(log: Path) -> int:
 
 
 def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None = None) -> str:
-    """The mail for an owed push (superseded, or deferred, before its report ran): the items in the files THAT push changed, from the newer tip's run,
-    or ""."""
+    """The mail for an owed push (:func:`read_owed`): the items in the files THAT push changed, from the newer tip's run, or ""."""
     mine = [i for i in items if lib.changed_file_item(i, entry_paths, texts)]
     if not mine:
         return ""
-    why = (f"its run was deferred (still queued for a lab grant, nothing was judged) and the newer push {tip[:12]} ran next" if entry.get("deferred")
-           else f"it was superseded by the newer push {tip[:12]} before its report ran")
+    match entry.get("why"):
+        case "deferred":
+            why = f"its run was deferred (still queued for a lab grant, nothing was judged) and the newer push {tip[:12]} ran next"
+        case "lock":
+            why = f"its job gave up waiting behind another class-A job of this checkout (nothing was run) and the newer push {tip[:12]} ran next"
+        case _:
+            why = f"it was superseded by the newer push {tip[:12]} before its report ran"
     return "\n".join([f"class-a report for your push {entry['tip'][:12]}: {why}, so this is the report of the newer tree. "
                       f"{len(mine)} class-A item(s) in files your push changed (the mark is path-based):", *lib.marked_items(mine, entry_paths, texts)])
 
@@ -505,7 +509,7 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
           route: str, lab_remote: str, seen: set[str], seen_out: list[str], owed: list[tuple[dict, set[str]]], extra: list[tuple[str, str]]) -> tuple[int, str]:
     """Run the reporter over *files* in the tip's tree (*path*): ``(the job's exit code, the mail to send or "")``; fills *result*; the ids of the
     items in files the push did not change go to *seen_out* when a findings mail is to be sent; *extra* gets ``(identity, mail)`` for each superseded
-    push in *owed* (its entry and the paths it changed; superseded or deferred) that has an item in a file it changed."""
+    push in *owed* (its entry and the paths it changed) that has an item in a file it changed."""
     floor_note = ""
     try:
         kept = lib.floors_for(lib.floors(path), files)
@@ -604,6 +608,12 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
         mailed = send_mail(nx, to, tip, note_mail(tip, "timeout", detail))
         handover.write_private_json(verdict, body_of({**result, "result": "timeout", "detail": detail, "mail": mailed or "mailed"}))
 
+    def owe(**why: str) -> None:          # nothing was judged: the next job owes this push its report
+        try:
+            add_owed(directory, repo, {"tip": tip, "base": base_sha, "to": to, "at": time.time(), **why})
+        except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
+            result["detail"] += f" (range NOT recorded as owed: {type(exc).__name__}: {exc})"
+
     watch = Watchdog(life_s(), expired)
     watch.start()
     workdir: Path | None = None
@@ -650,20 +660,15 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
                 seen = load_seen(directory, repo, to) if to else set()
                 keep = tuple(fd for fd in (lock_fd, slot_fd) if fd is not None)
                 exit_code, state["mail"] = _scan(repo, tip, path, files, paths, log, keep, deadline, result, route, lab_remote, seen, seen_out, ranges, extra)
-                if result["result"] == "deferred":       # nothing was judged: the next job owes this push its report
-                    try:
-                        add_owed(directory, repo, {"tip": tip, "base": base_sha, "to": to, "at": time.time(), "deferred": True})
-                    except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
-                        result["detail"] += f" (range NOT recorded as owed: {type(exc).__name__}: {exc})"
+                if result["result"] == "deferred":
+                    owe(why="deferred")
     except Superseded:
         result.update(result="superseded", detail="a newer tip was launched while this job waited: nothing was run; its range and identity go to the newer job")
-        try:
-            add_owed(directory, repo, {"tip": tip, "base": base_sha, "to": to, "at": time.time()})
-        except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
-            result["detail"] += f" (NOT recorded: {type(exc).__name__}: {exc})"
+        owe()
         exit_code = 0
     except QueueTimeout:
         result.update(result="unverified", detail=f"another class-A job held this checkout's flight lock for {queue_s()}s: nothing was run")
+        owe(why="lock")
     except meta.Aborted as stop:
         result.update(result="aborted", detail=f"stopped by signal {stop.signum}")
         state["mail"] = note_mail(tip, "aborted", result["detail"])
