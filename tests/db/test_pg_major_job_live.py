@@ -2,14 +2,15 @@
 """The PostgreSQL 17 to 19 job against a real install (nexus-3rc7t.15).
 
 One journey on one install: a PostgreSQL 17.12 cluster provisioned by the product from the 17.12 variant of the
-bundle, served by the real engine, with notes stored through ``nx``. The job checks it, upgrades it, is stopped
-between the swap and admission and rolled back, upgrades again, is rolled back after admission with
+bundle, served by the released native engine, with notes stored through ``nx``. The job checks it, upgrades it, is
+stopped between the swap and admission and rolled back, upgrades again, is rolled back after admission with
 ``--discard-writes-since-upgrade``, upgrades a third time and finalizes against a real ``nx backup``. Search must
-answer the same after every step. Both bundles come from the test substrate cache; a box that cannot fetch them
-fails, it does not skip.
+answer the same after every step. The engine and both bundles are release assets, fetched through the product's
+verification into the test substrate cache; a box that cannot fetch them fails, it does not skip.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -20,24 +21,24 @@ from pathlib import Path
 
 import pytest
 
+from nexus._locking import lock_file, unlock_file
 from nexus.daemon import binary_install
+from nexus.daemon.binary_lifecycle import well_known_binary_path
 from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, bundle_source
 from nexus.daemon.storage_service_daemon import stop_storage_service
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.pg_upgrade import cutover, job, state
-from tests._child_process import (
-    apply_reloadable_throwaway_conf,
-    java_executable,
-    pg_data_tempdir,
-    stop_and_remove_cluster,
-)
-from tests.db._service_fixture import _SERVICE_JAR, substrate_cache_root
-from tests.db.test_pg_major_validate_live import PG19_TAG, _pg17_bin_dir, _pg19_bin_dir
+from tests._child_process import apply_reloadable_throwaway_conf, pg_data_tempdir, stop_and_remove_cluster
+from tests.db._service_fixture import _install_pg_bundle_with_tuf_retry, substrate_cache_root
+from tests.db.test_pg_major_validate_live import _pg17_bin_dir
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major-version job is POSIX only"),
 ]
+
+#: The release the job runs with: its native engine and its PostgreSQL 19 bundle.
+ENGINE_TAG = "engine-service-v1.0.4"
 
 _NOTES = {
     "raft": "Raft elects a leader and replicates a log of commands to a majority of the servers.",
@@ -131,27 +132,48 @@ def _recovery_pair(directory: Path, cache: Path, tag: str) -> str:
     return digest
 
 
+def _released() -> Path:
+    """:data:`ENGINE_TAG`'s PostgreSQL 19 bundle and native engine, laid out as an install holds them."""
+    cache = substrate_cache_root() / f"{ENGINE_TAG}-released"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with (cache.parent / f"{cache.name}.provision.lock").open("a+") as handle:
+        lock_file(handle, blocking=True)
+        try:
+            if pg_bundle.extracted_bin_dir(cache) is None:
+                (cache / "service").mkdir(parents=True, exist_ok=True)
+                _install_pg_bundle_with_tuf_retry(ENGINE_TAG, cache)
+                pg_bundle.ensure_pg_bundle(cache, search_dirs=[cache / "service"])
+            if not binary_install.verify_installed_binary(cache).ok:
+                binary_install.install_binary(
+                    ENGINE_TAG, cache, installed_by="test", quiesce=contextlib.nullcontext(), restart_after=False,
+                )
+        finally:
+            unlock_file(handle)
+    return cache
+
+
 @pytest.fixture
 def install(monkeypatch: pytest.MonkeyPatch) -> Iterator[Install]:
-    assert _SERVICE_JAR.is_file(), "build the stamped engine with scripts/build-gate-jar.sh"
     _pg17_bin_dir()
-    _pg19_bin_dir()
     cache17 = substrate_cache_root() / f"{PG17_SOURCE_TAG}-pg17.12"
-    cache19 = substrate_cache_root() / PG19_TAG
+    released = _released()
     cfg = Path(pg_data_tempdir("nx_pg19_live_"))
-    for name in ("NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_SERVICE_BIN", "NEXUS_PG_BIN", "NEXUS_SERVICE_TAG",
+    for name in ("NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_SERVICE_BIN", "NEXUS_SERVICE_JAR", "NEXUS_PG_BIN",
                  "NX_VOYAGE_API_KEY", "VOYAGE_API_KEY", "NX_TEST_PG_MAJOR_FAIL_VALIDATION"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(cfg))
     monkeypatch.setenv("NX_LOCAL", "1")
-    monkeypatch.setenv("NEXUS_SERVICE_JAR", str(_SERVICE_JAR))
-    monkeypatch.setenv("JAVA_HOME", str(Path(java_executable()).resolve().parent.parent))
+    monkeypatch.setenv("NEXUS_SERVICE_TAG", ENGINE_TAG)
 
     shutil.copytree(pg_bundle.bundle_extract_root(cache17), pg_bundle.bundle_extract_root(cfg), symlinks=True)
     _recovery_pair(cfg / "service", cache17, PG17_SOURCE_TAG)
     # Where the run stages the 19 bundle from; it reuses a verified archive already here.
-    _recovery_pair(cfg / "service" / "pg19-pending", cache19, PG19_TAG)
-    made = Install(cfg, {"17": pg_bundle.bundle_extract_root(cache17), "19": pg_bundle.bundle_extract_root(cache19)})
+    _recovery_pair(cfg / "service" / "pg19-pending", released, ENGINE_TAG)
+    # The engine as ``install-binary`` leaves it: the binary and its receipt.
+    shutil.copy2(well_known_binary_path(released), well_known_binary_path(cfg))
+    shutil.copyfile(binary_install.binary_sidecar_path(released), binary_install.binary_sidecar_path(cfg))
+    made = Install(cfg, {"17": pg_bundle.bundle_extract_root(cache17),
+                         "19": pg_bundle.bundle_extract_root(released)})
     bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(made.trees["17"]))
     config_dir = cfg
     try:
