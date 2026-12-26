@@ -525,10 +525,22 @@ class LocalSteps:
     def repaired_indexes(self) -> tuple[tuple[str, str], ...]:
         """``(database, index)`` of each index the last validation rebuilt, from its record on disk, so a run that
         resumes after the swap still reports them."""
+        return self._from_validation_record(
+            lambda record: tuple((row["database"], row["index"]) for row in record["repaired"]),
+        )
+
+    def low_recall_indexes(self) -> tuple[tuple[str, str, float], ...]:
+        """``(database, index, recall on the source)`` of each index the last validation found the source answering
+        poorly, from its record on disk."""
+        return self._from_validation_record(lambda record: tuple(
+            (row["database"], row["index"], float(row["baseline"]))
+            for row in record["probes"] if validate.low_on_source(row["baseline"])
+        ))
+
+    def _from_validation_record[T](self, read: Callable[[dict], tuple[T, ...]]) -> tuple[T, ...]:
         path = self.job_dir / _VALIDATION_FILE
         try:
-            repaired = json.loads(path.read_text(encoding="utf-8"))["repaired"]
-            return tuple((row["database"], row["index"]) for row in repaired)
+            return read(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return ()
         except (OSError, ValueError, KeyError, TypeError) as exc:

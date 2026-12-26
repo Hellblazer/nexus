@@ -153,6 +153,9 @@ class Failure:
     database: str
     subject: str
     detail: str
+    #: A recall that was measured and came out under the bar, which a rebuilt index may answer. Every other
+    #: ``hnsw_recall`` failure is a measurement that could not be made.
+    low_recall: bool = False
 
 
 @dataclass(frozen=True)
@@ -203,9 +206,9 @@ class _Report:
              "indexes_compared", "exact_queries", "hnsw_probed", "hnsw_empty"), 0,
         )
 
-    def fail(self, check: str, database: str, subject: str, detail: str) -> None:
+    def fail(self, check: str, database: str, subject: str, detail: str, *, low_recall: bool = False) -> None:
         _log.warning("pg_validate_failure", check=check, database=database, subject=subject, detail=detail)
-        self.failures.append(Failure(check, database, subject, detail))
+        self.failures.append(Failure(check, database, subject, detail, low_recall))
 
     def verdict(self) -> ValidationVerdict:
         return ValidationVerdict(
@@ -727,10 +730,16 @@ def _check_hnsw(runner: QueryRunner, database: str, source: DatabaseManifest, re
             report.fail(
                 "hnsw_recall", database, name,
                 f"recall@{RECALL_K} {probe.recall:.4f} over {probe.queries} queries, below {required:.4f}"
-                f" (on the source: {before})",
+                f" (on the source: {before})", low_recall=True,
             )
     if source.queries and not probed:
         report.fail("hnsw_recall", database, "non-vacuity", "there are vectors and no HNSW index was examined")
+
+
+def low_on_source(baseline: float | None) -> bool:
+    """Whether the source cluster itself answered an index under :data:`HNSW_RECALL_THRESHOLD`: the recall check
+    compares the copy with the source, so it passes such an index."""
+    return baseline is not None and baseline < HNSW_RECALL_THRESHOLD
 
 
 def _relname(qualified: str) -> str:

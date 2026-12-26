@@ -182,6 +182,9 @@ class MigrationState:
     #: The ``vector`` extension's version in the source cluster at begin; the reversal check holds the restored
     #: cluster to it.
     source_vector_version: str = ""
+    #: What the check of the copy that rolled this run back said (:func:`record_check_failure`). A new run starts a
+    #: new record, so it lasts until then.
+    check_failure: str | None = None
 
     @property
     def admitted_at(self) -> float | None:
@@ -313,6 +316,9 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         raise TypeError("smoke_omitted_groups is not a list of str")
     if target_identifier is not None and type(target_identifier) is not str:
         raise TypeError("target_system_identifier is not a str")
+    check_failure = row.get("check_failure")
+    if check_failure is not None and type(check_failure) is not str:
+        raise TypeError("check_failure is not a str")
     times = {key: _number(value, key) for key, value in _typed(row, "phase_times", dict).items()}
     # Every write stamps its phase. An absent admission time would read as "never admitted", and a rollback would
     # leave the target's recovery pair in place.
@@ -338,6 +344,7 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
         smoke_omitted_groups=tuple(omitted),
         target_system_identifier=target_identifier,
         source_vector_version=vector,
+        check_failure=check_failure,
     )
 
 
@@ -356,6 +363,7 @@ def _write(config_dir: Path, state: MigrationState) -> MigrationState:
         smoke_omitted_groups=list(state.smoke_omitted_groups),
         target_system_identifier=state.target_system_identifier,
         source_vector_version=state.source_vector_version,
+        check_failure=state.check_failure,
     )
     _parse(row, state.phase)  # never write what read_state would refuse: that record blocks every start
     descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{STATE_FILENAME}.", suffix=".tmp")
@@ -533,6 +541,15 @@ def record_rename(config_dir: Path, step: RenameStep) -> MigrationState:
         was = "nothing" if current is None else current.phase.value
         raise IllegalTransition(f"cannot run rename {step.name} while the record says {was}")
     return _write(config_dir, replace(current, renames=(*current.renames, step.name)))
+
+
+def record_check_failure(config_dir: Path, failure: str) -> MigrationState:
+    """Record, in ``rolled_back``, what the check of the copy that ended the run said. The phase does not change."""
+    current = read_state(config_dir)
+    if current is None or current.phase is not Phase.ROLLED_BACK:
+        was = "nothing" if current is None else current.phase.value
+        raise IllegalTransition(f"a failed check is recorded in rolled_back, not {was}")
+    return _write(config_dir, replace(current, check_failure=failure))
 
 
 def begin_finalize(config_dir: Path, *, now: float | None = None) -> MigrationState:

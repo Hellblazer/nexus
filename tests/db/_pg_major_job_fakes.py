@@ -219,7 +219,9 @@ class FakeSteps:
     def remove_source_manifest(self) -> None:
         (self.job_dir / "source-manifest.json").unlink(missing_ok=True)
 
-    repaired_indexes = LocalSteps.repaired_indexes  # the real reading of validation.json
+    repaired_indexes = LocalSteps.repaired_indexes  # the real readings of validation.json
+    low_recall_indexes = LocalSteps.low_recall_indexes
+    _from_validation_record = LocalSteps._from_validation_record
     restore_staged = LocalSteps.restore_staged
     drop_replaced_tree = LocalSteps.drop_replaced_tree
 
@@ -227,7 +229,8 @@ class FakeSteps:
         self._event("validate")
         self.job_dir.mkdir(parents=True, exist_ok=True)
         repaired = [{"database": r.database, "index": r.index, "error": r.error} for r in self.verdict.repaired]
-        (self.job_dir / "validation.json").write_text(json.dumps({"repaired": repaired}))
+        probes = [vars(p) for p in self.verdict.probes]
+        (self.job_dir / "validation.json").write_text(json.dumps({"repaired": repaired, "probes": probes}))
         return self.verdict
 
     def smoke(self, _target: Path, _manifest: object, _verdict: object) -> tuple[str, ...]:

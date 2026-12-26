@@ -272,7 +272,8 @@ def test_a_bge_install_passes_no_key(private, bge) -> None:
 def test_an_install_with_no_embedder_is_refused_before_anything_boots(private) -> None:
     launch, smoke = private
 
-    with pytest.raises(RuntimeError, match=r"no embedder.*no Voyage key.*bge-base-en-v1.5/onnx/model.onnx"):
+    with pytest.raises(engine_smoke.SmokeSetupError,
+                       match=r"no embedder.*no Voyage key.*bge-base-en-v1.5/onnx/model.onnx"):
         smoke()
 
     assert not launch.booted and not launch.env

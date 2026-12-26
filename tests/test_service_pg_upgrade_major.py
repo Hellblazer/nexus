@@ -29,7 +29,8 @@ def job(tmp_path, monkeypatch):
     (tmp_path / "postgres").mkdir()
     (tmp_path / "postgres/PG_VERSION").write_text("17\n")
     calls = []
-    result = SimpleNamespace(ok=True, phase="admitted", message="complete", smoke_omitted_groups=["images"])
+    result = SimpleNamespace(ok=True, phase="admitted", message="complete", smoke_omitted_groups=["images"],
+                             check_failed=False)
 
     # The job's own signatures, so a fake cannot accept a call the job would refuse.
     def run(root, *, check_only=False, progress=None):
@@ -50,7 +51,7 @@ def job(tmp_path, monkeypatch):
     api = SimpleNamespace(
         PgUpgradeRefused=Refused, run=run, rollback=rollback, finalize=finalize,
         plan=lambda root: SimpleNamespace(current_major=17, target_major=19, state=None,
-            prechecks=[("disk", True, "enough space")], next_action="apply",
+            prechecks=[("disk", True, "enough space")], next_action="apply", last_check_failure=None,
             sizes=SimpleNamespace(data_bytes=918000000, free_bytes=2000000000, copy_peak_bytes=1440000000,
                                   reclaimable_bytes=0)),
         status=lambda root: SimpleNamespace(phase=None, started_at=None, updated_at=None,
@@ -105,7 +106,7 @@ def test_the_fakes_take_what_the_job_takes(tmp_path, job, name):
 def test_a_kept_copy_is_said_with_its_size(tmp_path, job, args):
     """After a rollback, or an apply that rolled itself back, the user learns what the 19 copy holds."""
     result_ = SimpleNamespace(ok=args == ["--rollback"], phase="rolled_back", message="PostgreSQL 17 is restored",
-                              smoke_omitted_groups=())
+                              smoke_omitted_groups=(), check_failed=False)
     job[0].rollback = lambda root, *, discard_writes=False, progress=None: result_
     job[0].run = lambda root, *, check_only=False, progress=None: result_
     status = job[0].status(tmp_path)
@@ -213,7 +214,8 @@ def test_failed_precheck_and_result(tmp_path, job):
     job[0].plan = lambda root: plan
     result = invoke(tmp_path)
     assert result.exit_code == 1 and "no space" in result.output and "--apply" not in result.output
-    job[0].run = lambda *a, **kw: SimpleNamespace(ok=False, message="stopped", phase="copied", smoke_omitted_groups=[])
+    job[0].run = lambda *a, **kw: SimpleNamespace(
+        ok=False, message="stopped", phase="copied", smoke_omitted_groups=[], check_failed=False)
     result = invoke(tmp_path, "--apply")
     assert result.exit_code == 1 and "stopped" in result.output
 
