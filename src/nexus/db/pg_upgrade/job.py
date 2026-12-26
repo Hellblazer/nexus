@@ -19,7 +19,8 @@ refuse it: after its prechecks, and after the service and PostgreSQL 17 have sto
 refused ``--apply`` or ``--check-only`` keeps it, and a staged 19 tree that was already there (one of other bytes is
 moved aside while the run stages its own, and put back). It costs as much disk as a second data directory.
 :func:`plan` and :func:`status` report its size as ``reclaimable_bytes``, and the disk precheck counts that space as
-free for the copy, not for a tree that is still to be unpacked.
+free for the copy, not for a tree that is still to be unpacked. A staged tree of another release counts as still to be
+unpacked, and its space, like that of a tree moved aside, as free for the copy.
 
 Each command also publishes its phases to the offline status file (:mod:`nexus.db.pg_upgrade.status`).
 

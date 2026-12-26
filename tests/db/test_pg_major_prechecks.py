@@ -69,12 +69,13 @@ def _digest(archive: bytes) -> str:
     return hashlib.sha256(archive).hexdigest()
 
 
-def _pair(directory: Path, archive: bytes) -> None:
+def _pair(directory: Path, archive: bytes, *, tag: str | None = None) -> None:
     """A recovery archive and its receipt in *directory*, as ``install-binary`` and the 19 staging leave them."""
     directory.mkdir(parents=True, exist_ok=True)
     name = pg_bundle_asset_name()
     (directory / name).write_bytes(archive)
-    (directory / "nexus-pg.meta.json").write_text(json.dumps({"asset": name, "sha256": _digest(archive)}))
+    receipt = {"asset": name, "sha256": _digest(archive)} | ({} if tag is None else {"tag": tag})
+    (directory / "nexus-pg.meta.json").write_text(json.dumps(receipt))
 
 
 def _tree(root: Path, extensions: dict[str, str], *, archive: bytes, more_tools: tuple[str, ...] = ()) -> Path:
@@ -106,7 +107,7 @@ def world(tmp_path: Path) -> pc.PrecheckInputs:
         more_tools=_UPGRADE_TOOLS,
     )
     _pair(config_dir / "service", _ARCHIVE_17)
-    _pair(config_dir / "service" / "pg19-pending", _ARCHIVE_19)
+    _pair(config_dir / "service" / "pg19-pending", _ARCHIVE_19, tag="engine-service-v1.0.3")
     (config_dir / "pg_credentials").write_text("PG_PORT=55432\nPG_SUPERUSER_PASS=recorded\n")
     work = tmp_path / "work"
     work.mkdir()
@@ -393,6 +394,51 @@ def test_only_a_copy_the_next_run_removes_counts_as_free(
 
     counted = phase is state.Phase.ROLLED_BACK or phase in state.PRE_SWAP_PHASES
     assert ("disk_data" in refused_checks) is not counted
+
+
+def _other_release(world: pc.PrecheckInputs, free: int, **sizes: int) -> pc.PrecheckInputs:
+    """:func:`_disk_inputs` with the pin moved past the release the staged tree came from: staging unpacks again."""
+    inputs = _with(_disk_inputs(world, free, []), pinned_tag="engine-service-v1.0.4")
+    measured = inputs.tree_bytes
+    named = {world.config_dir / name: size for name, size in sizes.items()}
+    return _with(inputs, tree_bytes=lambda path: named[path] if path in named else measured(path))
+
+
+@pytest.mark.parametrize("short", [0, 1])
+def test_a_tree_staged_from_another_release_is_counted_as_still_to_be_unpacked(
+    world: pc.PrecheckInputs, short: int,
+) -> None:
+    """Staging unpacks the pinned one beside it (the 17 tree's size), and the old one goes before the copy."""
+    need, unpack, old = 11 * GIB + GIB, 300 * 1024**2, 400 * 1024**2
+    refusals = {r.check: r for r in pc.run_prechecks(_other_release(world, need + unpack - old - short))}
+
+    assert ("disk_data" in refusals) is bool(short)
+    if short:
+        assert "not yet unpacked" in refusals["disk_data"].reason
+
+
+@pytest.mark.parametrize("short", [0, 1])
+def test_unpacking_cannot_use_the_space_of_the_tree_it_replaces(world: pc.PrecheckInputs, short: int) -> None:
+    unpack = 300 * 1024**2
+    inputs = _other_release(world, unpack - short, **{"pg-bundle.next": 20 * GIB})
+
+    refusals = {r.check: r for r in pc.run_prechecks(inputs)}
+
+    assert ("disk_data" in refusals) is bool(short)
+    if short:
+        assert "staged there from another release" in refusals["disk_data"].reason
+
+
+@pytest.mark.parametrize("short", [0, 1])
+def test_a_tree_this_run_moved_aside_counts_as_free_for_the_copy(world: pc.PrecheckInputs, short: int) -> None:
+    """The job drops it just before it copies."""
+    (world.config_dir / "pg-bundle.next.replaced").mkdir()
+    need, aside = 11 * GIB + GIB, 4 * GIB
+    inputs = _disk_inputs(world, need - aside - short, [])
+    measured = inputs.tree_bytes
+    inputs = _with(inputs, tree_bytes=lambda path: aside if path.name.endswith(".replaced") else measured(path))
+
+    assert ("disk_data" in [r.check for r in pc.run_prechecks(inputs)]) is bool(short)
 
 
 def test_the_copy_margin_rounds_up(world: pc.PrecheckInputs) -> None:
