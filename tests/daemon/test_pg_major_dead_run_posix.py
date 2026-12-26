@@ -268,7 +268,7 @@ def test_a_server_that_will_not_stop_keeps_the_fence(
 
         assert pid_running(server.pid)
     if pg_ctl == "does_nothing":
-        assert [line.split("-m ")[1].split()[0] for line in log.read_text().splitlines()] == ["fast", "immediate"]
+        assert [line.split("-m ")[1].split()[0] for line in log.read_text(encoding="utf-8").splitlines()] == ["fast", "immediate"]
 
 
 def _fake_pg_ctl(tree: Path, log: Path) -> None:
