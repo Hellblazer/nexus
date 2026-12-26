@@ -1019,6 +1019,7 @@ class TestEveryIntegrationClusterGetsTheConf:
     #: initdb); their clusters keep provision's defaults.
     _PROVISION_DRIVEN = {p.removeprefix("tests/") for p in csites.PROVISION_DRIVEN}
     _APPLY_CALLS = {
+        "daemon/_major_cluster.py": 0,  # nexus-3rc7t.26 tests crash recovery with fsync on
         "db/test_pg_provision.py": 4,
         "db/test_pg_provision_ca3_bundle.py": 1,
         "db/test_pg_provision_dml_utils_bootstrap.py": 2,

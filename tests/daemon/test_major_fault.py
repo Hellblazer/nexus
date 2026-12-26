@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Test the crash barriers independently from the PG migration job."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nexus.daemon.service_registry import pid_running
+from tests.daemon._major_fault import at_boundary, crash_at, copy_started
+
+
+def test_copy_barrier_requires_a_large_relation_in_the_new_cluster(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "postgres/base/16384"
+    target = tmp_path / "postgres.next/base/16384"
+    for directory in (source, target):
+        directory.mkdir(parents=True)
+    with (source / "16385").open("wb") as relation:
+        relation.truncate(32 << 20)
+    (target / "16385").touch()
+    assert not copy_started(tmp_path)
+    with (target / "16385").open("wb") as relation:
+        relation.truncate(32 << 20)
+    assert copy_started(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
+def test_barrier_holds_child_until_commit_then_crashes(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    script = """
+import sys
+from pathlib import Path
+from tests.daemon._major_fault import barrier
+barrier(Path(sys.argv[1]))
+raise AssertionError("resumed past barrier")
+"""
+    seen = []
+    crash_at(
+        [sys.executable, "-c", script, str(marker)],
+        dict(os.environ),
+        marker,
+        lambda: seen.append(marker.read_text()),
+        timeout=10,
+    )
+    assert len(seen) == 1 and int(seen[0]) > 1
+
+
+def test_child_exit_is_not_a_crash(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="barrier"):
+        crash_at(
+            [sys.executable, "-c", "pass"],
+            dict(os.environ),
+            tmp_path / "marker",
+            lambda: None,
+            timeout=5,
+        )
+
+
+def test_resume_evidence_captures_groups_received_by_engine(tmp_path: Path) -> None:
+    from tests.daemon import _major_fault  # noqa: PLC0415
+
+    marker = tmp_path / "live.json"
+    result = SimpleNamespace(omitted=["omitted-model"])
+    engine = SimpleNamespace(check_engine=lambda *a, **kw: result)
+    original = engine.check_engine
+
+    def live(major, *, config_dir, expected_version):
+        assert (major, config_dir, expected_version) == (19, tmp_path, "1.0.4")
+        return engine.check_engine(1234, sql_groups={"recorded-model"})
+
+    engine.smoke_live = live
+    observe = _major_fault.observe_live(engine, "resume", marker)
+    assert observe(19, config_dir=tmp_path, expected_version="1.0.4") is result
+    assert engine.check_engine is original
+    assert json.loads(marker.read_text()) == {"provided": ["recorded-model"], "omitted": ["omitted-model"]}
+
+
+def test_copy_barrier_handles_a_catalog_file_removed_after_listing(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "postgres.next/base/1"
+    target.mkdir(parents=True)
+    relation = target / "24576"
+    with relation.open("wb") as stream:
+        stream.truncate(20 << 20)
+    original = Path.glob
+
+    def entries(directory, pattern):
+        if directory == target.parent and pattern == "*/*":
+            return iter([target / "2187", relation])
+        return original(directory, pattern)
+
+    monkeypatch.setattr(Path, "glob", entries)
+    assert copy_started(tmp_path)
+
+
+def test_the_reverse_barrier_stops_before_the_17_data_goes_back() -> None:
+    forward = ("retire_data", "promote_data", "retire_tree", "promote_tree")
+    undone = ("undo_promote_tree", "undo_retire_tree", "undo_promote_data", "undo_retire_data")
+    writes = [("rolling_back", forward + undone[:count]) for count in range(len(undone) + 1)]
+
+    stops = [renames for phase, renames in writes if at_boundary("reverse", phase, renames)]
+
+    assert stops == [forward + undone]  # the intent for the last move: the data slot is empty
+    assert not at_boundary("reverse", "swapping", forward)
+    assert at_boundary("between", "swapping", forward[:2])
+    assert not at_boundary("between", "rolling_back", forward[:2])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
+def test_the_live_copy_barrier_leaves_pg_upgrade_running_and_recorded(tmp_path: Path) -> None:
+    """The job dies while its pg_upgrade lives on, with the job's own record naming it."""
+    program = tmp_path / "pg_upgrade"
+    program.write_text("#!/bin/sh\nexec sleep 120\n")
+    program.chmod(0o755)
+    relation = tmp_path / "postgres.next/base/16384/16385"
+    relation.parent.mkdir(parents=True)
+    with relation.open("wb") as stream:
+        stream.truncate(32 << 20)
+    marker = tmp_path / "marker"
+    script = """
+import subprocess
+import sys
+from pathlib import Path
+
+from nexus.db.pg_upgrade import start_fence
+from tests.daemon._major_fault import _hold_copy
+
+root, marker = Path(sys.argv[1]), Path(sys.argv[2])
+_hold_copy(root, marker)
+child = subprocess.Popen([str(root / "pg_upgrade"), "--copy"], cwd=root, start_new_session=True)
+start_fence.record_job_process(root, child.pid, root)
+raise AssertionError("resumed past barrier")
+"""
+    record = tmp_path / "service/pg-major-job-processes.json"
+    seen: list[int] = []
+
+    def checkpoint() -> None:
+        row, = json.loads(record.read_text())
+        seen.append(row["pid"])
+
+    try:
+        crash_at(
+            [sys.executable, "-c", script, str(tmp_path), str(marker)],
+            dict(os.environ), marker, checkpoint, timeout=30,
+        )
+        assert pid_running(seen[0])
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(seen[0])], capture_output=True, text=True, check=True, timeout=30,
+        ).stdout.strip()
+        assert state.startswith("T"), state  # frozen: it cannot finish before the recovery looks
+    finally:
+        if seen and pid_running(seen[0]):
+            os.killpg(seen[0], signal.SIGKILL)
