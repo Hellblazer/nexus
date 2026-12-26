@@ -15,12 +15,12 @@ from nexus.backup.verify import BackupVerificationError
 from nexus.daemon import replace_quiesce
 from nexus.daemon.binary_install import pg_bundle_asset_name
 from nexus.db.pg_upgrade import job, source_check, start_fence, state
-from nexus.db.pg_upgrade.local_steps import SourceFacts
+from nexus.db.pg_upgrade.local_steps import LocalSteps, SourceFacts
 
 SOURCE_ID, TARGET_ID = "123", "456"
 OMITTED = ("voyage-code-3",)
 OLD_ARCHIVE, NEW_ARCHIVE = b"old-bundle", b"new-bundle"
-OK = SimpleNamespace(ok=True, failures=())
+OK = SimpleNamespace(ok=True, failures=(), repaired=())
 
 
 def control(identifier: str) -> str:
@@ -74,6 +74,7 @@ class FakeSteps:
         self.service = False
         self.refusals: tuple = ()
         self.tablespaces: tuple = ()
+        self.sweeps = 0
         self.engine_refusal: str | None = None
         self.verdict = OK
         self.dropped: list[str] = []
@@ -204,11 +205,24 @@ class FakeSteps:
     def conf_not_carried(self, _target: Path) -> list[str]:
         return self.dropped
 
-    def finish_target(self, _target: Path) -> None:
+    def finish_target(self, _target: Path, *, analyzing: Callable[[], None] | None = None) -> None:
         self._event("finish_target")
+        if analyzing is not None:
+            analyzing()
+
+    def sweep_leftovers(self) -> None:
+        self.sweeps += 1
+
+    def remove_source_manifest(self) -> None:
+        (self.job_dir / "source-manifest.json").unlink(missing_ok=True)
+
+    repaired_indexes = LocalSteps.repaired_indexes  # the real reading of validation.json
 
     def validate(self, _target: Path, _manifest: object) -> SimpleNamespace:
         self._event("validate")
+        self.job_dir.mkdir(parents=True, exist_ok=True)
+        repaired = [{"database": r.database, "index": r.index, "error": r.error} for r in self.verdict.repaired]
+        (self.job_dir / "validation.json").write_text(json.dumps({"repaired": repaired}))
         return self.verdict
 
     def smoke(self, _target: Path, _manifest: object, _verdict: object) -> tuple[str, ...]:

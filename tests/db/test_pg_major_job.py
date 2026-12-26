@@ -172,7 +172,7 @@ def test_a_tablespace_made_after_the_prechecks_stops_the_run(root, steps):
 def test_a_failed_validation_rolls_back(root, steps):
     steps.verdict = SimpleNamespace(ok=False, failures=(
         SimpleNamespace(check="row_count", database="nexus", subject="nexus.chunks", detail="3 != 2"),
-    ))
+    ), repaired=())
 
     result = upgrade(root, steps).run()
 
@@ -554,8 +554,9 @@ def test_rollback_after_admission_restores_17_and_checks_search_on_it(root, step
     assert steps.service
 
     steps.events.clear()
-    assert upgrade(root, steps).rollback().message.startswith("already rolled back")
-    assert steps.events == []
+    again = upgrade(root, steps).rollback()  # starts and checks 17 again, without the flag
+    assert again.ok and again.message.startswith("already rolled back"), again.message
+    assert steps.names() == ["smoke_live_17", "start_service"]
     assert upgrade(root, steps).run().phase == "retained"  # and it can be upgraded again
 
 

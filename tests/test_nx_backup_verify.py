@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from structlog.testing import capture_logs
 
 from nexus.backup import pg_backup
 from nexus.backup.manifest import BackupManifest, ManifestError, manifest_path, read_manifest, sha256_file
@@ -675,8 +676,8 @@ def test_a_leftover_that_names_another_data_directory_is_left_alone(
 
 
 @pytest.mark.parametrize(
-    "content", ["", "\n", "4242\n", "4242", "words\n/tmp\n"],
-    ids=["empty", "blank", "one-line", "one-line-unterminated", "words"],
+    "content", ["", "\n", "4242\n", "4242", "words\n/tmp\n", "0\n/tmp\n", "99999999999999999999\n/tmp\n"],
+    ids=["empty", "blank", "one-line", "one-line-unterminated", "words", "zero", "overflow"],
 )
 def test_a_leftover_whose_lock_file_names_no_server_to_check_is_kept(tmp_path: Path, content: str) -> None:
     """A half-written ``postmaster.pid`` does not say that no server is running."""
@@ -686,11 +687,34 @@ def test_a_leftover_whose_lock_file_names_no_server_to_check_is_kept(tmp_path: P
     _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
 
     assert (root / "data" / "postmaster.pid").read_text(encoding="utf-8") == content
+    with capture_logs() as logged:
+        _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+    (kept,) = [row["detail"] for row in logged if row["event"] == "backup_verify_leftover_kept"]
+    assert kept.endswith(f"delete {root}")
+
+
+@posix_only
+def test_a_leftover_standalone_backend_is_stopped_before_its_directory_goes(tmp_path: Path) -> None:
+    """A standalone backend writes its pid negated, and its command line is not a postmaster's."""
+    root = _leftover(tmp_path / "work", _dead_pid(), 0)
+    backend = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", "import time; time.sleep(120)", "--single", str(root / "data")],
+    )
+    try:
+        (root / "data" / "postmaster.pid").write_text(f"-{backend.pid}\n{root / 'data'}\n", encoding="utf-8")
+
+        _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+
+        backend.wait(30)
+        assert not root.exists()
+    finally:
+        backend.kill()
+        backend.wait(30)
 
 
 def test_a_scratch_directory_whose_verifier_is_alive_is_left_alone(tmp_path: Path) -> None:
-    live = _leftover(tmp_path / "work", os.getpid(), 0)
-    dead = _leftover(tmp_path / "work", _dead_pid(), 0)
+    live = _leftover(tmp_path / "work", os.getpid(), _dead_pid())  # its server is gone: only its owner keeps it
+    dead = _leftover(tmp_path / "work", _dead_pid(), _dead_pid())
     other = tmp_path / "work" / "backup-verify-not-ours"
     other.mkdir()
     _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")

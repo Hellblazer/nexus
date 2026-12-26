@@ -19,8 +19,30 @@ from nexus.daemon import service_registry
 
 _FILE: str = "pg-upgrade-status.json"
 _INTERVAL: int = 10
-_PHASES: set[str] = {"moving", "initdb", "check", "copy", "rollback", "starting_service", "extensions", "analyze"}
-_DONE: set[str] = {"restored", "rollback_incomplete", "followup_failed", "complete", "interrupted"}
+#: A command in progress. The second line is what only the 17 to 19 job publishes.
+_PHASES: set[str] = {
+    "moving", "initdb", "check", "copy", "rollback", "starting_service", "extensions", "analyze",
+    "staging", "prechecks", "stopping", "manifest", "validating", "smoke", "swapping", "finalizing",
+}
+#: How a command ended. ``refused``, ``checked`` and ``finalized`` are the job's.
+_DONE: set[str] = {
+    "restored", "rollback_incomplete", "followup_failed", "complete", "interrupted", "refused", "checked", "finalized",
+}
+#: The next action of a 17 to 19 command that has ended, by how it ended.
+_MAJOR_NEXT: dict[str, str] = {
+    "complete": "PostgreSQL 19 is serving. Take a backup with `nx backup`, then `nx daemon service pg-upgrade "
+                "--finalize` removes the PostgreSQL 17 copy.",
+    "restored": "PostgreSQL 17 is in place. `nx daemon service pg-upgrade --apply` upgrades again.",
+    "refused": "The command refused and its output says why. `nx daemon service pg-upgrade` shows the plan.",
+    "checked": "Nothing was changed. `nx daemon service pg-upgrade --apply` upgrades.",
+    "finalized": "Nothing to do: the PostgreSQL 17 copy is removed.",
+    "followup_failed": "The service did not pass its check. Fix the cause; `nx daemon service pg-upgrade` shows "
+                       "what is next.",
+}
+_MAJOR_UNFINISHED: str = (
+    "The command did not finish. `nx daemon service pg-upgrade` shows what is next: `--apply` resumes it, "
+    "`--rollback` reverses it."
+)
 _RECONCILE: str = "Keep both roots. Check server state and reconcile the selected cluster and any writes before restart."
 _LOG = structlog.get_logger(__name__)
 
@@ -44,8 +66,8 @@ class Observation:
     def unavailable(self) -> bool:
         return self._warned
 
-    def start(self) -> None:
-        self.publish("moving")
+    def start(self, phase: str = "moving", *, evidence: Path | None = None) -> None:
+        self.publish(phase, evidence=evidence)
         try:
             self._thread.start()
         except RuntimeError:
@@ -135,6 +157,8 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
     action = _RECONCILE
     if state == "active":
         action = "Wait. Check private upgrade logs for actual progress."
+    elif row["target_major"] == 19:
+        action = _MAJOR_NEXT.get(phase, _MAJOR_UNFINISHED)
     elif phase == "complete":
         action = "Match the operation ID to the apply output and verify service health and data. Keep both roots."
     elif row.get("last_phase") in {"extensions", "analyze", "starting_service"}:

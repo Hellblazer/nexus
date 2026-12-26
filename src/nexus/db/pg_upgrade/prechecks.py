@@ -30,7 +30,7 @@ from nexus.db.pg_provision import (
     _run,
 )
 from nexus.db.pg_upgrade.recovery_pair import preflight_pair
-from nexus.db.pg_upgrade.state import MigrationState, MigrationStateError, Phase
+from nexus.db.pg_upgrade.state import PRE_SWAP_PHASES, MigrationState, MigrationStateError, Phase, read_state
 
 _log = structlog.get_logger(__name__)
 
@@ -519,8 +519,19 @@ def copy_space_needed(data_bytes: int) -> int:
     return (data_bytes * 11 + 9) // 10 + DATA_HEADROOM_BYTES
 
 
+def _leftover_copy_bytes(inputs: PrecheckInputs) -> int:
+    """Bytes of a 19 copy an earlier run left beside the data directory, which the next run removes once its checks
+    pass. Only a record that accounts for the directory counts it."""
+    record = read_state(inputs.config_dir)
+    if record is None or record.phase not in (Phase.ROLLED_BACK, *PRE_SWAP_PHASES):
+        return 0
+    copy = record.data_next_path
+    return inputs.tree_bytes(copy) if copy.is_dir() else 0
+
+
 def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
-    """What is still to be written: the copy, and the 19 tree only while it is not staged."""
+    """What is still to be written: the copy, and the 19 tree only while it is not staged. The space of a copy an
+    earlier run left counts as free."""
     data = inputs.tree_bytes(inputs.pgdata)
     need = copy_space_needed(data)
     parts = f"1.1 times the data ({_gib(data)}) and {_gib(DATA_HEADROOM_BYTES)}"
@@ -532,7 +543,7 @@ def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
             f"the size of the {SOURCE_MAJOR} one)"
         )
     where = inputs.pgdata.parent  # the new data directory is written beside the old one
-    free = inputs.free_bytes(where)
+    free = inputs.free_bytes(where) + _leftover_copy_bytes(inputs)
     if free >= need:
         return None
     return Refusal(

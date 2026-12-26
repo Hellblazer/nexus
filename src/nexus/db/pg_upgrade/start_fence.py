@@ -167,6 +167,18 @@ def clear_job_processes(config_dir: Path) -> None:
     st.fsync_dir(path.parent)
 
 
+def stop_job_processes(config_dir: Path) -> None:
+    """Stop the processes the record names, then clear it. The caller holds the job lock, so no live job owns them."""
+    _stop_recorded(config_dir)
+    clear_job_processes(config_dir)
+
+
+def _stop_recorded(config_dir: Path) -> None:
+    for row in _job_processes(config_dir):
+        if _works_in(row["pid"], Path(row["cwd"])):
+            _stop_job_process(row["pid"])
+
+
 def _job_processes(config_dir: Path) -> list[dict]:
     """The recorded processes, ``[]`` when there is no record. Anything but a JSON list of pid and absolute directory
     raises: a record that cannot be understood must not read as "nothing is running"."""
@@ -233,9 +245,7 @@ def _discard(path: Path) -> None:
 
 
 def _stop_leftovers(config_dir: Path, record: st.MigrationState) -> None:
-    for row in _job_processes(config_dir):
-        if _works_in(row["pid"], Path(row["cwd"])):
-            _stop_job_process(row["pid"])
+    _stop_recorded(config_dir)
     for data, tree in ((record.data_next_path, record.tree_next_path), (record.data_path, record.tree_path)):
         if (pid := live_server(data)) is not None:
             _stop_server(tree if tree.is_dir() else record.tree_path, data, pid)

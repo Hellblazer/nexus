@@ -57,6 +57,13 @@ _VECTOR_SQL = (
 _DATABASES_SQL = "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn ORDER BY 1"
 _SETTING_RE = re.compile(r"^\s*([A-Za-z_][\w.]*)\s*=?\s*('(?:[^']|'')*'|[^#\s]+)")
 _MANAGED_BEGIN, _MANAGED_END = "# nexus-managed: BEGIN", "# nexus-managed: END"
+#: Directives that pull other files into ``postgresql.conf``; those files are not read.
+_INCLUDES = frozenset({"include", "include_if_exists", "include_dir"})
+#: In the job directory: the source manifest (embeddings of user text), the last validation's verdict, and the
+#: settings the upgrade did not carry over.
+_MANIFEST_FILE = "source-manifest.json"
+_VALIDATION_FILE = "validation.json"
+_NOT_CARRIED_FILE = "settings-not-carried.txt"
 #: The prechecks that ask the running 17 server.
 _NEEDS_SERVER = frozenset({"prepared_transactions", "replication_slots", "reembed_jobs"})
 
@@ -79,7 +86,8 @@ def engine_tag_version(tag: str | None) -> str:
 
 def settings_not_carried(source: Path, target: Path) -> list[str]:
     """The settings the source's ``postgresql.conf`` and ``postgresql.auto.conf`` hold outside the nexus-managed
-    block and that the target's ``postgresql.conf`` does not give the same value: nothing copies them."""
+    block and that the target's ``postgresql.conf`` does not give the same value, every include directive, and the
+    ``pg_hba.conf`` rules the target lacks: nothing copies them."""
 
     def settings(path: Path) -> Iterator[tuple[str, str, str]]:
         try:
@@ -95,13 +103,26 @@ def settings_not_carried(source: Path, target: Path) -> list[str]:
             elif not managed and (found := _SETTING_RE.match(line)):
                 yield found[1].lower(), found[2], line.strip()
 
+    def rules(path: Path) -> Iterator[tuple[str, str]]:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return
+        for line in text.splitlines():
+            if words := line.split("#", 1)[0].split():
+                yield " ".join(words), line.strip()
+
     carried = {name: value for name, value, _ in settings(target / "postgresql.conf")}
-    return [
-        f"{name}: {line}"
-        for name in ("postgresql.conf", "postgresql.auto.conf")
-        for key, value, line in settings(source / name)
-        if carried.get(key) != value
-    ]
+    dropped: list[str] = []
+    for name in ("postgresql.conf", "postgresql.auto.conf"):
+        for key, value, line in settings(source / name):
+            if key in _INCLUDES:
+                dropped.append(f"{name}: {line} (the files it names are not read or carried over)")
+            elif carried.get(key) != value:
+                dropped.append(f"{name}: {line}")
+    admitted = {rule for rule, _ in rules(target / "pg_hba.conf")}
+    dropped += [f"pg_hba.conf: {line}" for rule, line in rules(source / "pg_hba.conf") if rule not in admitted]
+    return dropped
 
 
 class LocalSteps:
@@ -254,11 +275,41 @@ class LocalSteps:
         runner = PsqlRunner(self._bins(self.tree()).psql, port=self.port(),
                             user=pg_provision.bootstrap_superuser(), password=self._password())
         manifest = validate.take_manifest(runner)
-        path = self._work_dir() / "source-manifest.json"
-        descriptor = open_private(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(manifest.to_dict(), stream)
+        self._write_private(_MANIFEST_FILE, json.dumps(manifest.to_dict()))
         return manifest
+
+    def remove_source_manifest(self) -> None:
+        (self.job_dir / _MANIFEST_FILE).unlink(missing_ok=True)
+
+    def _write_private(self, name: str, text: str) -> None:
+        descriptor = open_private(self._work_dir() / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+
+    # -- what a killed run leaves ----------------------------------------------
+
+    def sweep_leftovers(self) -> None:
+        """Remove what a killed run left in the job directory: the temporary targets of ``--check-only``, stopping
+        a server still on one, and ``initdb``'s password files. The caller holds the job lock."""
+        for stale in self.job_dir.glob("check-*"):
+            self.stop_server(stale / "data", self.next_tree() if self.next_tree().is_dir() else self.tree())
+            shutil.rmtree(stale, ignore_errors=True)
+        for stale in self.job_dir.glob(".pg_pwfile_*"):
+            stale.unlink(missing_ok=True)
+
+    def _run_recorded(
+        self, argv: Sequence[str], *, cwd: Path, password: str | None, timeout: float, log_path: Path,
+        on_line: Callable[[str], None] | None = None,
+    ) -> str:
+        """:func:`run_program` with the program in the job's process record while it runs: when the job is killed,
+        the next start or command stops it."""
+        try:
+            return run_program(
+                argv, cwd=cwd, password=password, timeout=timeout, log_path=log_path, on_line=on_line,
+                on_spawn=lambda pid: start_fence.record_job_process(self.root, pid, cwd),
+            )
+        finally:
+            start_fence.clear_job_processes(self.root)
 
     # -- the target ------------------------------------------------------------
 
@@ -312,7 +363,7 @@ class LocalSteps:
         checksums = self._control_data(self.data())["Data page checksum version"] != "0"
         bins = self._bins(self.next_tree())
         make_user_dir(target)
-        descriptor, pwfile = tempfile.mkstemp(dir=target.parent, prefix=".pg_pwfile_")
+        descriptor, pwfile = tempfile.mkstemp(dir=self._work_dir(), prefix=".pg_pwfile_")
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
                 stream.write(self._password() + "\n")
@@ -321,8 +372,10 @@ class LocalSteps:
                 data_checksums=checksums,
             )
             with self._short_tmp() as cwd:
-                run_program(argv, cwd=cwd, password=None, timeout=pg_provision._INITDB_TIMEOUT_S,  # noqa: SLF001
-                            log_path=self._work_dir() / "initdb.log")
+                self._run_recorded(
+                    argv, cwd=cwd, password=None, timeout=pg_provision._INITDB_TIMEOUT_S,  # noqa: SLF001
+                    log_path=self._work_dir() / "initdb.log",
+                )
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(pwfile)
@@ -342,9 +395,7 @@ class LocalSteps:
 
     def live_check(self) -> str:
         """``pg_upgrade --check`` with the 17 cluster running, against a temporary 19 target that is removed."""
-        for stale in self._work_dir().glob("check-*"):  # a check that was killed, maybe with its server running
-            self.stop_server(stale / "data", self.next_tree())
-            shutil.rmtree(stale, ignore_errors=True)
+        self.sweep_leftovers()
         with tempfile.TemporaryDirectory(prefix="check-", dir=self._work_dir()) as tmp:
             target = Path(tmp) / "data"
             self.init_target(target)
@@ -367,15 +418,13 @@ class LocalSteps:
         name = "pg_upgrade-check.log" if check else "pg_upgrade-copy.log"
         with self._short_tmp() as cwd:
             try:
-                out = run_program(
+                out = self._run_recorded(
                     argv, cwd=cwd, password=self._password(), timeout=_UPGRADE_TIMEOUT_S, log_path=work / name,
-                    on_line=self.say, on_spawn=lambda pid: start_fence.record_job_process(self.root, pid, cwd),
+                    on_line=self.say,
                 )
             except BaseException:
                 self._keep_output(target, work)
                 raise
-            finally:
-                start_fence.clear_job_processes(self.root)
             if not check:
                 for script in (cwd / _UPDATE_SCRIPT, target / _UPGRADE_OUTPUT / _UPDATE_SCRIPT):
                     if script.is_file():
@@ -395,11 +444,18 @@ class LocalSteps:
                 shutil.copytree(output, kept)
 
     def conf_not_carried(self, target: Path) -> list[str]:
-        return settings_not_carried(self.data(), target)
+        """:func:`settings_not_carried`, also written to the job directory: ``--finalize`` removes the only other
+        copy of the source's configuration."""
+        dropped = settings_not_carried(self.data(), target)
+        if dropped:
+            self._write_private(_NOT_CARRIED_FILE, "".join(f"{line}\n" for line in dropped))
+        else:
+            (self.job_dir / _NOT_CARRIED_FILE).unlink(missing_ok=True)
+        return dropped
 
-    def finish_target(self, target: Path) -> None:
+    def finish_target(self, target: Path, *, analyzing: Callable[[], None] | None = None) -> None:
         """On a private server: the extension updates ``pg_upgrade`` asks for, the ``vector`` update in every
-        database that has it, and the statistics."""
+        database that has it, and the statistics. *analyzing* is called before the statistics."""
         bins = self._bins(self.next_tree())
         work = self._work_dir()
         user, password = pg_provision.bootstrap_superuser(), self._password()
@@ -410,7 +466,7 @@ class LocalSteps:
             if script.is_file():
                 self.say("running update_extensions.sql")
                 with self._short_tmp() as cwd:
-                    run_program(
+                    self._run_recorded(
                         [str(bins.psql), "-X", "-w", "-v", "ON_ERROR_STOP=1", *connect, "-d", "postgres", "-f",
                          str(script)],
                         cwd=cwd, password=password, timeout=_SCRIPT_TIMEOUT_S, log_path=work / "extensions.log",
@@ -428,6 +484,8 @@ class LocalSteps:
                         f"the vector extension in {database} is {after['installed']} after the update, "
                         f"not {after['shipped']}"
                     )
+            if analyzing is not None:
+                analyzing()
             self._analyze(bins, connect, password, work)
 
     def _analyze(self, bins: pg_provision.PgBinaries, connect: list[str], password: str, work: Path) -> None:
@@ -435,8 +493,8 @@ class LocalSteps:
         base = [vacuumdb, "-w", *connect, "--all"]
         with self._short_tmp() as cwd:
             def run(extra: list[str]) -> None:
-                run_program([*base, *extra], cwd=cwd, password=password, timeout=_VACUUMDB_TIMEOUT_S,
-                            log_path=work / "vacuumdb.log")
+                self._run_recorded([*base, *extra], cwd=cwd, password=password, timeout=_VACUUMDB_TIMEOUT_S,
+                                   log_path=work / "vacuumdb.log")
 
             self.say("restoring statistics (vacuumdb --analyze-in-stages)")
             try:
@@ -452,10 +510,23 @@ class LocalSteps:
             self._bins(self.next_tree()), target, manifest, user=pg_provision.bootstrap_superuser(),
             password=self._password(), workdir=self._work_dir() / "validate", avoid_ports={self.port()},
         )
-        (self._work_dir() / "validation.json").write_text(
+        (self._work_dir() / _VALIDATION_FILE).write_text(
             json.dumps(verdict.to_dict(), indent=2, default=str), encoding="utf-8",
         )
         return verdict
+
+    def repaired_indexes(self) -> tuple[tuple[str, str], ...]:
+        """``(database, index)`` of each index the last validation rebuilt, from its record on disk, so a run that
+        resumes after the swap still reports them."""
+        path = self.job_dir / _VALIDATION_FILE
+        try:
+            repaired = json.loads(path.read_text(encoding="utf-8"))["repaired"]
+            return tuple((row["database"], row["index"]) for row in repaired)
+        except FileNotFoundError:
+            return ()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _log.warning("pg_major_validation_record_unreadable", path=str(path), error=str(exc))
+            return ()
 
     def smoke(
         self, target: Path, manifest: validate.SourceManifest, verdict: validate.ValidationVerdict,

@@ -56,6 +56,8 @@ _DBNAME = "nx_restored"
 _RESTORE_TIMEOUT_S = 6 * 3600.0
 _PSQL_TIMEOUT_S = 3600.0
 _STOP_TIMEOUT_S = 120.0
+#: No process id is larger (``pid_t``), and ``os.kill`` raises on a larger number.
+_MAX_PID = 2**31 - 1
 #: Start attempts: the port is free when chosen and may be taken before the server binds it.
 _START_ATTEMPTS = 3
 _SOCKET_ROOT = Path("/tmp")
@@ -224,7 +226,10 @@ def _stop_postmaster(pgdata: Path) -> str | None:
     except (IndexError, ValueError):
         # half written, so it does not say that none is running
         return f"{pgdata / 'postmaster.pid'} does not name a process and its data directory; a server may be running"
-    if pid <= 0 or not registry.pid_running(pid):
+    standalone, pid = pid < 0, abs(pid)  # a standalone backend writes its pid negated
+    if pid == 0 or pid > _MAX_PID:
+        return f"{pgdata / 'postmaster.pid'} names no process; a server may be running"
+    if not registry.pid_running(pid):
         return None
     if datadir.resolve() != pgdata.resolve():
         return f"{pgdata / 'postmaster.pid'} names another data directory ({datadir}); pid {pid} was left alone"
@@ -234,7 +239,7 @@ def _stop_postmaster(pgdata: Path) -> str | None:
             return None
         return f"the command line of pid {pid} cannot be read; it was left alone"
     # the scratch directory's own name is unique, however the path to it is spelled
-    if _POSTMASTER.search(command) is None or pgdata.parent.name not in command:
+    if (not standalone and _POSTMASTER.search(command) is None) or pgdata.parent.name not in command:
         return None  # the postmaster is gone and its pid has been given to another process
     try:
         if os.name != "nt":
@@ -255,7 +260,7 @@ def _remove_scratch(root: Path) -> str | None:
     what was left and why; a directory whose server may still run stays."""
     left = _stop_postmaster(root / "data")
     if left is not None:
-        return left
+        return f"{left}. Once no PostgreSQL is running on it, delete {root}"
     with contextlib.suppress(OSError):
         sockets = Path((root / _SOCKET_RECORD).read_text(encoding="utf-8").strip())
         if sockets.name.startswith(_SOCKET_PREFIX) and not sockets.is_symlink():

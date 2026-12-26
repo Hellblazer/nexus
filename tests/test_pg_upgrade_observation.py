@@ -90,7 +90,7 @@ def test_apply_status_tracks_admission_and_preserves_terminal_failure(rig: Rig) 
 
 
 def test_heartbeat_is_not_progress_and_crash_goes_stale(rig: Rig) -> None:
-    obs = Observation(rig.cfg, 17, 19)
+    obs = Observation(rig.cfg, 16, 17)  # the below-17 command's; the 17 to 19 job's advice is its own
     obs.publish("copy", now=100)
     obs.pulse(now=150)
     live = read_status(rig.cfg, now=151)

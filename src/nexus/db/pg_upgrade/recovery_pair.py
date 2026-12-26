@@ -10,7 +10,6 @@ completed rename, including when rollback starts part way through promotion.
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 from pathlib import Path
@@ -34,7 +33,10 @@ def pair_has_moved(config_dir: Path) -> bool:
     this is true from then until a rollback has put the pair back."""
     active = pg_bundle_dest(config_dir)
     retained = active.parent / "pg17-retained"
-    return any(os.path.lexists(retained / name) for name in (active.name, _PG_SIDECAR_NAME))
+    try:
+        return any(_mode(retained / name) is not None for name in (active.name, _PG_SIDECAR_NAME))
+    except OSError as exc:  # "could not look" is not "nothing moved"
+        raise MigrationStateError(f"cannot examine {retained}: {exc}") from exc
 
 
 def require_promoted_pair(config_dir: Path, record: MigrationState) -> None:

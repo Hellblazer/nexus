@@ -491,14 +491,23 @@ def test_an_ordinary_error_after_admission_is_not_reversed(site, held, monkeypat
     assert state.start_refusal(site) is None
 
 
-def test_a_rollback_restores_a_moved_pair_the_record_no_longer_vouches_for(site, monkeypatch):
-    """Straight from ``admitted`` the admission time is the record's only trace of it; the moved files are the other."""
+@pytest.mark.parametrize("moved_back", [0, 1, 2, 3])
+def test_a_rollback_restores_a_moved_pair_the_record_no_longer_vouches_for(site, monkeypatch, moved_back):
+    """Straight from ``admitted`` the admission time is the record's only trace of it; the moved files are the other.
+    A rollback that died *moved_back* files into restoring the pair leaves as few as one of the two set aside."""
     original = live(site)
     job.cutover(site, OK)
+    real = recovery_pair.replace_with_retry
     with monkeypatch.context() as m, pytest.raises(Crash):
-        def stop(*args, **kwargs):
-            raise Crash
-        m.setattr(job, "move_pair", stop)
+        renames = []
+
+        def stop(src, dst):
+            if len(renames) == moved_back:
+                raise Crash
+            renames.append(src)
+            real(src, dst)
+
+        m.setattr(recovery_pair, "replace_with_retry", stop)
         job.rollback(site, discard_writes=True)
     row = json.loads(state.state_path(site).read_text(encoding="utf-8"))
     del row["phase_times"]["admitted"]

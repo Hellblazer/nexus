@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus.db.pg_upgrade import runner
 from nexus.db.pg_upgrade.runner import ProgramFailed, pg_env, run_program, unix_socket_to_tcp
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets and process groups")
@@ -125,3 +126,38 @@ def test_a_socket_left_by_a_killed_run_is_replaced_and_a_live_one_refused(short_
             with unix_socket_to_tcp(path, "127.0.0.1", echo):
                 pass
         assert ask(path, b"b") == b"B"  # the refusal left the first one alone
+
+
+def test_a_socket_that_cannot_be_bound_is_refused(short_dir, echo):
+    with pytest.raises(ProgramFailed, match="cannot listen on"):
+        with unix_socket_to_tcp(short_dir / "absent" / ".s.PGSQL.3", "127.0.0.1", echo):
+            pass
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root connects whatever the mode says")
+def test_a_socket_that_cannot_be_checked_is_refused_and_kept(short_dir, echo):
+    path = short_dir / ".s.PGSQL.4"
+    closed = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    closed.bind(str(path))
+    closed.close()
+    path.chmod(0)
+
+    with pytest.raises(ProgramFailed, match="exists and cannot be checked"):
+        with unix_socket_to_tcp(path, "127.0.0.1", echo):
+            pass
+
+    assert path.exists()
+
+
+def test_another_users_stale_socket_is_refused_and_kept(short_dir, echo, monkeypatch):
+    path = short_dir / ".s.PGSQL.5"
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(str(path))
+    stale.close()
+    monkeypatch.setattr(runner, "service_identity", lambda: "another-user")
+
+    with pytest.raises(ProgramFailed, match="belongs to another user"):
+        with unix_socket_to_tcp(path, "127.0.0.1", echo):
+            pass
+
+    assert path.exists()

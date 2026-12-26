@@ -293,3 +293,18 @@ def test_a_receipt_that_names_nothing_refuses_without_mutation(world: PairWorld,
         recovery_pair.move_pair(world.config, world.record, forward=True)
 
     assert world.pairs() == before
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs a directory this user cannot search"
+)
+def test_a_retained_directory_that_cannot_be_examined_is_not_read_as_empty(tmp_path: Path) -> None:
+    retained = tmp_path / "service" / "pg17-retained"
+    retained.mkdir(parents=True)
+    (retained / pg_bundle_asset_name()).write_bytes(b"17")
+    retained.chmod(0)
+    try:
+        with pytest.raises(state.MigrationStateError, match="cannot examine"):
+            recovery_pair.pair_has_moved(tmp_path)
+    finally:
+        retained.chmod(0o700)

@@ -13,6 +13,14 @@ start the service on 19 and check it. A failure before the swap records ``rolled
 restarts what was stopped; the 17 cluster was never written to after the drain. ``run`` on a recorded upgrade
 resumes it by :func:`nexus.db.pg_upgrade.state.next_action`.
 
+**The 19 copy a rollback leaves is kept.** A rollback after the swap leaves the 19 data directory beside the 17 one
+as ``<data>.next``, holding everything written on 19. Nothing removes it until the next upgrade run has passed its
+prechecks, so a refused ``--apply`` or ``--check-only`` keeps it, and a staged 19 tree that was already there. It
+costs as much disk as a second data directory. :func:`plan` and :func:`status` report its size as
+``reclaimable_bytes``, and the disk precheck counts that space as free.
+
+Each command also publishes its phases to the offline status file (:mod:`nexus.db.pg_upgrade.status`).
+
 One command at a time: ``run``, ``rollback`` and ``finalize`` hold ``service/pg19-job.lock``, which is also how
 :func:`status` knows a job is alive. Everything the job does to programs and processes goes through
 :class:`nexus.db.pg_upgrade.local_steps.LocalSteps`, passed to :class:`UpgradeJob`.
@@ -43,6 +51,7 @@ from nexus.db.pg_upgrade import cutover, prechecks, source_check, start_fence, s
 from nexus.db.pg_upgrade.local_steps import LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
+from nexus.db.pg_upgrade.status import Observation
 
 __all__ = [
     "JobResult", "JobStatus", "PgUpgradeRefused", "Sizes", "UpgradeJob", "UpgradePlan",
@@ -58,7 +67,8 @@ _LOCK_TRIES = 10
 #: only stop an upgrade before the swap; it can never pass one.
 FAIL_VALIDATION_ENV = "NX_TEST_PG_MAJOR_FAIL_VALIDATION"
 FAIL_VALIDATION_MARKER = "NX_TEST_PG_MAJOR_VALIDATION_FAILED"
-_UNTOUCHED = "Nothing was changed: PostgreSQL 17 is untouched and the upgraded copy was discarded."
+#: How ``quiesced`` notes on the run's own failure that the restart after it failed too.
+_RESTART_FAILED = "The restart afterwards also failed"
 _SERVING: tuple[Phase, ...] = (Phase.ADMITTED, Phase.RETAINED)
 
 
@@ -85,6 +95,8 @@ class Sizes:
     free_bytes: int
     #: What the copy needs on the data directory's filesystem, beyond what is there now.
     copy_peak_bytes: int
+    #: The size of a 19 copy an earlier run left, which the next run removes once its prechecks pass.
+    reclaimable_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,6 +119,8 @@ class JobStatus:
     retained_until: float | None
     finalize_ready: bool
     reason: str
+    #: The size of a 19 copy an earlier run left, which the next run removes once its prechecks pass.
+    reclaimable_bytes: int = 0
 
 
 class _ValidationFailed(Exception):
@@ -124,48 +138,53 @@ class UpgradeJob:
         self.root = Path(config_dir).absolute()
         self.steps = steps
         self.say = say or (lambda _line: None)
+        self._observation: Observation | None = None
+        #: How the command ended when its recorded phase does not say: a rollback that stopped part way, or one
+        #: whose check of the restarted service failed.
+        self._outcome: str | None = None
 
     # -- the commands ----------------------------------------------------------
 
     def run(self, *, check_only: bool = False) -> JobResult:
-        with self._job_lock(), interrupts_raise():
-            record = self._read()
-            _, next_step = self._resume()
-            if check_only:
-                return self._check_only(record, next_step)
-            match next_step.action:
-                case Action.HALT:
-                    raise PgUpgradeRefused("halt", next_step.reason)
-                case Action.START | Action.RESTART:
-                    return self._fresh(record)
-                case Action.SWAP | Action.ADMIT | Action.FINISH_ADMISSION:
-                    assert record is not None
-                    return self._finish_swap(record)
-                case Action.ROLL_BACK:
-                    assert record is not None
-                    self.say("finishing the rollback an earlier run started")
-                    done = self._roll_back(record, discard_writes=False)
-                    return JobResult(
-                        done.phase, False, f"{done.message} Run `--apply` again to upgrade.", done.smoke_omitted_groups,
-                    )
-                case Action.AWAIT_FINALIZE:
-                    assert record is not None
-                    return self._result(record, True, "already upgraded to PostgreSQL 19; `--finalize` removes "
-                                                      "the PostgreSQL 17 copy")
-                case Action.FINISH_FINALIZE:
-                    assert record is not None
-                    return self._result(record, True, "upgraded; run `--finalize` to finish removing the 17 copy")
-                case _:
-                    assert record is not None
-                    return self._result(record, True, "already upgraded to PostgreSQL 19")
+        with self._job_lock(), interrupts_raise(), self._observed("prechecks"):
+            return self._ended(self._run(check_only))
+
+    def _run(self, check_only: bool) -> JobResult:
+        record = self._read()
+        _, next_step = self._resume()
+        if check_only:
+            return self._check_only(record, next_step)
+        match next_step.action:
+            case Action.HALT:
+                raise PgUpgradeRefused("halt", next_step.reason)
+            case Action.START | Action.RESTART:
+                return self._fresh(record)
+            case Action.SWAP | Action.ADMIT | Action.FINISH_ADMISSION:
+                assert record is not None
+                return self._finish_swap(record)
+            case Action.ROLL_BACK:
+                assert record is not None
+                self.say("finishing the rollback an earlier run started")
+                done = self._roll_back(record, discard_writes=False)
+                return JobResult(
+                    done.phase, False, f"{done.message} Run `--apply` again to upgrade.", done.smoke_omitted_groups,
+                )
+            case Action.AWAIT_FINALIZE:
+                assert record is not None
+                return self._result(record, True, "already upgraded to PostgreSQL 19; `--finalize` removes "
+                                                  "the PostgreSQL 17 copy")
+            case Action.FINISH_FINALIZE:
+                assert record is not None
+                return self._result(record, True, "upgraded; run `--finalize` to finish removing the 17 copy")
+            case _:
+                assert record is not None
+                return self._result(record, True, "already upgraded to PostgreSQL 19")
 
     def rollback(self, *, discard_writes: bool = False) -> JobResult:
-        with self._job_lock(), interrupts_raise():
+        with self._job_lock(), interrupts_raise(), self._observed("rollback"):
             record = self._read()
             if record is None:
                 raise PgUpgradeRefused("nothing_to_roll_back", "no upgrade is recorded")
-            if record.phase is Phase.ROLLED_BACK:
-                return self._result(record, True, "already rolled back: PostgreSQL 17 is in place")
             if record.phase is Phase.FINALIZED or record.finalize_started_at is not None:
                 raise PgUpgradeRefused(
                     "finalized", "the PostgreSQL 17 copy has been removed: restore a backup to go back"
@@ -179,15 +198,15 @@ class UpgradeJob:
                     "rolling back now loses every write made on PostgreSQL 19; add --discard-writes-since-upgrade "
                     "to accept that",
                 )
-            return self._roll_back(record, discard_writes=discard_writes)
+            return self._ended(self._roll_back(record, discard_writes=discard_writes))
 
     def finalize(self, *, backup: Path | None = None) -> JobResult:
-        with self._job_lock(), interrupts_raise():
+        with self._job_lock(), interrupts_raise(), self._observed("finalizing"):
             record = self._read()
             if record is None:
                 raise PgUpgradeRefused("not_retained", "no upgrade is recorded")
             if record.phase is Phase.FINALIZED:
-                return self._result(record, True, "already finalized")
+                return self._ended(self._finalized(record, "already finalized"))
             _, next_step = self._resume()
             if next_step.action is Action.HALT:
                 raise PgUpgradeRefused("halt", next_step.reason)
@@ -214,7 +233,16 @@ class UpgradeJob:
                 ) from None
             except (MigrationStateError, OSError) as exc:
                 raise PgUpgradeRefused("finalize", str(exc)) from None
-            return self._result(done, True, "the PostgreSQL 17 copy was removed")
+            return self._ended(self._finalized(done, "the PostgreSQL 17 copy was removed"))
+
+    def _finalized(self, record: MigrationState, message: str) -> JobResult:
+        """A finalized upgrade no longer needs the source manifest, which holds embeddings of user text."""
+        try:
+            self.steps.remove_source_manifest()
+        except OSError as exc:
+            message += (f". The source manifest under {self.steps.job_dir} could not be removed ({exc}): delete it, "
+                        "it holds embeddings of your text")
+        return self._result(record, True, message)
 
     def status(self) -> JobStatus:
         alive = self._job_alive()
@@ -225,10 +253,13 @@ class UpgradeJob:
         if record is None:
             return JobStatus(None, None, None, alive, None, False, "no upgrade is recorded")
         ready, reason = self._finalize_readiness(record)
+        reclaimable = self._reclaimable(record)
+        if reclaimable:
+            reason = f"{reason}. {_kept_copy(record, reclaimable)}"
         times = record.phase_times
         return JobStatus(
             record.phase.value, times.get(Phase.PLANNED.value), max(times.values(), default=None), alive, None,
-            ready, reason,
+            ready, reason, reclaimable,
         )
 
     def plan(self) -> UpgradePlan:
@@ -242,20 +273,22 @@ class UpgradeJob:
             else:
                 current = pg_bundle.cluster_major(self.root)
             data = self.steps.data()
-            sizes = self._sizes(data)
+            sizes = self._sizes(data, record)
             checks: tuple[tuple[str, bool, str], ...] = ()
             if current != TARGET_MAJOR and phase in (None, Phase.ROLLED_BACK):
                 checks = tuple(self.steps.plan_checks())
-        except (OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as exc:
             raise PgUpgradeRefused("unreadable", f"the install under {self.root} cannot be read: {exc}") from None
-        return UpgradePlan(
-            current, TARGET_MAJOR, checks, sizes, None if phase is None else phase.value,
-            self._describe_next(record, current),
-        )
+        next_action = self._describe_next(record, current)
+        if record is not None and sizes.reclaimable_bytes:
+            next_action = f"{next_action}. {_kept_copy(record, sizes.reclaimable_bytes)}"
+        return UpgradePlan(current, TARGET_MAJOR, checks, sizes, None if phase is None else phase.value, next_action)
 
     # -- a new run -------------------------------------------------------------
 
     def _check_only(self, record: MigrationState | None, next_step: state.NextAction) -> JobResult:
+        if next_step.action is Action.HALT:
+            raise PgUpgradeRefused("halt", next_step.reason)
         if next_step.action not in (Action.START, Action.RESTART):
             raise PgUpgradeRefused(
                 "in_progress", f"the upgrade is recorded at {record.phase.value if record else '?'}: {next_step.action}"
@@ -263,12 +296,15 @@ class UpgradeJob:
         self._abandon_if_dead(record)
         with self._spawn_hold():
             self._check_engine_version()
+            with self._pre_fence("check"):
+                self._clear_leftovers()
             started = self._ensure_source_running()
             staged_before = self.steps.next_tree().is_dir()
             try:
                 with self._pre_fence("check"):
                     self._stage_and_precheck()
                 self.say("pg_upgrade --check against a temporary PostgreSQL 19 cluster")
+                self._publish("check")
                 try:
                     output = self.steps.live_check()
                 except Exception as exc:  # noqa: BLE001 - every failure of the check is its answer
@@ -285,6 +321,8 @@ class UpgradeJob:
         self._abandon_if_dead(record)
         with self._spawn_hold() as hold:
             self._check_engine_version()
+            with self._pre_fence("error"):
+                self._clear_leftovers()
             started = self._ensure_source_running()
             try:
                 with self._pre_fence("error"):
@@ -295,17 +333,18 @@ class UpgradeJob:
                         raise PgUpgradeRefused(
                             "busy", "an earlier run is not cleared yet (a PostgreSQL start was in progress): try again"
                         )
-                    self._discard(*next_step.discard)
                     staged = self._stage_and_precheck()
                     record = self._begin()
+                    # Only now, with nothing left to refuse, is the copy an earlier run left removed. The staged
+                    # tree is this run's: staging replaced it or found it good.
+                    self._discard(*(path for path in next_step.discard if path != self.steps.next_tree()))
+                    state.advance(self.root, Phase.FENCED)
             except BaseException:
                 with interrupts_held():
                     if started:
                         self._stop_source()
                 raise
             try:
-                state.advance(self.root, Phase.FENCED)
-                start_fence.clear_job_processes(self.root)
                 self._copy_and_swap(record, hold, staged.sha256, started=started)
             except PgUpgradeRefused:
                 raise
@@ -321,12 +360,16 @@ class UpgradeJob:
                     "stray_copy", f"{data_next} exists and no upgrade record accounts for it: move it aside"
                 )
             self.say("staging the PostgreSQL 19 bundle")
+            self._publish("staging")
+            staged_before = self.steps.next_tree().is_dir()
             staged = self.steps.stage()
         except (BinaryVerificationError, RuntimeError, OSError) as exc:
             raise PgUpgradeRefused("staging", str(exc)) from None
         self.say("running the prechecks")
+        self._publish("prechecks")
         if refusals := self.steps.prechecks():
-            self.steps.discard_staged()
+            if not staged_before:
+                self.steps.discard_staged()
             raise PgUpgradeRefused("precheck", _refusal_text(refusals))
         return staged
 
@@ -340,11 +383,16 @@ class UpgradeJob:
         )
 
     def _copy_and_swap(self, record: MigrationState, hold: SpawnLockHold, digest: str, *, started: bool) -> None:
-        """From ``fenced`` to the four renames. Holds the spawn lock; releases it before anything is restarted."""
+        """From ``fenced`` to the four renames. Holds the spawn lock; releases it before anything is restarted. A
+        PostgreSQL 17 that this run *started* is stopped again when it fails."""
+        quiesced = False  # inside the quiesce, whose exit restarts what it stopped
         try:
+            self._publish("stopping")
             with self.steps.quiesce() as quiet:
+                quiesced = True
                 try:
                     self.say("storage service stopped; reading the source manifest")
+                    self._publish("manifest")
                     manifest = self.steps.take_manifest()
                     if refusals := self.steps.tablespace_refusals():
                         raise _Stopped(_refusal_text(refusals))
@@ -356,37 +404,50 @@ class UpgradeJob:
                 except BaseException:
                     with interrupts_held():
                         self._abandon()
+                        if started:
+                            self._stop_source()  # before the quiesce restarts what it stopped
                         hold.release()
                     raise
                 hold.release()
         except ReplaceBlockedError as exc:
             with interrupts_held():
                 self._abandon()
+                if started and not quiesced:
+                    self._stop_source()
                 hold.release()
             raise PgUpgradeRefused("busy", str(exc)) from None
         except BaseException:
             with interrupts_held():
                 self._abandon()
+                if started and not quiesced:
+                    self._stop_source()
                 hold.release()
             raise
 
     def _copy_validate_swap(self, record: MigrationState, manifest: object) -> None:
         steps, target = self.steps, record.data_next_path
         self.say("creating the PostgreSQL 19 cluster")
+        self._publish("initdb")
         steps.init_target(target)
         self.say("pg_upgrade --check")
+        self._publish("check")
         steps.pg_upgrade(target, check=True)
         self.say("pg_upgrade --copy")
+        self._publish("copy")
         steps.pg_upgrade(target, check=False)
         if dropped := steps.conf_not_carried(target):
-            self.say("These postgresql.conf settings are not carried over to PostgreSQL 19:")
+            self.say(f"These settings are not carried over to PostgreSQL 19 (also listed under {steps.job_dir}):")
             for line in dropped:
                 self.say(f"  {line}")
         state.advance(self.root, Phase.COPIED)
         self.say("updating extensions and statistics")
-        steps.finish_target(target)
+        self._publish("extensions")
+        steps.finish_target(target, analyzing=lambda: self._publish("analyze"))
         self.say("validating the copy against the source manifest")
+        self._publish("validating")
         verdict = steps.validate(target, manifest)
+        for repair in verdict.repaired:
+            self.say(f"rebuilt the damaged index {repair.index} in {repair.database}: {repair.error}")
         forced = os.environ.get(FAIL_VALIDATION_ENV) == "1"
         if forced:
             self.say(FAIL_VALIDATION_MARKER)
@@ -398,11 +459,13 @@ class UpgradeJob:
             raise _ValidationFailed(f"PostgreSQL 19 validation failed: {found}")
         state.advance(self.root, Phase.VALIDATED)
         self.say("starting the engine against the copy")
+        self._publish("smoke")
         omitted = steps.smoke(target, manifest, verdict)
         # Read as the cutover reads it, which refuses to swap a copy with another identifier.
         identifier = source_check.target_identifier(record.tree_next_path, record.data_next_path)
         state.record_smoke(self.root, omitted_groups=omitted, target_system_identifier=identifier)
         self.say("swapping PostgreSQL 19 into place")
+        self._publish("swapping")
         cutover.cutover(self.root, verdict)
 
     def _abandon(self) -> None:
@@ -414,6 +477,7 @@ class UpgradeJob:
                 self._discard(record.data_next_path, record.tree_next_path)  # the cutover's own pre-swap rollback
             if record is None or record.phase not in state.PRE_SWAP_PHASES:
                 return
+            self._publish("rollback")
             self.steps.stop_server(record.data_next_path, _tree_for_stop(record))
             if record.phase not in (Phase.PLANNED, Phase.FENCED):
                 self.steps.stop_server(record.data_path, _tree_for_stop(record))  # only pg_upgrade's, by now
@@ -422,7 +486,7 @@ class UpgradeJob:
             else:
                 state.advance(self.root, Phase.ROLLED_BACK)
             self._discard(record.data_next_path, record.tree_next_path)
-            start_fence.clear_job_processes(self.root)
+            start_fence.stop_job_processes(self.root)
         except Exception as exc:  # noqa: BLE001 - the next PostgreSQL start abandons the run
             _log.error("pg_major_job_abandon_failed", error=str(exc))
             self.say(f"Could not put the record back ({exc}). The next PostgreSQL start abandons this run.")
@@ -432,17 +496,29 @@ class UpgradeJob:
         record = self._read()
         assert record is not None
         if record.phase is Phase.ROLLED_BACK:
-            what = "The swap was rolled back: PostgreSQL 17 is restored." if record.renames else _UNTOUCHED
+            # What became of the copy is read from disk: a swap rolled back keeps it, and a removal can fail.
+            copy = record.data_next_path
+            kept = (f"the PostgreSQL 19 copy is kept at {copy} until the next --apply removes it"
+                    if os.path.lexists(copy) else "the upgraded copy was discarded")
+            if record.renames:
+                what = f"The swap was rolled back: PostgreSQL 17 is restored and {kept}."
+            else:
+                what = f"Nothing was changed: PostgreSQL 17 is untouched and {kept}."
         elif record.phase is Phase.ADMITTED:
             what = "PostgreSQL 19 is in place but finishing failed: run `--apply` again."
         else:
             what = "The upgrade stopped part way: run `--apply` again."
-        return self._result(record, False, f"{exc}\n{what} Logs: {self.steps.job_dir}")
+        message = f"{exc}\n{what} Logs: {self.steps.job_dir}"
+        for note in getattr(exc, "__notes__", ()):
+            if note.startswith(_RESTART_FAILED):
+                message += f"\n{note}\nThe storage service stayed down: start it with `nx daemon service start`."
+        return self._result(record, False, message)
 
     # -- after the swap ----------------------------------------------------------
 
     def _finish_swap(self, record: MigrationState) -> JobResult:
         self.say(f"resuming the upgrade from {record.phase.value}")
+        self._publish("swapping")
         with self._spawn_hold():
             self._stop_everything(record)
             try:
@@ -455,11 +531,20 @@ class UpgradeJob:
         record = self._read()
         assert record is not None
         if record.phase is Phase.ROLLED_BACK:
-            self._start_and_check()
+            try:
+                self._start_and_check()
+            except Exception as exc:  # noqa: BLE001 - 17 is restored; both failures are reported
+                self._outcome = "followup_failed"
+                return self._result(record, False, (
+                    f"{failure}\nThe swap was rolled back and PostgreSQL 17 is restored, but its check after the "
+                    f"restart failed too: {exc}\nFix the cause and run `--rollback`, which starts and checks "
+                    f"PostgreSQL 17 again. Logs: {self.steps.job_dir}"
+                ))
         return self._failed(failure)
 
     def _admit(self) -> JobResult:
         self.say("starting the storage service on PostgreSQL 19 and checking it")
+        self._publish("starting_service")
         try:
             record = self._start_and_check()
         except Exception as exc:  # noqa: BLE001 - admitted: the user repairs forward or rolls back
@@ -469,20 +554,25 @@ class UpgradeJob:
                 f"PostgreSQL 19 is in place but the service did not pass its check: {exc}\n"
                 "Fix the cause and run `--apply` again, or go back with `--rollback --discard-writes-since-upgrade`."
             ))
-        return self._result(record, True, (
-            f"upgraded to PostgreSQL 19. The PostgreSQL 17 copy is kept at {record.data_retained_path}; "
-            "`--finalize` removes it after a backup."
-        ))
+        message = (f"upgraded to PostgreSQL 19. The PostgreSQL 17 copy is kept at {record.data_retained_path}; "
+                   "`--finalize` removes it after a backup.")
+        if repaired := self.steps.repaired_indexes():
+            names = ", ".join(f"{index} in {database}" for database, index in repaired)
+            message += (f"\nValidation found damaged indexes and rebuilt them on PostgreSQL 19: {names}. The "
+                        "PostgreSQL 17 copy still holds the damage: REINDEX them there after a rollback.")
+        return self._result(record, True, message)
 
     def _start_and_check(self) -> MigrationState:
         return cutover.start_and_verify(self.root, smoke=self.steps.smoke_live())
 
     def _roll_back(self, record: MigrationState, *, discard_writes: bool) -> JobResult:
         self._abandon_if_dead(record)
+        self._publish("rollback")
         with self._spawn_hold():
             record = self._read()
             assert record is not None
-            if record.phase is not Phase.ROLLED_BACK:
+            already = record.phase is Phase.ROLLED_BACK
+            if not already:
                 self.say("stopping the storage service and PostgreSQL")
                 self._stop_everything(record)
                 try:
@@ -490,15 +580,60 @@ class UpgradeJob:
                 except (MigrationStateError, OSError, RuntimeError) as exc:
                     record = self._read()
                     assert record is not None
+                    self._outcome = "rollback_incomplete"
                     return self._result(record, False, f"the rollback stopped: {exc}\nRun `--rollback` again.")
         self.say("starting the storage service on PostgreSQL 17 and checking search")
+        self._publish("starting_service")
         try:
             record = self._start_and_check()
         except Exception as exc:  # noqa: BLE001 - 17 is restored; what failed is its check
+            self._outcome = "followup_failed"
             return self._result(record, False, f"PostgreSQL 17 is restored, but its check after the restart failed: {exc}")
         kept = record.data_next_path
         note = f" The PostgreSQL 19 copy is kept at {kept} until the next upgrade run." if kept.exists() else ""
-        return self._result(record, True, f"PostgreSQL 17 is restored and search works on it.{note}")
+        done = "already rolled back: PostgreSQL 17 is in place" if already else "PostgreSQL 17 is restored"
+        return self._result(record, True, f"{done} and search works on it.{note}")
+
+    # -- the status file -----------------------------------------------------------
+
+    @contextlib.contextmanager
+    def _observed(self, first: str) -> Iterator[None]:
+        """Publish one command's phases. A command that leaves a phase in progress was interrupted."""
+        observation = Observation(self.root, SOURCE_MAJOR, TARGET_MAJOR)
+        observation.start(first, evidence=self.steps.job_dir)
+        self._observation, self._outcome = observation, None
+        try:
+            yield
+        except PgUpgradeRefused:
+            observation.publish("refused")
+            raise
+        finally:
+            observation.close()
+            self._observation = None
+
+    def _publish(self, phase: str) -> None:
+        if self._observation is not None:
+            self._observation.publish(phase)
+
+    def _ended(self, result: JobResult) -> JobResult:
+        """Publish how the command ended."""
+        match result.phase:
+            case "checked":
+                outcome = "checked" if result.ok else "refused"
+            case _ if self._outcome is not None:
+                outcome = self._outcome
+            case Phase.FINALIZED.value:
+                outcome = "finalized"
+            case Phase.RETAINED.value:
+                outcome = "complete"
+            case Phase.ADMITTED.value:
+                outcome = "followup_failed"
+            case Phase.ROLLED_BACK.value:
+                outcome = "restored"
+            case _:
+                outcome = "rollback_incomplete"
+        self._publish(outcome)
+        return result
 
     # -- helpers -----------------------------------------------------------------
 
@@ -550,8 +685,15 @@ class UpgradeJob:
     def _stop_everything(self, record: MigrationState) -> None:
         with self._pre_fence("busy"):
             self.steps.stop_service()
+            start_fence.stop_job_processes(self.root)
             for data in (record.data_path, record.data_next_path, record.data_retained_path):
                 self.steps.stop_server(data, _tree_for_stop(record))
+
+    def _clear_leftovers(self) -> None:
+        """What a killed command left that no record names: its processes, temporary check targets and password
+        files. Under the job lock, so no live command owns them."""
+        start_fence.stop_job_processes(self.root)
+        self.steps.sweep_leftovers()
 
     def _abandon_if_dead(self, record: MigrationState | None) -> None:
         """A recorded run past ``planned`` and before the swap, with the job lock ours, is a dead one."""
@@ -623,10 +765,19 @@ class UpgradeJob:
         finally:
             os.close(descriptor)
 
-    def _sizes(self, data: Path) -> Sizes:
+    def _sizes(self, data: Path, record: MigrationState | None) -> Sizes:
         used = prechecks.tree_bytes(data) if data.is_dir() else 0
         free = prechecks.free_bytes(data.parent if data.parent.is_dir() else self.root)
-        return Sizes(used, free, prechecks.copy_space_needed(used))
+        return Sizes(used, free, prechecks.copy_space_needed(used), self._reclaimable(record))
+
+    def _reclaimable(self, record: MigrationState | None) -> int:
+        """The size of a 19 copy left beside the data directory by a rollback or by a run that died."""
+        if record is None or not (
+            record.phase is Phase.ROLLED_BACK or (record.phase in state.PRE_SWAP_PHASES and not self._job_alive())
+        ):
+            return 0
+        copy = record.data_next_path
+        return prechecks.tree_bytes(copy) if copy.is_dir() else 0
 
     def _describe_next(self, record: MigrationState | None, current: int | None) -> str:
         if record is None and current == TARGET_MAJOR:
@@ -641,6 +792,8 @@ class UpgradeJob:
                 return "finish the upgrade (--apply)"
             case Action.ROLL_BACK:
                 return "finish the rollback (--rollback)"
+            case Action.AWAIT_FINALIZE if next_step.reason:
+                return f"nothing: {next_step.reason}"
             case Action.AWAIT_FINALIZE | Action.FINISH_FINALIZE:
                 return "remove the PostgreSQL 17 copy after a backup (--finalize)"
             case Action.HALT:
@@ -693,11 +846,22 @@ class UpgradeJob:
             return False, "finalized"
         if record.phase is not Phase.RETAINED:
             return False, f"--finalize follows a successful upgrade; the upgrade is at {record.phase.value}"
-        if record.finalize_started_at is not None:
+        try:
+            _, next_step = state.resume(self.root)  # what --finalize itself goes by
+        except MigrationStateError as exc:
+            return False, str(exc)
+        if next_step.action is Action.FINISH_FINALIZE:
             return True, "removing the PostgreSQL 17 copy was interrupted: run --finalize"
+        if next_step.reason:  # halted, or the retained copy is not complete
+            return False, next_step.reason
         if found := self._eligible_backups(record):
             return True, f"{found[0]} is checked by a restore when --finalize runs"
         return False, f"no backup of the PostgreSQL 19 cluster made after the upgrade is in {self.steps.backup_dir()}"
+
+
+def _kept_copy(record: MigrationState, size: int) -> str:
+    return (f"A PostgreSQL 19 copy from an earlier run is kept at {record.data_next_path} "
+            f"({size / 1024**3:.2f} GiB); the next --apply removes it once its prechecks pass")
 
 
 def _refusal_text(refusals: tuple[prechecks.Refusal, ...]) -> str:

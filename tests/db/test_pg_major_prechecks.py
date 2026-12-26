@@ -23,8 +23,10 @@ from pathlib import Path
 import pytest
 
 from nexus.daemon.binary_install import pg_bundle_asset_name, pg_bundle_dest
+from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db import pg_provision
 from nexus.db.pg_upgrade import prechecks as pc
+from nexus.db.pg_upgrade import state
 from tests import _engine_substrate as substrate
 
 pytestmark = pytest.mark.skipif(
@@ -317,6 +319,30 @@ def test_free_disk_must_also_hold_the_19_tree_while_it_is_not_staged(world: pc.P
     refusals = pc.run_prechecks(_disk_inputs(world, need - 1, measured))
     assert [r.check for r in refusals] == ["target_tree", "disk_data"]
     assert "not yet unpacked" in refusals[1].reason
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_copy_an_earlier_run_left_counts_as_free_space(world: pc.PrecheckInputs, recorded: bool) -> None:
+    """The next run removes it once these checks pass. A directory no record accounts for is not counted."""
+    leftover = world.pgdata.with_name(f"{world.pgdata.name}.next")
+    leftover.mkdir()
+    if recorded:
+        world.config_dir.mkdir(exist_ok=True)
+        with ServiceRegistry(dir=world.config_dir, tier="storage_service").try_hold_spawn_lock():
+            state.begin(
+                world.config_dir, system_identifier="123", source_major=17, target_major=19, data_path=world.pgdata,
+                tree_path=world.config_dir / "pg-bundle", data_checksums=True, source_tree_digest="a" * 64,
+                source_vector_version="0.8.7",
+            )
+            state.advance(world.config_dir, state.Phase.ROLLED_BACK)
+    need, reclaimable = 11 * GIB + GIB, 4 * GIB
+    inputs = _disk_inputs(world, need - reclaimable, [])
+    measured = inputs.tree_bytes
+    inputs = _with(inputs, tree_bytes=lambda path: reclaimable if path == leftover else measured(path))
+
+    refused_checks = [r.check for r in pc.run_prechecks(inputs)]
+
+    assert ("disk_data" in refused_checks) is not recorded
 
 
 def test_the_copy_margin_rounds_up(world: pc.PrecheckInputs) -> None:
