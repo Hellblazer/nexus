@@ -80,7 +80,7 @@ def _provision(root: Path, tag: str, *, variant17: bool = False) -> None:
     name = _SOURCE_SLOT if variant17 else tag
     slot = root / name
     root.mkdir(parents=True, exist_ok=True)
-    with (root / f"{name}.provision.lock").open("a+") as handle:  # for a default bundle, the substrate's own lock
+    with (root / f"{name}.provision.lock").open("a+", encoding="utf-8") as handle:  # for a default bundle, the substrate's own lock
         lock_file(handle, blocking=True)
         try:
             if (slot / "service" / binary_install._PG_SIDECAR_NAME).is_file():  # noqa: SLF001

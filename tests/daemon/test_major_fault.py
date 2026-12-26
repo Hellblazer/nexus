@@ -3,7 +3,6 @@
 
 import json
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from nexus.daemon.service_registry import pid_running
+from nexus.util.process_group import safe_killpg_group
 from tests.daemon._major_fault import at_boundary, crash_at, copy_started
 
 
@@ -46,7 +46,7 @@ raise AssertionError("resumed past barrier")
         [sys.executable, "-c", script, str(marker)],
         dict(os.environ),
         marker,
-        lambda: seen.append(marker.read_text()),
+        lambda: seen.append(marker.read_text(encoding="utf-8")),
         timeout=10,
     )
     assert len(seen) == 1 and int(seen[0]) > 1
@@ -79,7 +79,7 @@ def test_resume_evidence_captures_groups_received_by_engine(tmp_path: Path) -> N
     observe = _major_fault.observe_live(engine, "resume", marker)
     assert observe(19, config_dir=tmp_path, expected_version="1.0.4") is result
     assert engine.check_engine is original
-    assert json.loads(marker.read_text()) == {"provided": ["recorded-model"], "omitted": ["omitted-model"]}
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"provided": ["recorded-model"], "omitted": ["omitted-model"]}
 
 
 def test_copy_barrier_handles_a_catalog_file_removed_after_listing(tmp_path: Path, monkeypatch) -> None:
@@ -116,7 +116,7 @@ def test_the_reverse_barrier_stops_before_the_17_data_goes_back() -> None:
 def test_the_live_copy_barrier_leaves_pg_upgrade_running_and_recorded(tmp_path: Path) -> None:
     """The job dies while its pg_upgrade lives on, with the job's own record naming it."""
     program = tmp_path / "pg_upgrade"
-    program.write_text("#!/bin/sh\nexec sleep 120\n")
+    program.write_text("#!/bin/sh\nexec sleep 120\n", encoding="utf-8")
     program.chmod(0o755)
     relation = tmp_path / "postgres.next/base/16384/16385"
     relation.parent.mkdir(parents=True)
@@ -141,7 +141,7 @@ raise AssertionError("resumed past barrier")
     seen: list[int] = []
 
     def checkpoint() -> None:
-        row, = json.loads(record.read_text())
+        row, = json.loads(record.read_text(encoding="utf-8"))
         seen.append(row["pid"])
 
     try:
@@ -151,9 +151,9 @@ raise AssertionError("resumed past barrier")
         )
         assert pid_running(seen[0])
         state = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(seen[0])], capture_output=True, text=True, check=True, timeout=30,
+            ["ps", "-o", "stat=", "-p", str(seen[0])], capture_output=True, text=True, check=True, timeout=30, encoding="utf-8"
         ).stdout.strip()
         assert state.startswith("T"), state  # frozen: it cannot finish before the recovery looks
     finally:
         if seen and pid_running(seen[0]):
-            os.killpg(seen[0], signal.SIGKILL)
+            safe_killpg_group(seen[0])
