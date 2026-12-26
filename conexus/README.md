@@ -1,6 +1,6 @@
 # Nexus Claude Code Plugin
 
-10 agents, 41 skills, session hooks, slash commands, and two bundled MCP servers for software engineering workflows — backed by the [Nexus CLI](https://github.com/Hellblazer/nexus/blob/main/README.md) for semantic search, plan-centric retrieval via `nx_answer`, and knowledge management.
+10 agents, 42 skills, session hooks, slash commands, and two bundled MCP servers for software engineering workflows — backed by the [Nexus CLI](https://github.com/Hellblazer/nexus/blob/main/README.md) for semantic search, plan-centric retrieval via `nx_answer`, and knowledge management.
 
 New to Nexus? The [install guide](https://hellblazer.github.io/nexus/) covers setup end to end, and [Getting started](https://hellblazer.github.io/nexus/getting-started.html) walks the first search, memory, scratch, and knowledge lessons; [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) covers the RDR lifecycle. This file is reference — what the plugin ships, not how to use it.
 
@@ -63,7 +63,7 @@ story.
 ## What You Get
 
 - **10 agents** matched to task complexity: opus for reasoning, sonnet for implementation, haiku for utility. The three MCP-tool redirect stubs (`knowledge-tidier`, `plan-auditor`, `plan-enricher`) were deleted (nexus-cnzei.4) — call `nx_tidy` / `nx_plan_audit` / `nx_enrich_beads` directly
-- **41 skills** — infrastructure standalone, RDR-078 verb skills, MCP-tool pointer skills (RDR-080), agent-dispatcher skills, and RDR workflow skills
+- **42 skills** — infrastructure standalone, RDR-078 verb skills, MCP-tool pointer skills (RDR-080), agent-dispatcher skills, and RDR workflow skills
 - **5 standard pipelines** — feature, bug, research, onboarding, architecture (`plan-auditor` / `plan-enricher` / `knowledge-tidier` steps now direct MCP tool invocations per RDR-080)
 - **Session hooks** — print the T1 contract, due threads and one `nx brief me` index line at session start (T2 notes and ready beads are read with `memory_search` and `bd ready`), prime beads where the beads plugin is off, warn when T2 is unreachable, health-check dependencies
 - **Permission auto-approval** — the nexus and nexus-catalog MCP tools (and `sequentialthinking`) skip the confirmation prompt, except `daemon_uninstall`, `setup` and `setup_status`; the plugin never auto-approves a Bash command
@@ -151,6 +151,7 @@ conexus/
     ├── writing-nx-skills/   # Standalone: plugin authorship guide
     ├── orchestration/       # Standalone: routing reference
     ├── mailbox/             # Standalone: RDR-205 mailbox/<address> tuple-space convention
+    ├── proactive-work/      # Standalone: opt-in team assignments and recovery after acknowledgement
     ├── peer-messaging/      # Standalone: messaging other sessions and agents, sharing one machine
     ├── composition-probe/   # Standalone: runtime composition smoke test for coordinator beads
     ├── finishing-branch/    # Standalone: guide branch completion
@@ -234,6 +235,7 @@ This includes RDR-078 verb skills, RDR-080 MCP-tool pointers, and infrastructure
 | git-worktrees | Isolated workspace setup via git worktrees with safety verification |
 | mailbox | RDR-205 mailbox/<address> tuple-space convention — send with `mailbox_send`, drain by tuple_in before hand-back |
 | nexus | Nexus CLI reference for all tiers (T1/T2/T3) |
+| proactive-work | Ask `/conexus:proactive-work` to pick up assignments from named peers. Specify the project, allowed tasks, interval and stop condition. On hosts without a session scheduler, pickup runs on the next ordinary turn. |
 | peer-messaging | Messaging other sessions and dispatched agents: channel choice, acknowledgement, trust boundary, sharing one machine |
 | orchestration | Agent routing reference — routing tables, pipeline templates, the review gate, skill routing, working rules |
 | phase-review-gate | Phase-boundary checklist — cross-walk RDR §Approach against closing beads to catch silent scope reduction |
