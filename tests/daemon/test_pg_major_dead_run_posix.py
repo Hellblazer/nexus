@@ -7,6 +7,7 @@ refused the migration, and CI's Windows set does not select this file.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -27,6 +28,7 @@ from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import source_check, start_fence
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
+from nexus.util.process_group import safe_killpg_group
 from tests._module_seam import setattr_in
 from tests.daemon.test_pg_major_fence import ABANDONABLE, STARTERS, _phase, _registry, cfg, drive, record  # noqa: F401
 from tests.db._pg_major_fakes import child
@@ -108,6 +110,46 @@ def test_a_recorded_process_in_its_recorded_directory_is_stopped(cfg: Path, tmp_
             pass
 
         assert wait_for_exit([left.pid], timeout_s=10) == []
+    assert _phase(cfg) is Phase.ROLLED_BACK
+    assert not start_fence.job_processes_path(cfg).exists()
+
+
+@contextlib.contextmanager
+def orphaned_worker(cwd: Path) -> Iterator[tuple[int, int]]:
+    """A program that led its own group, forked a worker and died: ``(leader, worker)``. The worker outlives it."""
+    leader = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo $!"], cwd=cwd, stdout=subprocess.PIPE, start_new_session=True,
+        text=True, encoding="utf-8",
+    )
+    try:
+        assert leader.stdout is not None
+        worker = int(leader.stdout.readline())
+        leader.wait(timeout=10)  # reaped: nothing answers to the recorded pid any more
+        yield leader.pid, worker
+    finally:
+        safe_killpg_group(leader.pid)  # this test's own group
+        if leader.stdout is not None:
+            leader.stdout.close()
+
+
+@pytest.mark.parametrize("works", ["recorded", "elsewhere"])
+def test_the_workers_of_a_dead_recorded_program_are_stopped(
+    cfg: Path, tmp_path: Path, verified: list, works: str,
+) -> None:
+    """The group is signalled only when a member works in the recorded directory, so a number that came to name
+    another program's group is left alone."""
+    record(cfg, Phase.STAGED)
+    work, elsewhere = tmp_path / "work", tmp_path / "elsewhere"
+    work.mkdir()
+    elsewhere.mkdir()
+    with orphaned_worker(work if works == "recorded" else elsewhere) as (leader, worker):
+        start_fence.record_job_process(cfg, leader, work)
+        assert not pid_running(leader) and pid_running(worker)
+
+        with start_fence.pg_start(cfg):
+            pass
+
+        assert pid_running(worker) == (works == "elsewhere")
     assert _phase(cfg) is Phase.ROLLED_BACK
     assert not start_fence.job_processes_path(cfg).exists()
 

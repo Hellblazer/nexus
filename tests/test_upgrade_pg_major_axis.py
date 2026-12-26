@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Consent for the local PG17 upgrade is separate from ladder consent."""
 import io
+import shutil
 import sys
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ from nexus.commands import service_pg_upgrade as pg
 from nexus.commands import upgrade as up
 from nexus.daemon import pg_bundle_refresh
 from nexus.daemon.pg_bundle_source import pg_upgrade_command
-from nexus.db.pg_upgrade import cutover
+from nexus.db.pg_upgrade import cutover, state
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import read_state, state_path
 from nexus.progress.step_report import StepReporter, no_ticker
@@ -131,6 +132,53 @@ def test_a_failure_past_the_swap_names_apply(install, real_job, monkeypatch, pha
     assert read_state(install.root).phase.value == phase
     assert f"Run `{pg_upgrade_command(17, install.root)} --apply`" in result.output
     assert "Run `nx upgrade` again" not in result.output
+    # From ``rolling_back`` that run goes backwards: it finishes the rollback, and upgrades nothing.
+    wanted = "to finish the rollback" if phase == "rolling_back" else "to finish the PostgreSQL upgrade"
+    assert wanted in result.output
+
+
+@posix_only
+def test_an_interrupted_finalize_names_finalize(install, real_job):
+    assert invoke().exit_code == 0
+    state.begin_finalize(install.root)
+
+    again = invoke()
+
+    assert again.exit_code == 0, again.exception
+    assert "[pg-major] pending" not in again.output and "[y/N]" not in again.output
+    assert "interrupted" in again.stdout
+    assert f"{pg_upgrade_command(17, install.root)} --finalize" in again.stdout
+
+
+@posix_only
+def test_a_kept_copy_that_is_not_complete_says_what_to_do(install, real_job):
+    assert invoke().exit_code == 0
+    record = read_state(install.root)
+    shutil.rmtree(record.data_retained_path)
+
+    again = invoke()
+
+    assert again.exit_code == 0, again.exception
+    assert "[pg-major] pending" not in again.output and "[y/N]" not in again.output
+    assert "incomplete" in again.stdout and "`--finalize` refuses it" in again.stdout
+    assert str(record.data_retained_path) in again.stdout and "put it back" in again.stdout
+    # What the line says is true: finalize refuses this state.
+    with pytest.raises(state.IllegalTransition, match="intact retained copy"):
+        cutover.finalize(install.root, archive=install.root / "backup", verify_backup=lambda archive: None)
+
+
+def test_an_engine_busy_until_its_data_moves_finish_is_offered_in_the_same_run(install, monkeypatch):
+    """The offer needs an idle engine, so it comes after the wait for the engine's own boot work."""
+    moves = ["running"]
+    monkeypatch.setattr(pg_bundle_refresh, "engine_busy_reason",
+                        lambda root: "the engine is running data moves" if moves else None)
+    monkeypatch.setattr(up, "_wait_for_engine_data_moves", moves.clear)
+
+    result = invoke()
+
+    assert result.exit_code == 0, result.exception
+    assert "[y/N]" in result.output and "running data moves" not in result.output
+    assert install.calls == ["plan", "run", "ladder"]
 
 
 def test_no_heartbeat_over_the_consent_prompt(install, monkeypatch):

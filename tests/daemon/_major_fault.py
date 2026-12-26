@@ -78,9 +78,9 @@ def _is_pg_upgrade_copy(argv: object) -> bool:
     return isinstance(argv, (tuple, list)) and Path(argv[0]).name == "pg_upgrade" and "--check" not in argv
 
 
-def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Popen], None]) -> None:
-    """Run *act* on pg_upgrade mid copy, once the job has recorded it, then stop at the barrier. After the record,
-    so the recovery and the test can both name the process group."""
+def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Popen], bool]) -> None:
+    """Run *act* on pg_upgrade mid copy, once the job has recorded it, then stop at the barrier when it says it did
+    its work. After the record, so the recovery and the test can both name the process group."""
     from nexus.db.pg_upgrade import start_fence  # noqa: PLC0415
 
     original = subprocess.Popen
@@ -99,8 +99,7 @@ def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Pope
             return
         deadline = time.monotonic() + 480
         while proc.poll() is None and time.monotonic() < deadline:
-            if copy_started(config):
-                act(proc)
+            if copy_started(config) and act(proc):
                 barrier(marker)
             time.sleep(0.01)
         raise AssertionError("missed pg_upgrade copy")
@@ -109,12 +108,26 @@ def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Pope
     start_fence.record_job_process = recorded
 
 
-def _interrupt_copy(config: Path, marker: Path) -> None:
-    """Kill pg_upgrade's leader mid copy. Its workers are left to whatever the recovery does about them."""
+def _has_worker(leader: int) -> bool:
+    from nexus.daemon.service_registry import pid_running  # noqa: PLC0415
+    from nexus.util.process_group import group_member_pids  # noqa: PLC0415
 
-    def kill(proc: subprocess.Popen) -> None:
+    return any(pid != leader and pid_running(pid) for pid in group_member_pids(leader) or ())
+
+
+def _interrupt_copy(config: Path, marker: Path) -> None:
+    """Kill pg_upgrade's leader mid copy and leave a copy worker behind, frozen: it cannot finish by itself, so it
+    is gone afterwards only if the recovery stopped it."""
+    from tests._child_process import signal_group  # noqa: PLC0415
+
+    def kill(proc: subprocess.Popen) -> bool:
+        signal_group(proc, signal.SIGSTOP)
+        if not _has_worker(proc.pid):
+            signal_group(proc, signal.SIGCONT)  # between workers: look again
+            return False
         proc.kill()
         assert proc.wait(timeout=15) == -signal.SIGKILL
+        return True
 
     _at_recorded_copy(config, marker, kill)
 
@@ -124,7 +137,11 @@ def _hold_copy(config: Path, marker: Path) -> None:
     running. Frozen, so that it cannot finish or die on the closed output pipe before the recovery looks for it."""
     from tests._child_process import signal_group  # noqa: PLC0415
 
-    _at_recorded_copy(config, marker, lambda proc: signal_group(proc, signal.SIGSTOP))
+    def freeze(proc: subprocess.Popen) -> bool:
+        signal_group(proc, signal.SIGSTOP)
+        return True
+
+    _at_recorded_copy(config, marker, freeze)
 
 
 def at_boundary(point: str, phase: str, renames: tuple[str, ...]) -> bool:

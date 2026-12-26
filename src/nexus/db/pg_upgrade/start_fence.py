@@ -43,7 +43,7 @@ from nexus.daemon.service_registry import (
 )
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import state as st
-from nexus.util.process_group import leads_own_group, safe_killpg_group
+from nexus.util.process_group import group_member_pids, leads_own_group, safe_killpg_group
 
 _log = structlog.get_logger(__name__)
 
@@ -175,8 +175,30 @@ def stop_job_processes(config_dir: Path) -> None:
 
 def _stop_recorded(config_dir: Path) -> None:
     for row in _job_processes(config_dir):
-        if _works_in(row["pid"], Path(row["cwd"])):
-            _stop_job_process(row["pid"])
+        pid, cwd = row["pid"], Path(row["cwd"])
+        if _works_in(pid, cwd):
+            _stop_job_process(pid)
+        elif not pid_running(pid):
+            _stop_workers(pid, cwd)
+
+
+def _stop_workers(pgid: int, cwd: Path) -> None:
+    """The recorded program is gone and workers of its group may not be. A group id is not given out again while it
+    has a member, and the group is signalled only when a member works in the recorded directory, so a number that
+    was freed and taken again is left alone."""
+    if not hasattr(os, "killpg"):
+        return
+    members = group_member_pids(pgid)
+    if members is None:
+        raise st.MigrationStateError(f"the process table cannot be read, so workers of process {pgid} cannot be found")
+    if not (workers := [pid for pid in members if _works_in(pid, cwd)]):
+        return
+    _log.warning("pg_major_stopping_job_workers", pgid=pgid, pids=workers)
+    safe_killpg_group(pgid, signal.SIGTERM)
+    wait_for_exit(workers, timeout_s=_STOP_GRACE_S)
+    safe_killpg_group(pgid)
+    if wait_for_exit(workers):
+        raise st.MigrationStateError(f"could not stop the workers of process {pgid}, left running by the upgrade")
 
 
 def _job_processes(config_dir: Path) -> list[dict]:

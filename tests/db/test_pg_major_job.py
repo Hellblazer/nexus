@@ -145,6 +145,25 @@ def test_a_failure_before_the_swap_rolls_back_and_restarts(root, steps, step):
     assert_back_on_17(root, steps)
 
 
+@pytest.mark.parametrize("step,phase", [("take_manifest", "rolled_back"), ("copy", "staged")])
+def test_a_17_that_outlives_the_stop_keeps_the_fence(root, steps, monkeypatch, step, phase):
+    """Before ``staged`` a live server is 17 itself, never written to. From ``staged`` on the job has stopped it, so
+    a server still there cannot be verified past: the next start stops it, checks 17 and only then abandons."""
+    def failing() -> None:
+        monkeypatch.setattr(start_fence, "live_server", lambda data: 4242 if data == root / "postgres" else None)
+        raise RuntimeError(f"{step} broke")
+
+    steps.hooks[step] = failing
+    steps.running.clear()
+    steps.service = False  # nothing to restart, so no start abandons the run for the job
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.phase) == (False, phase), result.message
+    assert record(root).phase.value == phase
+    assert ("--apply" in result.message) == (phase == "staged")
+
+
 def test_a_failure_rolls_back_when_nothing_was_running_to_restart(root, steps):
     """No restart means no PostgreSQL start to abandon the run for it: the job records the rollback itself."""
     steps.running.clear()
@@ -752,6 +771,16 @@ def test_plan_peak_counts_the_19_tree_still_to_be_unpacked(root, steps, monkeypa
 
     monkeypatch.setattr(job, "staged_is_from", lambda _root, _tag: True)  # already unpacked: nothing to add
     sizes = upgrade(root, steps).plan().sizes
+    assert sizes.copy_peak_bytes == prechecks.copy_space_needed(sizes.data_bytes)
+
+
+def test_plan_on_a_19_cluster_counts_no_unpack(root, steps):
+    """There is nothing to stage there, so the dry run's peak is the copy alone."""
+    (root / "postgres/PG_VERSION").write_text("19\n", encoding="ascii")
+    (root / "pg-bundle/binary").write_bytes(b"x" * 10_000_000)
+
+    sizes = upgrade(root, steps).plan().sizes
+
     assert sizes.copy_peak_bytes == prechecks.copy_space_needed(sizes.data_bytes)
 
 

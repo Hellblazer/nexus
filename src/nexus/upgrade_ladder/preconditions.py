@@ -290,13 +290,20 @@ def _pg_major_report(config_dir: Path) -> PreconditionReport:
     command = pg_upgrade_command(17, config_dir)
     try:
         record, action = state.resume(config_dir)
-        if action.action is state.Action.AWAIT_FINALIZE and not action.reason:
+        if action.action in (state.Action.AWAIT_FINALIZE, state.Action.FINISH_FINALIZE):
             # Upgraded. The kept copy is the user's to remove, not something `nx upgrade` still has to do.
-            return PreconditionReport(
-                "pg-major", False, True,
-                "PostgreSQL 19 upgrade is done. The PostgreSQL 17 copy is kept: after `nx backup`, "
-                f"`{command} --finalize` removes it.",
-            )
+            assert record is not None
+            if action.action is state.Action.FINISH_FINALIZE:
+                left = f"Removing the PostgreSQL 17 copy was interrupted: `{command} --finalize` finishes it."
+            elif action.reason:
+                left = (
+                    "The kept PostgreSQL 17 copy is incomplete: `--rollback` cannot use it and `--finalize` refuses "
+                    f"it, so the PostgreSQL bundle stays as it is. If you moved {record.data_retained_path} or "
+                    f"{record.tree_retained_path}, put it back."
+                )
+            else:
+                left = f"The PostgreSQL 17 copy is kept: after `nx backup`, `{command} --finalize` removes it."
+            return PreconditionReport("pg-major", False, True, f"PostgreSQL 19 upgrade is done. {left}")
         if action.reason or (record and record.phase not in (state.Phase.ROLLED_BACK, state.Phase.FINALIZED)):
             phase = record.phase.value if record else "unknown"
             return PreconditionReport("pg-major", False, False, f"Recorded phase {phase}. Check {command} --status.")

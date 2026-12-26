@@ -97,6 +97,9 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
             # leader is already dead and the job's record still names it.
             running.extend(_job_processes(db))
             assert len(running) == 1
+        if point == "copy":
+            # A frozen worker is left for the recovery: without this the group check after it could pass idle.
+            assert not pid_running(running[0]) and group_alive(running[0])
         if point == "copy_alive":
             assert pid_running(running[0]) and group_alive(running[0])
         if point == "reverse":

@@ -196,7 +196,11 @@ def _name_apply_as_remedy(exc: BaseException, root: Path) -> None:
     except state.MigrationStateError:
         return  # the failure itself names the unreadable record
     if record is not None and record.phase not in (state.Phase.ROLLED_BACK, state.Phase.FINALIZED):
-        exc.remedy = f"Run `{pg_upgrade_command(17, root)} --apply` to finish the PostgreSQL upgrade."
+        apply = f"`{pg_upgrade_command(17, root)} --apply`"
+        exc.remedy = (
+            f"Run {apply} to finish the rollback, and again after it to upgrade."
+            if record.phase is state.Phase.ROLLING_BACK else f"Run {apply} to finish the PostgreSQL upgrade."
+        )
 
 
 @click.command(

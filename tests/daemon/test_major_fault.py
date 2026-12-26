@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from nexus.daemon.service_registry import pid_running
-from nexus.util.process_group import safe_killpg_group
+from nexus.util.process_group import group_member_pids, safe_killpg_group
 from tests._child_process import group_alive
 from tests.daemon._major_fault import at_boundary, crash_at, copy_started
 
@@ -162,8 +162,8 @@ raise AssertionError("resumed past barrier")
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
 def test_the_interrupted_copy_barrier_leaves_the_group_named_and_a_worker_alive(tmp_path: Path) -> None:
-    """The leader dies, a worker of its group does not: the job's record still names the group, which is what the
-    harness checks after the recovery."""
+    """The leader dies, a frozen worker of its group does not: the job's record still names the group, which is what
+    the harness checks after the recovery."""
     program = tmp_path / "pg_upgrade"
     program.write_text("#!/bin/sh\nsleep 120 &\necho forked\nwait\n", encoding="utf-8")
     program.chmod(0o755)
@@ -202,6 +202,14 @@ raise AssertionError("resumed past barrier")
             dict(os.environ), marker, checkpoint, timeout=30,
         )
         assert not pid_running(seen[0]) and group_alive(seen[0])
+        workers = group_member_pids(seen[0])
+        assert workers
+        for worker in workers:
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(worker)], capture_output=True, text=True, check=True, timeout=30,
+                encoding="utf-8",
+            ).stdout.strip()
+            assert state.startswith("T"), state  # frozen: only the recovery can end it
     finally:
         if seen and group_alive(seen[0]):
             safe_killpg_group(seen[0])  # this test's own stand-in pg_upgrade group

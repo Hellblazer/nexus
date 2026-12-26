@@ -208,15 +208,16 @@ def _upgrade_steps(
 
         from nexus.commands.service_pg_upgrade import offer_pg_major  # noqa: PLC0415 — after engine convergence
 
-        offer_pg_major(
-            dry_run=dry_run, auto_mode=auto_mode, skip_t3=skip_t3,
-            assume_yes=assume_yes or os.environ.get("NX_ASSUME_YES") == "1",
-        )
         if not dry_run and not auto_mode and not skip_t3:
             # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor until they finish and
             # a rung that meets it defers. Wait here, on the engine's own move progress, so the rungs run with the floor open.
             # Not under --skip-t3: it promises no engine work, so it neither waits for the engine nor restarts it.
             _wait_for_engine_data_moves()
+        # After the wait: the offer needs an idle engine, and the run that installed a new one has its boot work to do first.
+        offer_pg_major(
+            dry_run=dry_run, auto_mode=auto_mode, skip_t3=skip_t3,
+            assume_yes=assume_yes or os.environ.get("NX_ASSUME_YES") == "1",
+        )
         with _standing_consent(assume_yes), unattended_run(auto_mode):
             _run_ladder(dry_run=dry_run, auto_mode=auto_mode, deadline=deadline)
         if dry_run:

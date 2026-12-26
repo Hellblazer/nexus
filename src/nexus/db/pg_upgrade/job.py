@@ -297,7 +297,7 @@ class UpgradeJob:
             else:
                 current = pg_bundle.cluster_major(self.root)
             data = self.steps.data()
-            sizes = self._sizes(data, record)
+            sizes = self._sizes(data, record, current)
             checks: tuple[tuple[str, bool, str], ...] = ()
             if current != TARGET_MAJOR and phase in (None, Phase.ROLLED_BACK):
                 checks = tuple(self.steps.plan_checks())
@@ -518,8 +518,12 @@ class UpgradeJob:
                 self.steps.stop_server(record.data_path, _tree_for_stop(record))  # only pg_upgrade's, by now
             if start_fence.live_server(record.data_path) is None:
                 cutover.rollback(self.root)  # checks the 17 cluster before recording
+            elif record.phase in (Phase.PLANNED, Phase.FENCED):
+                state.advance(self.root, Phase.ROLLED_BACK)  # 17 itself, still serving: nothing has written to it
             else:
-                state.advance(self.root, Phase.ROLLED_BACK)
+                # The stop did not take. A running cluster cannot be verified, so the fence stays: the next start
+                # stops it, checks 17 and only then records the run as abandoned.
+                raise MigrationStateError(f"PostgreSQL is still running on {record.data_path} after the stop")
             self._discard_own(record)
             start_fence.stop_job_processes(self.root)
         except Exception as exc:  # noqa: BLE001 - the next PostgreSQL start abandons the run
@@ -813,12 +817,12 @@ class UpgradeJob:
         finally:
             os.close(descriptor)
 
-    def _sizes(self, data: Path, record: MigrationState | None) -> Sizes:
+    def _sizes(self, data: Path, record: MigrationState | None, current: int | None) -> Sizes:
         used = prechecks.tree_bytes(data) if data.is_dir() else 0
         free = prechecks.free_bytes(data.parent if data.parent.is_dir() else self.root)
         tree = pg_bundle.bundle_extract_root(self.root)
         unpack = 0
-        if tree.is_dir() and not staged_is_from(self.root, resolve_service_tag()):
+        if current == SOURCE_MAJOR and tree.is_dir() and not staged_is_from(self.root, resolve_service_tag()):
             unpack = prechecks.tree_bytes(tree)
         return Sizes(used, free, prechecks.copy_space_needed(used) + unpack, self._reclaimable(record))
 

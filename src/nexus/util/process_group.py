@@ -274,6 +274,12 @@ def _group_member_rows(pgid: int) -> list[tuple[int, str]] | None:
     return rows
 
 
+def group_member_pids(pgid: int) -> list[int] | None:
+    """The pids in process group *pgid*, or ``None`` when the process table cannot be read. POSIX only."""
+    rows = _group_member_rows(pgid)
+    return None if rows is None else [pid for pid, _command in rows]
+
+
 def _plain_killpg(pgid: int, sig: int) -> bool:
     """The one raw ``os.killpg`` in ``src/nexus`` (``tests/test_process_group_killpg_lint.py``
     forbids any other). ``True`` when the signal was delivered."""
@@ -497,6 +503,7 @@ __all__ = [
     "KILL_SIGNAL",
     "RESOURCE_TRACKER_MARKER",
     "contain",
+    "group_member_pids",
     "isolation_popen_kwargs",
     "kill_tree",
     "release",
