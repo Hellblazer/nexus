@@ -251,8 +251,17 @@ def item_lines(items: list[Item]) -> list[str]:
 def _under(item: str, prefix: str) -> bool:
     """For a Java floor (``--surefire``): True when *item* is *prefix* or goes on from it at a boundary, a method (``::``), a nested class (``$``)
     or a parameter id (``[``). A class whose name only starts with the prefix (``FooGateTestHelper`` under ``FooGateTest``) is not under it.
-    A pytest floor stays a plain prefix (``test_x::test_alpha`` counts ``test_alpha_one``): its checks name tests that way."""
+    A pytest floor goes through ``_pytest_under``."""
     return item == prefix or (item.startswith(prefix) and item[len(prefix):].startswith(("::", "$", "[")))
+
+
+def _pytest_under(item: str, prefix: str) -> bool:
+    """For a pytest floor: a prefix that names a test stays a plain prefix (``test_x::test_alpha`` counts ``test_alpha_one``), since
+    its checks name test families that way. A prefix that names only a module counts that module's tests and no others:
+    ``tests/test_foo_lint`` does not count ``tests/test_foo_lint_report_mode``."""
+    if "::" in prefix:
+        return item.startswith(prefix)
+    return item == prefix or item.startswith(prefix + "::")
 
 
 def parse_require(text: str) -> tuple[str, int]:
@@ -298,7 +307,7 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
         except OSError as exc:
             _say(f"class-A report [{name}]: could not write the summary {summary}: {exc}")
     plain = [i.replace(".py::", "::", 1) if ".py::" in i else (i[:-3] if i.endswith(".py") else i) for i in examined_ids]
-    required = [{"prefix": p, "min": n, "examined": sum(1 for i in plain if (_under(i, p) if surefire else i.startswith(p)))} for p, n in require]
+    required = [{"prefix": p, "min": n, "examined": sum(1 for i in plain if (_under(i, p) if surefire else _pytest_under(i, p)))} for p, n in require]
     if items_out is not None:
         rows = [{"check": check_of(it.nodeid), "test": it.nodeid, "kind": it.kind, "id": i, "detail": d}
                 for it in items for i, d in item_rows(it)]

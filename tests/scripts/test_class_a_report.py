@@ -316,3 +316,13 @@ def test_the_items_file_carries_the_floors_it_met(tmp_path, capsys):
     out_json = tmp_path / "items.json"
     _run(tmp_path, capsys, target, flags=("--items-out", str(out_json), "--require", "test_planted::test_alpha=2"))
     assert json.loads(out_json.read_text())["required"] == [{"prefix": "test_planted::test_alpha", "min": 2, "examined": 2}]
+
+
+def test_a_module_floor_does_not_count_a_sibling_module_that_shares_its_name_prefix(tmp_path, capsys):
+    target = _suite(tmp_path, _TWO_CHECKS)
+    sibling = target.parent / "test_planted_report_mode.py"
+    sibling.write_text("def test_one():\n    pass\n\n\ndef test_two():\n    pass\n")
+    out_json = tmp_path / "items.json"
+    code, out, _ = _run(tmp_path, capsys, target, str(sibling), flags=("--items-out", str(out_json), "--require", "test_planted=4"))
+    assert code == 1 and "examined 3 test(s) under test_planted" in out, out
+    assert json.loads(out_json.read_text())["required"] == [{"prefix": "test_planted", "min": 4, "examined": 3}]
