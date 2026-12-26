@@ -101,10 +101,11 @@ to start. Wait for a running job to finish before issuing another command.
 
 | Recorded phase | What to do once the job has stopped |
 |---|---|
-| `planned`, `fenced`, `staged`, `copied`, `validated` | Keep the logs and correct the cause. Run `nx daemon service start`: it abandons the dead run and brings 17 back. Then rerun `--apply` when you are ready; `--apply` alone also discards the incomplete copy and starts again from 17. |
+| `planned` | Nothing is fenced yet, so a service start leaves the record as it is. Correct the cause and rerun `--apply`. |
+| `fenced`, `staged`, `copied`, `validated` | Keep the logs and correct the cause. Run `nx daemon service start`: it abandons the dead run and brings 17 back. Then rerun `--apply` when you are ready; `--apply` alone also discards the incomplete copy and starts again from 17. |
 | `swapping`, `swapped` | Normal startup is blocked. Use `--apply` to finish the switch or `--rollback` to return to 17. |
 | `admitted` | Use `--apply` to finish starting and checking 19. Assume writes are possible even if the previous start reported an error. |
-| `retained` | Keep running 19 while you verify it. If finalization already started, resume with `--finalize`. |
+| `retained` | Keep running 19 while you verify it. If finalization already started, resume with `--finalize`. If part of the kept 17 copy is missing, rollback and finalization both refuse it; `nx upgrade` names the paths it belongs at. |
 | `rolling_back` | Resume with `--rollback`. |
 | `rolled_back` | Verify 17 with `nx doctor` before trying again. |
 | `finalized` | The migration is complete. The retained 17 copy is gone. |
@@ -149,8 +150,10 @@ release. Do not rely on the kept copy as a backup.
 From the switch to 19 until `--finalize`, the PostgreSQL bundle is frozen.
 `nx upgrade` and the bundle refresh do not replace the 19 binaries or the
 recovery archive, because `--rollback` and `--finalize` work from them.
-`nx upgrade` also stops mentioning the migration as pending; it says the
-upgrade is done and names `--finalize`.
+Once the record reaches `retained`, `nx upgrade` stops calling the migration
+pending: it says the upgrade is done and names `--finalize`, also after an
+interrupted finalization. While the record is at `swapping`, `swapped` or
+`admitted`, it still says pending and names `--status`.
 
 **Starting finalization ends the rollback window.** First run the service
 successfully on 19. Make a fresh backup outside the migration directories

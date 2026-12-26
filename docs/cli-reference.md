@@ -5962,9 +5962,12 @@ On a local PostgreSQL 17 installation on Linux or macOS, an attended
 prechecks permit it. Answer **y** to migrate to PostgreSQL 19. Press Enter
 or answer **n** to leave the cluster on 17 and continue the other steps.
 Search, indexing, memory, scratch and tuples stop during the migration. The
-copy estimate excludes validation and startup. After the migration, an
-attended run says the upgrade is done and that `--finalize` removes the kept
-17 copy; automatic runs say nothing about it.
+copy estimate excludes validation and startup. The offer comes after the
+run's wait for the engine's data moves. After the migration, an attended run
+says the upgrade is done and that `--finalize` removes the kept 17 copy (or
+finishes an interrupted removal). If part of the kept copy is missing, it
+says that `--finalize` refuses it and names the paths it belongs at.
+Automatic runs say nothing about a finished upgrade.
 
 A busy engine, redirected input or output, `--dry-run`, `--auto`, `--skip-t3`,
 `--yes`, `NX_ASSUME_YES=1` and `NX_UPGRADE_UNATTENDED=1` leave the migration
