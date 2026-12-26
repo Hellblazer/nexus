@@ -12,6 +12,7 @@ import pytest
 
 from nexus.daemon.service_registry import pid_running
 from nexus.util.process_group import safe_killpg_group
+from tests._child_process import group_alive
 from tests.daemon._major_fault import at_boundary, crash_at, copy_started
 
 
@@ -157,3 +158,50 @@ raise AssertionError("resumed past barrier")
     finally:
         if seen and pid_running(seen[0]):
             safe_killpg_group(seen[0])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
+def test_the_interrupted_copy_barrier_leaves_the_group_named_and_a_worker_alive(tmp_path: Path) -> None:
+    """The leader dies, a worker of its group does not: the job's record still names the group, which is what the
+    harness checks after the recovery."""
+    program = tmp_path / "pg_upgrade"
+    program.write_text("#!/bin/sh\nsleep 120 &\necho forked\nwait\n", encoding="utf-8")
+    program.chmod(0o755)
+    relation = tmp_path / "postgres.next/base/16384/16385"
+    relation.parent.mkdir(parents=True)
+    with relation.open("wb") as stream:
+        stream.truncate(32 << 20)
+    marker = tmp_path / "marker"
+    script = """
+import subprocess
+import sys
+from pathlib import Path
+
+from nexus.db.pg_upgrade import start_fence
+from tests.daemon._major_fault import _interrupt_copy
+
+root, marker = Path(sys.argv[1]), Path(sys.argv[2])
+_interrupt_copy(root, marker)
+child = subprocess.Popen(
+    [str(root / "pg_upgrade"), "--copy"], cwd=root, stdout=subprocess.PIPE, start_new_session=True,
+)
+child.stdout.readline()  # the worker is forked
+start_fence.record_job_process(root, child.pid, root)
+raise AssertionError("resumed past barrier")
+"""
+    record = tmp_path / "service/pg-major-job-processes.json"
+    seen: list[int] = []
+
+    def checkpoint() -> None:
+        row, = json.loads(record.read_text(encoding="utf-8"))
+        seen.append(row["pid"])
+
+    try:
+        crash_at(
+            [sys.executable, "-c", script, str(tmp_path), str(marker)],
+            dict(os.environ), marker, checkpoint, timeout=30,
+        )
+        assert not pid_running(seen[0]) and group_alive(seen[0])
+    finally:
+        if seen and group_alive(seen[0]):
+            safe_killpg_group(seen[0])  # this test's own stand-in pg_upgrade group

@@ -78,12 +78,10 @@ def _is_pg_upgrade_copy(argv: object) -> bool:
     return isinstance(argv, (tuple, list)) and Path(argv[0]).name == "pg_upgrade" and "--check" not in argv
 
 
-def _hold_copy(config: Path, marker: Path) -> None:
-    """Freeze pg_upgrade and its copy workers mid copy, once the job has recorded it, and stop at the barrier: the
-    job is then killed while its pg_upgrade is still running. Frozen, so that it cannot finish or die on the closed
-    output pipe before the recovery looks for it."""
+def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Popen], None]) -> None:
+    """Run *act* on pg_upgrade mid copy, once the job has recorded it, then stop at the barrier. After the record,
+    so the recovery and the test can both name the process group."""
     from nexus.db.pg_upgrade import start_fence  # noqa: PLC0415
-    from tests._child_process import signal_group  # noqa: PLC0415
 
     original = subprocess.Popen
     record = start_fence.record_job_process
@@ -102,13 +100,31 @@ def _hold_copy(config: Path, marker: Path) -> None:
         deadline = time.monotonic() + 480
         while proc.poll() is None and time.monotonic() < deadline:
             if copy_started(config):
-                signal_group(proc, signal.SIGSTOP)
+                act(proc)
                 barrier(marker)
             time.sleep(0.01)
         raise AssertionError("missed pg_upgrade copy")
 
     subprocess.Popen = launch  # type: ignore[misc,assignment]
     start_fence.record_job_process = recorded
+
+
+def _interrupt_copy(config: Path, marker: Path) -> None:
+    """Kill pg_upgrade's leader mid copy. Its workers are left to whatever the recovery does about them."""
+
+    def kill(proc: subprocess.Popen) -> None:
+        proc.kill()
+        assert proc.wait(timeout=15) == -signal.SIGKILL
+
+    _at_recorded_copy(config, marker, kill)
+
+
+def _hold_copy(config: Path, marker: Path) -> None:
+    """Freeze pg_upgrade and its copy workers mid copy: the job is then killed while its pg_upgrade is still
+    running. Frozen, so that it cannot finish or die on the closed output pipe before the recovery looks for it."""
+    from tests._child_process import signal_group  # noqa: PLC0415
+
+    _at_recorded_copy(config, marker, lambda proc: signal_group(proc, signal.SIGSTOP))
 
 
 def at_boundary(point: str, phase: str, renames: tuple[str, ...]) -> bool:
@@ -121,30 +137,6 @@ def at_boundary(point: str, phase: str, renames: tuple[str, ...]) -> bool:
             return phase == "rolling_back" and renames[-1:] == ("undo_retire_data",)
         case _:
             return phase == {"last": "swapped", "swapped": "admitted", "admitted": "retained"}.get(point)
-
-
-def _interrupt_copy(config: Path, marker: Path) -> None:
-    original = subprocess.Popen
-
-    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen:
-        proc = original(*args, **kwargs)
-        if _is_pg_upgrade_copy(proc.args):
-            deadline = time.monotonic() + 480
-            try:
-                while proc.poll() is None and time.monotonic() < deadline:
-                    if copy_started(config):
-                        proc.kill()
-                        assert proc.wait(timeout=15) == -signal.SIGKILL
-                        barrier(marker)
-                    time.sleep(0.01)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=15)
-            raise AssertionError("missed pg_upgrade copy")
-        return proc
-
-    subprocess.Popen = launch  # type: ignore[misc,assignment]
 
 
 def observe_live(engine: Any, point: str, marker: Path) -> Callable[..., Any]:

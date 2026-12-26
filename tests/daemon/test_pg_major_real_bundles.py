@@ -20,6 +20,7 @@ import pytest
 from nexus.daemon.service_registry import pid_running
 from nexus.util.process_group import safe_killpg_group
 from nexus.db.pg_upgrade.source_check import target_identifier
+from tests._child_process import group_alive
 from tests._chunk_seed import seed_file_include
 from tests.daemon._major_assets import assets
 from tests.daemon._major_cluster import cluster
@@ -91,9 +92,13 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
             "admitted": "admitted",
         }
         assert _state(db)["phase"] == expected[point]
-        if point == "copy_alive":
+        if point in {"copy", "copy_alive"}:
+            # pg_upgrade leads its own group, so its pid names the group its workers are in too. For "copy" the
+            # leader is already dead and the job's record still names it.
             running.extend(_job_processes(db))
-            assert len(running) == 1 and pid_running(running[0])
+            assert len(running) == 1
+        if point == "copy_alive":
+            assert pid_running(running[0]) and group_alive(running[0])
         if point == "reverse":
             # The 19 data and tree are out, the 17 data is not back yet.
             assert not (db.config / "postgres").exists()
@@ -167,7 +172,10 @@ def test_real_major_upgrade(
                 refusal="NX_TEST_PG_MAJOR_VALIDATION_FAILED",
                 fault=True,
             )
-            assert _state(db)["phase"] in {"copied", "rolled_back"}
+            # The job cleans up after itself, before anything else runs: no copy, no staged tree, no server.
+            assert _state(db)["phase"] == "rolled_back"
+            for slot in ("postgres.next", "pg-bundle.next", "postgres/postmaster.pid"):
+                assert not (db.config / slot).exists(), slot
         elif point != "clean":
             if point == "reverse":
                 _cli(db, *_UPGRADE, "--apply")  # there is something to roll back
@@ -198,14 +206,14 @@ def test_real_major_upgrade(
             if point in {"swapped", "reverse"}:
                 _cli(db, *_UPGRADE, "--rollback")  # for "reverse", the interrupted one finished
             try:
-                if orphans:
+                if point == "copy_alive":
                     assert pid_running(orphans[0]), "pg_upgrade did not outlive the killed job"
                 _cli(db, "service", "start")
-                assert not any(pid_running(pid) for pid in orphans), "the recovery left pg_upgrade running"
+                assert not any(group_alive(pid) for pid in orphans), "the recovery left pg_upgrade or a worker running"
             finally:
                 for pid in orphans:
-                    if pid_running(pid):
-                        safe_killpg_group(pid)  # this test's own pg_upgrade, left by a failed recovery
+                    if group_alive(pid):
+                        safe_killpg_group(pid)  # this test's own pg_upgrade group, left by a failed recovery
             assert _state(db)["phase"] == "rolled_back"
             if point in {"swapped", "admitted", "reverse"}:
                 # Explicit rollback keeps the stopped target until the next upgrade.

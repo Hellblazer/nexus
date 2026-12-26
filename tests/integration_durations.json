@@ -2,6 +2,7 @@
  "tests/benchmarks/test_retrieval_drift_gate.py": 37.7,
  "tests/daemon/test_appliance_handoff_engine.py": 0.6,
  "tests/daemon/test_binary_install_verify.py": 2.8,
+ "tests/daemon/test_pg_major_real_bundles.py": 1565.2,
  "tests/daemon/test_storage_service_daemon_pg_monitor_backfill.py": 14.6,
  "tests/db/test_5xn3k_runfence_gate.py": 43.9,
  "tests/db/test_catalog_consumer_qnp5s_integration.py": 19.2,
