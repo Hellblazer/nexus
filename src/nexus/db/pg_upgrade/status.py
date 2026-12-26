@@ -36,8 +36,8 @@ _MAJOR_NEXT: dict[str, str] = {
     "refused": "The command refused and its output says why. `nx daemon service pg-upgrade` shows the plan.",
     "checked": "Nothing was changed. `nx daemon service pg-upgrade --apply` upgrades.",
     "finalized": "Nothing to do: the PostgreSQL 17 copy is removed.",
-    "followup_failed": "The service did not pass its check. Fix the cause; `nx daemon service pg-upgrade` shows "
-                       "what is next.",
+    "followup_failed": "The storage service is down or did not pass its check. Fix the cause; `nx daemon service "
+                       "pg-upgrade` shows what is next.",
 }
 _MAJOR_UNFINISHED: str = (
     "The command did not finish. `nx daemon service pg-upgrade` shows what is next: `--apply` resumes it, "

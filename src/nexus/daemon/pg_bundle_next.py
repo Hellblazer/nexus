@@ -8,7 +8,9 @@ pair (``service/nexus-pg-<arch>.txz`` and its sidecar): the download waits in ``
 ``pg_bundle.prestage_bundle`` cannot do this: its swap guard refuses a 19 tree beside a 17 data directory, and that
 guard stays for every bundle swap. The tree here gets the same extraction checks and its own: the tools and extensions
 the migration needs, PostgreSQL 19, and a trial start. The extraction marker is written last, so a tree without one is
-partial and is thrown away.
+partial and is thrown away. A sound tree of other bytes is moved aside, to ``pg-bundle.next.replaced``, while the new
+one is made: the caller puts it back (:func:`restore_replaced`) when it refuses its run, and removes it
+(:func:`drop_replaced`) when nothing is left to refuse.
 
 One caller at a time: the migration job holds the spawn lock while it stages.
 """
@@ -37,6 +39,7 @@ _log = structlog.get_logger(__name__)
 TARGET_MAJOR: int = 19
 
 _NEXT_DIR = "pg-bundle.next"
+_REPLACED_DIR = "pg-bundle.next.replaced"
 #: Under ``<config>/service/``: the verified 19 download. Not ``pg-pending/``, which a bundle swap owns.
 _PENDING_DIR = "pg19-pending"
 #: A download directory there is ``nx_stage_pg19_<pid of its process>-<random>``: the owner is named from the moment
@@ -65,6 +68,24 @@ def next_bundle_root(config_dir: Path) -> Path:
     return config_dir / _NEXT_DIR
 
 
+def restore_replaced(config_dir: Path) -> bool:
+    """Put back the tree the last :func:`stage_next` moved aside, over the one it made. ``False`` when there is
+    none: what a removal cut short left of one has lost its marker and is removed."""
+    aside = config_dir / _REPLACED_DIR
+    if not (aside / pg_bundle._EXTRACT_MARKER).is_file():  # noqa: SLF001
+        _discard(aside)
+        return False
+    root = next_bundle_root(config_dir)
+    _discard(root)
+    replace_with_retry(aside, root, raise_original=True)
+    return True
+
+
+def drop_replaced(config_dir: Path) -> None:
+    """Remove the tree the last :func:`stage_next` moved aside."""
+    _discard(config_dir / _REPLACED_DIR)
+
+
 def stage_next(
     config_dir: Path,
     *,
@@ -76,12 +97,12 @@ def stage_next(
     """Leave a verified, trial-started PostgreSQL 19 tree of *tag* (default: the pinned tag) at
     :func:`next_bundle_root`.
 
-    A second call for the same bytes changes nothing and downloads nothing. A partial tree, a tree of other bytes or
-    one that no longer passes the checks is discarded and made again.
+    A second call for the same bytes changes nothing and downloads nothing. A partial tree, or one that no longer
+    passes the checks, is discarded and made again. A sound tree of other bytes is moved aside while another is made.
 
     Raises ``PgBundleSwapRefused`` when an override is set, the tag has no PostgreSQL 19 bundle or the bundle is
     incomplete; ``BinaryVerificationError`` when the download fails the sha256 or signature gate; ``RuntimeError``
-    when the trial start fails. A failure leaves no staged tree; a verified download is kept."""
+    when the trial start fails. A failure leaves the tree that was there, or none; a verified download is kept."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 - deferred, as above
 
@@ -97,11 +118,19 @@ def stage_next(
     identity = f"sha256={digest}\n"
     root = next_bundle_root(config_dir)
     staged = StagedBundle(root, pg_bundle.bundle_bin_dir(root), archive, tag, digest, reused=True)
+    # A killed run can have left a tree aside: a proven tree in place wins over it, else it goes back.
+    if pg_bundle.is_bundle_extracted(root):
+        drop_replaced(config_dir)
+    else:
+        restore_replaced(config_dir)
     if _already_staged(root, identity):
         _log.debug("pg_bundle_next_already_staged", root=str(root), tag=tag)
         return staged
 
-    _discard(root)
+    if _sound(root):  # of other bytes: the same bytes were answered above
+        replace_with_retry(root, config_dir / _REPLACED_DIR, raise_original=True)
+    else:
+        _discard(root)
     try:
         pg_bundle._extract_and_validate(archive, root)  # noqa: SLF001 - the one extraction and genuineness check
         _require_complete(root, archive)
@@ -109,6 +138,7 @@ def stage_next(
         pg_bundle._write_marker(root, identity)  # noqa: SLF001 - last: the marker says the tree was proven
     except BaseException:
         shutil.rmtree(root, ignore_errors=True)
+        restore_replaced(config_dir)
         raise
     _log.info("pg_bundle_next_staged", root=str(root), tag=tag, sha256=digest[:12])
     return StagedBundle(root, staged.bin_dir, archive, tag, digest, reused=False)
@@ -179,7 +209,16 @@ def _already_staged(root: Path, identity: str) -> bool:
             return False
     except (OSError, UnicodeDecodeError):
         return False
-    return not _missing_parts(root) and pg_bundle.bundle_major(pg_bundle.bundle_bin_dir(root)) == TARGET_MAJOR
+    return _sound(root)
+
+
+def _sound(root: Path) -> bool:
+    """True when *root* holds a proven tree that still has every part and is PostgreSQL :data:`TARGET_MAJOR`."""
+    return (
+        pg_bundle.is_bundle_extracted(root)
+        and not _missing_parts(root)
+        and pg_bundle.bundle_major(pg_bundle.bundle_bin_dir(root)) == TARGET_MAJOR
+    )
 
 
 def _missing_parts(root: Path) -> list[str]:

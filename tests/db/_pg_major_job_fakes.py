@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -158,16 +159,18 @@ class FakeSteps:
     def stage(self) -> SimpleNamespace:
         self._event("stage")
         digest = recovery_pair(self.root / "service/pg19-pending", NEW_ARCHIVE)
-        reused = self.next_tree().is_dir()
+        binary = self.next_tree() / "binary"
+        reused = binary.is_file() and binary.read_text() == "19"
+        if binary.is_file() and not reused:  # a tree of other bytes, moved aside as stage_next does
+            self.next_tree().rename(self.root / "pg-bundle.next.replaced")
         self.next_tree().mkdir(exist_ok=True)
-        (self.next_tree() / "binary").write_text("19")
+        binary.write_text("19")
+        (self.next_tree() / ".nx_bundle_extracted").write_text(f"sha256={digest}\n")
         return SimpleNamespace(sha256=digest, reused=reused)
 
     def discard_staged(self) -> None:
         self._event("discard_staged")
-        if self.next_tree().is_dir():
-            (self.next_tree() / "binary").unlink(missing_ok=True)
-            self.next_tree().rmdir()
+        shutil.rmtree(self.next_tree(), ignore_errors=True)
 
     def prechecks(self) -> tuple:
         self._event("prechecks")
@@ -217,6 +220,8 @@ class FakeSteps:
         (self.job_dir / "source-manifest.json").unlink(missing_ok=True)
 
     repaired_indexes = LocalSteps.repaired_indexes  # the real reading of validation.json
+    restore_staged = LocalSteps.restore_staged
+    drop_replaced_tree = LocalSteps.drop_replaced_tree
 
     def validate(self, _target: Path, _manifest: object) -> SimpleNamespace:
         self._event("validate")

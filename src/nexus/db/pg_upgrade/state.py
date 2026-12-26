@@ -658,10 +658,12 @@ def next_action(state: MigrationState | None, layout: Layout | None) -> NextActi
         )
         if not untouched:
             return _halt(state, layout, "the source cluster is not where it was left")
-        leftovers = tuple(
-            path for path, slot in ((state.data_next_path, layout.data_next), (state.tree_next_path, layout.tree_next))
-            if slot.present
-        )
+        beside = [(state.tree_next_path, layout.tree_next)]
+        # A run writes its data copy only from ``staged`` on. One beside an earlier phase is an earlier run's, which
+        # a rollback left: the job removes it itself, once nothing is left to refuse the new run.
+        if phase not in (Phase.PLANNED, Phase.FENCED):
+            beside.insert(0, (state.data_next_path, layout.data_next))
+        leftovers = tuple(path for path, slot in beside if slot.present)
         if phase is Phase.ROLLED_BACK:
             return NextAction(Action.START, discard=leftovers)
         return NextAction(Action.RESTART, discard=leftovers, rollback=Rollback.AUTOMATIC)

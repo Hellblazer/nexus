@@ -7,6 +7,7 @@ programs and servers are :class:`tests.db._pg_major_job_fakes.FakeSteps`.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nexus.daemon.service_registry import StartFencedError
+from nexus.daemon.service_registry import ServiceRegistry, StartFencedError
 from nexus.db.pg_upgrade import cutover, job, start_fence, state, status
 from nexus.db.pg_upgrade.state import MigrationStateError, Phase
 from nexus.db.pg_upgrade.status import Observation, read_status
@@ -249,6 +250,9 @@ def test_a_service_that_stays_down_after_a_failure_is_named(root, steps):
     assert not result.ok
     assert "the port is taken" in result.message
     assert "stayed down" in result.message and "nx daemon service start" in result.message
+    found = published(root)
+    assert found["phase"] == "followup_failed"
+    assert "PostgreSQL 17 is in place" not in found["next_action"]
 
 
 # -- the copy a rollback leaves -------------------------------------------------------
@@ -283,6 +287,115 @@ def test_the_copy_is_removed_only_after_the_prechecks_pass(root, upgraded, kept)
 
     assert there == [True, True]
     assert not (root / "postgres/written-on-19").exists()  # the new copy, not the kept one, was swapped in
+
+
+def test_the_copy_stays_until_the_service_and_17_have_stopped(root, upgraded, kept):
+    there: dict[str, bool] = {}
+    for step in ("stop_service", "stop_pg", "init_target"):
+        upgraded.hooks[step] = lambda step=step: there.__setitem__(step, kept.parent.exists())
+    upgraded.service = True
+
+    assert upgrade(root, upgraded).run().phase == "retained"
+
+    assert there == {"stop_service": True, "stop_pg": True, "init_target": False}
+
+
+@pytest.mark.parametrize("staged", ["19", "other bytes"])
+def test_a_service_that_will_not_stop_keeps_the_copy_and_the_staged_tree(root, upgraded, kept, staged):
+    (root / "pg-bundle.next/binary").write_text(staged)
+    upgraded.service = True
+    upgraded.stop_outcome = SimpleNamespace(pids=(7,), refused=(), stubborn=(7,), unsignalled=())
+
+    refused(upgrade(root, upgraded).run, "busy")
+
+    assert kept.is_file()
+    assert (root / "pg-bundle.next/binary").read_text() == staged
+    assert not (root / "pg-bundle.next.replaced").exists()
+    assert record(root).phase is Phase.ROLLED_BACK
+
+
+def test_a_fence_that_cannot_be_recorded_keeps_the_copy_and_the_staged_tree(root, upgraded, kept, monkeypatch):
+    (root / "pg-bundle.next/binary").write_text("other bytes")
+    advance = state.advance
+
+    def broken(config_dir, phase, **kwargs):
+        if phase is Phase.FENCED:
+            raise OSError("disk full")
+        return advance(config_dir, phase, **kwargs)
+
+    monkeypatch.setattr(state, "advance", broken)
+
+    refused(upgrade(root, upgraded).run, "error")
+
+    assert kept.is_file()
+    assert (root / "pg-bundle.next/binary").read_text() == "other bytes"
+    assert not (root / "pg-bundle.next.replaced").exists()
+
+    monkeypatch.setattr(state, "advance", advance)
+    assert upgrade(root, upgraded).run().phase == "retained"  # from the record the refusal left at planned
+
+
+@pytest.mark.parametrize("staged, left", [("19", True), ("other bytes", False)])
+def test_a_copy_that_fails_discards_only_what_this_run_made(root, upgraded, kept, staged, left):
+    (root / "pg-bundle.next/binary").write_text(staged)
+    upgraded.hooks["copy"] = fail("the copy failed")
+
+    assert not upgrade(root, upgraded).run().ok
+
+    assert not (root / "postgres.next").exists()  # the kept copy went with the run past every refusal
+    assert (root / "pg-bundle.next").exists() is left  # a tree this run unpacked goes, one it found stays
+    assert not (root / "pg-bundle.next.replaced").exists()
+
+
+def test_a_dead_run_that_had_not_copied_keeps_the_copy(root, upgraded, kept):
+    with ServiceRegistry(dir=root, tier="storage_service").try_hold_spawn_lock():
+        state.begin(
+            root, system_identifier="123", source_major=17, target_major=19, data_path=root / "postgres",
+            tree_path=root / "pg-bundle", data_checksums=True, source_tree_digest="a" * 64,
+            source_vector_version="0.8.7",
+        )
+        state.advance(root, Phase.FENCED)
+
+    start_fence.refuse_if_fenced(root)
+
+    assert record(root).phase is Phase.ROLLED_BACK
+    assert kept.is_file()
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads any directory")
+def test_status_answers_when_the_kept_copy_cannot_be_measured(root, upgraded, kept):
+    locked = kept.parent / "base"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        found = upgrade(root, upgraded).status()
+    finally:
+        locked.chmod(0o700)
+
+    assert (found.phase, found.reclaimable_bytes) == ("rolled_back", 0)
+    assert "cannot be read" in found.reason
+
+
+def test_rollback_reports_its_progress(root, upgraded, monkeypatch):
+    monkeypatch.setattr(job, "LocalSteps", lambda _root, _say: upgraded)
+    said: list[str] = []
+
+    assert job.rollback(root, discard_writes=True, progress=said.append).ok
+
+    assert "putting PostgreSQL 17 back in place" in said
+
+
+def test_finalize_reports_its_progress(root, upgraded, monkeypatch):
+    monkeypatch.setattr(job, "LocalSteps", lambda _root, _say: upgraded)
+    backup = archive(upgraded, "after.dump", made=record(root).admitted_at + 60)
+    said: list[str] = []
+
+    assert job.finalize(root, backup=backup, progress=said.append).ok
+
+    assert said == [
+        f"restoring {backup} into a scratch cluster to check it",
+        "the backup restores; removing the PostgreSQL 17 copy",
+    ]
 
 
 def test_a_check_only_refusal_keeps_a_tree_that_was_already_staged(root, steps):

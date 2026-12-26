@@ -19,6 +19,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -343,6 +344,55 @@ def test_a_copy_an_earlier_run_left_counts_as_free_space(world: pc.PrecheckInput
     refused_checks = [r.check for r in pc.run_prechecks(inputs)]
 
     assert ("disk_data" in refused_checks) is not recorded
+
+
+def _rolled_back_copy(world: pc.PrecheckInputs) -> Path:
+    """A 19 data copy beside the 17 one, and the record of the rolled-back run that left it."""
+    leftover = world.pgdata.with_name(f"{world.pgdata.name}.next")
+    leftover.mkdir()
+    world.config_dir.mkdir(exist_ok=True)
+    with ServiceRegistry(dir=world.config_dir, tier="storage_service").try_hold_spawn_lock():
+        state.begin(
+            world.config_dir, system_identifier="123", source_major=17, target_major=19, data_path=world.pgdata,
+            tree_path=world.config_dir / "pg-bundle", data_checksums=True, source_tree_digest="a" * 64,
+            source_vector_version="0.8.7",
+        )
+        state.advance(world.config_dir, state.Phase.ROLLED_BACK)
+    return leftover
+
+
+@pytest.mark.parametrize("short", [0, 1])
+def test_the_bundle_still_to_be_unpacked_cannot_use_an_earlier_copys_space(world: pc.PrecheckInputs, short: int) -> None:
+    """Staging runs before that copy is removed."""
+    (world.next_tree / ".nx_bundle_extracted").unlink()
+    leftover, tree = _rolled_back_copy(world), 300 * 1024**2
+    inputs = _disk_inputs(world, tree - short, [])
+    measured = inputs.tree_bytes
+    inputs = _with(inputs, tree_bytes=lambda path: 20 * GIB if path == leftover else measured(path))
+
+    refusals = {r.check: r for r in pc.run_prechecks(inputs)}
+
+    assert ("disk_data" in refusals) is bool(short)
+    if short:
+        assert "is unpacked before the earlier PostgreSQL 19 copy" in refusals["disk_data"].reason
+
+
+@pytest.mark.parametrize("phase", list(state.Phase))
+def test_only_a_copy_the_next_run_removes_counts_as_free(
+    world: pc.PrecheckInputs, monkeypatch: pytest.MonkeyPatch, phase: state.Phase,
+) -> None:
+    leftover = world.pgdata.with_name(f"{world.pgdata.name}.next")
+    leftover.mkdir()
+    monkeypatch.setattr(pc, "read_state", lambda _dir: SimpleNamespace(phase=phase, data_next_path=leftover))
+    need, reclaimable = 11 * GIB + GIB, 4 * GIB
+    inputs = _disk_inputs(world, need - reclaimable, [])
+    measured = inputs.tree_bytes
+    inputs = _with(inputs, tree_bytes=lambda path: reclaimable if path == leftover else measured(path))
+
+    refused_checks = [r.check for r in pc.run_prechecks(inputs)]
+
+    counted = phase is state.Phase.ROLLED_BACK or phase in state.PRE_SWAP_PHASES
+    assert ("disk_data" in refused_checks) is not counted
 
 
 def test_the_copy_margin_rounds_up(world: pc.PrecheckInputs) -> None:

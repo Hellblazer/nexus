@@ -168,7 +168,7 @@ not moved or written until the final swap.
 
 | File | Purpose |
 |---|---|
-| `pg_upgrade/job.py` | The job: `plan`, `run` (also `--check` only, and resume), `rollback`, `finalize`, `status`, and `PgUpgradeRefused` with its codes. Holds the job lock, publishes every phase to `status.py` and drives the modules below. A 19 copy a rollback left is kept until the next `--apply` passes its prechecks. |
+| `pg_upgrade/job.py` | The job: `plan`, `run` (also `--check` only, and resume), `rollback`, `finalize`, `status`, and `PgUpgradeRefused` with its codes. Holds the job lock, publishes every phase to `status.py` and drives the modules below. A 19 copy a rollback left is kept until the next `--apply` is past every refusal (service and 17 stopped). |
 | `pg_upgrade/local_steps.py` | Everything the job does to programs and processes: the service, the servers, `initdb`, `pg_upgrade`, the private server, validation and the engine checks. Every program it spawns is recorded while it runs. The job's unit tests replace it; `test_pg_major_local_steps.py` runs it with a recorded `Popen`. |
 | `pg_upgrade/status.py` | The offline status file `pg-upgrade-status.json` for both upgrades: phase, target major and what to do next. It never selects a cluster. |
 | `pg_upgrade/runner.py` | Running a step's program (scrubbed environment, streamed log, its own process group), the interrupt handling shared with `pg_cluster_upgrade.py`, and the Unix socket `pg_upgrade --check` needs against a live server. |

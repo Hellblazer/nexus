@@ -10,8 +10,8 @@ record, proven by the job's hold of that lock.
 The job holds the lock from the drain until admission, so a start that takes it itself knows no job is running.
 When the record says the run died before the swap, that start abandons it: stops what the run left running
 (by the pids the job recorded and by each data directory's ``postmaster.pid``, each only while the process still
-works in the recorded directory, never by name), checks the 17 cluster, discards ``postgres.next`` and
-``pg-bundle.next``, records ``rolled_back`` and goes on. Any step that cannot be done keeps the fence.
+works in the recorded directory, never by name), checks the 17 cluster, discards ``pg-bundle.next`` and, when the
+run had got as far as writing it, ``postgres.next``, records ``rolled_back`` and goes on. Any step that cannot be done keeps the fence.
 """
 from __future__ import annotations
 

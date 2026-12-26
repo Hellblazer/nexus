@@ -254,10 +254,98 @@ def test_a_marked_tree_that_lost_a_tool_is_restaged(world, trials):
     assert len(trials) == 2
 
 
-def test_a_removal_that_dies_part_way_leaves_no_marker_to_trust(world, trials, monkeypatch):
+def _replaced(world) -> Path:
+    return world.cfg / "pg-bundle.next.replaced"
+
+
+def _staged_then_a_later_release(world, **later) -> None:
+    """A staged tree of one release, marked with a sentinel, and another release published after it."""
     _install_17(world)
     _release(world)
     pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+    _release(world, note="a later build", **later)
+
+
+def test_the_tree_another_release_replaces_can_be_put_back(world, trials):
+    _staged_then_a_later_release(world)
+    assert not pg_bundle_next.stage_next(world.cfg, tag=_TAG).reused
+
+    assert pg_bundle_next.restore_replaced(world.cfg)
+
+    assert (_next(world) / _SENTINEL).exists() and not _replaced(world).exists()
+    assert not pg_bundle_next.restore_replaced(world.cfg)
+    assert (_next(world) / _SENTINEL).exists()
+
+
+def test_dropping_the_replaced_tree_keeps_the_new_one(world, trials):
+    _staged_then_a_later_release(world)
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    assert (_replaced(world) / _SENTINEL).exists()
+
+    pg_bundle_next.drop_replaced(world.cfg)
+
+    assert not _replaced(world).exists() and pg_bundle.is_bundle_extracted(_next(world))
+    assert not pg_bundle_next.restore_replaced(world.cfg)
+    assert not (_next(world) / _SENTINEL).exists()
+
+
+@pytest.mark.parametrize(
+    "later", [{"pg_version": "17.12"}, {"without": ("pg_upgrade",)}], ids=["another-major", "a-part-missing"],
+)
+def test_a_release_that_is_refused_keeps_the_staged_tree(world, trials, later):
+    _staged_then_a_later_release(world, **later)
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert (_next(world) / _SENTINEL).exists() and pg_bundle.is_bundle_extracted(_next(world))
+    assert not _replaced(world).exists()
+
+
+def test_a_tree_a_killed_run_left_aside_is_used_again(world, trials):
+    """Killed while the other release was unpacking: the next call for the first bytes finds them aside."""
+    _install_17(world)
+    first = _release(world).read_bytes()
+    pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+    _release(world, note="a later build")
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    shutil.rmtree(_next(world))
+    _release(world).write_bytes(first)
+
+    again = pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+
+    assert again.reused and (_next(world) / _SENTINEL).exists()
+    assert not _replaced(world).exists()
+
+
+def test_a_replaced_tree_half_removed_is_not_put_back(world, trials, monkeypatch):
+    _staged_then_a_later_release(world)
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    real, calls = shutil.rmtree, []
+
+    def _dies_once(*a, **kw):
+        calls.append(a)
+        if len(calls) == 1:
+            raise OSError("killed while removing")
+        real(*a, **kw)
+
+    setattr_in(monkeypatch, pg_bundle_next, "shutil.rmtree", _dies_once)
+    with pytest.raises(OSError, match="killed while removing"):
+        pg_bundle_next.drop_replaced(world.cfg)
+
+    assert not pg_bundle_next.restore_replaced(world.cfg)
+
+    assert not _replaced(world).exists() and pg_bundle.is_bundle_extracted(_next(world))
+    assert not (_next(world) / _SENTINEL).exists()
+
+
+def test_a_removal_that_dies_part_way_leaves_no_marker_to_trust(world, trials, monkeypatch):
+    _install_17(world)
+    _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag="engine-service-v1.0.2")
+    (staged.bin_dir / f"pg_upgrade{_EXE}").unlink()  # not worth keeping: it is removed, not moved aside
     _release(world, note="a later build")
 
     def _dies(*_a, **_kw):

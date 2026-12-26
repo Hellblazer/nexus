@@ -29,7 +29,7 @@ from nexus.backup import verify as backup_verify
 from nexus.backup.manifest import BACKUP_DIRNAME
 from nexus.backup.verify import VerifiedBackup
 from nexus.daemon import binary_install, replace_quiesce
-from nexus.daemon.pg_bundle_next import StagedBundle, next_bundle_root, stage_next
+from nexus.daemon.pg_bundle_next import StagedBundle, drop_replaced, next_bundle_root, restore_replaced, stage_next
 from nexus.daemon.service_registry import ServiceRegistry, service_identity
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.pg_upgrade import engine_smoke, prechecks, source_check, start_fence, state, validate
@@ -319,6 +319,13 @@ class LocalSteps:
     def discard_staged(self) -> None:
         shutil.rmtree(self.next_tree(), ignore_errors=True)
 
+    def restore_staged(self) -> None:
+        """Put back the staged tree :meth:`stage` moved aside, if it moved one."""
+        restore_replaced(self.root)
+
+    def drop_replaced_tree(self) -> None:
+        drop_replaced(self.root)
+
     def precheck_inputs(self, work_dir: Path | None = None) -> prechecks.PrecheckInputs:
         from nexus.daemon.pg_bundle_refresh import engine_busy_reason  # noqa: PLC0415 - heavy
 
@@ -494,7 +501,7 @@ class LocalSteps:
         with self._short_tmp() as cwd:
             def run(extra: list[str]) -> None:
                 self._run_recorded([*base, *extra], cwd=cwd, password=password, timeout=_VACUUMDB_TIMEOUT_S,
-                                   log_path=work / "vacuumdb.log")
+                                   log_path=work / "vacuumdb.log", on_line=self.say)
 
             self.say("restoring statistics (vacuumdb --analyze-in-stages)")
             try:

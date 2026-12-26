@@ -14,10 +14,12 @@ restarts what was stopped; the 17 cluster was never written to after the drain. 
 resumes it by :func:`nexus.db.pg_upgrade.state.next_action`.
 
 **The 19 copy a rollback leaves is kept.** A rollback after the swap leaves the 19 data directory beside the 17 one
-as ``<data>.next``, holding everything written on 19. Nothing removes it until the next upgrade run has passed its
-prechecks, so a refused ``--apply`` or ``--check-only`` keeps it, and a staged 19 tree that was already there. It
-costs as much disk as a second data directory. :func:`plan` and :func:`status` report its size as
-``reclaimable_bytes``, and the disk precheck counts that space as free.
+as ``<data>.next``, holding everything written on 19. The next upgrade run removes it only when nothing is left to
+refuse it: after its prechecks, and after the service and PostgreSQL 17 have stopped, just before ``initdb``. So a
+refused ``--apply`` or ``--check-only`` keeps it, and a staged 19 tree that was already there (one of other bytes is
+moved aside while the run stages its own, and put back). It costs as much disk as a second data directory.
+:func:`plan` and :func:`status` report its size as ``reclaimable_bytes``, and the disk precheck counts that space as
+free for the copy, not for a tree that is still to be unpacked.
 
 Each command also publishes its phases to the offline status file (:mod:`nexus.db.pg_upgrade.status`).
 
@@ -44,6 +46,7 @@ from nexus._winsec import open_private
 from nexus.backup.manifest import MANIFEST_SUFFIX, ManifestError, read_manifest
 from nexus.backup.verify import BackupVerificationError, VerifiedBackup
 from nexus.daemon.binary_install import BinaryVerificationError
+from nexus.daemon.pg_bundle_next import StagedBundle
 from nexus.daemon.replace_quiesce import ReplaceBlockedError
 from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, SpawnLockHold, StartFencedError
 from nexus.db import pg_bundle
@@ -95,7 +98,7 @@ class Sizes:
     free_bytes: int
     #: What the copy needs on the data directory's filesystem, beyond what is there now.
     copy_peak_bytes: int
-    #: The size of a 19 copy an earlier run left, which the next run removes once its prechecks pass.
+    #: The size of a 19 copy an earlier run left, which the next run removes before it copies.
     reclaimable_bytes: int = 0
 
 
@@ -119,7 +122,7 @@ class JobStatus:
     retained_until: float | None
     finalize_ready: bool
     reason: str
-    #: The size of a 19 copy an earlier run left, which the next run removes once its prechecks pass.
+    #: The size of a 19 copy an earlier run left, which the next run removes before it copies.
     reclaimable_bytes: int = 0
 
 
@@ -142,6 +145,10 @@ class UpgradeJob:
         #: How the command ended when its recorded phase does not say: a rollback that stopped part way, or one
         #: whose check of the restarted service failed.
         self._outcome: str | None = None
+        #: What this run made and so may remove: the data copy, and whether the staged tree is one it made (``None``
+        #: before it staged, when there is nothing of its own to undo).
+        self._made_copy = False
+        self._made_tree: bool | None = None
 
     # -- the commands ----------------------------------------------------------
 
@@ -216,14 +223,21 @@ class UpgradeJob:
                 )
             try:
                 if next_step.action is Action.FINISH_FINALIZE:
+                    self.say("finishing the removal of the PostgreSQL 17 copy")
                     done = cutover.finalize(self.root)
                 else:
-                    verify = self.steps.verify_backup
+                    check = self.steps.verify_backup
                     if backup is None:
                         backup, proof = self._newest_verified(record)
-                        verify = lambda _archive: proof  # noqa: E731 - restored once, a line above
+                        check = lambda _archive: proof  # noqa: E731 - restored once, a line above
                     else:
                         self.say(f"restoring {backup} into a scratch cluster to check it")
+
+                    def verify(archive: Path) -> VerifiedBackup:
+                        proven = check(archive)
+                        self.say("the backup restores; removing the PostgreSQL 17 copy")
+                        return proven
+
                     done = cutover.finalize(self.root, archive=backup, verify_backup=verify)
             except BackupVerificationError as exc:
                 raise PgUpgradeRefused("backup_rejected", str(exc)) from None
@@ -253,7 +267,11 @@ class UpgradeJob:
         if record is None:
             return JobStatus(None, None, None, alive, None, False, "no upgrade is recorded")
         ready, reason = self._finalize_readiness(record)
-        reclaimable = self._reclaimable(record)
+        try:
+            reclaimable = self._reclaimable(record)
+        except OSError as exc:
+            reclaimable = 0
+            reason = f"{reason}. The size of the PostgreSQL 19 copy at {record.data_next_path} cannot be read: {exc}"
         if reclaimable:
             reason = f"{reason}. {_kept_copy(record, reclaimable)}"
         times = record.phase_times
@@ -299,7 +317,6 @@ class UpgradeJob:
             with self._pre_fence("check"):
                 self._clear_leftovers()
             started = self._ensure_source_running()
-            staged_before = self.steps.next_tree().is_dir()
             try:
                 with self._pre_fence("check"):
                     self._stage_and_precheck()
@@ -312,8 +329,7 @@ class UpgradeJob:
                 return JobResult("checked", True, f"Every check passed. Nothing was changed.\n{output}")
             finally:
                 with interrupts_held():
-                    if not staged_before:
-                        self.steps.discard_staged()
+                    self._put_back_staged()
                     if started:
                         self._stop_source()
 
@@ -335,17 +351,15 @@ class UpgradeJob:
                         )
                     staged = self._stage_and_precheck()
                     record = self._begin()
-                    # Only now, with nothing left to refuse, is the copy an earlier run left removed. The staged
-                    # tree is this run's: staging replaced it or found it good.
-                    self._discard(*(path for path in next_step.discard if path != self.steps.next_tree()))
                     state.advance(self.root, Phase.FENCED)
             except BaseException:
                 with interrupts_held():
+                    self._put_back_staged()
                     if started:
                         self._stop_source()
                 raise
             try:
-                self._copy_and_swap(record, hold, staged.sha256, started=started)
+                self._copy_and_swap(record, hold, staged, started=started)
             except PgUpgradeRefused:
                 raise
             except Exception as exc:  # noqa: BLE001 - reported with the phase the cleanup left
@@ -361,17 +375,24 @@ class UpgradeJob:
                 )
             self.say("staging the PostgreSQL 19 bundle")
             self._publish("staging")
-            staged_before = self.steps.next_tree().is_dir()
+            self._made_tree = not self.steps.next_tree().is_dir()
             staged = self.steps.stage()
         except (BinaryVerificationError, RuntimeError, OSError) as exc:
             raise PgUpgradeRefused("staging", str(exc)) from None
         self.say("running the prechecks")
         self._publish("prechecks")
         if refusals := self.steps.prechecks():
-            if not staged_before:
-                self.steps.discard_staged()
+            self._put_back_staged()
             raise PgUpgradeRefused("precheck", _refusal_text(refusals))
         return staged
+
+    def _put_back_staged(self) -> None:
+        """Undo this run's staging: the tree it made goes, and one it moved aside comes back."""
+        made, self._made_tree = self._made_tree, None
+        if made:
+            self.steps.discard_staged()
+        elif made is not None:
+            self.steps.restore_staged()
 
     def _begin(self) -> MigrationState:
         facts = self.steps.source_facts()
@@ -382,7 +403,9 @@ class UpgradeJob:
             source_vector_version=facts.vector_version,
         )
 
-    def _copy_and_swap(self, record: MigrationState, hold: SpawnLockHold, digest: str, *, started: bool) -> None:
+    def _copy_and_swap(
+        self, record: MigrationState, hold: SpawnLockHold, staged: StagedBundle, *, started: bool,
+    ) -> None:
         """From ``fenced`` to the four renames. Holds the spawn lock; releases it before anything is restarted. A
         PostgreSQL 17 that this run *started* is stopped again when it fails."""
         quiesced = False  # inside the quiesce, whose exit restarts what it stopped
@@ -399,7 +422,13 @@ class UpgradeJob:
                     quiet.stop_pg_if_running()
                     if started:
                         quiet.stopped_pg = False  # this run started it, so a failure does not restart it
-                    state.advance(self.root, Phase.STAGED, target_archive_digest=digest)
+                    # Nothing is left to refuse the run, so what it replaces goes now and not before.
+                    self._discard(record.data_next_path)
+                    self._made_copy = True
+                    self.steps.drop_replaced_tree()
+                    if not staged.reused:
+                        self._made_tree = True  # unpacked by this run, whether or not one was there before
+                    state.advance(self.root, Phase.STAGED, target_archive_digest=staged.sha256)
                     self._copy_validate_swap(record, manifest)
                 except BaseException:
                     with interrupts_held():
@@ -469,12 +498,12 @@ class UpgradeJob:
         cutover.cutover(self.root, verdict)
 
     def _abandon(self) -> None:
-        """Before the swap: stop what the run left, record ``rolled_back`` and discard the copy. Does nothing
-        once the record is past the swap. Never raises: the failure that brought us here is what is reported."""
+        """Before the swap: stop what the run left, record ``rolled_back`` and discard what this run made. Does
+        nothing once the record is past the swap. Never raises: the failure that brought us here is reported."""
         try:
             record = state.read_state(self.root)
             if record is not None and record.phase is Phase.ROLLED_BACK and not record.renames:
-                self._discard(record.data_next_path, record.tree_next_path)  # the cutover's own pre-swap rollback
+                self._discard_own(record)  # the cutover's own pre-swap rollback
             if record is None or record.phase not in state.PRE_SWAP_PHASES:
                 return
             self._publish("rollback")
@@ -485,11 +514,17 @@ class UpgradeJob:
                 cutover.rollback(self.root)  # checks the 17 cluster before recording
             else:
                 state.advance(self.root, Phase.ROLLED_BACK)
-            self._discard(record.data_next_path, record.tree_next_path)
+            self._discard_own(record)
             start_fence.stop_job_processes(self.root)
         except Exception as exc:  # noqa: BLE001 - the next PostgreSQL start abandons the run
             _log.error("pg_major_job_abandon_failed", error=str(exc))
             self.say(f"Could not put the record back ({exc}). The next PostgreSQL start abandons this run.")
+
+    def _discard_own(self, record: MigrationState) -> None:
+        """Remove what this run made beside the install; a copy or a staged tree it found there stays."""
+        if self._made_copy:
+            self._discard(record.data_next_path)
+        self._put_back_staged()
 
     def _failed(self, exc: Exception) -> JobResult:
         _log.warning("pg_major_job_failed", error=str(exc))
@@ -498,8 +533,12 @@ class UpgradeJob:
         if record.phase is Phase.ROLLED_BACK:
             # What became of the copy is read from disk: a swap rolled back keeps it, and a removal can fail.
             copy = record.data_next_path
-            kept = (f"the PostgreSQL 19 copy is kept at {copy} until the next --apply removes it"
-                    if os.path.lexists(copy) else "the upgraded copy was discarded")
+            if os.path.lexists(copy):
+                kept = f"the PostgreSQL 19 copy is kept at {copy} until the next --apply removes it"
+            elif self._made_copy:
+                kept = "the upgraded copy was discarded"
+            else:
+                kept = "no PostgreSQL 19 copy was made"
             if record.renames:
                 what = f"The swap was rolled back: PostgreSQL 17 is restored and {kept}."
             else:
@@ -511,6 +550,7 @@ class UpgradeJob:
         message = f"{exc}\n{what} Logs: {self.steps.job_dir}"
         for note in getattr(exc, "__notes__", ()):
             if note.startswith(_RESTART_FAILED):
+                self._outcome = "followup_failed"  # the status file must not say the install is back in service
                 message += f"\n{note}\nThe storage service stayed down: start it with `nx daemon service start`."
         return self._result(record, False, message)
 
@@ -575,6 +615,7 @@ class UpgradeJob:
             if not already:
                 self.say("stopping the storage service and PostgreSQL")
                 self._stop_everything(record)
+                self.say("putting PostgreSQL 17 back in place")
                 try:
                     record = cutover.rollback(self.root, discard_writes=discard_writes)
                 except (MigrationStateError, OSError, RuntimeError) as exc:
@@ -602,6 +643,7 @@ class UpgradeJob:
         observation = Observation(self.root, SOURCE_MAJOR, TARGET_MAJOR)
         observation.start(first, evidence=self.steps.job_dir)
         self._observation, self._outcome = observation, None
+        self._made_copy, self._made_tree = False, None
         try:
             yield
         except PgUpgradeRefused:
@@ -861,7 +903,7 @@ class UpgradeJob:
 
 def _kept_copy(record: MigrationState, size: int) -> str:
     return (f"A PostgreSQL 19 copy from an earlier run is kept at {record.data_next_path} "
-            f"({size / 1024**3:.2f} GiB); the next --apply removes it once its prechecks pass")
+            f"({size / 1024**3:.2f} GiB); the next --apply removes it just before it copies")
 
 
 def _refusal_text(refusals: tuple[prechecks.Refusal, ...]) -> str:
@@ -894,14 +936,18 @@ def run(config_dir: Path, *, check_only: bool = False, progress: Callable[[str],
     return _job(config_dir, progress).run(check_only=check_only)
 
 
-def rollback(config_dir: Path, *, discard_writes: bool = False) -> JobResult:
+def rollback(
+    config_dir: Path, *, discard_writes: bool = False, progress: Callable[[str], None] | None = None,
+) -> JobResult:
     """Restore PostgreSQL 17. After admission only with *discard_writes*."""
-    return _job(config_dir).rollback(discard_writes=discard_writes)
+    return _job(config_dir, progress).rollback(discard_writes=discard_writes)
 
 
-def finalize(config_dir: Path, *, backup: Path | None = None) -> JobResult:
+def finalize(
+    config_dir: Path, *, backup: Path | None = None, progress: Callable[[str], None] | None = None,
+) -> JobResult:
     """Remove the retained 17 copy after a restore check of *backup*, or of the newest eligible one."""
-    return _job(config_dir).finalize(backup=backup)
+    return _job(config_dir, progress).finalize(backup=backup)
 
 
 def status(config_dir: Path) -> JobStatus:

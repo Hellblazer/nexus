@@ -273,6 +273,17 @@ def test_the_copy_gets_its_extension_updates_and_statistics(root, steps, program
         assert [row["pid"] for row in call.recorded] == [4242]
 
 
+def test_vacuumdb_output_reaches_the_caller_as_it_runs(root, programs, private):
+    said: list[str] = []
+    steps = LocalSteps(root, said.append)
+    steps.job_dir.mkdir(parents=True)
+    programs.answer = lambda argv: (0, "Generating minimal optimizer statistics" if "vacuumdb" in argv[0] else "")
+
+    steps.finish_target(root / "postgres.next")
+
+    assert "Generating minimal optimizer statistics" in said
+
+
 @pytest.mark.parametrize("complaint, falls_back", [
     ("vacuumdb: unrecognized option `--missing-stats-only'", True), ("vacuumdb: connection refused", False),
 ])

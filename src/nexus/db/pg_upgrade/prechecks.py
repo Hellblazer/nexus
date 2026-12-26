@@ -531,21 +531,30 @@ def _leftover_copy_bytes(inputs: PrecheckInputs) -> int:
 
 def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
     """What is still to be written: the copy, and the 19 tree only while it is not staged. The space of a copy an
-    earlier run left counts as free."""
+    earlier run left counts as free for the copy. It does not for the tree, which is unpacked before that copy goes."""
     data = inputs.tree_bytes(inputs.pgdata)
     need = copy_space_needed(data)
     parts = f"1.1 times the data ({_gib(data)}) and {_gib(DATA_HEADROOM_BYTES)}"
+    unstaged = 0
     if _marker_digest(inputs.next_tree) is None:
-        tree = inputs.tree_bytes(pg_bundle.bundle_extract_root(inputs.config_dir))
+        tree = unstaged = inputs.tree_bytes(pg_bundle.bundle_extract_root(inputs.config_dir))
         need += tree
         parts += (
             f", plus the PostgreSQL {TARGET_MAJOR} bundle, not yet unpacked (about {_gib(tree)}, "
             f"the size of the {SOURCE_MAJOR} one)"
         )
     where = inputs.pgdata.parent  # the new data directory is written beside the old one
-    free = inputs.free_bytes(where) + _leftover_copy_bytes(inputs)
+    now = inputs.free_bytes(where)
+    free = now + _leftover_copy_bytes(inputs)
     if free >= need:
-        return None
+        if now >= unstaged:
+            return None
+        return Refusal(
+            "disk_data",
+            f"{_gib(now)} is free on the filesystem of {where}, and the PostgreSQL {TARGET_MAJOR} bundle (about "
+            f"{_gib(unstaged)}) is unpacked before the earlier PostgreSQL {TARGET_MAJOR} copy there is removed",
+            f"free at least {_gib(unstaged - now)} there, then run this again.",
+        )
     return Refusal(
         "disk_data", f"{_gib(free)} is free on the filesystem of {where} and {_gib(need)} is needed: {parts}",
         f"free at least {_gib(need - free)} there, then run this again.",
