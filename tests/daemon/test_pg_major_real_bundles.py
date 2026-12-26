@@ -8,9 +8,7 @@ model has to be installed already.
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import signal
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -20,6 +18,7 @@ from typing import Any
 import pytest
 
 from nexus.daemon.service_registry import pid_running
+from nexus.util.process_group import safe_killpg_group
 from nexus.db.pg_upgrade.source_check import target_identifier
 from tests._chunk_seed import seed_file_include
 from tests.daemon._major_assets import assets
@@ -45,7 +44,7 @@ def _cli(db: Any, *args: str, refusal: str | None = None, fault: bool = False) -
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=900, encoding="utf-8"
     )
     text = result.stdout + result.stderr
     if refusal:
@@ -55,7 +54,7 @@ def _cli(db: Any, *args: str, refusal: str | None = None, fault: bool = False) -
 
 
 def _state(db: Any) -> dict:
-    return json.loads((db.config / "service/pg-major-migration.json").read_text())
+    return json.loads((db.config / "service/pg-major-migration.json").read_text(encoding="utf-8"))
 
 
 def _check(
@@ -72,7 +71,7 @@ def _check(
 
 
 def _job_processes(db: Any) -> list[int]:
-    return [row["pid"] for row in json.loads((db.config / "service/pg-major-job-processes.json").read_text())]
+    return [row["pid"] for row in json.loads((db.config / "service/pg-major-job-processes.json").read_text(encoding="utf-8"))]
 
 
 def _crash(db: Any, point: str, marker: Path) -> list[int]:
@@ -98,8 +97,8 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
         if point == "reverse":
             # The 19 data and tree are out, the 17 data is not back yet.
             assert not (db.config / "postgres").exists()
-            assert (db.config / "postgres.pg17/PG_VERSION").read_text().strip() == "17"
-            assert (db.config / "postgres.next/PG_VERSION").read_text().strip() == "19"
+            assert (db.config / "postgres.pg17/PG_VERSION").read_text(encoding="utf-8").strip() == "17"
+            assert (db.config / "postgres.next/PG_VERSION").read_text(encoding="utf-8").strip() == "19"
         if point == "omitted":
             assert _state(db)["smoke_omitted_groups"] == ["voyage-context-3"]
         if point == "admitted":
@@ -108,9 +107,9 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
             assert db.sql("SELECT committed FROM public.after_admission") == "19"
         if point == "between":
             assert not (db.config / "postgres").exists()
-            assert (db.config / "postgres.pg17/PG_VERSION").read_text().strip() == "17"
+            assert (db.config / "postgres.pg17/PG_VERSION").read_text(encoding="utf-8").strip() == "17"
         if point == "last":
-            assert (db.config / "postgres/PG_VERSION").read_text().strip() == "19"
+            assert (db.config / "postgres/PG_VERSION").read_text(encoding="utf-8").strip() == "19"
             assert (db.config / "pg-bundle.pg17").is_dir()
 
     crash_at(
@@ -181,7 +180,7 @@ def test_real_major_upgrade(
                 [sys.executable, "-m", "tests.daemon._major_fault", "resume", str(evidence)],
                 env=db.env, stdin=subprocess.DEVNULL, check=True, timeout=900,
             )
-            assert json.loads(evidence.read_text()) == {
+            assert json.loads(evidence.read_text(encoding="utf-8")) == {
                 "provided": ["voyage-context-3"], "omitted": ["voyage-context-3"]
             }
             assert _state(db)["phase"] == "retained"
@@ -206,12 +205,12 @@ def test_real_major_upgrade(
             finally:
                 for pid in orphans:
                     if pid_running(pid):
-                        os.killpg(pid, signal.SIGKILL)  # this test's own pg_upgrade, left by a failed recovery
+                        safe_killpg_group(pid)  # this test's own pg_upgrade, left by a failed recovery
             assert _state(db)["phase"] == "rolled_back"
             if point in {"swapped", "admitted", "reverse"}:
                 # Explicit rollback keeps the stopped target until the next upgrade.
                 data = db.config / "postgres.next"
-                assert (data / "PG_VERSION").read_text().strip() == "19"
+                assert (data / "PG_VERSION").read_text(encoding="utf-8").strip() == "19"
                 assert not (data / "postmaster.pid").exists()
                 kept = target_identifier(db.config / "pg-bundle.next", data)
                 assert kept and kept == _state(db)["target_system_identifier"]
@@ -231,13 +230,13 @@ def test_real_major_upgrade(
 def _refuse_wrong_source(db: Any, original: str) -> None:
     # The job died with the private postmaster alive. A mismatched source
     # must keep the fence and both slots even after the orphan is gone.
-    pid = int((db.config / "postgres.next/postmaster.pid").read_text().splitlines()[0])
+    pid = int((db.config / "postgres.next/postmaster.pid").read_text(encoding="utf-8").splitlines()[0])
     assert pid > 1 and pid_running(pid)
     path = db.config / "service/pg-major-migration.json"
     saved = path.read_bytes()
     state = json.loads(saved)
     assert state["system_identifier"] == original
-    path.write_text(json.dumps(dict(state, system_identifier=str(int(original) + 1))))
+    path.write_text(json.dumps(dict(state, system_identifier=str(int(original) + 1))), encoding="utf-8")
     try:
         _cli(db, "service", "start", refusal="pg-upgrade")
         assert not pid_running(pid)
@@ -281,7 +280,7 @@ def _finalize_newest(db: Any) -> None:
                    stdin=subprocess.DEVNULL, timeout=900, check=True)
     archive, = (home / "nexus-backups").glob("*.dump")
     sidecar = archive.with_suffix(".dump.manifest.json")
-    proof = json.loads(sidecar.read_text())
+    proof = json.loads(sidecar.read_text(encoding="utf-8"))
     live = db.sql(_IDENT)
     assert proof["system_identifier"] == live
     admitted = _state(db)["phase_times"]["admitted"]
@@ -293,8 +292,8 @@ def _finalize_newest(db: Any) -> None:
     foreign.with_suffix(".dump.manifest.json").write_text(json.dumps(dict(
         proof, archive=foreign.name, system_identifier=str(int(live) + 1),
         created_at=(created + timedelta(seconds=1)).isoformat(),
-    )))
-    sidecar.write_text(json.dumps(dict(proof, created_at=datetime.fromtimestamp(admitted - 1, UTC).isoformat())))
+    )), encoding="utf-8")
+    sidecar.write_text(json.dumps(dict(proof, created_at=datetime.fromtimestamp(admitted - 1, UTC).isoformat())), encoding="utf-8")
     _cli(db, *_UPGRADE, "--finalize", refusal="nx backup")
     assert _state(db)["phase"] == "retained" and all(path.is_dir() for path in retained)
     # A second eligible but older dump fails verification. Only the newest
@@ -305,8 +304,8 @@ def _finalize_newest(db: Any) -> None:
     assert admitted < midpoint.timestamp() < created.timestamp()
     older.with_suffix(".dump.manifest.json").write_text(json.dumps(dict(
         proof, archive=older.name, created_at=midpoint.isoformat(), archive_sha256="0" * 64,
-    )))
-    sidecar.write_text(json.dumps(proof))
+    )), encoding="utf-8")
+    sidecar.write_text(json.dumps(proof), encoding="utf-8")
     _cli(db, *_UPGRADE, "--finalize")
     assert _state(db)["phase"] == "finalized"
     assert all(not path.exists() for path in retained)

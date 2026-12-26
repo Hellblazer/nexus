@@ -16,7 +16,7 @@ from typing import Any
 
 def barrier(marker: Path) -> None:
     pending = marker.with_suffix(".pending")
-    pending.write_text(str(os.getpid()))
+    pending.write_text(str(os.getpid()), encoding="utf-8")
     pending.replace(marker)
     signal.pause()
     raise AssertionError("fault child resumed")
@@ -47,10 +47,10 @@ def crash_at(
             while not marker.exists():
                 if proc.poll() is not None or time.monotonic() >= deadline:
                     raise AssertionError(
-                        f"did not reach {marker.name} barrier: {log.read_text(errors='replace')[-1200:]}"
+                        f"did not reach {marker.name} barrier: {log.read_text(errors='replace', encoding='utf-8')[-1200:]}"
                     )
                 time.sleep(0.05)
-            assert int(marker.read_text()) == proc.pid
+            assert int(marker.read_text(encoding="utf-8")) == proc.pid
             before_kill()
             assert proc.poll() is None
         finally:
@@ -83,6 +83,7 @@ def _hold_copy(config: Path, marker: Path) -> None:
     job is then killed while its pg_upgrade is still running. Frozen, so that it cannot finish or die on the closed
     output pipe before the recovery looks for it."""
     from nexus.db.pg_upgrade import start_fence  # noqa: PLC0415
+    from tests._child_process import signal_group  # noqa: PLC0415
 
     original = subprocess.Popen
     record = start_fence.record_job_process
@@ -101,7 +102,7 @@ def _hold_copy(config: Path, marker: Path) -> None:
         deadline = time.monotonic() + 480
         while proc.poll() is None and time.monotonic() < deadline:
             if copy_started(config):
-                os.killpg(pid, signal.SIGSTOP)
+                signal_group(proc, signal.SIGSTOP)
                 barrier(marker)
             time.sleep(0.01)
         raise AssertionError("missed pg_upgrade copy")
@@ -168,7 +169,7 @@ def observe_live(engine: Any, point: str, marker: Path) -> Callable[..., Any]:
         finally:
             engine.check_engine = check
         provided, = groups
-        marker.write_text(json.dumps({"provided": provided, "omitted": list(result.omitted)}))
+        marker.write_text(json.dumps({"provided": provided, "omitted": list(result.omitted)}), encoding="utf-8")
         return result
 
     return observe
