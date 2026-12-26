@@ -98,27 +98,39 @@ search. Keep the old copy until you are satisfied with the result.
 
 ## When a check fails
 
-A failed check rolls the run back, and PostgreSQL 17 stays in use. The job
-checks that the move lost nothing: each HNSW index must reach the lower of
-0.95 recall and its own recall on 17 less 0.02. An index that was already
-damaged on 17 passes that. The job names each index that 17 answered under
-0.95; `REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the upgrade.
+A failed check rolls the run back, and PostgreSQL 17 stays in use. The recall
+check bounds what the move can lose: each HNSW index must reach 0.95 recall,
+or its own recall on 17 less 0.02 where that is lower, on a sample of 20
+queries. Damage already on 17 passes only where 17 was measured; an index with
+no figure from 17 is held to 0.95. The job names each index that 17 answered
+under 0.95; `REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the
+upgrade.
 
-The same data usually fails the same check again. For an `hnsw_recall`
-failure, rebuild the index the message names on PostgreSQL 17 and run
-`--apply` again:
+The message says which of two ways applies, and `nx upgrade` prints the
+failure again above its next offer.
+
+**Every failure is a measured low recall.** Each reads
+`hnsw_recall <database> <index>: recall@10 ...`. Rebuild the index on
+PostgreSQL 17 and run `--apply` again. PostgreSQL 17 has to be running: if it
+is not, run `nx daemon service start` first. Use the database and the index
+the message names.
 
 ```bash
 CFG="${NEXUS_CONFIG_DIR:-$HOME/.config/nexus}"
 PORT="$(sed -n 's/^PG_PORT=//p' "$CFG/pg_credentials")"
 PGPASSWORD="$(sed -n 's/^PG_SUPERUSER_PASS=//p' "$CFG/pg_credentials")" \
-  "$CFG/pg-bundle/bundle/bin/psql" -h 127.0.0.1 -p "$PORT" -U "$USER" -d nexus \
+  "$CFG/pg-bundle/bundle/bin/psql" -h 127.0.0.1 -p "$PORT" -U "$USER" \
+  -d '<database from the message>' \
   -c 'REINDEX INDEX CONCURRENTLY <index from the message>'
 ```
 
-For any other check, stay on 17, answer n when `nx upgrade` offers the
-upgrade, and report the failure with the logs. There is no dump-and-restore
-route to 19.
+If the check fails again, or the message names no index, stay on 17, answer n
+when `nx upgrade` offers the upgrade, and report the failure with the logs.
+
+**Any other check**, a recall that could not be measured included: stay on 17,
+answer n when `nx upgrade` offers the upgrade, and report the failure with the
+logs. There is no dump-and-restore route to 19. An engine check that could not
+start, for want of an embedder or an engine, names its own fix instead.
 
 ## Recover after an interruption
 
@@ -220,6 +232,10 @@ outage, take a backup and confirm a clean shutdown before doing it.
 * **N+2** is planned to retire routine 17 bundle support and route older
   clusters directly to 19. Published recovery assets remain available for
   an installation that lost its 17 binaries.
+
+N+1 and N+2 apply to a platform only after that platform's migration has
+shipped in an earlier release, so Windows counts them from the release that
+brings its migration.
 
 The engine's minimum PostgreSQL version stays at 17 while the managed
 service runs 17. The local retirement schedule does not change that floor.

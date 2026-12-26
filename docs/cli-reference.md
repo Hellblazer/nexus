@@ -5339,13 +5339,21 @@ command ends: `refused`, `checked`, `complete`, `restored`, `finalized`,
 
 A rollback of an upgrade that had reached the swap keeps the PostgreSQL 19
 data directory beside the restored one, as `<data>.next`, with everything
-written on 19. It costs about as much disk as a second data directory. The next `--apply` removes it, just before it
+written on 19. It costs about as much disk as a second data directory. The
+exception is the run that fails: when its swap fails before a rename is
+logged, it removes the copy it made, unless the reversal itself fails. A
+resumed run removes nothing. The next `--apply` removes a kept copy, just before it
 copies, after the storage service and PostgreSQL 17 have stopped. A refused
 `--apply` or `--check-only` keeps it, and the disk precheck counts its space
 as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
 report its size. The unpacked 19 binaries at `pg-bundle.next` and the
 downloaded archive in `service/pg19-pending` take disk as well; the next run
 uses them again when they are of the pinned release.
+
+When validation or the engine check of the copy fails, the run is rolled back
+and the message says what to do. `nx upgrade` keeps that message and prints
+it above its next offer. See
+[When a check fails](runbooks/local-pg17-to-19.md#when-a-check-fails).
 
 From admission until `--finalize`, the PostgreSQL bundle is not replaced:
 `--rollback` and `--finalize` work from the 19 binaries and the recovery
