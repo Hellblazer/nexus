@@ -429,6 +429,7 @@ def test_recall_below_the_threshold_fails_and_names_the_index(manifest: v.Source
     [failure] = [f for f in verdict.failures if f.check == "hnsw_recall"]
     assert failure.subject == HNSW and "0.9" in failure.detail and str(v.HNSW_RECALL_THRESHOLD) in failure.detail
     assert verdict.probes[0].recall == pytest.approx(0.9)
+    assert failure.low_recall
 
 
 def test_recall_counts_a_tied_row_as_a_hit(manifest: v.SourceManifest) -> None:
@@ -498,7 +499,7 @@ def test_an_index_that_cannot_be_measured_fails_by_name(manifest: v.SourceManife
     verdict = v.validate(_planner_takes_the_sibling(HNSW), manifest)
 
     assert _failed(verdict) == {("hnsw_recall", PCI)}
-    assert "unmeasured" in verdict.failures[0].detail
+    assert "unmeasured" in verdict.failures[0].detail and not verdict.failures[0].low_recall
     assert [p.index for p in verdict.probes] == [HNSW] and verdict.examined["hnsw_probed"] == 1
 
 
@@ -515,7 +516,19 @@ def test_an_operator_class_the_check_cannot_probe_fails(manifest: v.SourceManife
     c = healthy()
     c.set("hnsw_indexes", [{"name": HNSW, "table_name": LEAF, "column_name": EMB, "opclass": "halfvec_cosine_ops",
                             "type_schema": "nexus", "predicate": None}])
-    assert ("hnsw_recall", HNSW) in _failed(v.validate(c, manifest))
+    verdict = v.validate(c, manifest)
+    assert ("hnsw_recall", HNSW) in _failed(verdict) and not any(f.low_recall for f in verdict.failures)
+
+
+@pytest.mark.parametrize("kind,answer", [
+    ("hnsw_rows", ps.SqlError("could not read block 3", "XX001")),
+    ("hnsw_exact", []),
+], ids=["sql-error", "no-query-measured"])
+def test_a_recall_that_could_not_be_measured_is_not_marked_low(manifest: v.SourceManifest, kind, answer) -> None:
+    c = healthy()
+    c.set(kind, answer, subject=HNSW)
+    verdict = v.validate(c, manifest)
+    assert ("hnsw_recall", HNSW) in _failed(verdict) and not any(f.low_recall for f in verdict.failures)
 
 
 # ── vacuity and aborts ─────────────────────────────────────────────────────────
@@ -526,6 +539,7 @@ def test_vector_rows_with_no_hnsw_index_examined_fail(manifest: v.SourceManifest
     c.set("hnsw_indexes", [])
     verdict = v.validate(c, manifest)
     assert ("hnsw_recall", "non-vacuity") in _failed(verdict)
+    assert not any(f.low_recall for f in verdict.failures)
 
 
 def test_vector_rows_with_no_recorded_query_fail(manifest: v.SourceManifest) -> None:

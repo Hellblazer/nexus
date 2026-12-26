@@ -12,7 +12,7 @@ from nexus.commands import service_pg_upgrade as pg
 from nexus.commands import upgrade as up
 from nexus.daemon import pg_bundle_refresh
 from nexus.daemon.pg_bundle_source import pg_upgrade_command
-from nexus.db.pg_upgrade import cutover, state
+from nexus.db.pg_upgrade import cutover, state, validate
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import read_state, state_path
 from nexus.progress.step_report import StepReporter, no_ticker
@@ -47,10 +47,11 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(pg, "_attended", lambda: True)
     monkeypatch.setattr(preconditions, "sys", SimpleNamespace(platform="linux"))
     plan = SimpleNamespace(current_major=17, target_major=19, state=None, next_action="start",
+                           last_check_failure=None,
                            prechecks=[("disk", True, "ready")],
                            sizes=SimpleNamespace(data_bytes=918000000, free_bytes=9000000000, copy_peak_bytes=1500000000,
                                                  reclaimable_bytes=0))
-    result = SimpleNamespace(ok=True, message="finished", phase="retained", smoke_omitted_groups=())
+    result = SimpleNamespace(ok=True, message="finished", phase="retained", smoke_omitted_groups=(), check_failed=False)
 
     def read(root):
         assert root == tmp_path
@@ -169,6 +170,26 @@ def test_a_kept_copy_that_is_not_complete_says_what_to_do(install, real_job):
     # What the line says is true: finalize refuses this state.
     with pytest.raises(state.IllegalTransition, match="intact retained copy"):
         cutover.finalize(install.root, archive=install.root / "backup", verify_backup=lambda archive: None)
+
+
+def test_after_a_failed_check_the_remedy_is_to_say_no_and_the_next_offer_says_why(install, real_job):
+    """The same data fails the same check: "run it again, every step is safe" is the wrong advice."""
+    failure = validate.Failure("counts", "nexus", "nexus.chunks", "3 != 2")
+    real_job.verdict = SimpleNamespace(ok=False, failures=(failure,), repaired=(), probes=())
+
+    result = invoke()
+
+    assert result.exit_code == 1, result.output
+    assert read_state(install.root).phase.value == "rolled_back"
+    assert "every step is safe to repeat" not in result.output
+    assert "run `nx upgrade` again and answer n at the PostgreSQL prompt" in result.output
+
+    again = invoke(answer="n\n")
+
+    assert again.exit_code == 0, again.exception
+    said, prompt = again.output.index("counts nexus nexus.chunks: 3 != 2"), again.output.index("[y/N]")
+    assert "The last attempt failed a check" in again.output and said < prompt
+    assert install.calls[-1] == "ladder"
 
 
 def test_an_engine_busy_until_its_data_moves_finish_is_offered_in_the_same_run(install, monkeypatch):

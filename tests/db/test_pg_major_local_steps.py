@@ -325,6 +325,19 @@ def test_the_repaired_indexes_are_read_back_from_the_validation_record(root, ste
     assert steps.repaired_indexes() == ()
 
 
+def test_the_poor_source_indexes_are_read_back_from_the_validation_record(root, steps, monkeypatch):
+    def probe(index: str, baseline: float | None) -> validate.Probe:
+        return validate.Probe("nexus", index, index, rows=100, queries=10, recall=0.95, baseline=baseline)
+
+    verdict = validate.ValidationVerdict(probes=(probe("a", 0.61), probe("b", 0.95), probe("c", None)))
+    monkeypatch.setattr(validate, "validate_target", lambda *_args, **_kwargs: verdict)
+
+    assert steps.low_recall_indexes() == ()
+    steps.validate(root / "postgres.next", None)  # type: ignore[arg-type]
+
+    assert LocalSteps(root, lambda _line: None).low_recall_indexes() == (("nexus", "a", 0.61),)
+
+
 def test_the_source_manifest_is_private_and_can_be_removed(root, steps, monkeypatch):
     monkeypatch.setattr(validate, "take_manifest", lambda _runner: SimpleNamespace(to_dict=lambda: {"rows": 1}))
 

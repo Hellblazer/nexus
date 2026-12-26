@@ -96,6 +96,8 @@ def _show_plan(plan: Any) -> None:
     for name, ok, detail in plan.prechecks:
         click.echo(f"{name} {'OK' if ok else 'FAILED'}: {detail}")
     click.echo(f"Next action: {plan.next_action}")
+    if plan.last_check_failure:
+        click.echo(f"The last attempt failed a check of the PostgreSQL 19 copy:\n{plan.last_check_failure}")
 
 
 def _kept_copy_line(job: ModuleType, root: Path) -> str:
@@ -113,7 +115,9 @@ def _show_result(result: Any, job: ModuleType, root: Path) -> None:
         click.echo("Smoke checks omitted: " + ", ".join(result.smoke_omitted_groups))
     kept = _kept_copy_line(job, root) if result.phase == "rolled_back" else ""
     if not result.ok:
-        raise click.ClickException("\n".join(filter(None, (f"{result.phase}: {result.message}", kept))))
+        error = click.ClickException("\n".join(filter(None, (f"{result.phase}: {result.message}", kept))))
+        error.check_failed = result.check_failed  # for _name_apply_as_remedy
+        raise error
     click.echo(f"{result.phase}: {result.message}")
     if kept:
         click.echo(kept)
@@ -187,7 +191,13 @@ def offer_pg_major(*, dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes:
 
 def _name_apply_as_remedy(exc: BaseException, root: Path) -> None:
     """A run that leaves an upgrade recorded is finished by ``--apply``: ``nx upgrade`` offers only a fresh start,
-    so the step reporter must not tell the user to run it again."""
+    so the step reporter must not tell the user to run it again. A run whose check of the copy failed is offered
+    again, and the same data fails the same check: the way to the other steps is to say no."""
+    if getattr(exc, "check_failed", False):
+        exc.remedy = (
+            "To run the other upgrade steps, run `nx upgrade` again and answer n at the PostgreSQL prompt."
+        )
+        return
     from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415 — defer until a failure
     from nexus.db.pg_upgrade import state  # noqa: PLC0415 — defer until a failure
 

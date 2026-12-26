@@ -35,8 +35,8 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -50,8 +50,9 @@ from nexus.daemon.binary_install import BinaryVerificationError, resolve_service
 from nexus.daemon.pg_bundle_next import StagedBundle, staged_is_from
 from nexus.daemon.replace_quiesce import ReplaceBlockedError
 from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, SpawnLockHold, StartFencedError
+from nexus.daemon.storage_service_daemon import StorageServiceStartError
 from nexus.db import pg_bundle
-from nexus.db.pg_upgrade import cutover, prechecks, source_check, start_fence, state, validate
+from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, source_check, start_fence, state, validate
 from nexus.db.pg_upgrade.local_steps import LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
@@ -74,11 +75,14 @@ FAIL_VALIDATION_MARKER = "NX_TEST_PG_MAJOR_VALIDATION_FAILED"
 #: How ``quiesced`` notes on the run's own failure that the restart after it failed too.
 _RESTART_FAILED = "The restart afterwards also failed"
 _SERVING: tuple[Phase, ...] = (Phase.ADMITTED, Phase.RETAINED)
-#: The way on after a check of the copy failed: the run is rolled back, and the same data gives the same answer.
-_AFTER_A_FAILED_CHECK = (
-    "PostgreSQL 17 stays in use as before. If the same check fails again: for hnsw_recall, rebuild the index it "
-    "names on PostgreSQL 17 (`REINDEX INDEX CONCURRENTLY`) and run `--apply` again; for anything else, stay on 17 "
-    "(answer n when `nx upgrade` offers the upgrade) and report the failure with the logs."
+#: The ways on after a check of the copy failed: the run is rolled back, and the same data gives the same answer.
+_STAY_AND_REPORT = (
+    "Stay on 17 (answer n when `nx upgrade` offers the upgrade) and report the failure with the logs."
+)
+#: Only for a measured low recall: any other failure names nothing that a rebuild would change.
+_REINDEX_AND_RETRY = (
+    "Rebuild the index it names on PostgreSQL 17 (`REINDEX INDEX CONCURRENTLY`) and run `--apply` again. If it fails "
+    "again, stay on 17 (answer n when `nx upgrade` offers the upgrade) and report the failure with the logs."
 )
 
 
@@ -97,6 +101,8 @@ class JobResult:
     ok: bool
     message: str
     smoke_omitted_groups: tuple[str, ...] = ()
+    #: A check of the copy failed and the run is rolled back.
+    check_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +124,8 @@ class UpgradePlan:
     sizes: Sizes
     state: str | None
     next_action: str
+    #: What the check of the copy that rolled the last run back said, when one did.
+    last_check_failure: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,7 +143,16 @@ class JobStatus:
 
 
 class _ValidationFailed(Exception):
-    pass
+    """A check of the copy failed. *way_on* is what to do about it, ``None`` when the message says so itself."""
+
+    def __init__(self, message: str, way_on: str | None = _STAY_AND_REPORT) -> None:
+        super().__init__(message)
+        self.way_on = way_on
+
+
+def _named_indexes(indexes: Iterable[tuple[str, str, float]]) -> str:
+    """``(database, index, recall on 17)`` rows as one line of text."""
+    return ", ".join(f"{index} in {database} ({recall:.4f})" for database, index, recall in indexes)
 
 
 class _Stopped(Exception):
@@ -314,7 +331,10 @@ class UpgradeJob:
         next_action = self._describe_next(record, current)
         if record is not None and sizes.reclaimable_bytes:
             next_action = f"{next_action}. {_kept_copy(record, sizes.reclaimable_bytes)}"
-        return UpgradePlan(current, TARGET_MAJOR, checks, sizes, None if phase is None else phase.value, next_action)
+        failed_check = record.check_failure if record is not None and phase is Phase.ROLLED_BACK else None
+        return UpgradePlan(
+            current, TARGET_MAJOR, checks, sizes, None if phase is None else phase.value, next_action, failed_check,
+        )
 
     # -- a new run -------------------------------------------------------------
 
@@ -502,7 +522,9 @@ class UpgradeJob:
         verdict = steps.validate(target, manifest)
         for repair in verdict.repaired:
             self.say(f"rebuilt the damaged index {repair.index} in {repair.database}: {repair.error}")
-        self._say_low_source_recall(verdict)
+        low = [(p.database, p.index, p.baseline) for p in verdict.probes if validate.low_on_source(p.baseline)]
+        for database, index, recall in low:
+            _log.warning("pg_major_hnsw_low_on_source", database=database, index=index, recall_on_17=recall)
         forced = os.environ.get(FAIL_VALIDATION_ENV) == "1"
         if forced:
             self.say(FAIL_VALIDATION_MARKER)
@@ -511,31 +533,36 @@ class UpgradeJob:
             found = "; ".join(f"{f.check} {f.database} {f.subject}: {f.detail}" for f in verdict.failures[:5])
             if forced:
                 found = f"forced by {FAIL_VALIDATION_ENV}" + (f"; {found}" if found else "")
-            raise _ValidationFailed(f"PostgreSQL 19 validation failed: {found}")
+            if low:
+                found += (f"; already under {validate.HNSW_RECALL_THRESHOLD} on PostgreSQL 17: "
+                          f"{_named_indexes(low)}")
+            rebuildable = not forced and bool(verdict.failures) and all(f.low_recall for f in verdict.failures)
+            raise _ValidationFailed(
+                f"PostgreSQL 19 validation failed: {found}", _REINDEX_AND_RETRY if rebuildable else _STAY_AND_REPORT,
+            )
+        for database, index, recall in low:
+            self.say(
+                f"HNSW index {index} in {database} recalled only {recall:.4f} on PostgreSQL 17, under "
+                f"{validate.HNSW_RECALL_THRESHOLD}. The upgrade keeps it as it was; `REINDEX INDEX CONCURRENTLY` "
+                "rebuilds it."
+            )
         state.advance(self.root, Phase.VALIDATED)
         self.say("starting the engine against the copy")
         self._publish("smoke")
         try:
             omitted = steps.smoke(target, manifest, verdict)
         except Exception as exc:
-            raise _ValidationFailed(f"the engine check on the PostgreSQL 19 copy failed: {exc}") from exc
+            # A check that could not start says what to install or configure; staying on 17 is not the answer.
+            fixable = isinstance(exc, (engine_smoke.SmokeSetupError, StorageServiceStartError))
+            raise _ValidationFailed(
+                f"the engine check on the PostgreSQL 19 copy failed: {exc}", None if fixable else _STAY_AND_REPORT,
+            ) from exc
         # Read as the cutover reads it, which refuses to swap a copy with another identifier.
         identifier = source_check.target_identifier(record.tree_next_path, record.data_next_path)
         state.record_smoke(self.root, omitted_groups=omitted, target_system_identifier=identifier)
         self.say("swapping PostgreSQL 19 into place")
         self._publish("swapping")
         cutover.cutover(self.root, verdict)
-
-    def _say_low_source_recall(self, verdict: validate.ValidationVerdict) -> None:
-        """The recall check compares 19 with 17, so an index that was already damaged on 17 passes it. Name each one
-        that 17 itself answered poorly."""
-        for probe in verdict.probes:
-            if probe.baseline is not None and probe.baseline < validate.HNSW_RECALL_THRESHOLD:
-                self.say(
-                    f"HNSW index {probe.index} in {probe.database} recalled only {probe.baseline:.4f} on PostgreSQL "
-                    f"17, under {validate.HNSW_RECALL_THRESHOLD}. The upgrade keeps it as it was; "
-                    "`REINDEX INDEX CONCURRENTLY` rebuilds it."
-                )
 
     def _abandon(self) -> None:
         """Before the swap: stop what the run left, record ``rolled_back`` and discard what this run made. Does
@@ -610,13 +637,26 @@ class UpgradeJob:
         else:
             what = "The upgrade stopped part way: run `--apply` again."
         message = f"{exc}\n{what} Logs: {self.steps.job_dir}"
-        if isinstance(exc, _ValidationFailed) and record.phase is Phase.ROLLED_BACK:
-            message += f"\n{_AFTER_A_FAILED_CHECK}"
+        restart_failed = False
         for note in () if service_up else getattr(exc, "__notes__", ()):
             if note.startswith(_RESTART_FAILED):
+                restart_failed = True
                 self._outcome = "followup_failed"  # the status file must not say the install is back in service
                 message += f"\n{note}\nThe storage service stayed down: start it with `nx daemon service start`."
-        return self._result(record, False, message)
+        if not (isinstance(exc, _ValidationFailed) and record.phase is Phase.ROLLED_BACK):
+            return self._result(record, False, message)
+        if exc.way_on:
+            lead = "" if restart_failed else "PostgreSQL 17 stays in use as before. "
+            message += f"\n{lead}{exc.way_on}"
+        self._remember_failed_check("\n".join(filter(None, (str(exc), exc.way_on))))
+        return replace(self._result(record, False, message), check_failed=True)
+
+    def _remember_failed_check(self, failure: str) -> None:
+        """Keep *failure* on the record, for the next offer of the upgrade to show."""
+        try:
+            state.record_check_failure(self.root, failure)
+        except (MigrationStateError, OSError) as exc:
+            _log.warning("pg_major_check_failure_not_recorded", error=str(exc))
 
     # -- after the swap ----------------------------------------------------------
 
@@ -668,6 +708,10 @@ class UpgradeJob:
             ))
         message = (f"upgraded to PostgreSQL 19. The PostgreSQL 17 copy is kept at {record.data_retained_path}; "
                    "`--finalize` removes it after a backup.")
+        if low := self.steps.low_recall_indexes():
+            message += (f"\nPostgreSQL 17 already answered these HNSW indexes under {validate.HNSW_RECALL_THRESHOLD}, "
+                        f"and the upgrade carried them over: {_named_indexes(low)}. `REINDEX INDEX CONCURRENTLY` "
+                        "rebuilds one.")
         if repaired := self.steps.repaired_indexes():
             names = ", ".join(f"{index} in {database}" for database, index in repaired)
             message += (f"\nValidation found damaged indexes and rebuilt them on PostgreSQL 19: {names}. The "

@@ -87,6 +87,10 @@ def _stop(child: subprocess.Popen[bytes]) -> None:
             child.wait(timeout=10)
 
 
+class SmokeSetupError(RuntimeError):
+    """The engine check could not start, and the message says what to do about it."""
+
+
 def _embedder_env() -> dict[str, str]:
     """The private engine's embedder settings, as the supervisor sets them for the engine this client pins.
 
@@ -105,7 +109,7 @@ def _embedder_env() -> dict[str, str]:
     root = service_onnx_models_root().absolute()
     missing = [name for name in _BGE_FILES if not (root / name).is_file()]
     if missing and not key.strip():
-        raise RuntimeError(
+        raise SmokeSetupError(
             "the private engine would have no embedder: no Voyage key is configured and the local bge model is not "
             f"installed (missing under {root}: {', '.join(missing)}). Run `nx init --service` to install the model, "
             "or set the key with `nx config set voyage_api_key`, then run the upgrade again"
