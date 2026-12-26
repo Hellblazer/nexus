@@ -51,7 +51,7 @@ from nexus.daemon.pg_bundle_next import StagedBundle, staged_is_from
 from nexus.daemon.replace_quiesce import ReplaceBlockedError
 from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, SpawnLockHold, StartFencedError
 from nexus.db import pg_bundle
-from nexus.db.pg_upgrade import cutover, prechecks, source_check, start_fence, state
+from nexus.db.pg_upgrade import cutover, prechecks, source_check, start_fence, state, validate
 from nexus.db.pg_upgrade.local_steps import LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
@@ -74,6 +74,12 @@ FAIL_VALIDATION_MARKER = "NX_TEST_PG_MAJOR_VALIDATION_FAILED"
 #: How ``quiesced`` notes on the run's own failure that the restart after it failed too.
 _RESTART_FAILED = "The restart afterwards also failed"
 _SERVING: tuple[Phase, ...] = (Phase.ADMITTED, Phase.RETAINED)
+#: The way on after a check of the copy failed: the run is rolled back, and the same data gives the same answer.
+_AFTER_A_FAILED_CHECK = (
+    "PostgreSQL 17 stays in use as before. If the same check fails again: for hnsw_recall, rebuild the index it "
+    "names on PostgreSQL 17 (`REINDEX INDEX CONCURRENTLY`) and run `--apply` again; for anything else, stay on 17 "
+    "(answer n when `nx upgrade` offers the upgrade) and report the failure with the logs."
+)
 
 
 class PgUpgradeRefused(Exception):
@@ -496,6 +502,7 @@ class UpgradeJob:
         verdict = steps.validate(target, manifest)
         for repair in verdict.repaired:
             self.say(f"rebuilt the damaged index {repair.index} in {repair.database}: {repair.error}")
+        self._say_low_source_recall(verdict)
         forced = os.environ.get(FAIL_VALIDATION_ENV) == "1"
         if forced:
             self.say(FAIL_VALIDATION_MARKER)
@@ -508,13 +515,27 @@ class UpgradeJob:
         state.advance(self.root, Phase.VALIDATED)
         self.say("starting the engine against the copy")
         self._publish("smoke")
-        omitted = steps.smoke(target, manifest, verdict)
+        try:
+            omitted = steps.smoke(target, manifest, verdict)
+        except Exception as exc:
+            raise _ValidationFailed(f"the engine check on the PostgreSQL 19 copy failed: {exc}") from exc
         # Read as the cutover reads it, which refuses to swap a copy with another identifier.
         identifier = source_check.target_identifier(record.tree_next_path, record.data_next_path)
         state.record_smoke(self.root, omitted_groups=omitted, target_system_identifier=identifier)
         self.say("swapping PostgreSQL 19 into place")
         self._publish("swapping")
         cutover.cutover(self.root, verdict)
+
+    def _say_low_source_recall(self, verdict: validate.ValidationVerdict) -> None:
+        """The recall check compares 19 with 17, so an index that was already damaged on 17 passes it. Name each one
+        that 17 itself answered poorly."""
+        for probe in verdict.probes:
+            if probe.baseline is not None and probe.baseline < validate.HNSW_RECALL_THRESHOLD:
+                self.say(
+                    f"HNSW index {probe.index} in {probe.database} recalled only {probe.baseline:.4f} on PostgreSQL "
+                    f"17, under {validate.HNSW_RECALL_THRESHOLD}. The upgrade keeps it as it was; "
+                    "`REINDEX INDEX CONCURRENTLY` rebuilds it."
+                )
 
     def _abandon(self) -> None:
         """Before the swap: stop what the run left, record ``rolled_back`` and discard what this run made. Does
@@ -589,6 +610,8 @@ class UpgradeJob:
         else:
             what = "The upgrade stopped part way: run `--apply` again."
         message = f"{exc}\n{what} Logs: {self.steps.job_dir}"
+        if isinstance(exc, _ValidationFailed) and record.phase is Phase.ROLLED_BACK:
+            message += f"\n{_AFTER_A_FAILED_CHECK}"
         for note in () if service_up else getattr(exc, "__notes__", ()):
             if note.startswith(_RESTART_FAILED):
                 self._outcome = "followup_failed"  # the status file must not say the install is back in service

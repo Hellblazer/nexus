@@ -156,7 +156,7 @@ def test_an_unfinished_job_command_reads_as_unfinished_not_as_the_below_17_advic
 
 def _repairs() -> SimpleNamespace:
     repair = SimpleNamespace(database="nexus", index="public.chunks_pkey", error="item order invariant violated")
-    return SimpleNamespace(ok=True, failures=(), repaired=(repair,))
+    return SimpleNamespace(ok=True, failures=(), repaired=(repair,), probes=())
 
 
 def test_a_rebuilt_index_is_reported_in_progress_and_in_the_result(root, steps):

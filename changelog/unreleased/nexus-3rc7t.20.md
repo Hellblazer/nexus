@@ -1,3 +1,4 @@
 ### Added
 
 - **`nx daemon service pg-upgrade` and `nx upgrade` drive the PostgreSQL 17 to 19 upgrade.** On Linux and macOS the command takes `--check-only`, `--apply`, `--status`, `--rollback` and `--finalize`, and an attended `nx upgrade` shows the plan and asks before it starts. `nx doctor` reports the pending, interrupted and unfinalized states. The dry run, `--status`, `--rollback` and doctor say how much disk a kept PostgreSQL 19 copy holds and that the next `--apply` removes it (nexus-3rc7t.20, nexus-3rc7t.21).
+- **A failed upgrade check says what to do next.** When validation or the engine check of the PostgreSQL 19 copy fails, the message says PostgreSQL 17 stays in use, names `REINDEX` for a recall failure, and otherwise says to stay on 17 and report it. The job also names each HNSW index that PostgreSQL 17 already answered under 0.95 recall, which the upgrade's no-regression check does not catch (nexus-3rc7t.20).

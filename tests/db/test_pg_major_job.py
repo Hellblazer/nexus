@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from nexus.daemon.service_registry import ServiceRegistry, StartFencedError
-from nexus.db.pg_upgrade import cutover, job, prechecks, source_check, start_fence, state
+from nexus.db.pg_upgrade import cutover, job, prechecks, source_check, start_fence, state, validate
 from nexus.db.pg_upgrade.local_steps import engine_tag_version, settings_not_carried
 from nexus.db.pg_upgrade.state import Phase
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
@@ -215,13 +215,61 @@ def test_a_tablespace_made_after_the_prechecks_stops_the_run(root, steps):
 def test_a_failed_validation_rolls_back(root, steps):
     steps.verdict = SimpleNamespace(ok=False, failures=(
         SimpleNamespace(check="row_count", database="nexus", subject="nexus.chunks", detail="3 != 2"),
-    ), repaired=())
+    ), repaired=(), probes=())
 
     result = upgrade(root, steps).run()
 
     assert (result.ok, result.phase) == (False, "rolled_back")
     assert "row_count nexus nexus.chunks: 3 != 2" in result.message
     assert "smoke" not in steps.names()
+    assert_back_on_17(root, steps)
+
+
+@pytest.mark.parametrize("step,named", [("validate", True), ("smoke", True), ("copy", False)])
+def test_a_failed_check_of_the_copy_names_the_way_on(root, steps, step, named):
+    """The same data fails the same check again, so the failure says what to do besides running it again."""
+    if step == "validate":
+        steps.verdict = SimpleNamespace(ok=False, failures=(
+            SimpleNamespace(check="hnsw_recall", database="nexus", subject="nexus.ix", detail="recall 0.5"),
+        ), repaired=(), probes=())
+    else:
+        steps.hooks[step] = fail(f"{step} broke")
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.phase) == (False, "rolled_back"), result.message
+    for text in ("PostgreSQL 17 stays in use", "REINDEX INDEX CONCURRENTLY", "answer n", "report the failure"):
+        assert (text in result.message) == named, result.message
+
+
+def test_an_index_17_already_answered_poorly_is_named(root, steps):
+    """The recall check compares 19 with 17, so damage that was there before passes it."""
+    def probe(index: str, baseline: float | None) -> validate.Probe:
+        return validate.Probe("nexus", index, index, rows=100, queries=10, recall=0.6, baseline=baseline)
+
+    probes = (probe("nexus.damaged", 0.61), probe("nexus.sound", 0.99), probe("nexus.unmeasured", None))
+    steps.verdict = SimpleNamespace(ok=True, failures=(), repaired=(), probes=probes)
+
+    result = upgrade(root, steps).run()
+
+    assert result.ok, result.message
+    said, = [line for line in steps.said if line.startswith("HNSW index")]
+    assert "nexus.damaged" in said and "0.6100" in said and "REINDEX INDEX CONCURRENTLY" in said
+
+
+def test_a_swap_that_fails_before_its_first_rename_is_logged_removes_what_the_run_made(root, steps, monkeypatch):
+    """Nothing moved, so this is a failed run like any other: unlike ``--rollback``, it keeps no 19 copy."""
+    def unwritable(*_args: object, **_kwargs: object) -> None:
+        raise OSError("the record cannot be written")
+
+    monkeypatch.setattr(state, "record_rename", unwritable)
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.phase) == (False, "rolled_back"), result.message
+    assert "swapping" in record(root).phase_times and not record(root).renames
+    assert "Nothing was changed" in result.message and "the upgraded copy was discarded" in result.message
+    assert "smoke_live_17" not in steps.names()
     assert_back_on_17(root, steps)
 
 
