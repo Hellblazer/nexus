@@ -1310,7 +1310,7 @@ if [[ "$branch" == "develop" && -f "$_script_dir/class_a_bg.py" ]] && git cat-fi
   _ca_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [[ -n "$_ca_py" && -n "$_ca_root" ]]; then
     _ca_nx="$(installed_nx_resolve || true)"
-    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null | head -n 1 || true)"
+    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null || true)"; _ca_to="${_ca_to%%$'\n'*}"
   else
     _ca_py=""; _ca_root=""
   fi
