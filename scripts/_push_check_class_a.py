@@ -36,6 +36,8 @@ from pathlib import Path
 
 LEG = "class-a"
 REPORTER = "scripts/class_a_report.py"
+#: The line the reporter prints first (its ``START_LINE``): before it the remote run is queued or being prepared, after it the tests are running.
+START_LINE = "CLASS_A_REPORT_START"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 JOB = "test-class-a-report"
 ITEM_PREFIX = "CLASS_A_ITEM "

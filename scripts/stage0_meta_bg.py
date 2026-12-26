@@ -326,7 +326,7 @@ class Aborted(Exception):
 
 
 class StillQueued(Exception):
-    """The child of :func:`run_bounded` was still queued for its grant when its queue cap ran out."""
+    """The child of :func:`run_bounded` was still queued (its *queued* still said True) when its queue cap ran out."""
 
     def __init__(self, waited: float) -> None:
         super().__init__(waited)
@@ -461,7 +461,8 @@ def remote_reproduce(base_sha: str) -> str:
 
 
 def repo_key(repo: Path) -> str:
-    """Eight hex digits naming a checkout in the private directory's files (the remote slot's, the class-A job's flight lock and state)."""
+    """Eight hex digits naming a path in the private directory's files: a checkout (the remote slot, the class-A seen files) or a repository's git common
+    directory (the class-A flight lock, latest and owed files)."""
     return hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:8]
 
 

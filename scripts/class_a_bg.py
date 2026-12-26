@@ -5,7 +5,7 @@
 # class: A
 # REPORT MODE (AGENTS.md hot rule, RDR-258 rule (h)): owner release. The incident it answers: the stdlib-patch offenders of one push sat as
 # CLASS_A_ITEM lines in develop CI's advisory test-class-a-report job (8838afc035) and nobody read them. It refuses nothing and has no value or alarm
-# line. The only numbers are time bounds (JOB_TIMEOUT_S, QUEUE_WAIT_S, MARGIN_S, QUEUE_S), which stop a wedged job from running for ever; they are bounds, not alarm lines.
+# line. The only numbers are time bounds (JOB_TIMEOUT_S, QUEUE_WAIT_S, MARGIN_S), which stop a wedged job from running for ever; they are bounds, not alarm lines.
 """The class-A report as a detached job after PUSH_OK (nexus-zzbtl).
 
 ``scripts/git-push-develop.sh`` runs ``class_a_bg.py launch`` after PUSH_OK, after it has released the push lock and written the push record, next to the
@@ -20,27 +20,31 @@ another ``job`` command, so the lifetime handling is that job's, not a copy of i
   no verdict and no lock holder is a job that died without one;
 * TERM, INT and HUP are blocked for the whole life and read between short waits, so no signal lands inside the checkout, between a ``Popen`` and the
   note of its child or inside the cleanup: it stops the child, mails a note and ends with an ``aborted`` verdict;
-* ONE job at a time per checkout (a ``flock`` on ``<repo>.class-a.flight.lock``): a job whose tip is no longer the newest launched waits in the queue,
-  and ends ``superseded`` (nothing run, nothing mailed) when a newer tip has been launched (``latest.json`` is written only once the newer job has
-  started); it is not dropped: its tip, base and identity go to the owed file, as do those of a ``deferred`` job and of one that gave up waiting for
-  the flight lock (neither judged anything). The job that runs next scans from the oldest owed base (the merge base of the owed bases and its own) and mails the items in each owed push's changed files to that
-  push's identity, and the owed entries are removed once a scan has completed. A job that waits
-  ``QUEUE_S`` + ``QUEUE_WAIT_S`` (the holder may itself be queued for its grant; ``NX_CLASS_A_QUEUE_S`` replaces the sum) ends ``unverified``;
-* a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter,
-  NOT counting the time lab-run keeps the remote run waiting for its grant (read from the streamed output, :class:`LabQueue`): past it the child's
-  whole process group is killed (the selection runs on a thread the job abandons) and the verdict is ``timeout``;
-* that grant wait has its own cap, ``QUEUE_WAIT_S`` (1800 s; ``NX_CLASS_A_QUEUE_WAIT_S``): a run still queued at it is killed the same way, the
-  verdict is ``deferred`` (nothing was judged) and a note is mailed;
+* ONE job at a time per REPOSITORY (a ``flock`` on ``<repo>.class-a.flight.lock``; the key is the git common directory, so every worktree shares the
+  flight lock, ``latest.json`` and the owed file, because a push usually comes from a one-shot worktree): a job whose tip is no longer the newest
+  launched waits in the queue and ends ``superseded`` (nothing run, nothing mailed) when a newer tip has been launched (``latest.json`` is written only
+  once the newer job has started). A job waits for the lock as long as a holder can keep it (:func:`queue_s`; ``NX_CLASS_A_QUEUE_S`` replaces that),
+  then ends ``unverified``;
+* a push that was not judged is OWED, not dropped: superseded, ``deferred``, gave up on the flight lock, a remote run that was ``unverified``, or
+  ``aborted`` (never ``timeout``). Its tip, base and identity go to the owed file (three days at most). The next job whose tip contains it scans from
+  the merge base of the owed bases and its own, mails the items in the files that push changed to its identity, and removes the entry once that mail
+  is sent or there is nothing to send. An entry whose commits are gone is reported and removed;
+* a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter.
+  On the remote route the time before the reporter's start line (``class_a_report.py`` prints it first: :class:`StartWatch`) is not part of it: past
+  the bound the child's whole process group is killed (the selection runs on a thread the job abandons) and the verdict is ``timeout``;
+* the time before the start line (the lab queue, the host copy being prepared) has its own cap, ``QUEUE_WAIT_S`` (1800 s;
+  ``NX_CLASS_A_QUEUE_WAIT_S``): a command that has not started within it is killed the same way, the verdict is ``deferred`` (nothing was judged) and a
+  note with the ``reproduce:`` line is mailed. A tip whose reporter prints no start line has every second counted against the bound;
 * a WATCHDOG over every phase (the worktree add, ``outbound_paths``, the interpreter probe, the selection, the reporter, the cleanup, the mail, the
   verdict): at the flight-lock wait + ``QUEUE_WAIT_S`` + ``JOB_TIMEOUT_S`` + ``MARGIN_S`` (60 s; ``NX_CLASS_A_MARGIN_S``) after the start it writes a
-  ``timeout`` verdict naming the phase it was in, mails a note and KILLs the reporter child (it has a session of its own) and the job's own process group, so a hung ``git``
-  cannot outlive the bound;
+  ``timeout`` verdict naming the phase it was in, mails a note and KILLs the reporter child (it has a session of its own) and the job's own process
+  group, so a hung ``git`` cannot outlive the bound;
 * its own temp worktree of the pushed TIP (``gate.Tree``, a detached ``git worktree add`` of the tip sha, never the pusher's checkout, which moves
   on), removed on every exit path but a KILL; the NEXT LAUNCH then removes a temp directory older than twice the longest a job can live and this
   checkout's worktree entries inside it, with ``git worktree remove --force`` on those paths and no prune of anything else (:func:`reap_stale`);
 * each cleanup step (the worktree, the temp directory, the mail, the verdict) is its own ``try``, so the verdict is always written;
 * the files live in the private ``<TMPDIR>/nx-stage0-<uid>`` directory the hand-over file uses (the per-tree files, the flight lock, ``latest``, ``owed``
-  and the seen files); ``stage0_handover`` prunes them at three days.
+  and the seen files, which stay per checkout); ``stage0_handover`` prunes them at three days.
 
 Where the reporter runs is the meta-tests job's rule (``stage0_meta_bg.meta_route``): locally on a lab host (``lab-run`` on PATH) or with
 ``NX_LOCAL_HEAVY=1``, else through ``lab-remote -c lab-s`` from the tip's worktree at a fixed per-repository path (the class-a slot), so a laptop does
@@ -65,6 +69,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
+import hashlib
 import io
 import os
 import re
@@ -75,6 +81,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import _push_check_class_a as lib
@@ -88,13 +95,11 @@ DEFERRED = "PUSH_CLASS_A_DEFERRED class-a: the detached job starts after PUSH_OK
 #: How long the job lets the selection and the reporter run together once it holds the flight lock (``NX_CLASS_A_TIMEOUT_S`` replaces it): a bound, not an
 #: alarm line. A serial wide run took about 200 s and a cold selection up to about 75 s (2026-12-17).
 JOB_TIMEOUT_S = 600
-#: How long a remote run may wait, in all, for lab-run to give it its grant (``NX_CLASS_A_QUEUE_WAIT_S``). That wait is not part of ``JOB_TIMEOUT_S``:
-#: hand runs queue behind CI, for up to hours.
+#: How long a remote run may take to start the reporter, in all (``NX_CLASS_A_QUEUE_WAIT_S``). That time is not part of ``JOB_TIMEOUT_S``: hand runs
+#: queue behind CI, for up to hours.
 QUEUE_WAIT_S = 1800
-#: How much longer the watchdog lets any phase hang before it kills the job (``NX_CLASS_A_MARGIN_S``), and how long a job waits behind another one
-#: whose run is not queued for a grant (``NX_CLASS_A_QUEUE_S`` replaces the whole wait: :func:`queue_s`).
+#: How much longer the watchdog lets any phase hang before it kills the job (``NX_CLASS_A_MARGIN_S``).
 MARGIN_S = 60
-QUEUE_S = 600
 MAIL_BYTES = 3900                  # the mailbox template's body limit is 4096 bytes
 MAIL_TIMEOUT_S = 30
 IDENTITY_TIMEOUT_S = 5
@@ -102,6 +107,7 @@ SEEN_TTL_S = 24 * 3600             # the items in files the pushes did not chang
 OWED_KEEP = 20                      # at most this many owed pushes are remembered, each for three days at most
 OWED_TTL_S = 3 * 24 * 3600
 MAIL_KIND = "class-a-report"
+OWED_NOTE = "This push's range is owed to the next class-A job, which mails what it finds in the files it changed."
 HEADLINE = "This is the push job's machine-generated class-A report (scripts/class_a_bg.py); nothing was refused."
 REMOTE_CLASS = "lab-s"
 NICE = 10
@@ -128,8 +134,10 @@ def queue_wait_s() -> int:
 
 
 def queue_s() -> int:
-    """The wait for the flight lock: by default long enough for a holder that is itself queued for its grant."""
-    return _seconds("NX_CLASS_A_QUEUE_S", QUEUE_S + queue_wait_s())
+    """The wait for the flight lock: by default as long as a holder can keep it (its bound, its grant wait, the margin, the time its child gets to stop,
+    and its own mail and an owed one)."""
+    stop = meta._env_seconds("NX_STAGE0_META_STOP_S", meta.STOP_GRACE_S)
+    return _seconds("NX_CLASS_A_QUEUE_S", bound_s() + queue_wait_s() + margin_s() + stop + 2 * MAIL_TIMEOUT_S)
 
 
 def life_s() -> int:
@@ -142,15 +150,22 @@ def tmp_root() -> Path:
 
 
 def _key(repo: Path) -> str:
+    """Names the checkout (the seen files)."""
     return meta.repo_key(repo)
 
 
+@functools.lru_cache(maxsize=None)
+def _repo_key(repo: Path) -> str:
+    """Names the repository: every worktree of it has the same git common directory. Raises GateError when git cannot say."""
+    return meta.repo_key(repo / gate._git(repo, "rev-parse", "--git-common-dir").strip())
+
+
 def flight_path(directory: Path, repo: Path) -> Path:
-    return directory / f"{_key(repo)}.class-a.flight.lock"
+    return directory / f"{_repo_key(repo)}.class-a.flight.lock"
 
 
 def latest_path(directory: Path, repo: Path) -> Path:
-    return directory / f"{_key(repo)}.class-a.latest.json"
+    return directory / f"{_repo_key(repo)}.class-a.latest.json"
 
 
 def seen_path(directory: Path, repo: Path, to: str) -> Path:
@@ -158,7 +173,7 @@ def seen_path(directory: Path, repo: Path, to: str) -> Path:
 
 
 def owed_path(directory: Path, repo: Path) -> Path:
-    return directory / f"{_key(repo)}.class-a.owed.json"
+    return directory / f"{_repo_key(repo)}.class-a.owed.json"
 
 
 # ── the launcher ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -224,7 +239,8 @@ def send_mail(nx: str, to: str, tip: str, body: str) -> str:
     """Mail *body* to ``mailbox/<to>`` with ``nx tuple out``; "" on success, else why nothing was mailed. Never raises."""
     if not to or not nx:
         return "not mailed: " + ("no identity for the pusher (nx identity show gave none)" if nx else "no installed nx")
-    nonce = f"class-a-{tip[:12]}-{int(time.time())}"
+    # One job can mail one identity twice in a second (its own report and an owed one), and the engine refuses a reused nonce: the digest is per message.
+    nonce = f"class-a-{tip[:12]}-{int(time.time())}-{hashlib.sha1(f'{to}{chr(10)}{body}'.encode()).hexdigest()[:12]}"
     try:
         command = [nx, "tuple", "out", f"mailbox/{to}", "--key", f"to={to}", "--nonce", nonce, "--dim", f"from={to}", "--dim", f"kind={MAIL_KIND}",
                    "--dim", "address_kind=identity", "--body", _cut(f"{HEADLINE}\n{body}")]
@@ -317,7 +333,7 @@ class _OwedLock:
     """A short exclusive lock on the owed file (``<repo>.class-a.owed.lock``) for a read-modify-write: tried for 10 s, then the caller goes on without."""
 
     def __init__(self, directory: Path, repo: Path) -> None:
-        self._path = directory / f"{_key(repo)}.class-a.owed.lock"
+        self._path = directory / f"{_repo_key(repo)}.class-a.owed.lock"
         self._fd: int | None = None
 
     def __enter__(self) -> bool:
@@ -337,8 +353,8 @@ class _OwedLock:
 
 
 def read_owed(directory: Path, repo: Path) -> list[dict]:
-    """The pushes whose report never ran (three days at most): each ``{"tip", "base", "to", "at"}`` for one a newer tip superseded, plus ``"why"`` for
-    one that was ``deferred`` in the lab queue or gave up waiting for the flight ``lock``."""
+    """The pushes that were not judged (oldest record first is not guaranteed; three days at most): each ``{"tip", "base", "to", "at"}``, plus
+    ``"why"`` (``deferred``, ``lock``, ``unverified``, ``aborted``) for all but a superseded one."""
     body = handover.read_json(owed_path(directory, repo))
     rows = body.get("owed") if isinstance(body, dict) else None
     now = time.time()
@@ -357,6 +373,30 @@ def drop_owed(directory: Path, repo: Path, tips: set[str]) -> None:
         handover.write_private_json(owed_path(directory, repo), {"owed": [r for r in read_owed(directory, repo) if r["tip"] not in tips]})
 
 
+def split_owed(repo: Path, base: str, tip: str, owed: list[dict]) -> tuple[list[dict], list[dict]]:
+    """``(the entries whose push is in *tip*, the entries that can never be scanned)``: a commit that no longer resolves, or a base with no history in
+    common with *base*. An entry whose push is not in *tip* is in neither: it stays owed for a job that holds it."""
+    def commit(sha: str) -> str:
+        return gate._git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}", check=False).strip()
+
+    def fork(one: str, other: str) -> str:
+        return gate._git(repo, "merge-base", one, other, check=False).strip()
+
+    held: list[dict] = []
+    gone: list[dict] = []
+    for entry in owed:
+        if not (commit(entry["tip"]) and commit(entry["base"]) and fork(base, entry["base"])):
+            gone.append(entry)
+        elif fork(entry["tip"], tip) == commit(entry["tip"]):
+            held.append(entry)
+    return held, gone
+
+
+def gone_mail(entry: dict) -> str:
+    return (f"class-a report for your push {entry['tip'][:12]}: it was not judged, and its commits are no longer in this repository, so no report "
+            "will be made.")
+
+
 def load_seen(directory: Path, repo: Path, to: str) -> set[str]:
     """The ids of the items in files the pushes did not change that were last mailed to *to*; empty when none, or when that mail is a day old (they
     are mailed in full again)."""
@@ -368,7 +408,7 @@ def load_seen(directory: Path, repo: Path, to: str) -> set[str]:
 
 
 def _queue(directory: Path, repo: Path, tip: str, since: float) -> int:
-    """Take the checkout's flight lock (one class-A job at a time) and return its open file, or raise Superseded, QueueTimeout or Aborted."""
+    """Take the repository's flight lock (one class-A job at a time) and return its open file, or raise Superseded, QueueTimeout or Aborted."""
     fd = meta._open_lock(flight_path(directory, repo))
     until = time.monotonic() + queue_s()
     pause = threading.Event()
@@ -412,33 +452,15 @@ def _select(repo: Path, base: str, tree: Path, paths: set[str], deadline: float)
     return box["files"]
 
 
-class LabQueue:
-    """Whether the remote run is still waiting for its grant, read from what it has streamed into the job's *log* since *mark* (call it to ask).
-
-    lab-run (the labrun repository's ``host/lab-run``) writes each notice as a ``lab-run:`` line on stderr, and every wait notice says ``waiting``
-    and ``grant``: at its CI gate (repeated each minute) and while its request is not yet placed (``waiting for a lab-s grant on ...``). The run is
-    queued from the first such line until ``lab-run: granted after`` or the first line that is neither lab-run's nor lab-remote's, which is the
-    command speaking (lab-run prints no "granted after" when only its gate waited). Once granted it stays granted, so a command that prints a
-    lab-run line cannot stop the clock."""
-
-    _OURS = ("lab-run:", "lab-remote:")
+class StartWatch:
+    """Whether the remote run has yet to start the reporter, read from what it has streamed into the job's *log* since *mark* (call it to ask): True
+    until a line that is exactly the reporter's start line. The whole line, because lab-remote echoes the command it runs."""
 
     def __init__(self, log: Path, mark: int) -> None:
-        self._log, self._pos, self._partial = log, mark, ""
-        self._waiting = self._granted = False
-        self.last_wait = ""          # lab-run's newest wait notice: it names the host and why
-
-    def _see(self, line: str) -> None:
-        if line.startswith("lab-run:"):
-            if line.startswith("lab-run: granted after"):
-                self._granted = True
-            elif "waiting" in line and "grant" in line:
-                self._waiting, self.last_wait = True, line
-        elif line.strip() and not line.startswith("lab-remote:") and self._waiting:
-            self._granted = True
+        self._log, self._pos, self._partial, self._started = log, mark, b"", False
 
     def __call__(self) -> bool:
-        if not self._granted:
+        if not self._started:
             try:
                 with self._log.open("rb") as fh:
                     fh.seek(self._pos)
@@ -446,13 +468,9 @@ class LabQueue:
             except OSError:
                 data = b""
             self._pos += len(data)
-            *lines, self._partial = (self._partial + data.decode("utf-8", "replace")).split("\n")
-            for line in lines:
-                self._see(line)
-            # A line still being written counts once it cannot be one of ours (pytest's dots carry no newline until the row is full).
-            if self._partial and not any(p.startswith(self._partial) or self._partial.startswith(p) for p in self._OURS):
-                self._see(self._partial)
-        return self._waiting and not self._granted
+            *lines, self._partial = (self._partial + data).split(b"\n")
+            self._started = any(line.rstrip(b"\r") == lib.START_LINE.encode() for line in lines)
+        return not self._started
 
 
 def remote_command(lab_remote: str, files: list[str], kept: list[tuple[str, int]]) -> list[str]:
@@ -490,15 +508,19 @@ def _log_size(log: Path) -> int:
 
 
 def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None = None) -> str:
-    """The mail for an owed push (:func:`read_owed`): the items in the files THAT push changed, from the newer tip's run, or ""."""
+    """The mail for an owed push (:func:`read_owed`): the items in the files THAT push changed, from a later tip's run, or ""."""
     mine = [i for i in items if lib.changed_file_item(i, entry_paths, texts)]
     if not mine:
         return ""
     match entry.get("why"):
         case "deferred":
-            why = f"its run was deferred (still queued for a lab grant, nothing was judged) and the newer push {tip[:12]} ran next"
+            why = f"its run was deferred (the command never started within the queue cap) and the job for {tip[:12]} ran next"
         case "lock":
-            why = f"its job gave up waiting behind another class-A job of this checkout (nothing was run) and the newer push {tip[:12]} ran next"
+            why = f"its job gave up waiting behind another class-A job (nothing was run) and the job for {tip[:12]} ran next"
+        case "unverified":
+            why = f"its remote run judged nothing and the job for {tip[:12]} ran next"
+        case "aborted":
+            why = f"its job was stopped by a signal before it judged anything and the job for {tip[:12]} ran next"
         case _:
             why = f"it was superseded by the newer push {tip[:12]} before its report ran"
     return "\n".join([f"class-a report for your push {entry['tip'][:12]}: {why}, so this is the report of the newer tree. "
@@ -506,10 +528,11 @@ def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], te
 
 
 def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], log: Path, keep: tuple[int, ...], deadline: float, result: dict,
-          route: str, lab_remote: str, seen: set[str], seen_out: list[str], owed: list[tuple[dict, set[str]]], extra: list[tuple[str, str]]) -> tuple[int, str]:
+          route: str, lab_remote: str, seen: set[str], seen_out: list[str], owed: list[tuple[dict, set[str]]], extra: list[tuple[str, str, str]],
+          owe: Callable[..., bool]) -> tuple[int, str]:
     """Run the reporter over *files* in the tip's tree (*path*): ``(the job's exit code, the mail to send or "")``; fills *result*; the ids of the
-    items in files the push did not change go to *seen_out* when a findings mail is to be sent; *extra* gets ``(identity, mail)`` for each superseded
-    push in *owed* (its entry and the paths it changed) that has an item in a file it changed."""
+    items in files the push did not change go to *seen_out* when a findings mail is to be sent; *extra* gets ``(the owed tip, identity, mail)`` for
+    each push in *owed* (its entry and the paths it changed) that has an item in a file it changed. A run that judged nothing owes this push (*owe*)."""
     floor_note = ""
     try:
         kept = lib.floors_for(lib.floors(path), files)
@@ -520,15 +543,20 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
         return 1, note_mail(tip, "error", result["detail"])
     left = max(1, int(deadline - time.monotonic()))
     mark = _log_size(log)                  # the job's own log: what the reporter printed starts here
+    command = lib.reproduce(gate.PYTEST_BASE, files, kept)
     if route == "remote":
-        queue = LabQueue(log, mark)
+        # A tip whose reporter prints no start line cannot be told apart from a queued one: every second then counts against the bound.
+        starts = lib.START_LINE in (path / lib.REPORTER).read_text(encoding="utf-8", errors="replace")
         try:
-            code = meta.run_bounded(remote_command(lab_remote, files, kept), gate._env(), path, keep, True, left, queued=queue, queue_cap_s=queue_wait_s())
+            code = meta.run_bounded(remote_command(lab_remote, files, kept), gate._env(), path, keep, True, left,
+                                    queued=StartWatch(log, mark) if starts else None, queue_cap_s=queue_wait_s())
         except meta.StillQueued as held:
-            detail = (f"the {REMOTE_CLASS} grant was still queued after {held.waited:.0f}s (lab-run waits behind CI and for room on the host); "
-                      f"nothing was judged. Its last notice: {queue.last_wait[:meta.MAX_DETAIL_CHARS]}")
+            detail = (f"the command never started within the {queue_wait_s()}s queue cap ({held.waited:.0f}s waited: the lab-run queue for its "
+                      f"{REMOTE_CLASS} grant, or the host copy still being prepared); nothing was judged.")
+            owed_note = f"\n{OWED_NOTE}" if owe(why="deferred") else ""
             result.update(result="deferred", detail=detail)
-            return 1, note_mail(tip, "deferred", detail)
+            tail = meta.clip(_read_since(log, mark))
+            return 1, note_mail(tip, "deferred", f"{detail}{owed_note}\nreproduce: {command}\nIts last output:\n{tail}")
     else:
         interpreter = gate.pytest_python(repo, sys.executable, path, io.StringIO())
         env = gate._env()
@@ -540,13 +568,13 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
     items = [ln for ln in out.splitlines() if ln.startswith(lib.ITEM_PREFIX)]
     result["items"] = len(items)
     texts = lib.fail_texts(out)
-    command = lib.reproduce(gate.PYTEST_BASE, files, kept)
     if code is None:
         detail = f"the reporter ran past the job's {bound_s()}s bound and its process group was killed. Its last output:\n{gate.output_tail(out)}"
         result.update(result="timeout", detail=detail)
         return 1, note_mail(tip, "timeout", detail)
     if route == "remote" and (unjudged := remote_problem(code, out)):
         result.update(result="unverified", exit_code=code, detail=unjudged)
+        owe(why="unverified")
         return 1, ""
     note = "no-floors" if floor_note else ""
     problem = ""
@@ -557,7 +585,7 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
         note, problem = f"crash-exit-{code}", f"the reporter or pytest crashed (exit {code}). Its last output:\n{gate.output_tail(out)}"
     for entry, entry_paths in owed:
         if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths, texts)):
-            extra.append((entry["to"], text))
+            extra.append((entry["tip"], entry["to"], text))
     if items:
         result.update(result="findings", exit_code=code, detail=problem or floor_note)
         body, other_ids = findings_mail(tip, files, items, paths, note, command, seen, texts)
@@ -574,7 +602,7 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
 
 def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None, nx: str, to: str,
             launched: float = 0.0) -> int:
-    """The job: queue behind any other class-A job of this checkout, select, run and judge in the tip's own worktree, mail the outcome and write the
+    """The job: queue behind any other class-A job of this repository, select, run and judge in the tip's own worktree, mail the outcome and write the
     verdict. Returns 0 for clean, findings and superseded, 1 for an error, a timeout, a deferred or an unverified run, 128+signal for a signal, 3 when another job
     holds this tree's lock and nothing was done."""
     try:
@@ -593,9 +621,9 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
     started = time.monotonic()
     since = launched or time.time()
     result: dict = {"result": "error", "exit_code": None, "detail": "", "items": 0, "files": 0}
-    state: dict = {"mail": "", "written": False, "mailed": "", "owed": []}
+    state: dict = {"mail": "", "written": False, "mailed": "", "owed": [], "gone": []}
     seen_out: list[str] = []
-    extra: list[tuple[str, str]] = []
+    extra: list[tuple[str, str, str]] = []
 
     def body_of(extra: dict) -> dict:
         return {"version": VERSION, "tip": tip, "tree": tree_sha, "base": base_sha, "seconds": round(time.monotonic() - started, 1),
@@ -608,11 +636,13 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
         mailed = send_mail(nx, to, tip, note_mail(tip, "timeout", detail))
         handover.write_private_json(verdict, body_of({**result, "result": "timeout", "detail": detail, "mail": mailed or "mailed"}))
 
-    def owe(**why: str) -> None:          # nothing was judged: the next job owes this push its report
+    def owe(**why: str) -> bool:          # nothing was judged: the next job owes this push its report; False when it could not be recorded
         try:
             add_owed(directory, repo, {"tip": tip, "base": base_sha, "to": to, "at": time.time(), **why})
         except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
-            result["detail"] += f" (range NOT recorded as owed: {type(exc).__name__}: {exc})"
+            result["owed_error"] = f"range NOT recorded as owed: {type(exc).__name__}: {exc}"
+            return False
+        return True
 
     watch = Watchdog(life_s(), expired)
     watch.start()
@@ -639,11 +669,19 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
                 raise meta.Aborted(arrived)
             watch.phase = "outbound paths"
             paths = gate.outbound_paths(repo, base_sha, tip)
-            owed = sorted(read_owed(directory, repo), key=lambda r: r["at"])      # pushes a newer tip superseded: their ranges are this job's too
-            # A relaunch of a deferred push finds itself owed: its own report covers it, so it gets no second mail.
+            # What earlier jobs did not judge is this job's too, where its tip holds it.
+            owed, gone = split_owed(repo, base_sha, tip, read_owed(directory, repo))
+            state["gone"] = [e["tip"] for e in gone]
+            for entry in gone:
+                meta._say(f"# class-a job: owed push {entry['tip']} (base {entry['base']}) is skipped: its commits cannot be scanned")
+                if entry.get("to"):
+                    extra.append((entry["tip"], entry["to"], gone_mail(entry)))
+            if gone:
+                result["owed_gone"] = state["gone"]
+            # A relaunch of an owed push finds itself owed: its own report covers it, so it gets no second mail.
             ranges = [(e, gate.outbound_paths(repo, e["base"], e["tip"])) for e in owed if (e["tip"], e["base"]) != (tip, base_sha)]
             state["owed"] = [e["tip"] for e in owed]
-            # Not the first entry's base: a deferred job records when it gives up, which can be after a newer push was superseded and recorded.
+            # The merge base, not one entry's base: entries are recorded when their jobs give up, in no order of history.
             oldest = gate._git(repo, "merge-base", "--octopus", base_sha, *(e["base"] for e in owed)).strip() if owed else base_sha
             union = gate.outbound_paths(repo, oldest, tip) if owed else paths
             watch.phase = "selection"
@@ -659,19 +697,19 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
                 watch.phase = "reporter"
                 seen = load_seen(directory, repo, to) if to else set()
                 keep = tuple(fd for fd in (lock_fd, slot_fd) if fd is not None)
-                exit_code, state["mail"] = _scan(repo, tip, path, files, paths, log, keep, deadline, result, route, lab_remote, seen, seen_out, ranges, extra)
-                if result["result"] == "deferred":
-                    owe(why="deferred")
+                exit_code, state["mail"] = _scan(repo, tip, path, files, paths, log, keep, deadline, result, route, lab_remote, seen, seen_out, ranges, extra, owe)
     except Superseded:
         result.update(result="superseded", detail="a newer tip was launched while this job waited: nothing was run; its range and identity go to the newer job")
         owe()
         exit_code = 0
     except QueueTimeout:
-        result.update(result="unverified", detail=f"another class-A job held this checkout's flight lock for {queue_s()}s: nothing was run")
-        owe(why="lock")
+        result.update(result="unverified", detail=f"another class-A job held this repository's flight lock for {queue_s()}s: nothing was run")
+        if owe(why="lock"):
+            state["mail"] = note_mail(tip, "unverified", f"{result['detail']}. {OWED_NOTE}")
     except meta.Aborted as stop:
         result.update(result="aborted", detail=f"stopped by signal {stop.signum}")
-        state["mail"] = note_mail(tip, "aborted", result["detail"])
+        owed_note = f". {OWED_NOTE}" if owe(why="aborted") else ""
+        state["mail"] = note_mail(tip, "aborted", f"{result['detail']}{owed_note}")
         exit_code = 128 + stop.signum
     except (gate.GateError, OSError) as exc:
         result["detail"] = f"the job could not run: {exc}"
@@ -700,21 +738,26 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
                 handover.write_private_json(seen_path(directory, repo, to), {"others": seen_out, "tip": tip, "at": time.time()})
             except Exception:  # noqa: BLE001
                 pass
-        scanned = result["result"] in ("clean", "findings") and result["files"] > 0
-        if scanned and result["result"] == "clean" and to:        # a clean scan: there is nothing at base to remember
+        judged = result["result"] in ("clean", "findings")
+        if result["result"] == "clean" and result["files"] > 0 and to:        # a clean scan: there is nothing at base to remember
             try:
                 seen_path(directory, repo, to).unlink(missing_ok=True)
             except OSError:
                 pass
-        owed_mails = []
-        for owed_to, owed_text in extra:
+        owed_mails, sent, unsent = [], set(), set()
+        for owed_tip, owed_to, owed_text in extra:
             try:
-                owed_mails.append(f"{owed_to}: " + (send_mail(nx, owed_to, tip, owed_text) or "mailed"))
+                problem = send_mail(nx, owed_to, tip, owed_text)
             except Exception as exc:  # noqa: BLE001
-                owed_mails.append(f"{owed_to}: not mailed: {type(exc).__name__}: {exc}")
-        if scanned and state["owed"]:
+                problem = f"not mailed: {type(exc).__name__}: {exc}"
+            (unsent if problem else sent).add(owed_tip)
+            owed_mails.append(f"{owed_to}: {problem or 'mailed'}")
+        # An owed entry goes once its mail is sent, or when there is nothing to send: a judged range with no item of its own, or commits that are
+        # gone and no identity to tell. One whose mail failed stays for the next job.
+        nothing = set(state["gone"]) | (set(state["owed"]) if judged else set())
+        if done := sent | (nothing - unsent):
             try:
-                drop_owed(directory, repo, set(state["owed"]))
+                drop_owed(directory, repo, done)
             except Exception:  # noqa: BLE001
                 pass
         if owed_mails:
@@ -769,7 +812,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "launch":
         try:
             started = launch(args.repo.resolve(), args.python, args.base, args.tip, args.tree, args.dir or meta.default_dir(), args.nx, args.to)
-        except OSError as exc:
+        except (gate.GateError, OSError) as exc:
             sys.stdout.write(f"PUSH_CLASS_A_BACKGROUND_FAILED class-a: {exc}\n")
             return 1
         if started.pid is not None:

@@ -432,6 +432,7 @@ def test_a_newer_launch_supersedes_by_the_launch_time_not_by_when_the_job_proces
     directory = _private(tmp_path)
     repo = tmp_path / "r"
     repo.mkdir()
+    _git("init", "-q", cwd=repo)                          # latest.json is keyed by the repository
     handover.write_private_json(cb.latest_path(directory, repo), {"tip": "c" * 40, "at": 1000.0})
     assert cb._superseded(directory, repo, "b" * 40, 999.0), "launched before the newest note: superseded, however late its process started"
     assert not cb._superseded(directory, repo, "b" * 40, 1001.0), "launched after the newest note was written: an older note never supersedes it"

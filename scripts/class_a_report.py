@@ -336,7 +336,13 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
     return 1 if unmet else 0
 
 
+#: Printed first, so a caller that streams the output (``scripts/class_a_bg.py``) can tell the run has started from time it spent queued for a host.
+START_LINE = "CLASS_A_REPORT_START"
+
+
 def main(argv: list[str] | None = None) -> int:
+    _say(START_LINE)
+    sys.stdout.flush()
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0],
                                      usage="%(prog)s --name NAME --min-tests N [--require PREFIX=N ...] [--items-out FILE] [--summary FILE] [--surefire DIR] -- COMMAND...")
     parser.add_argument("--name", required=True, help="the report's name, as the log and the annotations print it")
