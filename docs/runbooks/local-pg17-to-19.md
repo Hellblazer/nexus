@@ -34,7 +34,11 @@ target without switching clusters. Leave out `--old-bin` for a 17 source.
   rollback after the switch also keeps the unpacked 19 binaries at
   `pg-bundle.next`; both stay for the next attempt. Allow 256 MiB for
   working logs. Separately reserve room for a backup and a temporary
-  restore of the Nexus database.
+  restore of the Nexus database. Finalizing restores that backup into a
+  scratch cluster under the config directory while both clusters are still
+  there, so budget about three times the data size plus the archive by
+  then. Nothing checks this space before `--finalize` starts, and running
+  out of it can stop the running PostgreSQL 19.
 * **Time.** The plan's figure is a lab speed scaled by the size of your
   data, for the copy alone. A 918 MB lab cluster took about 3 to 4 seconds
   to copy. Reading the source, collecting
@@ -92,6 +96,30 @@ nx doctor
 Look for `retained`, confirm the service is healthy and try a familiar
 search. Keep the old copy until you are satisfied with the result.
 
+## When a check fails
+
+A failed check rolls the run back, and PostgreSQL 17 stays in use. The job
+checks that the move lost nothing: each HNSW index must reach the lower of
+0.95 recall and its own recall on 17 less 0.02. An index that was already
+damaged on 17 passes that. The job names each index that 17 answered under
+0.95; `REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the upgrade.
+
+The same data usually fails the same check again. For an `hnsw_recall`
+failure, rebuild the index the message names on PostgreSQL 17 and run
+`--apply` again:
+
+```bash
+CFG="${NEXUS_CONFIG_DIR:-$HOME/.config/nexus}"
+PORT="$(sed -n 's/^PG_PORT=//p' "$CFG/pg_credentials")"
+PGPASSWORD="$(sed -n 's/^PG_SUPERUSER_PASS=//p' "$CFG/pg_credentials")" \
+  "$CFG/pg-bundle/bundle/bin/psql" -h 127.0.0.1 -p "$PORT" -U "$USER" -d nexus \
+  -c 'REINDEX INDEX CONCURRENTLY <index from the message>'
+```
+
+For any other check, stay on 17, answer n when `nx upgrade` offers the
+upgrade, and report the failure with the logs. There is no dump-and-restore
+route to 19.
+
 ## Recover after an interruption
 
 Run `nx daemon service pg-upgrade --status` first. Read `job.phase`, the
@@ -147,7 +175,8 @@ release. Do not rely on the kept copy as a backup.
 
 ## Verify a backup and reclaim space
 
-From the switch to 19 until `--finalize`, the PostgreSQL bundle is frozen.
+From the switch to 19 until `--finalize`, the PostgreSQL bundle is frozen, so
+an install that does not finalize takes no PostgreSQL 19 patch.
 `nx upgrade` and the bundle refresh do not replace the 19 binaries or the
 recovery archive, because `--rollback` and `--finalize` work from them.
 Once the record reaches `retained`, `nx upgrade` stops calling the migration
