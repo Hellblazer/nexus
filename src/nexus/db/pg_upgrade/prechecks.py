@@ -19,6 +19,7 @@ from pathlib import Path
 
 import structlog
 
+from nexus.daemon.pg_bundle_next import replaced_bundle_root, staged_is_from
 from nexus.daemon.pg_bundle_source import PG17_VARIANT_VECTOR
 from nexus.db import pg_bundle
 from nexus.db.pg_provision import (
@@ -529,14 +530,25 @@ def _leftover_copy_bytes(inputs: PrecheckInputs) -> int:
     return inputs.tree_bytes(copy) if copy.is_dir() else 0
 
 
+def _earlier_tree_bytes(inputs: PrecheckInputs, *, keeps_staged: bool) -> int:
+    """Bytes of the 19 trees that are gone before the copy: the one staging moved aside, and a marked one it will
+    replace (the run drops both)."""
+    stale = [replaced_bundle_root(inputs.config_dir)]
+    if not keeps_staged and _marker_digest(inputs.next_tree) is not None:
+        stale.append(inputs.next_tree)
+    return sum(inputs.tree_bytes(path) for path in stale if path.is_dir())
+
+
 def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
-    """What is still to be written: the copy, and the 19 tree only while it is not staged. The space of a copy an
-    earlier run left counts as free for the copy. It does not for the tree, which is unpacked before that copy goes."""
+    """What is still to be written: the copy, and the 19 tree unless the staged one is of the pinned release (staging
+    unpacks another over a tree of any other). What an earlier run left, a data copy or a tree, goes before the copy
+    and counts as free for it. It does not for the unpacking, which comes first."""
     data = inputs.tree_bytes(inputs.pgdata)
     need = copy_space_needed(data)
     parts = f"1.1 times the data ({_gib(data)}) and {_gib(DATA_HEADROOM_BYTES)}"
     unstaged = 0
-    if _marker_digest(inputs.next_tree) is None:
+    keeps_staged = staged_is_from(inputs.config_dir, inputs.pinned_tag)
+    if not keeps_staged:
         tree = unstaged = inputs.tree_bytes(pg_bundle.bundle_extract_root(inputs.config_dir))
         need += tree
         parts += (
@@ -545,14 +557,17 @@ def _disk_data(inputs: PrecheckInputs) -> Refusal | None:
         )
     where = inputs.pgdata.parent  # the new data directory is written beside the old one
     now = inputs.free_bytes(where)
-    free = now + _leftover_copy_bytes(inputs)
+    copy = _leftover_copy_bytes(inputs)
+    free = now + copy + _earlier_tree_bytes(inputs, keeps_staged=keeps_staged)
     if free >= need:
         if now >= unstaged:
             return None
+        earlier = (f"the earlier PostgreSQL {TARGET_MAJOR} copy there" if copy
+                   else f"the PostgreSQL {TARGET_MAJOR} bundle staged there from another release")
         return Refusal(
             "disk_data",
             f"{_gib(now)} is free on the filesystem of {where}, and the PostgreSQL {TARGET_MAJOR} bundle (about "
-            f"{_gib(unstaged)}) is unpacked before the earlier PostgreSQL {TARGET_MAJOR} copy there is removed",
+            f"{_gib(unstaged)}) is unpacked before {earlier} is removed",
             f"free at least {_gib(unstaged - now)} there, then run this again.",
         )
     return Refusal(

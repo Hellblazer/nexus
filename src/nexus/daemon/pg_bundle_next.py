@@ -68,10 +68,33 @@ def next_bundle_root(config_dir: Path) -> Path:
     return config_dir / _NEXT_DIR
 
 
+def replaced_bundle_root(config_dir: Path) -> Path:
+    """Where :func:`stage_next` moves a sound tree of other bytes while it makes another."""
+    return config_dir / _REPLACED_DIR
+
+
+def staged_is_from(config_dir: Path, tag: str | None) -> bool:
+    """True when :func:`stage_next` for *tag* would keep the tree at :func:`next_bundle_root`: its marker records the
+    digest of the download held for that release. Reads only; ``False`` when *tag* or anything cannot be read."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+    from nexus.daemon.pg_bundle_source import bundle_source, sidecar_is_from  # noqa: PLC0415 - deferred, as above
+
+    if tag is None:
+        return False
+    try:
+        source = bundle_source(config_dir, tag, target_major=TARGET_MAJOR)
+        receipt = config_dir / "service" / _PENDING_DIR / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
+        meta = json.loads(receipt.read_text(encoding="utf-8"))
+        identity = (next_bundle_root(config_dir) / pg_bundle._EXTRACT_MARKER).read_text(encoding="utf-8")  # noqa: SLF001
+        return sidecar_is_from(meta, source) and identity == f"sha256={meta.get('sha256')}\n"
+    except (OSError, ValueError, AttributeError, pg_bundle.PgBundleSwapRefused):
+        return False
+
+
 def restore_replaced(config_dir: Path) -> bool:
     """Put back the tree the last :func:`stage_next` moved aside, over the one it made. ``False`` when there is
     none: what a removal cut short left of one has lost its marker and is removed."""
-    aside = config_dir / _REPLACED_DIR
+    aside = replaced_bundle_root(config_dir)
     if not (aside / pg_bundle._EXTRACT_MARKER).is_file():  # noqa: SLF001
         _discard(aside)
         return False
@@ -83,7 +106,7 @@ def restore_replaced(config_dir: Path) -> bool:
 
 def drop_replaced(config_dir: Path) -> None:
     """Remove the tree the last :func:`stage_next` moved aside."""
-    _discard(config_dir / _REPLACED_DIR)
+    _discard(replaced_bundle_root(config_dir))
 
 
 def stage_next(
@@ -128,7 +151,7 @@ def stage_next(
         return staged
 
     if _sound(root):  # of other bytes: the same bytes were answered above
-        replace_with_retry(root, config_dir / _REPLACED_DIR, raise_original=True)
+        replace_with_retry(root, replaced_bundle_root(config_dir), raise_original=True)
     else:
         _discard(root)
     try:

@@ -164,6 +164,22 @@ def test_staging_puts_a_19_tree_beside_the_17_one_and_changes_nothing_else(world
     assert world.stops == []
 
 
+def test_a_staged_tree_is_recognised_only_for_the_release_it_came_from(world, trials):
+    """What the disk precheck asks before it counts a second tree, over the receipt staging really writes."""
+    _install_17(world)
+    _release(world)
+    assert not pg_bundle_next.staged_is_from(world.cfg, _TAG)
+
+    pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert pg_bundle_next.staged_is_from(world.cfg, _TAG)
+    assert not pg_bundle_next.staged_is_from(world.cfg, "engine-service-v1.0.4")
+    assert not pg_bundle_next.staged_is_from(world.cfg, "engine-service-v0.1.217")
+    assert not pg_bundle_next.staged_is_from(world.cfg, None)
+    (_pending(world) / "nexus-pg.meta.json").write_text("[]", encoding="utf-8")
+    assert not pg_bundle_next.staged_is_from(world.cfg, _TAG)
+
+
 def test_the_marker_is_written_only_after_the_trial_start(world, monkeypatch):
     _install_17(world)
     _release(world)
