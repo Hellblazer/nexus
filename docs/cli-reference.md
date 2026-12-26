@@ -5337,9 +5337,9 @@ command and can be stale. Their `phase` is one of these while a command runs:
 command ends: `refused`, `checked`, `complete`, `restored`, `finalized`,
 `followup_failed`, `rollback_incomplete`, `interrupted`.
 
-A rollback keeps the PostgreSQL 19 data directory beside the restored one, as
-`<data>.next`, with everything written on 19. It costs about as much disk as
-a second data directory. The next `--apply` removes it, just before it
+A rollback of an upgrade that had reached the swap keeps the PostgreSQL 19
+data directory beside the restored one, as `<data>.next`, with everything
+written on 19. It costs about as much disk as a second data directory. The next `--apply` removes it, just before it
 copies, after the storage service and PostgreSQL 17 have stopped. A refused
 `--apply` or `--check-only` keeps it, and the disk precheck counts its space
 as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
