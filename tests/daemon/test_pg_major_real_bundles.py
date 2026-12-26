@@ -172,10 +172,12 @@ def test_real_major_upgrade(
                 refusal="NX_TEST_PG_MAJOR_VALIDATION_FAILED",
                 fault=True,
             )
-            # The job cleans up after itself, before anything else runs: no copy, no staged tree, no server.
+            # The job cleans up after itself, before anything else runs: no copy, no staged tree, and the
+            # PostgreSQL 17 it stopped (the fixture left it running) serves again.
             assert _state(db)["phase"] == "rolled_back"
-            for slot in ("postgres.next", "pg-bundle.next", "postgres/postmaster.pid"):
+            for slot in ("postgres.next", "pg-bundle.next"):
                 assert not (db.config / slot).exists(), slot
+            _check(db, 17, original, catalog, checksums, fingerprint)
         elif point != "clean":
             if point == "reverse":
                 _cli(db, *_UPGRADE, "--apply")  # there is something to roll back
