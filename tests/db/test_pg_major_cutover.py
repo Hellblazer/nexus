@@ -491,6 +491,25 @@ def test_an_ordinary_error_after_admission_is_not_reversed(site, held, monkeypat
     assert state.start_refusal(site) is None
 
 
+def test_a_rollback_restores_a_moved_pair_the_record_no_longer_vouches_for(site, monkeypatch):
+    """Straight from ``admitted`` the admission time is the record's only trace of it; the moved files are the other."""
+    original = live(site)
+    job.cutover(site, OK)
+    with monkeypatch.context() as m, pytest.raises(Crash):
+        def stop(*args, **kwargs):
+            raise Crash
+        m.setattr(job, "move_pair", stop)
+        job.rollback(site, discard_writes=True)
+    row = json.loads(state.state_path(site).read_text(encoding="utf-8"))
+    del row["phase_times"]["admitted"]
+    state.state_path(site).write_text(json.dumps(row), encoding="utf-8")
+
+    assert job.rollback(site).phase is Phase.ROLLED_BACK
+
+    assert live(site) == original
+    assert not list((site / "service/pg17-retained").iterdir())
+
+
 def test_a_backup_taken_at_the_admission_instant_is_not_after_it(site, held):
     retain(site, held)
 

@@ -11,13 +11,17 @@ import json
 import os
 import signal
 import subprocess
+import shutil
 import sys
+import tempfile
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from nexus.daemon import service_registry as sr
+from nexus.daemon import storage_service_daemon as ssd
 from nexus.daemon.service_registry import SpawnLockBusyError, StartFencedError, pid_running, wait_for_exit
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import source_check, start_fence
@@ -158,6 +162,8 @@ _MALFORMED_PROCESS_RECORDS = {
     "torn": '[{"pid": 101, "cwd": "/tm',
     "empty_file": "",
     "deeply_nested": "[" * 100_000,
+    "pid_above_the_largest": '[{"pid": 2147483648, "cwd": "/tmp"}]',
+    "pid_far_too_large": '[{"pid": 1000000000000000000000000000000, "cwd": "/tmp"}]',
 }
 
 
@@ -198,20 +204,27 @@ def test_a_valid_process_record_of_a_gone_process_is_abandoned(cfg: Path, tmp_pa
     assert not (cfg / "postgres.next").exists() and not start_fence.job_processes_path(cfg).exists()
 
 
-def test_a_relative_directory_is_recorded_as_an_absolute_one(
-    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """What the job writes, a later start must be able to read."""
-    monkeypatch.chdir(tmp_path)
-    start_fence.record_job_process(cfg, 101, Path("work"))
+_UNWRITABLE = {
+    "pid_zero": (0, None), "pid_one": (1, None), "pid_bool": (True, None), "pid_text": ("101", None),
+    "pid_above_the_largest": (2**31, None), "pid_far_too_large": (10**30, None), "relative_cwd": (101, Path("work")),
+}
+
+
+@pytest.mark.parametrize("pid,cwd", list(_UNWRITABLE.values()), ids=list(_UNWRITABLE))
+def test_what_the_reader_would_refuse_is_never_written(cfg: Path, tmp_path: Path, pid: object, cwd: Path | None) -> None:
     start_fence.record_job_process(cfg, 102, tmp_path)
+    before = start_fence.job_processes_path(cfg).read_bytes()
 
-    rows = json.loads(start_fence.job_processes_path(cfg).read_text(encoding="utf-8"))
+    with pytest.raises(st.MigrationStateError, match="process record"):
+        start_fence.record_job_process(cfg, pid, tmp_path if cwd is None else cwd)
 
-    assert [Path(row["cwd"]) for row in rows] == [Path.cwd() / "work", tmp_path]
+    assert start_fence.job_processes_path(cfg).read_bytes() == before
 
 
-@pytest.mark.parametrize("content", ["", "\n", "postmaster\n", "0\n"], ids=["empty", "blank", "words", "zero"])
+@pytest.mark.parametrize(
+    "content", ["", "\n", "postmaster\n", "0\n", "2147483648\n", "-1000000000000000000000000000000\n"],
+    ids=["empty", "blank", "words", "zero", "above-the-largest-pid", "far-too-large"],
+)
 @pytest.mark.parametrize("data", ["postgres", "postgres.next"])
 def test_a_postmaster_pid_that_names_no_process_keeps_the_fence(
     cfg: Path, verified: list, data: str, content: str,
@@ -222,6 +235,33 @@ def test_a_postmaster_pid_that_names_no_process_keeps_the_fence(
     lock.write_text(content, encoding="ascii")
 
     _assert_kept_fenced(cfg, verified, says=str(lock))
+
+
+@pytest.fixture
+def short_cfg() -> Iterator[Path]:
+    """A config directory whose path is exactly 60 characters, which ``tmp_path`` is far past."""
+    root = Path(tempfile.mkdtemp(prefix="nx60-", dir="/tmp"))
+    yield root / ("c" * (60 - len(str(root)) - 1))
+    shutil.rmtree(root)
+
+
+@pytest.mark.parametrize("data", ["postgres", "postgres.next"])
+def test_the_lock_file_refusal_reaches_the_supervisors_error_line_whole(
+    short_cfg: Path, verified: list, data: str,
+) -> None:
+    """The supervisor's last-error line is cut at 600 characters, and the remedy comes last."""
+    assert len(str(short_cfg)) == 60
+    record(short_cfg, Phase.COPIED)
+    (short_cfg / data / "postmaster.pid").write_text("", encoding="ascii")
+
+    with pytest.raises(StartFencedError) as refused, start_fence.pg_start(short_cfg):
+        pytest.fail("PostgreSQL was started")
+
+    said = str(refused.value)
+    assert len(said) < 600
+    assert ssd._reason_text(said) == said
+    assert said.endswith("remove it once no PostgreSQL is running there")
+    assert "pg-upgrade --apply" in said and "pg-upgrade --rollback" in said
 
 
 def test_a_standalone_backends_negated_pid_is_a_running_server(cfg: Path, verified: list) -> None:

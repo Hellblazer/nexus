@@ -22,7 +22,7 @@ from nexus.daemon.replace_guard import replace_with_retry
 from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials
 from nexus.db.pg_upgrade import state
-from nexus.db.pg_upgrade.recovery_pair import move_pair, preflight_pair, require_promoted_pair
+from nexus.db.pg_upgrade.recovery_pair import move_pair, pair_has_moved, preflight_pair, require_promoted_pair
 from nexus.db.pg_upgrade.source_check import live_target_identifier, target_identifier, verify_source
 from nexus.db.pg_upgrade.start_fence import live_server
 from nexus.db.pg_upgrade.state import Action, IllegalTransition, MigrationState, NextAction, Phase
@@ -124,7 +124,8 @@ def rollback(config_dir: Path, *, discard_writes: bool = False) -> MigrationStat
         if plan.action is not Action.ROLL_BACK:
             raise IllegalTransition("cannot resume rollback")
         _rename(root, record, plan)
-        if record.admitted_at is not None:
+        # The files too: a record that lost its admission time must not leave the 19 pair in place.
+        if record.admitted_at is not None or pair_has_moved(root):
             move_pair(root, record, forward=False)
     verify_source(root, record)
     return state.advance(root, Phase.ROLLED_BACK)

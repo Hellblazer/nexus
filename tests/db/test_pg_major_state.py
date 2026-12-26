@@ -328,6 +328,15 @@ def test_a_record_without_the_time_of_what_it_says_happened_refuses(world: World
     _assert_refuses_and_keeps(world, says="cannot be read")
 
 
+def test_a_rollback_record_that_had_retained_without_an_admission_time_refuses(world: World) -> None:
+    world.at(Phase.RETAINED)
+    st.advance(world.cfg, Phase.ROLLING_BACK, discard_writes=True)
+    times = dict(world.read().phase_times)
+    del times["admitted"]
+    _rewrite(world, phase_times=times)
+    _assert_refuses_and_keeps(world, says="phase_times has no admitted")
+
+
 @pytest.mark.parametrize("changes", [dict(schema=2), dict(schema=0), dict(phase="intermediate_validated")])
 def test_an_unknown_schema_or_phase_refuses_with_the_remedy(world: World, changes: dict) -> None:
     world.begin()

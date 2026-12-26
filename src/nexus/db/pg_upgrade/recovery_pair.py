@@ -10,6 +10,7 @@ completed rename, including when rollback starts part way through promotion.
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from pathlib import Path
@@ -26,6 +27,14 @@ def preflight_pair(config_dir: Path, record: MigrationState) -> None:
     _, position = _validated_moves(config_dir, record)
     if position != 0:
         raise MigrationStateError("the PostgreSQL recovery pair has already started moving")
+
+
+def pair_has_moved(config_dir: Path) -> bool:
+    """Whether anything of the 17 pair has been set aside, which only admission does. The first move goes there, so
+    this is true from then until a rollback has put the pair back."""
+    active = pg_bundle_dest(config_dir)
+    retained = active.parent / "pg17-retained"
+    return any(os.path.lexists(retained / name) for name in (active.name, _PG_SIDECAR_NAME))
 
 
 def require_promoted_pair(config_dir: Path, record: MigrationState) -> None:

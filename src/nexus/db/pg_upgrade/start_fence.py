@@ -52,6 +52,8 @@ _TIER = st.SPAWN_LOCK_TIER
 #: Fenced, and nothing swapped yet: the source cluster and tree are where they were.
 _ABANDONABLE: tuple[st.Phase, ...] = st.PRE_SWAP_PHASES[st.PRE_SWAP_PHASES.index(st.Phase.FENCED):]
 _JOB_PROCESSES = "pg-major-job-processes.json"
+#: The largest process id there is (``pid_t``): a bigger number names no process and overflows ``os.kill``.
+_MAX_PID = 2**31 - 1
 _STOP_GRACE_S = 30.0
 _PG_STOP_WAIT_S = 60
 
@@ -135,11 +137,17 @@ def job_processes_path(config_dir: Path) -> Path:
 
 
 def record_job_process(config_dir: Path, pid: int, cwd: Path) -> None:
-    """Durably note a process the job started and the directory it works in, before the job depends on it. A
+    """Durably note a process the job started and the absolute directory it works in, before the job depends on it. A
     PostgreSQL server needs no entry: its data directory names it. A process that leads its own group (spawn it
     with ``start_new_session=True``) is stopped with its children."""
     path = job_processes_path(config_dir)
-    rows = [*_job_processes(config_dir), {"pid": pid, "cwd": str(Path(cwd).absolute())}]
+    row = {"pid": pid, "cwd": str(cwd)}
+    if not _is_job_process(row):  # what the reader would refuse is never written
+        raise st.MigrationStateError(
+            f"the upgrade's process record {path} cannot take pid {pid!r} in {str(cwd)!r}: "
+            "it needs a process id and an absolute directory"
+        )
+    rows = [*_job_processes(config_dir), row]
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.tmp")
     with temp.open("w", encoding="utf-8") as stream:
@@ -178,7 +186,7 @@ def _is_job_process(row: object) -> bool:
     if type(row) is not dict:
         return False
     pid, cwd = row.get("pid"), row.get("cwd")
-    return type(pid) is int and pid > 1 and type(cwd) is str and os.path.isabs(cwd)
+    return type(pid) is int and 1 < pid <= _MAX_PID and type(cwd) is str and os.path.isabs(cwd)
 
 
 # -- abandoning ----------------------------------------------------------------
@@ -207,7 +215,9 @@ def _abandon_dead_run(config_dir: Path) -> None:
         clear_job_processes(config_dir)
     except (st.MigrationStateError, OSError) as exc:
         _log.error("pg_major_dead_run_kept_fenced", error=str(exc))
-        raise StartFencedError(f"{st.start_refusal(config_dir)} It could not be abandoned: {exc}") from exc
+        # Without the record's path, so that the reason and its remedy fit the supervisor's 600-character line.
+        refusal = st.start_refusal(config_dir, name_record=False)
+        raise StartFencedError(f"{refusal} It could not be abandoned: {exc}") from exc
     _log.warning(
         "pg_major_dead_run_abandoned", phase=record.phase.value, discarded=[str(p) for p in plan.discard],
         note="the upgrade stopped before the swap; PostgreSQL 17 starts again and the upgrade runs only on request",
@@ -283,10 +293,8 @@ def _postmaster_pid(data: Path) -> int | None:
         pid = int(first)
     except ValueError:
         pid = 0
-    if pid == 0:
-        raise st.MigrationStateError(
-            f"{lock} names no process, so a PostgreSQL may be running on {data}: remove the file once none is"
-        )
+    if pid == 0 or abs(pid) > _MAX_PID:
+        raise st.MigrationStateError(f"{lock} names no process: remove it once no PostgreSQL is running there")
     return abs(pid)
 
 

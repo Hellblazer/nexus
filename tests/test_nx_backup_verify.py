@@ -674,6 +674,20 @@ def test_a_leftover_that_names_another_data_directory_is_left_alone(
     assert bystander.poll() is None and root.is_dir()
 
 
+@pytest.mark.parametrize(
+    "content", ["", "\n", "4242\n", "4242", "words\n/tmp\n"],
+    ids=["empty", "blank", "one-line", "one-line-unterminated", "words"],
+)
+def test_a_leftover_whose_lock_file_names_no_server_to_check_is_kept(tmp_path: Path, content: str) -> None:
+    """A half-written ``postmaster.pid`` does not say that no server is running."""
+    root = _leftover(tmp_path / "work", _dead_pid(), 0)
+    (root / "data" / "postmaster.pid").write_text(content, encoding="utf-8")
+
+    _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
+
+    assert (root / "data" / "postmaster.pid").read_text(encoding="utf-8") == content
+
+
 def test_a_scratch_directory_whose_verifier_is_alive_is_left_alone(tmp_path: Path) -> None:
     live = _leftover(tmp_path / "work", os.getpid(), 0)
     dead = _leftover(tmp_path / "work", _dead_pid(), 0)

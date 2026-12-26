@@ -317,7 +317,7 @@ def _parse(row: Mapping[str, object], phase: Phase) -> MigrationState:
     # Every write stamps its phase. An absent admission time would read as "never admitted", and a rollback would
     # leave the target's recovery pair in place.
     needed = {phase.value}
-    if phase in (Phase.ADMITTED, Phase.RETAINED, Phase.FINALIZED):
+    if {phase.value, *times} & {Phase.ADMITTED.value, Phase.RETAINED.value, Phase.FINALIZED.value}:
         needed.add(Phase.ADMITTED.value)
     if missing := sorted(needed - times.keys()):
         raise ValueError(f"phase_times has no {', '.join(missing)}")
@@ -746,12 +746,13 @@ def bundle_change_refusal(config_dir: Path, archive: Path | None = None) -> str 
     )
 
 
-def start_refusal(config_dir: Path) -> str | None:
+def start_refusal(config_dir: Path, *, name_record: bool = True) -> str | None:
     """Why no PostgreSQL may be started for *config_dir* now, or ``None``.
 
     Refuses from ``fenced`` until ``admitted`` is recorded and the recovery pair has moved, throughout
     ``rolling_back``, and for a record that cannot be read. The command comes first: the supervisor's last-error
-    line is cut at 600 characters.
+    line is cut at 600 characters. ``name_record=False`` leaves the record's path out, for a caller that appends a
+    reason of its own.
     """
     try:
         state = read_state(config_dir)
@@ -773,5 +774,6 @@ def start_refusal(config_dir: Path) -> str | None:
         remedy = f"Finish it with `{_COMMAND} --apply {named}`, or go back to {state.source_major} with {back}."
     return (
         f"a PostgreSQL {state.source_major} to {state.target_major} upgrade is unfinished, so PostgreSQL was not "
-        f"started. {remedy} Recorded phase: {state.phase.value}; record: {state_path(config_dir)}"
+        f"started. {remedy} Recorded phase: {state.phase.value}"
+        + (f"; record: {state_path(config_dir)}" if name_record else ".")
     )

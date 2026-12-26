@@ -210,7 +210,7 @@ class _ScratchCluster:
 def _stop_postmaster(pgdata: Path) -> str | None:
     """Stop the postmaster serving *pgdata*, by the pid in its ``postmaster.pid``. That pid is signalled only when
     the file names this data directory and the process is a postmaster started on it. None when none is running,
-    else why one may be."""
+    else why one may be (a file that cannot be read or understood is such a case)."""
     from nexus.daemon import service_registry as registry  # noqa: PLC0415 - deferred: heavy import
 
     try:
@@ -222,7 +222,8 @@ def _stop_postmaster(pgdata: Path) -> str | None:
     try:
         pid, datadir = int(lines[0]), Path(lines[1])
     except (IndexError, ValueError):
-        return None
+        # half written, so it does not say that none is running
+        return f"{pgdata / 'postmaster.pid'} does not name a process and its data directory; a server may be running"
     if pid <= 0 or not registry.pid_running(pid):
         return None
     if datadir.resolve() != pgdata.resolve():
