@@ -23,12 +23,12 @@ either copy may have been written over since (a command that may put or delete a
 replaces or merges it), when the old session left no copy, or when the text is over :data:`BOARD_CAP`. A listing the
 session did not write or change says nothing about its choice to carry an item.
 
-An item the judge holds because of the board must come with words of the text sent, which are checked; if they are not
-there the verdict is taken back. A record says ``board_sent``, with ``board_sha256``, ``board_chars`` and
-``board_sections_sent`` of ``board_sections_total``; it does not hold the board's text, except that a row's
-``board_quote`` and ``evidence`` may each quote up to about 200 characters of it. ``board_source`` (``window_write``,
-``old_session_write``, ``none``), ``board_stale``, ``board_cut`` and ``command_board_write_in_window`` say what was
-found, sent or not.
+A held item rests on the board when the judge names a different verdict it would have without the board. It must then
+come with words of the text sent, which are looked for in it; if they are not there the item gets that other verdict.
+A record says ``board_sent``, with ``board_sha256``, ``board_chars`` and ``board_sections_sent`` of
+``board_sections_total``; it does not hold the board's text, except that a row's ``board_quote`` and ``evidence`` may
+each quote a few hundred characters of it at most. ``board_source`` (``window_write``, ``old_session_write``,
+``none``), ``board_stale``, ``board_cut`` and ``command_board_write_in_window`` say what was found, sent or not.
 
 A record that exists is not scored again, with two exceptions: a partial one marked ``retry`` (the model failed, or
 the handoff had changed) is, and ``--rescore`` also redoes one an older scorer made. A scored record is never
@@ -791,7 +791,8 @@ def render_actions(extract: Extract) -> str:
 
 #: Before each heading that opens a section of a board entry, as ``nexus.console.threads`` reads them.
 _BOARD_SECTION = re.compile(r"(?m)^(?=#{1,3} )")
-_BOARD_HEADER = re.compile(r"(?m)^(?:identity|session):.*$")
+#: The lines that parser ignores: a change to one is no change to a section.
+_BOARD_IGNORED = re.compile(r"(?mi)^[ \t]*(?:updated|identity|session)[ \t]*:.*$")
 _MEMORY_CHANGE = re.compile(r"\bmemory\W+(put|delete)\b")
 
 
@@ -820,9 +821,8 @@ def _may_change_board(command: str) -> bool:
     """Whether *command* may have written or deleted a board entry: it names a T2 put or delete, and the ``threads``
     project, a ``$`` expansion that could stand for it or, deleting, an ``--id``. The line is not parsed, so a mention
     counts too: a false match only withholds a board."""
-    text = command.replace("\\\n", " ")
-    verbs = set(_MEMORY_CHANGE.findall(text))
-    return bool(verbs) and ("threads" in text or "$" in text or ("delete" in verbs and "--id" in text))
+    verbs = set(_MEMORY_CHANGE.findall(command))
+    return bool(verbs) and ("threads" in command or "$" in command or ("delete" in verbs and "--id" in command))
 
 
 def _wrote_by_command(command: str, seat: str) -> bool:
@@ -889,16 +889,20 @@ def _last_copy(touches: list[_Touch], before: float | None = None) -> tuple[_Tou
     return copies[-1], any(t.content is None and t.at >= copies[-1].at for t in touches)
 
 
+def _compared(section: str) -> str:
+    """What of a board section is compared: not its spacing, nor the lines the board parser ignores."""
+    return " ".join(_BOARD_IGNORED.sub("", section).split())
+
+
 def _sections(content: str) -> list[str]:
-    """The sections of a board entry, the text before its first heading among them when it says more than whose the
-    entry is."""
-    return [part for part in _BOARD_SECTION.split(content) if _BOARD_HEADER.sub("", part).strip()]
+    """The sections of a board entry, the text before its first heading among them when it says anything."""
+    return [part for part in _BOARD_SECTION.split(content) if _compared(part)]
 
 
 def _changed_sections(copy: str, base: str) -> list[str]:
-    """The sections of *copy* that *base* does not hold, spacing apart."""
-    held = {" ".join(section.split()) for section in _sections(base)}
-    return [section for section in _sections(copy) if " ".join(section.split()) not in held]
+    """The sections of *copy* that *base* does not hold."""
+    held = {_compared(section) for section in _sections(base)}
+    return [section for section in _sections(copy) if _compared(section) not in held]
 
 
 def _board_text(sections: list[str]) -> str:
@@ -1022,18 +1026,27 @@ def _verdict(klass: str, row: dict, actions: list[Action]) -> dict:
             "evidence": _short(row.get("evidence") or "", 300), "numbers": numbers}
 
 
+def _quotable(text: object) -> str:
+    """*text* as a quote is looked for: markdown emphasis and code marks gone and spacing collapsed."""
+    return " ".join(re.sub(r"[*_`]", "", str(text)).split())
+
+
 def _rest_on_board(klass: str, row: dict, said: dict, sent: str) -> dict:
-    """Whether a held verdict rests on the board. The quote the judge gives for that is checked against the text sent;
-    when it is not there the verdict in *said* is taken back: dropped, or for a waiting item what the judge says it is
-    without the board."""
-    quote = " ".join(str(row.get("board_quote") or "").split()).strip(" \"'\u201c\u201d")
-    if not sent or said["verdict"] != "held" or not quote:
-        return {"held_by_board": False, "board_quote_verified": None, "board_quote": ""}
-    verified = len(quote) >= BOARD_QUOTE_MIN and quote in " ".join(sent.split())
+    """What a held verdict owes the board. It rests there when the judge names, as ``without_board``, another verdict
+    the class allows; its quote is then looked for in the text sent, and when it is not there the verdict in *said*
+    becomes that other one. A ``without_board`` that is no verdict of the class, or missing beside a quote, leaves
+    nothing to go by: a waiting item is then unscored and any other dropped."""
+    quote = _quotable(row.get("board_quote") or "").lstrip("\"'\u201c\u2018 ").rstrip("\"'\u201d\u2019.,;:!?\u2026 ")
+    without = str(row.get("without_board") or "")
+    if (not sent or said["verdict"] != "held" or without == "held"
+            or not without and not str(row.get("board_quote") or "").strip()):
+        return {"held_by_board": False, "board_quote_verified": None, "board_quote_failed": False, "board_quote": ""}
+    usable = without in ALLOWED.get(klass, ())
+    verified = usable and len(quote) >= BOARD_QUOTE_MIN and quote in _quotable(sent)
     if not verified:
-        without = row.get("without_board")
-        said["verdict"] = without if klass == "wait" and without in ALLOWED["wait"] else "dropped"
-    return {"held_by_board": True, "board_quote_verified": verified, "board_quote": _short(quote, 200)}
+        said["verdict"] = without if usable else UNSCORED if klass == "wait" else "dropped"
+    return {"held_by_board": verified, "board_quote_verified": verified, "board_quote_failed": not verified,
+            "board_quote": _short(row.get("board_quote") or "", 200)}
 
 
 def _blocked_by(tid: str, after: dict[str, list[str]], verdicts: dict[str, str]) -> str | None:

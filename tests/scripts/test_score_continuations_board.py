@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from nexus.console.threads import _IGNORED_KEYS
 from tests.scripts.test_score_continuations import (
     NEW, NONCE, OLD, T0, FakeModel, FakeStore, Home, _record, _result, _rows, _run, _tool, sc)
 
@@ -177,6 +178,14 @@ def test_a_rewrite_that_changes_no_section_sends_nothing(home, new: str) -> None
     record, prompt = _score(home, _put(60, "a", new), old=[_left(_LEFT)])
     assert sc.NO_BOARD in prompt and _sections(record) == (0, 3)
     assert _recorded(record) == _as_kept_back("window_write")
+
+
+@pytest.mark.parametrize("key", sorted(_IGNORED_KEYS))
+def test_a_rewrite_that_only_bumps_a_line_the_board_ignores_sends_nothing(home, key: str) -> None:
+    left = f"{key}: 1\n## ci\n{key}: 2\nstate: green\n## phase 3\n  {key.title()} : 3\nstate: parked\n"
+    bumped = left.replace("1", "4").replace(": 2", ": 5").replace(" : 3", " : 6\n{key}: 7")
+    record, prompt = _score(home, _put(60, "a", bumped.replace("{key}", key)), old=[_left(left)])
+    assert sc.NO_BOARD in prompt and record["board_sent"] is False and record["board_sections_sent"] == 0
 
 
 def test_the_base_is_the_old_sessions_last_write(home) -> None:
