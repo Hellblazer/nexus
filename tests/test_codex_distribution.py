@@ -77,7 +77,7 @@ def test_proactive_handoff_examples_ship_in_both_plugins(delivered_skills: Path)
     examples = _handoff_examples(source)
     assert _handoff_examples(delivered_skills / "proactive-work/SKILL.md") == examples
     assert examples["offer"]["project"] == examples["list"]["project"] == "handoffs-i123"
-    assert examples["offer"]["title"] != examples["progress"]["title"] == examples["done"]["title"]
+    assert examples["offer"]["title"] != examples["progress"]["title"] == examples["pending"]["title"] == examples["done"]["title"]
     assert examples["list"].get("title", "") == ""
 
 
@@ -118,10 +118,11 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             # examples, scoped to this receiver and a unique assignment.
             handoff = _handoff_examples(delivered_skills / "proactive-work/SKILL.md")
             key = uuid.uuid4().hex
-            args = json.loads(json.dumps(handoff).replace("i123", me).replace("task42", key))
+            origin = json.loads((await call(sender, "tuple_subscriptions"))[0])["subspace"].removeprefix("mailbox/")
+            args = json.loads(json.dumps(handoff).replace("i123", me).replace("i456", origin).replace("task42", key))
             stored, = await call(sender, "memory_put", **args["offer"])
             assert stored.startswith("Stored:"), stored
-            await call(sender, "mailbox_send", to=me, body="older", correlation_id=key)
+            await call(sender, "mailbox_send", to=me, body="older", kind="request", correlation_id=key)
             first, = map(json.loads, await call(owner, "tuple_rd", **request))
             sent, = map(json.loads, await call(sender, "mailbox_send", to=me, body="reply", correlation_id="wanted"))
             assert sent["from"] != me and sent["to"] == me
@@ -140,19 +141,51 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             claim, = map(json.loads, await call(owner, "tuple_in", subspace=mailbox, keys_pattern={"to": me},
                                                claimant=me, lease_s=120))
             assert claim["tuple"]["dims"]["correlation_id"] == key
-            receipt, = await call(owner, "tuple_ack", claim_id=claim["claim_id"], claimant=me)
-            assert receipt.startswith("Acked claim"), receipt
-            assert all(json.loads(r)["id"] != first["id"] for r in await call(owner, "tuple_rd", **request))
+            reply = {"subspace": f"mailbox/{origin}", "keys": {"to": origin},
+                     "dims": {"from": me, "kind": "reply", "correlation_id": key}, "body": "Work remains"}
+            receipt, = await call(owner, "tuple_ack", claim_id=claim["claim_id"], claimant=me, reply=reply)
+            assert receipt.startswith("Acked claim") and "with reply" in receipt, receipt
+            assert [json.loads(r)["id"] for r in await call(owner, "tuple_rd", **request)] == [row["id"]]
+            inbox = json.loads(example.replace("i123", origin))
+            received, = map(json.loads, await call(sender, "tuple_rd", **inbox))
+            assert received["dims"]["correlation_id"] == key and received["body"] == "Work remains"
 
-            # A later turn can discover the offer with only its identity, and
-            # progress updates leave the original sender's record intact.
-            listing, = await call(owner, "memory_get", **args["list"])
-            assert args["offer"]["title"] in listing and args["progress"]["title"] not in listing
-            for step in ("progress", "done"):
+            # Discover the key and return address from storage alone on both resumptions.
+            async def recover(receiver: str) -> tuple[str, str, str]:
+                project = f"handoffs-{receiver}"
+                listing, = await call(owner, "memory_get", project=project)
+                found, = re.findall(r"\boffer-([a-f0-9]{32})\b", listing)
+                offer, = await call(owner, "memory_get", project=project, title="offer-" + found)
+                destination, = re.findall(r"Requester (i[0-9]+)\b", offer)
+                work, = await call(owner, "memory_get", project=project, title="work-" + found)
+                return found, destination, work
+
+            found, destination, work = await recover(me)
+            assert (found, destination) == (key, origin) and work.startswith("Not found:")
+            for step in ("progress", "pending"):
                 result, = await call(owner, "memory_put", **args[step])
                 assert result.startswith("Stored:"), result
-                current, = await call(owner, "memory_get", **args["list"], title=args["progress"]["title"])
-                assert args[step]["content"] in current
+                assert args[step]["content"] in (await recover(me))[2]
+
+            # Execution finished before the interruption. Only delivery remains.
+            found, destination, work = await recover(me)
+            assert "Delivery pending" in work and destination == origin and found == key
+            result = json.loads(json.dumps(handoff["result"]).replace("i123", me).replace("i456", destination)
+                                .replace("task42", found))
+            attempting = args["pending"]["content"].replace("unattempted", "attempting")
+            await call(owner, "memory_put", **{**args["pending"], "content": attempting})
+            assert attempting in (await recover(me))[2]
+            confirmation, = await call(owner, "tuple_out", **result)
+            # Losing the response while the row is live must not duplicate the hand-back.
+            assert "Delivery pending" in (await recover(me))[2]
+            assert await call(owner, "tuple_out", **result) == [confirmation]
+            messages = list(map(json.loads, await call(sender, "tuple_rd", **inbox)))
+            assert [(m["dims"]["correlation_id"], m["body"]) for m in messages] == [
+                (key, "Work remains"), (key, "Verified on issue 73")]
+            assert messages[-1]["id"] == confirmation and messages[-1]["dims"]["kind"] == "reply"
+            done = args["done"]["content"].replace("RESULT_ID", confirmation)
+            await call(owner, "memory_put", **{**args["done"], "content": done})
+            assert done in (await recover(me))[2]
             original, = await call(owner, "memory_get", **args["list"], title=args["offer"]["title"])
             assert args["offer"]["content"] in original
 
