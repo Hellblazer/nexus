@@ -115,13 +115,40 @@ def _has_worker(leader: int) -> bool:
     return any(pid != leader and pid_running(pid) for pid in group_member_pids(leader) or ())
 
 
+def _group_states(pgid: int) -> list[str]:
+    """The ``ps`` state of every member of group *pgid* that has not exited."""
+    out = subprocess.run(
+        ["ps", "-A", "-o", "pgid=", "-o", "stat="], capture_output=True, text=True, check=True, timeout=30,
+        encoding="utf-8",
+    ).stdout
+    rows = (line.split() for line in out.splitlines())
+    return [state for group, state, *_ in rows if int(group) == pgid and not state.startswith("Z")]
+
+
+def _freeze(proc: subprocess.Popen) -> bool:
+    """Stop *proc*'s whole group and wait until every member is stopped; ``False`` when it ended first. One SIGSTOP
+    can miss a child that is still exec'ing (seen on macOS), so it is sent again until none is left running."""
+    from tests._child_process import signal_group  # noqa: PLC0415
+
+    deadline = time.monotonic() + 30
+    while proc.poll() is None:
+        signal_group(proc, signal.SIGSTOP)
+        time.sleep(0.02)
+        states = _group_states(proc.pid)
+        if states and all(state.startswith("T") for state in states):
+            return True
+        assert time.monotonic() < deadline, f"the group would not stop: {states}"
+    return False
+
+
 def _interrupt_copy(config: Path, marker: Path) -> None:
     """Kill pg_upgrade's leader mid copy and leave a copy worker behind, frozen: it cannot finish by itself, so it
     is gone afterwards only if the recovery stopped it."""
     from tests._child_process import signal_group  # noqa: PLC0415
 
     def kill(proc: subprocess.Popen) -> bool:
-        signal_group(proc, signal.SIGSTOP)
+        if not _freeze(proc):
+            return False
         if not _has_worker(proc.pid):
             signal_group(proc, signal.SIGCONT)  # between workers: look again
             return False
@@ -135,13 +162,7 @@ def _interrupt_copy(config: Path, marker: Path) -> None:
 def _hold_copy(config: Path, marker: Path) -> None:
     """Freeze pg_upgrade and its copy workers mid copy: the job is then killed while its pg_upgrade is still
     running. Frozen, so that it cannot finish or die on the closed output pipe before the recovery looks for it."""
-    from tests._child_process import signal_group  # noqa: PLC0415
-
-    def freeze(proc: subprocess.Popen) -> bool:
-        signal_group(proc, signal.SIGSTOP)
-        return True
-
-    _at_recorded_copy(config, marker, freeze)
+    _at_recorded_copy(config, marker, _freeze)
 
 
 def at_boundary(point: str, phase: str, renames: tuple[str, ...]) -> bool:

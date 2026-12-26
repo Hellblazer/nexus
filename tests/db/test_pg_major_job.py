@@ -162,6 +162,30 @@ def test_a_17_that_outlives_the_stop_keeps_the_fence(root, steps, monkeypatch, s
     assert (result.ok, result.phase) == (False, phase), result.message
     assert record(root).phase.value == phase
     assert ("--apply" in result.message) == (phase == "staged")
+    # Once, and with what to do: the server has to be stopped by hand when the job could not.
+    said = [line for line in steps.said if "Could not put the record back" in line]
+    assert len(said) == (1 if phase == "staged" else 0), steps.said
+    if phase == "staged":
+        for text in (said[0], result.message):
+            assert str(root / "postgres") in text and "stop it by hand" in text and "`--rollback`" in text
+
+
+def test_a_cleanup_that_fails_after_the_rollback_is_recorded_does_not_promise_an_abandon(root, steps, monkeypatch):
+    def failing() -> None:
+        def broken(_root: Path) -> None:
+            raise state.MigrationStateError("could not stop the workers")
+
+        monkeypatch.setattr(start_fence, "stop_job_processes", broken)
+        raise RuntimeError("copy broke")
+
+    steps.hooks["copy"] = failing
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.phase) == (False, "rolled_back"), result.message
+    said, = [line for line in steps.said if "could not stop the workers" in line]
+    assert "recorded as rolled back" in said and "`--apply` clears what is left" in said
+    assert "next PostgreSQL start" not in said
 
 
 def test_a_failure_rolls_back_when_nothing_was_running_to_restart(root, steps):
@@ -254,6 +278,33 @@ def test_a_failed_rename_is_reversed_by_the_cutover(root, steps, monkeypatch):
     assert "the swap was rolled back" in result.message.lower()
     assert version(root / "postgres") == "17" and version(root / "postgres.next") == "19"
     assert steps.data() in steps.running and steps.service
+    assert "smoke_live_17" in steps.names()  # search is checked after the service starts, as --rollback does
+
+
+@pytest.mark.parametrize("check", ["passes", "fails"])
+def test_a_rename_reversed_in_a_fresh_run_is_checked_on_17(root, steps, monkeypatch, check):
+    """With nothing running beforehand there is nothing to restart: the check is what starts the service."""
+    real = cutover.replace_with_retry
+    calls = []
+
+    def rename(src, dst, **kwargs):
+        calls.append(src)
+        if len(calls) == 1:
+            raise OSError("the rename failed")
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(cutover, "replace_with_retry", rename)
+    steps.running.clear()
+    steps.service = False
+    if check == "fails":
+        steps.hooks["smoke_live_17"] = fail("17 search failed")
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.phase) == (False, "rolled_back"), result.message
+    assert "smoke_live_17" in steps.names() and "the rename failed" in result.message
+    assert ("17 search failed" in result.message) == (check == "fails")
+    assert steps.service == (check == "passes")
 
 
 def test_a_failed_check_after_admission_is_not_rolled_back(root, steps):

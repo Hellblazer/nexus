@@ -151,6 +151,8 @@ class UpgradeJob:
         #: before it staged, when there is nothing of its own to undo).
         self._made_copy = False
         self._made_tree: bool | None = None
+        #: The data directory a server stayed live on after a failed run's stop, so the fence was kept.
+        self._still_running: Path | None = None
 
     # -- the commands ----------------------------------------------------------
 
@@ -341,6 +343,7 @@ class UpgradeJob:
 
     def _fresh(self, record: MigrationState | None) -> JobResult:
         self._abandon_if_dead(record)
+        failure: Exception | None = None
         with self._spawn_hold() as hold:
             self._check_engine_version()
             with self._pre_fence("error"):
@@ -369,8 +372,14 @@ class UpgradeJob:
             except PgUpgradeRefused:
                 raise
             except Exception as exc:  # noqa: BLE001 - reported with the phase the cleanup left
-                return self._failed(exc)
-        return self._admit()
+                failure = exc
+        if failure is None:
+            return self._admit()
+        record = self._read()
+        assert record is not None
+        if record.phase is Phase.ROLLED_BACK and record.renames:
+            return self._check_reversed(record, failure)
+        return self._failed(failure)
 
     def _stage_and_precheck(self):
         try:
@@ -415,6 +424,7 @@ class UpgradeJob:
         """From ``fenced`` to the four renames. Holds the spawn lock; releases it before anything is restarted. A
         PostgreSQL 17 that this run *started* is stopped again when it fails."""
         quiesced = False  # inside the quiesce, whose exit restarts what it stopped
+        abandoned = False  # the handler inside the quiesce ran it, with the spawn lock still held
         try:
             self._publish("stopping")
             with self.steps.quiesce() as quiet:
@@ -438,6 +448,7 @@ class UpgradeJob:
                     self._copy_validate_swap(record, manifest)
                 except BaseException:
                     with interrupts_held():
+                        abandoned = True
                         self._abandon()
                         if started:
                             self._stop_source()  # before the quiesce restarts what it stopped
@@ -446,14 +457,16 @@ class UpgradeJob:
                 hold.release()
         except ReplaceBlockedError as exc:
             with interrupts_held():
-                self._abandon()
+                if not abandoned:
+                    self._abandon()
                 if started and not quiesced:
                     self._stop_source()
                 hold.release()
             raise PgUpgradeRefused("busy", str(exc)) from None
         except BaseException:
             with interrupts_held():
-                self._abandon()
+                if not abandoned:
+                    self._abandon()
                 if started and not quiesced:
                     self._stop_source()
                 hold.release()
@@ -523,12 +536,27 @@ class UpgradeJob:
             else:
                 # The stop did not take. A running cluster cannot be verified, so the fence stays: the next start
                 # stops it, checks 17 and only then records the run as abandoned.
-                raise MigrationStateError(f"PostgreSQL is still running on {record.data_path} after the stop")
+                self._still_running = record.data_path
+                raise MigrationStateError(
+                    f"PostgreSQL is still running on {record.data_path} after the stop: stop it by hand, then run "
+                    "`--apply` or `--rollback`"
+                )
             self._discard_own(record)
             start_fence.stop_job_processes(self.root)
         except Exception as exc:  # noqa: BLE001 - the next PostgreSQL start abandons the run
             _log.error("pg_major_job_abandon_failed", error=str(exc))
-            self.say(f"Could not put the record back ({exc}). The next PostgreSQL start abandons this run.")
+            if self._recorded_rolled_back():
+                self.say(f"The run is recorded as rolled back, but cleaning up after it failed ({exc}). The next "
+                         "`--apply` clears what is left.")
+            else:
+                self.say(f"Could not put the record back ({exc}). The next PostgreSQL start abandons this run.")
+
+    def _recorded_rolled_back(self) -> bool:
+        try:
+            record = state.read_state(self.root)
+        except MigrationStateError:
+            return False
+        return record is not None and record.phase is Phase.ROLLED_BACK
 
     def _discard_own(self, record: MigrationState) -> None:
         """Remove what this run made beside the install; a copy or a staged tree it found there stays."""
@@ -536,7 +564,7 @@ class UpgradeJob:
             self._discard(record.data_next_path)
         self._put_back_staged()
 
-    def _failed(self, exc: Exception) -> JobResult:
+    def _failed(self, exc: Exception, *, service_up: bool = False) -> JobResult:
         _log.warning("pg_major_job_failed", error=str(exc))
         record = self._read()
         assert record is not None
@@ -555,10 +583,13 @@ class UpgradeJob:
                 what = f"Nothing was changed: PostgreSQL 17 is untouched and {kept}."
         elif record.phase is Phase.ADMITTED:
             what = "PostgreSQL 19 is in place but finishing failed: run `--apply` again."
+        elif self._still_running is not None and record.phase in state.PRE_SWAP_PHASES:
+            what = (f"The upgrade stopped part way and PostgreSQL is still running on {self._still_running}: stop it "
+                    "by hand, then run `--apply` again, or `--rollback`.")
         else:
             what = "The upgrade stopped part way: run `--apply` again."
         message = f"{exc}\n{what} Logs: {self.steps.job_dir}"
-        for note in getattr(exc, "__notes__", ()):
+        for note in () if service_up else getattr(exc, "__notes__", ()):
             if note.startswith(_RESTART_FAILED):
                 self._outcome = "followup_failed"  # the status file must not say the install is back in service
                 message += f"\n{note}\nThe storage service stayed down: start it with `nx daemon service start`."
@@ -581,16 +612,24 @@ class UpgradeJob:
         record = self._read()
         assert record is not None
         if record.phase is Phase.ROLLED_BACK:
-            try:
-                self._start_and_check()
-            except Exception as exc:  # noqa: BLE001 - 17 is restored; both failures are reported
-                self._outcome = "followup_failed"
-                return self._result(record, False, (
-                    f"{failure}\nThe swap was rolled back and PostgreSQL 17 is restored, but its check after the "
-                    f"restart failed too: {exc}\nFix the cause and run `--rollback`, which starts and checks "
-                    f"PostgreSQL 17 again. Logs: {self.steps.job_dir}"
-                ))
+            return self._check_reversed(record, failure)
         return self._failed(failure)
+
+    def _check_reversed(self, record: MigrationState, failure: Exception) -> JobResult:
+        """A swap that was reversed: start the service on 17 and check search, as ``--rollback`` does. The caller
+        has released the spawn lock."""
+        self.say("starting the storage service on PostgreSQL 17 and checking search")
+        self._publish("starting_service")
+        try:
+            self._start_and_check()
+        except Exception as exc:  # noqa: BLE001 - 17 is restored; both failures are reported
+            self._outcome = "followup_failed"
+            return self._result(record, False, (
+                f"{failure}\nThe swap was rolled back and PostgreSQL 17 is restored, but its check after the "
+                f"restart failed too: {exc}\nFix the cause and run `--rollback`, which starts and checks "
+                f"PostgreSQL 17 again. Logs: {self.steps.job_dir}"
+            ))
+        return self._failed(failure, service_up=True)
 
     def _admit(self) -> JobResult:
         self.say("starting the storage service on PostgreSQL 19 and checking it")
@@ -653,7 +692,7 @@ class UpgradeJob:
         observation = Observation(self.root, SOURCE_MAJOR, TARGET_MAJOR)
         observation.start(first, evidence=self.steps.job_dir)
         self._observation, self._outcome = observation, None
-        self._made_copy, self._made_tree = False, None
+        self._made_copy, self._made_tree, self._still_running = False, None, None
         try:
             yield
         except PgUpgradeRefused:

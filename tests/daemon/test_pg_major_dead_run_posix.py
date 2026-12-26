@@ -115,10 +115,11 @@ def test_a_recorded_process_in_its_recorded_directory_is_stopped(cfg: Path, tmp_
 
 
 @contextlib.contextmanager
-def orphaned_worker(cwd: Path) -> Iterator[tuple[int, int]]:
+def orphaned_worker(cwd: Path, *, ignoring_term: bool = False) -> Iterator[tuple[int, int]]:
     """A program that led its own group, forked a worker and died: ``(leader, worker)``. The worker outlives it."""
+    trap = "trap '' TERM; " if ignoring_term else ""  # the worker inherits the ignored signal
     leader = subprocess.Popen(
-        ["sh", "-c", "sleep 60 & echo $!"], cwd=cwd, stdout=subprocess.PIPE, start_new_session=True,
+        ["sh", "-c", f"{trap}sleep 60 & echo $!"], cwd=cwd, stdout=subprocess.PIPE, start_new_session=True,
         text=True, encoding="utf-8",
     )
     try:
@@ -152,6 +153,50 @@ def test_the_workers_of_a_dead_recorded_program_are_stopped(
         assert pid_running(worker) == (works == "elsewhere")
     assert _phase(cfg) is Phase.ROLLED_BACK
     assert not start_fence.job_processes_path(cfg).exists()
+
+
+@pytest.mark.parametrize("failure", ["table_unreadable", "ps_hangs", "survivors"])
+def test_workers_that_cannot_be_dealt_with_keep_the_fence(
+    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: list, failure: str,
+) -> None:
+    record(cfg, Phase.STAGED)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def unreadable(*_args: object, **_kwargs: object) -> list:
+        raise RuntimeError("no process table") if failure == "table_unreadable" else subprocess.TimeoutExpired("ps", 15)
+
+    with orphaned_worker(work) as (leader, worker):
+        start_fence.record_job_process(cfg, leader, work)
+        if failure == "survivors":
+            monkeypatch.setattr(start_fence, "_STOP_GRACE_S", 0.2)
+            monkeypatch.setattr(start_fence, "safe_killpg_group", lambda *_args: None)  # nothing ends them
+            expected = "could not stop the workers"
+        else:
+            monkeypatch.setattr(sr, "all_process_rows", unreadable)
+            expected = "process table cannot be read"
+
+        with pytest.raises(StartFencedError, match=expected):
+            start_fence.refuse_if_fenced(cfg)
+
+        assert pid_running(worker) and _phase(cfg) is Phase.STAGED
+    assert not verified
+
+
+def test_a_worker_that_ignores_the_first_signal_is_killed(
+    cfg: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: list,
+) -> None:
+    record(cfg, Phase.STAGED)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(start_fence, "_STOP_GRACE_S", 0.2)
+    with orphaned_worker(work, ignoring_term=True) as (leader, worker):
+        start_fence.record_job_process(cfg, leader, work)
+
+        start_fence.refuse_if_fenced(cfg)
+
+        assert not pid_running(worker) and _phase(cfg) is Phase.ROLLED_BACK
+
 
 
 def test_a_recorded_pid_now_in_another_directory_is_left_alone(cfg: Path, tmp_path: Path, verified: list) -> None:

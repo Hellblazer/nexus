@@ -296,11 +296,7 @@ def _pg_major_report(config_dir: Path) -> PreconditionReport:
             if action.action is state.Action.FINISH_FINALIZE:
                 left = f"Removing the PostgreSQL 17 copy was interrupted: `{command} --finalize` finishes it."
             elif action.reason:
-                left = (
-                    "The kept PostgreSQL 17 copy is incomplete: `--rollback` cannot use it and `--finalize` refuses "
-                    f"it, so the PostgreSQL bundle stays as it is. If you moved {record.data_retained_path} or "
-                    f"{record.tree_retained_path}, put it back."
-                )
+                left = state.incomplete_copy_notice(record)
             else:
                 left = f"The PostgreSQL 17 copy is kept: after `nx backup`, `{command} --finalize` removes it."
             return PreconditionReport("pg-major", False, True, f"PostgreSQL 19 upgrade is done. {left}")

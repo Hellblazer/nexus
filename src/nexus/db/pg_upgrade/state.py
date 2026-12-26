@@ -718,6 +718,15 @@ def _pair_still_moving(config_dir: Path) -> bool:
     return any(os.path.lexists(pending / name) for name in (pg_bundle_dest(config_dir).name, _PG_SIDECAR_NAME))
 
 
+def incomplete_copy_notice(state: MigrationState) -> str:
+    """What to say about a ``retained`` upgrade whose kept copy is not complete: no command gets past it."""
+    return (
+        f"The kept PostgreSQL {state.source_major} copy is incomplete: `--rollback` cannot use it and `--finalize` "
+        f"refuses it, so the PostgreSQL bundle stays as it is. If you moved {state.data_retained_path} or "
+        f"{state.tree_retained_path}, put it back."
+    )
+
+
 def bundle_change_refusal(config_dir: Path, archive: Path | None = None) -> str | None:
     """Why the extracted bundle tree and the recovery pair of an admitted upgrade may not be changed now, or ``None``.
 
@@ -742,6 +751,11 @@ def bundle_change_refusal(config_dir: Path, archive: Path | None = None) -> str 
     remedy = f"Finalize it with `{_COMMAND} --finalize {named}` first."
     if state.phase is Phase.ADMITTED:
         remedy = f"Finish it with `{_COMMAND} --apply {named}`, then `{_COMMAND} --finalize {named}`."
+    else:
+        with contextlib.suppress(OSError, MigrationStateError):
+            action = next_action(state, observe_layout(state))
+            if action.action is Action.AWAIT_FINALIZE and action.reason:
+                remedy = incomplete_copy_notice(state)
     return (
         f"the PostgreSQL {state.source_major} to {state.target_major} upgrade is not finalized, so the PostgreSQL "
         f"bundle was not changed. {remedy} Recorded phase: {state.phase.value}; record: {state_path(config_dir)}"

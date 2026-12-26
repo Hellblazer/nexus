@@ -12,8 +12,9 @@ import pytest
 
 from nexus.daemon.service_registry import pid_running
 from nexus.util.process_group import group_member_pids, safe_killpg_group
+from tests import _child_process
 from tests._child_process import group_alive
-from tests.daemon._major_fault import at_boundary, crash_at, copy_started
+from tests.daemon._major_fault import _freeze, _group_states, at_boundary, copy_started, crash_at
 
 
 def test_copy_barrier_requires_a_large_relation_in_the_new_cluster(
@@ -158,6 +159,36 @@ raise AssertionError("resumed past barrier")
     finally:
         if seen and pid_running(seen[0]):
             safe_killpg_group(seen[0])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
+def test_a_worker_the_first_stop_missed_is_stopped_by_a_later_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On macOS a group SIGSTOP can miss a child that is still exec'ing. Stood in for by a first stop that reaches
+    the leader only."""
+    sent: list[int] = []
+    real = _child_process.signal_group
+
+    def first_misses(proc: subprocess.Popen, sig: int) -> None:
+        sent.append(sig)
+        os.kill(proc.pid, sig) if len(sent) == 1 else real(proc, sig)
+
+    monkeypatch.setattr(_child_process, "signal_group", first_misses)
+    child = subprocess.Popen(
+        ["sh", "-c", "sleep 60 & echo forked; wait"], stdout=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+
+        assert _freeze(child)
+
+        states = _group_states(child.pid)
+        assert len(sent) > 1 and len(states) == 2 and all(state.startswith("T") for state in states), states
+    finally:
+        safe_killpg_group(child.pid)  # this test's own group
+        child.wait(timeout=10)
+        if child.stdout is not None:
+            child.stdout.close()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")

@@ -146,7 +146,7 @@ def test_an_interrupted_finalize_names_finalize(install, real_job):
 
     assert again.exit_code == 0, again.exception
     assert "[pg-major] pending" not in again.output and "[y/N]" not in again.output
-    assert "interrupted" in again.stdout
+    assert "was interrupted:" in again.stdout
     assert f"{pg_upgrade_command(17, install.root)} --finalize" in again.stdout
 
 
@@ -162,6 +162,10 @@ def test_a_kept_copy_that_is_not_complete_says_what_to_do(install, real_job):
     assert "[pg-major] pending" not in again.output and "[y/N]" not in again.output
     assert "incomplete" in again.stdout and "`--finalize` refuses it" in again.stdout
     assert str(record.data_retained_path) in again.stdout and "put it back" in again.stdout
+    # A refused bundle change says the same, and does not send the user to the finalize that refuses.
+    refusal = state.bundle_change_refusal(install.root)
+    assert refusal is not None and state.incomplete_copy_notice(record) in refusal
+    assert "Finalize it with" not in refusal
     # What the line says is true: finalize refuses this state.
     with pytest.raises(state.IllegalTransition, match="intact retained copy"):
         cutover.finalize(install.root, archive=install.root / "backup", verify_backup=lambda archive: None)

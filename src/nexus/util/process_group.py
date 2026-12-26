@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import os
 import signal as _signal
+import subprocess
 import threading
 import time
 from typing import Any
@@ -258,7 +259,7 @@ def _group_member_rows(pgid: int) -> list[tuple[int, str]] | None:
 
     try:
         table = all_process_rows()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
         return None
     rows: list[tuple[int, str]] = []
     for pid, _age, command in table:
