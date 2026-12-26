@@ -7,6 +7,7 @@ gates over a local release."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -132,9 +133,10 @@ def test_target_19_refuses_a_tag_without_a_postgresql_19_default(world, tag):
         bundle_source(world.cfg, tag, target_major=19)
 
 
-def test_a_target_other_than_19_is_an_error(world):
+@pytest.mark.parametrize("major", [0, 17, 18, 20])
+def test_a_target_other_than_19_is_an_error(world, major):
     with pytest.raises(ValueError, match="19"):
-        bundle_source(world.cfg, _TAG, target_major=17)
+        bundle_source(world.cfg, _TAG, target_major=major)
 
 
 # ── staging ──────────────────────────────────────────────────────────────────
@@ -295,6 +297,61 @@ def test_a_bundle_that_is_not_postgresql_19_is_refused(world, trials):
 
     assert not _next(world).exists()
     assert trials == []
+
+
+#: What a tree's ``pg_ctl --version`` may answer that is not 19: two other majors, and nothing a version can be read
+#: from.
+_NOT_19 = ["17.12", "20.0", "unknown"]
+
+
+def test_a_bundle_that_reports_no_version_is_refused(world, trials):
+    _install_17(world)
+    _release(world, pg_version="unknown")
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="reports no version"):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not _next(world).exists()
+    assert trials == []
+
+
+@pytest.mark.parametrize("actual", _NOT_19)
+def test_a_marked_tree_that_holds_another_major_is_not_reused(world, trials, actual):
+    """The marker names these bytes; the programs in the tree say otherwise."""
+    _install_17(world)
+    _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    (staged.bin_dir / "pg_ctl.py").write_text(f'print("pg_ctl (PostgreSQL) {actual}")\n', encoding="utf-8")
+    (_next(world) / _SENTINEL).write_text("", encoding="utf-8")
+
+    again = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not again.reused
+    assert not (_next(world) / _SENTINEL).exists()
+    assert pg_bundle.bundle_major(again.bin_dir) == 19
+    assert len(trials) == 2
+
+
+@pytest.mark.parametrize("actual", _NOT_19)
+def test_a_cached_19_bundle_that_holds_another_major_is_refused(world, trials, actual):
+    """A stale cache: the download, its receipt and the marked tree all agree, and none of it is PostgreSQL 19."""
+    _install_17(world)
+    _release(world)
+    staged = pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+    wrong = _release(world, pg_version=actual)
+    staged.archive.write_bytes(wrong.read_bytes())
+    receipt = _pending(world) / "nexus-pg.meta.json"
+    meta = json.loads(receipt.read_text(encoding="utf-8"))
+    receipt.write_text(json.dumps({**meta, "sha256": _sha(wrong)}), encoding="utf-8")
+    (staged.bin_dir / "pg_ctl.py").write_text(f'print("pg_ctl (PostgreSQL) {actual}")\n', encoding="utf-8")
+    (_next(world) / pg_bundle._EXTRACT_MARKER).write_text(f"sha256={_sha(wrong)}\n", encoding="utf-8")
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="PostgreSQL 19"):
+        pg_bundle_next.stage_next(world.cfg, tag=_TAG)
+
+    assert not _next(world).exists()
+    assert len(world.downloads) == 1  # it was the cache that was refused
+    assert len(trials) == 1
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("psql failed: no vector"), KeyboardInterrupt()])

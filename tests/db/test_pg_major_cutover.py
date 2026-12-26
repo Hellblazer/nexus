@@ -21,7 +21,7 @@ from nexus.daemon.service_registry import (
 from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import cutover as job
-from nexus.db.pg_upgrade import engine_smoke, source_check, state
+from nexus.db.pg_upgrade import engine_smoke, recovery_pair, source_check, state
 from nexus.db.pg_upgrade.state import IllegalTransition, Phase
 from tests.db._pg_major_fakes import child, job_lock
 
@@ -452,6 +452,118 @@ def test_ordinary_failure_before_admission_reverses_automatically(site, monkeypa
         job.cutover(site, OK)
     assert state.read_state(site).phase is Phase.ROLLED_BACK
     assert live(site) == original
+
+
+@pytest.mark.parametrize("where", ["the_admitted_write", "the_recovery_pair_move"])
+def test_an_ordinary_error_after_admission_is_not_reversed(site, held, monkeypatch, where):
+    """The write reached disk before it raised: the record says ``admitted``, so the resume table's answer is to
+    finish admission. Nothing turns round without the user's flag."""
+    original = live(site)
+
+    def fail(*_args, **_kwargs):
+        raise OSError(5, "io error after admission")
+
+    with monkeypatch.context() as m, pytest.raises(OSError, match="after admission"):
+        if where == "the_admitted_write":
+            write = state._write
+
+            def admitted_then_fail(root, record):
+                saved = write(root, record)
+                return fail() if record.phase is Phase.ADMITTED else saved
+
+            m.setattr(state, "_write", admitted_then_fail)
+        else:
+            m.setattr(recovery_pair, "replace_with_retry", fail)
+        job.cutover(site, OK)
+
+    found = state.read_state(site)
+    assert found.phase is Phase.ADMITTED
+    assert not [name for name in found.renames if name.startswith("undo_")]
+    assert (site / "postgres/PG_VERSION").read_text() == "19"
+    assert (site / "postgres.pg17/PG_VERSION").read_text() == "17"
+    assert state.start_refusal(site)  # the recovery pair has not moved
+    with pytest.raises(IllegalTransition, match="every write"):
+        job.rollback(site)
+
+    assert job.cutover(site).phase is Phase.ADMITTED
+    assert live(site)["archive"] == b"new"
+    assert (site / "service/pg17-retained" / pg_bundle_asset_name()).read_bytes() == original["archive"]
+    assert state.start_refusal(site) is None
+
+
+def test_a_backup_taken_at_the_admission_instant_is_not_after_it(site, held):
+    retain(site, held)
+
+    with pytest.raises(IllegalTransition, match="post-admission"):
+        finalize(site, created_at=state.read_state(site).admitted_at)
+
+    assert state.read_state(site).finalize_started_at is None
+    assert (site / "postgres.pg17").is_dir()
+
+
+# -- refusals of the job's own steps ------------------------------------------
+
+
+@pytest.mark.parametrize("step", ["cutover", "rollback"])
+def test_a_file_where_an_upgrade_directory_belongs_refuses(site, held, step):
+    (site / "service/pg17-retained").write_text("not a directory")
+    before, record = live(site), state.read_state(site)
+
+    with pytest.raises(IllegalTransition, match="unsafe upgrade path"):
+        getattr(job, step)(site)
+
+    assert live(site) == before and state.read_state(site) == record
+
+
+def test_a_data_directory_inside_the_bundle_tree_refuses(site, held):
+    """The tree's renames would carry the data directory with them."""
+    nested = site / "pg-bundle/postgres"
+    (site / "postgres").rename(nested)
+    (site / "postgres.next").rename(nested.with_name("postgres.next"))
+    (site / "pg_credentials").write_text(f"PG_DATA={nested}\n")
+    row = json.loads(state.state_path(site).read_text())
+    row["data_path"] = str(nested)
+    state.state_path(site).write_text(json.dumps(row))
+
+    with pytest.raises(IllegalTransition, match="overlapping upgrade directories"):
+        job.cutover(site, OK)
+
+    assert (nested / "PG_VERSION").read_text() == "17"
+
+
+def test_a_directory_that_appears_at_a_rename_target_is_not_replaced(site, held, monkeypatch):
+    """POSIX renames over an empty directory, so only the check keeps it."""
+    note = state.record_rename
+    intruder = site / "postgres.pg17"
+
+    def appears(root, step):
+        saved = note(root, step)
+        intruder.mkdir()
+        return saved
+
+    monkeypatch.setattr(state, "record_rename", appears)
+    with pytest.raises(IllegalTransition) as refused:
+        job.cutover(site, OK)
+
+    assert "refusing to replace" in str(refused.value.__context__ or refused.value)
+    assert list(intruder.iterdir()) == []
+    assert (site / "postgres/PG_VERSION").read_text() == "17"
+
+
+def test_cutover_from_validated_needs_a_verdict(site, held):
+    before, record = live(site), state.read_state(site)
+
+    with pytest.raises(IllegalTransition, match="fresh validation verdict"):
+        job.cutover(site)
+
+    assert live(site) == before and state.read_state(site) == record
+
+
+def test_the_service_is_not_started_from_a_phase_that_has_not_admitted(site, held):
+    held.release()
+
+    with pytest.raises(IllegalTransition, match="cannot start the upgraded service from validated"):
+        job.start_and_verify(site, smoke=lambda major: pytest.fail("not admitted"))
 
 
 def test_mismatched_retained_major_refuses_deletion(site, held):

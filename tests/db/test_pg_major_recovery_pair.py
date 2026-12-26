@@ -226,3 +226,70 @@ def test_each_rename_is_flushed_in_both_parents(world: PairWorld, monkeypatch: p
             assert events[index + 2:index + 4] == [
                 ("sync", events[index + 1][1]), ("sync", events[index][1]),
             ]
+
+
+def test_a_pair_that_has_started_moving_does_not_pass_preflight(world: PairWorld) -> None:
+    recovery_pair.move_pair(world.config, world.record, forward=True)
+
+    with pytest.raises(state.MigrationStateError, match="already started moving"):
+        recovery_pair.preflight_pair(world.config, world.record)
+
+    assert world.pairs() == world.expected(forward=True)
+
+
+def test_a_file_that_appears_at_a_destination_is_not_overwritten(
+    world: PairWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rename = recovery_pair.replace_with_retry
+    late = world.receipt(world.retained)  # the second move's destination
+
+    def another_writer(src: Path, dst: Path) -> None:
+        rename(src, dst)
+        if not late.exists():
+            late.write_bytes(b"not the migration's")
+
+    monkeypatch.setattr(recovery_pair, "replace_with_retry", another_writer)
+
+    with pytest.raises(state.MigrationStateError, match="already occupied"):
+        recovery_pair.move_pair(world.config, world.record, forward=True)
+
+    assert late.read_bytes() == b"not the migration's"
+    assert world.receipt(world.active).read_bytes() == world.source_receipt
+
+
+def test_an_archive_that_cannot_be_read_refuses_without_mutation(
+    world: PairWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def denied(_path: Path) -> str:
+        raise PermissionError(13, "denied")
+
+    before = world.pairs()
+    monkeypatch.setattr(recovery_pair, "compute_sha256", denied)
+
+    with pytest.raises(state.MigrationStateError, match="cannot read the PostgreSQL recovery pair"):
+        recovery_pair.move_pair(world.config, world.record, forward=True)
+
+    assert world.pairs() == before
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"\xff\xfe", b"[" * 100_000],
+                         ids=["empty", "torn", "binary", "deeply-nested"])
+def test_a_receipt_that_cannot_be_parsed_refuses_without_mutation(world: PairWorld, content: bytes) -> None:
+    world.receipt(world.pending).write_bytes(content)
+    before = world.pairs()
+
+    with pytest.raises(state.MigrationStateError, match="cannot read the PostgreSQL recovery receipt"):
+        recovery_pair.move_pair(world.config, world.record, forward=True)
+
+    assert world.pairs() == before
+
+
+@pytest.mark.parametrize("content", ['{}', '""', "42", "null", "[]"])
+def test_a_receipt_that_names_nothing_refuses_without_mutation(world: PairWorld, content: str) -> None:
+    world.receipt(world.pending).write_text(content, encoding="utf-8")
+    before = world.pairs()
+
+    with pytest.raises(state.MigrationStateError, match="must name"):
+        recovery_pair.move_pair(world.config, world.record, forward=True)
+
+    assert world.pairs() == before
