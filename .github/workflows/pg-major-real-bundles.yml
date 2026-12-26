@@ -1,0 +1,96 @@
+name: PG major real bundles (linux-arm64)
+
+# Runs the 14-cell real-bundle PG17->19 major-upgrade harness on a GitHub-hosted linux-arm64 runner (nexus-3rc7t.26,
+# Gate 1 of the PG19 release gates). The harness is tests/daemon/test_pg_major_real_bundles.py: it downloads and
+# sigstore-verifies its engine and PG bundles itself, so no tenant or service jar is needed (NX_TEST_T2_SUBSTRATE=none).
+#
+# TRIGGERS. Dispatch for a run on any ref, or a push to the bring-up branch that changes this file. The branch filter
+# keeps the push trigger off develop and every other branch; after merge the workflow stays dispatch-only in effect,
+# because no push to develop touches this file path.
+#
+# RUNNER. ubuntu-24.04-arm is GitHub-hosted and free for this public repository. Nothing else in CI runs the
+# integration harness on arm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label for the run
+        type: choice
+        options:
+          - ubuntu-24.04-arm
+          - ubuntu-latest
+        default: ubuntu-24.04-arm
+  push:
+    branches:
+      - feature/nexus-3rc7t.26-arm64-cells
+    paths:
+      - .github/workflows/pg-major-real-bundles.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-major-real-bundles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cells:
+    name: Real-bundle PG17->19 cells (linux-arm64)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 90
+    env:
+      # No tenant and no service jar: the harness boots its own engine and bundles, and its storage-touch guard is
+      # not opted in (tests/conftest.py, _storage_touch_guard.optin_selected).
+      NX_TEST_T2_SUBSTRATE: none
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Record runner architecture
+        run: |
+          set -euo pipefail
+          echo "arch=$(uname -m) cpus=$(nproc) os=$(. /etc/os-release && echo "$PRETTY_NAME")"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        with:
+          # uv is pinned to match the other workflows: a bump is a deliberate change.
+          version: "0.14.0"
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Prime bge-768 ONNX (cache or self-hosted asset)
+        uses: ./.github/actions/prime-bge-onnx
+
+      - name: Install project + dev deps
+        run: uv sync --group dev
+
+      - name: Run the 14 real-bundle cells
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run pytest -m integration -o faulthandler_timeout=180 -v \
+            tests/daemon/test_pg_major_real_bundles.py \
+            --junitxml=cells.xml 2>&1 | tee pytest.log
+
+      - name: "Non-vacuity: exactly 14 cells, all passed, none skipped"
+        # A green pytest exit is not enough: a mass skip would pass it. The junit counts are the verdict
+        # (scripts/ci_junit_verdict.py, the same judge as ci.yml's real-PID-namespace leg).
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python scripts/ci_junit_verdict.py cells.xml --expect 14
+
+      - name: Upload the junit report and the log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: pg-major-real-bundles-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            cells.xml
+            pytest.log
+          if-no-files-found: warn
+          retention-days: 14
