@@ -524,8 +524,8 @@ def test_a_partial_report_over_the_widest_selection_keeps_its_items_and_a_whole_
     cb.add_owed(directory, repo, {"tip": earlier, "base": base, "to": "i7", "at": time.time(), "why": "deferred"})
     code, verdict, text = _run(directory, repo, earlier, tip, tree2, nx_path, "i9")
     assert verdict["result"] == "findings" and verdict["exit_code"] == 1, f"{verdict}\n{text[-3000:]}"
-    # the owed mail reproduces the owed push's range, this push's mail its own
-    for to, since, item in (("i7", base, "tests/test_probe_b.py:1"), ("i9", earlier, "tests/test_probe_c.py:1")):
+    # the owed mail reproduces the owed push's range, this push's mail the range its scan used (from the owed base); here both start at base
+    for to, since, item in (("i7", base, "tests/test_probe_b.py:1"), ("i9", base, "tests/test_probe_c.py:1")):
         (body,) = _mails_to(log, to)
         line = "reproduce: " + cb.selection_command(since, tip)
         assert item in body and "PARTIAL" in body, body

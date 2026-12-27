@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Run a pass/fail pytest check in report mode (RDR-258 Phase 1, nexus-2jomg.2).
 
-    python3 scripts/class_a_report.py --name <check> --min-tests <n> [--require PREFIX=N ...] [--items-out FILE]
+    python3 scripts/class_a_report.py --name <check> --min-tests <n> [--require PREFIX=N ...] [--require-from-ci] [--items-out FILE]
         [--summary FILE] [--surefire DIR] -- <pytest command...>
 
 A class-A check with no value and no alarm line (the docs-reference-rot test, module_seam) never fails develop. This wraps
@@ -36,6 +36,9 @@ Java gates. ``--surefire DIR`` reads a JUnit run the same way: the command (``./
 is ``<fully qualified class>::<method>``, so a ``--require`` PREFIX is a class name (``dev.nexus.service.db.TenantKeyedStateGateTest=4``), and the
 check an item belongs to is the class's simple name. Everything else, the listing, the summary and the exit codes, is as for pytest; the run's
 own exit code is mvn's (1 for a red test or a build failure).
+
+``--require-from-ci`` adds the floors of the ``test-class-a-report`` step of the current directory's ci.yml for the class_a test files the command
+names (``_push_check_class_a.floors_for_args``): the push job's hand-run line uses it, where the floors written out would not fit in a mail.
 
 The summary goes to ``--summary``, else to ``$GITHUB_STEP_SUMMARY`` when set, else nowhere.
 
@@ -344,11 +347,14 @@ def main(argv: list[str] | None = None) -> int:
     _say(START_LINE)
     sys.stdout.flush()
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0],
-                                     usage="%(prog)s --name NAME --min-tests N [--require PREFIX=N ...] [--items-out FILE] [--summary FILE] [--surefire DIR] -- COMMAND...")
+                                     usage="%(prog)s --name NAME --min-tests N [--require PREFIX=N ...] [--require-from-ci] [--items-out FILE] [--summary FILE] "
+                                           "[--surefire DIR] -- COMMAND...")
     parser.add_argument("--name", required=True, help="the report's name, as the log and the annotations print it")
     parser.add_argument("--min-tests", required=True, type=int, help="fewer tests than this passing or failing is a failed report, not a pass")
     parser.add_argument("--require", action="append", default=[], type=parse_require, metavar="PREFIX=N",
                         help="at least N examined tests whose node id starts with PREFIX (one check's floor; repeatable)")
+    parser.add_argument("--require-from-ci", action="store_true",
+                        help="also require the floors ci.yml's test-class-a-report step has for the class_a test files the command names")
     parser.add_argument("--items-out", type=Path, default=None, help="write the failing items, counts and floors as JSON here")
     parser.add_argument("--summary", type=Path, default=None, help="append the markdown summary here (default: $GITHUB_STEP_SUMMARY)")
     parser.add_argument("--surefire", type=Path, default=None, metavar="DIR",
@@ -359,7 +365,14 @@ def main(argv: list[str] | None = None) -> int:
     if not command:
         parser.error("no pytest command after --")
     summary = args.summary or (Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None)
-    return run_report(args.name, args.min_tests, command, summary, args.require, args.items_out, args.surefire)
+    require = list(args.require)
+    if args.require_from_ci:
+        import _push_check_class_a as push_leg  # noqa: PLC0415 -- beside this script, stdlib only; needed for this flag alone
+        try:
+            require += push_leg.floors_for_args(Path.cwd(), command)
+        except ValueError as exc:       # as the push job: said, and the run goes on with --min-tests alone
+            _say(f"::warning title=class-A {args.name}::the --require floors cannot be read ({exc}); no floor from ci.yml applies")
+    return run_report(args.name, args.min_tests, command, summary, require, args.items_out, args.surefire)
 
 
 if __name__ == "__main__":

@@ -165,18 +165,32 @@ def floors_for(all_floors: list[tuple[str, int]], files: list[str]) -> list[tupl
     return kept
 
 
+def floors_for_args(tree: Path, args: list[str]) -> list[tuple[str, int]]:
+    """:func:`floors_for` for a hand run of *tree* whose command names *args*: the class_a test files among them, a directory (``tests``, what a
+    selection of everything prints) standing for every file under it. The reproduce line of a mail asks for these (``--require-from-ci``), so
+    that it does not list them. Raises what :func:`floors` raises."""
+    names: list[str] = []
+    for arg in args:
+        if arg == "tests" or arg.startswith("tests/"):
+            path = tree / arg
+            names += [p.relative_to(tree).as_posix() for p in path.rglob("*.py")] if path.is_dir() else [arg]
+    return floors_for(floors(tree), _marked_files(tree, names))
+
+
 # ── the command ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def command(interpreter: list[str], pytest_base: tuple[str, ...], files: list[str], kept: list[tuple[str, int]]) -> list[str]:
+def command(interpreter: list[str], pytest_base: tuple[str, ...], files: list[str], kept: list[tuple[str, int]], *,
+            from_ci: bool = False) -> list[str]:
     """The reporter call the leg runs, with *interpreter* in front of the reporter and of pytest: the one place it is built, so the
-    reproduce line of a note, of a report and of ``--plan`` is this command and not a paraphrase of it."""
+    reproduce line of a note, of a report and of ``--plan`` is this command and not a paraphrase of it. *from_ci* has the reporter read the floors
+    itself instead of taking *kept*."""
     return [*interpreter, REPORTER, "--name", REPORT_NAME, "--min-tests", "1", *[a for p, n in kept for a in ("--require", f"{p}={n}")],
-            "--", *interpreter, *pytest_base, "-m", "class_a", *files]
+            *(["--require-from-ci"] if from_ci else []), "--", *interpreter, *pytest_base, "-m", "class_a", *files]
 
 
-def reproduce(pytest_base: tuple[str, ...], files: list[str], kept: list[tuple[str, int]]) -> str:
+def reproduce(pytest_base: tuple[str, ...], files: list[str], kept: list[tuple[str, int]], *, from_ci: bool = False) -> str:
     """The command that runs the job's scan by hand in a checkout at the tip, with the substrate pin the job sets."""
-    return f"{SUBSTRATE} {shlex.join(command(['uv', 'run', 'python'], pytest_base, files, kept))}"
+    return f"{SUBSTRATE} {shlex.join(command(['uv', 'run', 'python'], pytest_base, files, kept, from_ci=from_ci))}"
 
 
 # ── the report ────────────────────────────────────────────────────────────────────────────────────────────────────────────

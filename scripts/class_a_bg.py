@@ -28,12 +28,14 @@ another ``job`` command, so the lifetime handling is that job's, not a copy of i
 * every push that was not judged is told so, and OWED a report: superseded, ``deferred``, gave up on the flight lock, nowhere to run it, a remote run
   that was ``unverified``, ``aborted``, a job that could not run, and a PARTIAL run (the reporter exited non-zero). Never a ``timeout``, whose mail says
   it is not owed. One path (:class:`Unjudged`) records the entry and words the mail, with a ``reproduce:`` line (the reporter command, or the selection
-  command when no file list exists or the reporter command is longer than ``REPRODUCE_BYTES``), after the items where there are any, and with the
-  checkout to run it in; a mail over the mailbox's limit is cut above that line (:func:`_cut`);
+  command when no file list exists or the reporter command is longer than ``REPRODUCE_BYTES``: it selects the range the scan used and applies the
+  floors of ci.yml), after the items where there are any, and with the checkout to run it in; a mail over the mailbox's limit keeps that line whole,
+  cuts what precedes it at its end and an output tail after it at its beginning (:func:`_cut`);
 * the owed file holds its tip, base and identity. The next job whose tip contains it scans from the merge base of the owed bases and its own, mails
-  the items in the files that push changed to its identity, and removes the entry once that mail is sent, or, when the run judged everything, when
+  the items in the files that push changed, with a ``reproduce:`` line, to its identity, and removes the entry once that mail is sent, or, when the run judged everything, when
   there is nothing to send. An entry whose commits are gone, one older than three days and one beyond the newest ``OWED_KEEP`` are told that no
-  report will be made, and removed once told, never before (the owed file is pruned after ``stage0_handover.KEEP_OWED_SECONDS``, not three days);
+  report will be made, and removed once told, never before (the owed file is pruned after ``stage0_handover.KEEP_OWED_SECONDS``, not three days). A
+  removal that cannot be written is in the verdict's ``owed_error``, because a later job mails that push again;
 * the job's git commands run against the repository's git common directory, resolved when it starts, which is also its working directory: the pushing
   worktree is usually one-shot and may be removed while the job waits;
 * a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter.
@@ -64,8 +66,8 @@ What it does, in the tip's tree (``_push_check_class_a``): the test files the pu
 ``class-a-report``, the first line saying it is the push job's machine-generated report): the items in a file the push changed in full, marked
 ``[in a file you changed]`` (PATH-BASED: it says nothing about whether this diff caused the item); the items in files it did not change
 (``[in a file you did not change]``) in full only when that set differs from the last one mailed to that identity (kept in the private directory) or
-that mail is a day old (``SEEN_TTL_S``), else one count line, and no mail at all when there is nothing new; a clean scan clears the set, and while it
-is not empty every stage 0 prints ``N class-A items at base, last mailed <age> ago``. Every push that was not judged is mailed a note (with the output
+that mail is a day old (``SEEN_TTL_S``), else one count line, and no mail at all when there is nothing new; only the items a mail held are kept as
+mailed, and those not yet mailed come first in the next; a clean scan clears the set, and while there are such items every stage 0 prints ``N class-A items at base, last mailed <age> ago``. Every push that was not judged is mailed a note (with the output
 tail where there is one). The
 launcher resolves the identity from ``nx identity show`` in the pusher's own session, before the push lock, because the job runs in none; with none,
 the launch prints ``no mailbox: class-A results go to <log>``, and the next stage 0 announces any unmailed verdict (``PUSH_CLASS_A_UNMAILED``). The
@@ -116,6 +118,7 @@ SEEN_TTL_S = 24 * 3600             # the items in files the pushes did not chang
 OWED_KEEP = 20                      # at most this many owed pushes are remembered, each for three days at most
 OWED_TTL_S = 3 * 24 * 3600
 MAIL_KIND = "class-a-report"
+CUT = "...(cut)"
 OWED_NOTE = "This push's range is owed to the next class-A job, which mails what it finds in the files it changed."
 NOT_OWED_NOTE = "This push's range could NOT be recorded as owed, so no later job will report it."
 TIMEOUT_NOTE = "This push is not owed a later report: a run that passed its bound is not run again."
@@ -249,13 +252,27 @@ def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, dire
 # ── the mail ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def _cut(text: str, limit: int = MAIL_BYTES) -> str:
-    """*text* within *limit* bytes. The ``reproduce:`` line, with the checkout line under it, is kept whole at the end: the rest is what is cut."""
-    if len(text.encode("utf-8")) <= limit:
+    """*text* within *limit* bytes. The ``reproduce:`` line, with the checkout line under it, is kept whole. What precedes it is cut at its end; what
+    follows it (a note's output tail) is cut at its beginning, because a crash says what broke in its last lines."""
+    def size(part: str) -> int:
+        return len(part.encode("utf-8"))
+
+    if size(text) <= limit:
         return text
     found = _REPRODUCE_BLOCK.search(text)
-    keep = found.group(0) if found else ""
-    rest = text[:found.start()] + text[found.end():] if found else text
-    return rest.encode("utf-8")[:limit - 20 - len(keep.encode("utf-8"))].decode("utf-8", "ignore") + "\n...(cut)" + keep
+    head, keep, tail = (text[:found.start()], found.group(0), text[found.end():]) if found else (text, "", "")
+    room = limit - size(keep) - 2 * size(f"\n{CUT}\n")
+    tail_room = max(room - size(head), min(size(tail), room // 2))
+    if size(head) > room - tail_room:
+        head = head.encode("utf-8")[:room - tail_room].decode("utf-8", "ignore") + f"\n{CUT}"
+    if size(tail) > tail_room:
+        tail = f"\n{CUT}\n" + tail.encode("utf-8")[-tail_room:].decode("utf-8", "ignore")
+    return head + keep + tail
+
+
+def _composed(body: str) -> str:
+    """The text ``nx tuple out`` is given for *body*: the one place it is built, so what a mail held can be read back (:func:`told_ids`)."""
+    return _cut(f"{HEADLINE}\n{body}")
 
 
 def send_mail(nx: str, to: str, tip: str, body: str) -> str:
@@ -266,7 +283,7 @@ def send_mail(nx: str, to: str, tip: str, body: str) -> str:
     nonce = f"class-a-{tip[:12]}-{int(time.time())}-{hashlib.sha1(f'{to}{chr(10)}{body}'.encode()).hexdigest()[:12]}"
     try:
         command = [nx, "tuple", "out", f"mailbox/{to}", "--key", f"to={to}", "--nonce", nonce, "--dim", f"from={to}", "--dim", f"kind={MAIL_KIND}",
-                   "--dim", "address_kind=identity", "--body", _cut(f"{HEADLINE}\n{body}")]
+                   "--dim", "address_kind=identity", "--body", _composed(body)]
         done = subprocess.run(command, capture_output=True, text=True, timeout=MAIL_TIMEOUT_S, check=False, env=gate._env())
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
         return f"not mailed: {type(exc).__name__}: {exc}"
@@ -280,7 +297,7 @@ def findings_mail(tip: str, files: list[str], items: list[str], paths: set[str],
     nothing new among the others there is no mail (""). *status* (a partial run's) goes right after the first line, where a long mail is not cut;
     *command* (:func:`reproduce_text`) goes last, after the items."""
     mine = [i for i in items if lib.changed_file_item(i, paths, texts)]
-    others = [i for i in items if i not in mine]
+    others = sorted((i for i in items if i not in mine), key=lambda i: lib.item_id(i) in seen)     # stable: what was never mailed comes first
     other_ids = sorted({lib.item_id(i) for i in others})
     new = bool(others) and set(other_ids) != seen
     if not mine and not new:
@@ -297,13 +314,22 @@ def findings_mail(tip: str, files: list[str], items: list[str], paths: set[str],
     return "\n".join(body), other_ids
 
 
+def told_ids(body: str, items: list[str], paths: set[str], texts: dict[str, str] | None, other_ids: list[str], seen: set[str]) -> list[str]:
+    """Those of *other_ids* the identity has now been told: the ones in *seen*, and the ones whose every line is whole in the mail made of *body*.
+    An item the mail cut away stays untold, so the next report lists it first."""
+    held = set(_composed(body).split("\n"))
+    missing = {lib.item_id(item) for item, line in zip(items, lib.marked_items(items, paths, texts)) if line not in held}
+    return [i for i in other_ids if i in seen or i not in missing]
+
+
 def note_mail(tip: str, result: str, detail: str) -> str:
     return f"class-a report for {tip[:12]} did not finish ({result}): {detail}"
 
 
 def selection_command(base: str, tip: str) -> str:
-    """The reproduce line when there is no file list: the job's selection and scan of *base*..*tip*, run by hand in a checkout at *tip*."""
-    scan = lib.reproduce(gate.PYTEST_BASE, [], [])
+    """The reproduce line when there is no file list: the job's selection and scan of *base*..*tip*, run by hand in a checkout at *tip*. The floors
+    are read there from ci.yml (``--require-from-ci``): listed here they would be longer than a mail."""
+    scan = lib.reproduce(gate.PYTEST_BASE, [], [], from_ci=True)
     # The note goes on its own line: an interactive zsh would hand a trailing `#` comment to pytest as arguments.
     return f"{scan} $(uv run python scripts/select_affected_tests.py --full-closure --base {base})\n(run it in a checkout of {tip[:12]})"
 
@@ -423,9 +449,10 @@ def add_owed(directory: Path, repo: Path, entry: dict) -> bool:
         return _write_owed(directory, repo, [*(r for r in _owed_rows(directory, repo) if r["tip"] != entry["tip"]), entry])
 
 
-def drop_owed(directory: Path, repo: Path, tips: set[str]) -> None:
+def drop_owed(directory: Path, repo: Path, tips: set[str]) -> bool:
+    """Remove the entries of *tips*; False when the file could not be written."""
     with _OwedLock(directory, repo):
-        _write_owed(directory, repo, [r for r in _owed_rows(directory, repo) if r["tip"] not in tips])
+        return _write_owed(directory, repo, [r for r in _owed_rows(directory, repo) if r["tip"] not in tips])
 
 
 def lost_owed(directory: Path, repo: Path) -> list[dict]:
@@ -437,10 +464,10 @@ def lost_owed(directory: Path, repo: Path) -> list[dict]:
         return [r for r in rows if r not in kept]
 
 
-def drop_lost(directory: Path, repo: Path, entries: list[dict]) -> None:
-    """Remove exactly *entries*: a newer entry of the same tip stays."""
+def drop_lost(directory: Path, repo: Path, entries: list[dict]) -> bool:
+    """Remove exactly *entries*: a newer entry of the same tip stays. False when the file could not be written."""
     with _OwedLock(directory, repo):
-        _write_owed(directory, repo, [r for r in _owed_rows(directory, repo) if r not in entries])
+        return _write_owed(directory, repo, [r for r in _owed_rows(directory, repo) if r not in entries])
 
 
 def lost_mail(entry: dict) -> str:
@@ -583,9 +610,11 @@ def _log_size(log: Path) -> int:
         return 0
 
 
-def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None = None, partial: str = "") -> str:
-    """The mail for an owed push (:func:`read_owed`): the items in the files THAT push changed, from a later tip's run, or "". *partial*, set for
-    a run that did not judge everything, is the reproduce text of that push's range (:func:`reproduce_text`)."""
+def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None, reproduce: str,
+              partial: bool = False) -> str:
+    """The mail for an owed push (:func:`read_owed`): the items in the files THAT push changed, from a later tip's run, or "". *reproduce* is the
+    reproduce text of that push's range (:func:`reproduce_text`), which goes last: the entry is dropped once this is sent, so it is how the items a
+    cut mail could not hold are found. *partial* says the run did not judge everything."""
     mine = [i for i in items if lib.changed_file_item(i, entry_paths, texts)]
     if not mine:
         return ""
@@ -607,8 +636,7 @@ def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], te
     head = (f"class-a report for your push {entry['tip'][:12]}: {why}, so this is the report of the newer tree. "
             f"{len(mine)} class-A item(s) in files your push changed (the mark is path-based):")
     note = ["That run was PARTIAL, so this list may be incomplete."] if partial else []
-    again = [f"reproduce: {partial}"] if partial else []
-    return "\n".join([head, *note, *lib.marked_items(mine, entry_paths, texts), *again])
+    return "\n".join([head, *note, *lib.marked_items(mine, entry_paths, texts), f"reproduce: {reproduce}"])
 
 
 class Unjudged:
@@ -617,11 +645,12 @@ class Unjudged:
     def __init__(self, directory: Path, repo: Path, tip: str, base: str, to: str, result: dict) -> None:
         self.directory, self.repo, self.tip, self.base, self.to, self.result = directory, repo, tip, base, to, result
         self.command = ""                                      # the reporter command, once the files are known
+        self.scan_base = base                                  # what the selection started from: older than base when earlier pushes are owed
         self.recorded = False
 
     @property
     def reproduce(self) -> str:
-        return reproduce_text(self.command, self.base, self.tip)
+        return reproduce_text(self.command, self.scan_base, self.tip)
 
     def owe(self, why: str) -> bool:
         """The next job owes this push its report; False when that could not be recorded."""
@@ -653,10 +682,10 @@ def _kept_floors(tree: Path, files: list[str]) -> tuple[list[tuple[str, int]], s
 
 
 def _scan(repo: Path, tip: str, path: Path, files: list[str], kept: list[tuple[str, int]], floor_note: str, paths: set[str], log: Path,
-          keep: tuple[int, ...], deadline: float, result: dict, route: str, lab_remote: str, seen: set[str], seen_out: list[str],
+          keep: tuple[int, ...], deadline: float, result: dict, route: str, lab_remote: str, seen: set[str], seen_out: dict,
           owed: list[tuple[dict, set[str]]], extra: list[tuple[str, str, str]], push: Unjudged) -> tuple[int, str]:
     """Run the reporter over *files* in the tip's tree (*path*): ``(the job's exit code, the mail to send or "")``; fills *result*; the ids of the
-    items in files the push did not change go to *seen_out* when a findings mail is to be sent; *extra* gets ``(the owed tip, identity, mail)`` for
+    items in files the push did not change go to *seen_out* (those the identity has been told, and how many there are) when a findings mail is to be sent; *extra* gets ``(the owed tip, identity, mail)`` for
     each push in *owed* (its entry and the paths it changed) that has an item in a file it changed. A run that did not judge everything goes
     through *push*."""
     if not (path / lib.REPORTER).exists():
@@ -699,15 +728,15 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], kept: list[tuple[s
     elif code != 0:
         note, problem = f"crash-exit-{code}", f"the reporter or pytest crashed (exit {code}). Its last output:\n{gate.output_tail(out)}"
     for entry, entry_paths in owed:
-        again = reproduce_text(push.command, entry["base"], tip) if problem else ""          # the owed push's range, not this one's
-        if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths, texts, again)):
+        again = reproduce_text(push.command, entry["base"], tip)          # the owed push's range, not this one's
+        if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths, texts, again, bool(problem))):
             extra.append((entry["tip"], entry["to"], text))
     result["exit_code"] = code
     if items:
         result.update(result="findings", detail=problem or floor_note)
         partial = f"This report is PARTIAL: {problem.splitlines()[0]}\n{push.status('partial')}" if problem else ""
         body, other_ids = findings_mail(tip, files, items, paths, note, push.reproduce, seen, texts, status=partial)
-        seen_out[:] = other_ids
+        seen_out.update(others=told_ids(body, items, paths, texts, other_ids, seen), total=len(other_ids))
         if not body and partial:
             body = note_mail(tip, "partial", f"{partial}\nreproduce: {push.reproduce}")
         elif not body:
@@ -742,7 +771,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
     since = launched or time.time()
     result: dict = {"result": "error", "exit_code": None, "detail": "", "items": 0, "files": 0}
     state: dict = {"mail": "", "written": False, "mailed": "", "owed": [], "gone": []}
-    seen_out: list[str] = []
+    seen_out: dict = {}
     extra: list[tuple[str, str, str]] = []
     push = Unjudged(directory, repo, tip, base_sha, to, result)
 
@@ -804,6 +833,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
             state["owed"] = [e["tip"] for e in owed]
             # The merge base, not one entry's base: entries are recorded when their jobs give up, in no order of history.
             oldest = gate._git(gitdir, "merge-base", "--octopus", base_sha, *(e["base"] for e in owed)).strip() if owed else base_sha
+            push.scan_base = oldest
             union = gate.outbound_paths(gitdir, oldest, tip) if owed else paths
             watch.phase = "selection"
             files = _select(gitdir, oldest, path, union, deadline)
@@ -852,7 +882,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
             state["mailed"] = f"not mailed: {type(exc).__name__}: {exc}"
         if state["mail"] and not state["mailed"] and result["result"] == "findings" and to:
             try:
-                handover.write_private_json(seen_path(directory, repo, to), {"others": seen_out, "tip": tip, "at": time.time()})
+                handover.write_private_json(seen_path(directory, repo, to), {**seen_out, "tip": tip, "at": time.time()})
             except Exception:  # noqa: BLE001
                 pass
         # A partial run (the reporter exited non-zero) judged nothing it did not list: only what is mailed leaves the owed file.
@@ -875,11 +905,18 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
         if state["mail"] and state["mailed"]:
             unsent.add(tip)
         nothing = set(state["gone"]) | (set(state["owed"]) if judged else set())
+        def still_owed(count: int) -> None:          # a removal that did not happen repeats a mail: never silently
+            note = f"{count} owed push(es) NOT removed from the owed file: a later job may mail them again"
+            result["owed_error"] = "; ".join(filter(None, (result.get("owed_error"), note)))
+            meta._say(f"# class-a job: {note}")
+
         if done := sent | (nothing - unsent):
             try:
-                drop_owed(directory, push.repo, done)
+                removed = drop_owed(directory, push.repo, done)
             except Exception:  # noqa: BLE001
-                pass
+                removed = False
+            if not removed:
+                still_owed(len(done))
         try:                                 # entries no job will scan any more (too old, or pushed off the end of the list) are told so
             told = []
             for entry in lost_owed(directory, push.repo):
@@ -889,8 +926,8 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
                     if problem:
                         continue
                 told.append(entry)
-            if told:
-                drop_lost(directory, push.repo, told)
+            if told and not drop_lost(directory, push.repo, told):
+                still_owed(len(told))
         except Exception as exc:  # noqa: BLE001
             meta._say(f"# class-a job: the pushes no longer owed could not be told: {type(exc).__name__}: {exc}")
         if owed_mails:

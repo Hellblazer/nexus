@@ -307,8 +307,11 @@ def class_a_at_base_line(directory: Path, repo: Path) -> str | None:
         for path in Path(directory).glob(f"{repo_key(repo)}.class-a.seen-*.json"):
             body = handover.read_json(path)
             others = body.get("others") if isinstance(body, dict) else None
-            if isinstance(others, list) and others and isinstance(body.get("at"), (int, float)):
-                found.append((float(body["at"]), len(others)))
+            if not isinstance(others, list):
+                continue
+            count = body["total"] if isinstance(body.get("total"), int) else len(others)      # others: those mailed, total: all of them
+            if count and isinstance(body.get("at"), (int, float)):
+                found.append((float(body["at"]), count))
         if not found:
             return None
         at, count = max(found)
