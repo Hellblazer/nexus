@@ -285,6 +285,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-269](rdr-269-research-plugin-results-ledger.md) | A research plugin: a results ledger, a checker that fails the build, and a grader that did not do the work | Architecture | Accepted | 2026-12-13 |
 | [RDR-271](rdr-271-opt-in-read-counting-for-memory-heat.md) | Opt-in Read Counting for Memory Heat | Feature | Accepted | 2026-12-19 |
 | [RDR-272](rdr-272-postgresql-19-and-pgvector-1.md) | Upgrade Nexus to PostgreSQL 19 and pgvector 1.0.0 | Architecture | Accepted | 2026-12-19 |
+| [RDR-273](rdr-273-code-symbol-graph-maintained-by-construction.md) | Code Symbol Graph on the Existing Engine: Store Per-File Facts, Resolve Edges at Query Time | Architecture | Draft | 2026-12-27 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 
