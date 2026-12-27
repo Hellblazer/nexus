@@ -12,7 +12,7 @@ from nexus.commands import service_pg_upgrade as pg
 from nexus.commands import upgrade as up
 from nexus.daemon import pg_bundle_refresh
 from nexus.daemon.pg_bundle_source import pg_upgrade_command
-from nexus.db.pg_upgrade import cutover, state, validate
+from nexus.db.pg_upgrade import cutover, engine_smoke, state, validate
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import read_state, state_path
 from nexus.progress.step_report import StepReporter, no_ticker
@@ -50,7 +50,7 @@ def install(tmp_path, monkeypatch):
                            last_check_failure=None,
                            prechecks=[("disk", True, "ready")],
                            sizes=SimpleNamespace(data_bytes=918000000, free_bytes=9000000000, copy_peak_bytes=1500000000,
-                                                 reclaimable_bytes=0))
+                                                 reclaimable_bytes=0, finalize_bytes=2_000_000_000))
     result = SimpleNamespace(ok=True, message="finished", phase="retained", smoke_omitted_groups=(), check_failed=False)
 
     def read(root):
@@ -192,6 +192,20 @@ def test_after_a_failed_check_the_remedy_is_to_say_no_and_the_next_offer_says_wh
     assert install.calls[-1] == "ladder"
 
 
+def test_after_an_engine_check_that_could_not_start_the_remedy_is_not_to_say_no(install, real_job):
+    """It names what to fix, and the next run can pass: the advice to decline the upgrade would be wrong."""
+    def no_embedder() -> None:
+        raise engine_smoke.SmokeSetupError("no embedder: run `nx init --service`")
+
+    real_job.hooks["smoke"] = no_embedder
+
+    result = invoke()
+
+    assert result.exit_code == 1, result.output
+    assert read_state(install.root).phase.value == "rolled_back"
+    assert "run `nx init --service`" in result.output and "answer n" not in result.output
+
+
 def test_an_engine_busy_until_its_data_moves_finish_is_offered_in_the_same_run(install, monkeypatch):
     """The offer needs an idle engine, so it comes after the wait for the engine's own boot work."""
     moves = ["running"]
@@ -230,7 +244,7 @@ def test_only_explicit_yes_starts_job(install, answer):
     assert result.exit_code == 0, (result.output, result.exception)
     for word in ("875.5 MiB", "8.4 GiB", "1.4 GiB", "estimate", "Upgrade PostgreSQL 17 to 19? [y/N]"):
         assert word in result.output
-    assert "--finalize later needs about 875.5 MiB free under the config directory" in result.output
+    assert "--finalize later needs about 1.9 GiB free under the config directory" in result.output
     if answer == "y\n":
         assert install.calls == ["plan", "run", "ladder"]
         assert "validating" in result.output and "retained" in result.output

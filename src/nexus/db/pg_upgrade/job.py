@@ -45,6 +45,7 @@ import structlog
 from nexus._locking import lock_fd, unlock_fd
 from nexus._winsec import open_private
 from nexus.backup.manifest import MANIFEST_SUFFIX, ManifestError, read_manifest
+from nexus.backup import verify as backup_verify
 from nexus.backup.verify import BackupVerificationError, VerifiedBackup
 from nexus.daemon.binary_install import BinaryVerificationError, resolve_service_tag
 from nexus.daemon.pg_bundle_next import StagedBundle, staged_is_from
@@ -53,7 +54,7 @@ from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, S
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, source_check, start_fence, state, validate
-from nexus.db.pg_upgrade.local_steps import LocalSteps
+from nexus.db.pg_upgrade.local_steps import VALIDATION_FILE, LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
 from nexus.db.pg_upgrade.status import Observation
@@ -101,7 +102,8 @@ class JobResult:
     ok: bool
     message: str
     smoke_omitted_groups: tuple[str, ...] = ()
-    #: A check of the copy failed and the run is rolled back.
+    #: A check of the copy failed, the run is rolled back and the same data would fail it again. A check that could
+    #: not start is not one: its message names what to fix.
     check_failed: bool = False
 
 
@@ -114,6 +116,9 @@ class Sizes:
     copy_peak_bytes: int
     #: The size of a 19 copy an earlier run left, which the next run removes before it copies.
     reclaimable_bytes: int = 0
+    #: What a later ``--finalize`` needs free under the config directory to restore the backup; 0 when no restore
+    #: is ahead.
+    finalize_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -153,6 +158,19 @@ class _ValidationFailed(Exception):
 def _named_indexes(indexes: Iterable[tuple[str, str, float]]) -> str:
     """``(database, index, recall on 17)`` rows as one line of text."""
     return ", ".join(f"{index} in {database} ({recall:.4f})" for database, index, recall in indexes)
+
+
+def _named_failures(failures: Iterable[validate.Failure], listed_in: Path) -> str:
+    """The failed checks as one line: every low recall, since the advice is to rebuild each index it names, and the
+    first five of the rest."""
+    others, shown = 0, []
+    for f in failures:
+        others += not f.low_recall
+        if f.low_recall or others <= 5:
+            shown.append(f"{f.check} {f.database} {f.subject}: {f.detail}")
+    if others > 5:
+        shown.append(f"and {others - 5} more, all listed in {listed_in}")
+    return "; ".join(shown)
 
 
 class _Stopped(Exception):
@@ -257,7 +275,11 @@ class UpgradeJob:
                     self.say("finishing the removal of the PostgreSQL 17 copy")
                     done = cutover.finalize(self.root)
                 else:
-                    self._require_restore_space(record)
+                    backup_verify.sweep_dead_scratch(self.root)  # what a killed restore check left is free space
+                    if short := self._restore_shortfall(record):
+                        raise PgUpgradeRefused(
+                            "disk", f"{short} Nothing was removed: free the space and run `--finalize` again."
+                        )
                     check = self.steps.verify_backup
                     if backup is None:
                         backup, proof = self._newest_verified(record)
@@ -281,19 +303,19 @@ class UpgradeJob:
                 raise PgUpgradeRefused("finalize", str(exc)) from None
             return self._ended(self._finalized(done, "the PostgreSQL 17 copy was removed"))
 
-    def _require_restore_space(self, record: MigrationState) -> None:
-        """The backup is restored into a scratch cluster under the config directory, which needs about the live
-        database's size there, with both clusters still on disk; running out can stop the running PostgreSQL 19."""
+    def _restore_shortfall(self, record: MigrationState, reclaimable: int = 0) -> str:
+        """Why the restore check would not fit under the config directory, or nothing. It restores the backup into a
+        scratch cluster there with both clusters still on disk, and running out can stop the running PostgreSQL 19.
+        A restore writes more than the data it ends with, so it gets the copy's margin. *reclaimable* counts as
+        free."""
         from nexus.health import _human_bytes  # noqa: PLC0415 - defer: health is heavy
 
-        need, free = prechecks.tree_bytes(record.data_path), prechecks.free_bytes(self.root)
-        if free < need:
-            raise PgUpgradeRefused(
-                "disk",
-                f"--finalize restores the backup into a scratch cluster under {self.root}, which needs about the size "
-                f"of the live database there ({_human_bytes(need)}), and {_human_bytes(free)} is free. Nothing was "
-                "removed: free the space and run `--finalize` again.",
-            )
+        need = prechecks.copy_space_needed(prechecks.tree_bytes(record.data_path))
+        free = prechecks.free_bytes(self.root) + reclaimable
+        if free >= need:
+            return ""
+        return (f"--finalize restores the backup into a scratch cluster under {self.root}, which needs 1.1 times the "
+                f"live database and 1 GiB more ({_human_bytes(need)}) free there, and {_human_bytes(free)} is free.")
 
     def _finalized(self, record: MigrationState, message: str) -> JobResult:
         """A finalized upgrade no longer needs the source manifest, which holds embeddings of user text."""
@@ -545,7 +567,7 @@ class UpgradeJob:
             self.say(FAIL_VALIDATION_MARKER)
             _log.warning(FAIL_VALIDATION_MARKER)
         if forced or not verdict.ok:
-            found = "; ".join(f"{f.check} {f.database} {f.subject}: {f.detail}" for f in verdict.failures[:5])
+            found = _named_failures(verdict.failures, steps.job_dir / VALIDATION_FILE)
             if forced:
                 found = f"forced by {FAIL_VALIDATION_ENV}" + (f"; {found}" if found else "")
             if low:
@@ -664,7 +686,7 @@ class UpgradeJob:
             lead = "" if restart_failed else "PostgreSQL 17 stays in use as before. "
             message += f"\n{lead}{exc.way_on}"
         self._remember_failed_check("\n".join(filter(None, (str(exc), exc.way_on))))
-        return replace(self._result(record, False, message), check_failed=True)
+        return replace(self._result(record, False, message), check_failed=exc.way_on is not None)
 
     def _remember_failed_check(self, failure: str) -> None:
         """Keep *failure* on the record, for the next offer of the upgrade to show."""
@@ -945,7 +967,15 @@ class UpgradeJob:
         unpack = 0
         if current == SOURCE_MAJOR and tree.is_dir() and not staged_is_from(self.root, resolve_service_tag()):
             unpack = prechecks.tree_bytes(tree)
-        return Sizes(used, free, prechecks.copy_space_needed(used) + unpack, self._reclaimable(record))
+        return Sizes(used, free, prechecks.copy_space_needed(used) + unpack, self._reclaimable(record),
+                     self._finalize_needs(used, record, current))
+
+    def _finalize_needs(self, used: int, record: MigrationState | None, current: int | None) -> int:
+        if record is None or record.phase is Phase.ROLLED_BACK:
+            restore_ahead = current == SOURCE_MAJOR
+        else:
+            restore_ahead = record.phase is not Phase.FINALIZED and record.finalize_started_at is None
+        return prechecks.copy_space_needed(used) if restore_ahead else 0
 
     def _reclaimable(self, record: MigrationState | None) -> int:
         """The size of a 19 copy left beside the data directory by a rollback or by a run that died."""
@@ -1031,6 +1061,12 @@ class UpgradeJob:
             return True, "removing the PostgreSQL 17 copy was interrupted: run --finalize"
         if next_step.reason:  # halted, or the retained copy is not complete
             return False, next_step.reason
+        try:  # --finalize removes what a killed restore check left before it measures
+            left = sum(prechecks.tree_bytes(path) for path in backup_verify.dead_scratch(self.root))
+            if short := self._restore_shortfall(record, left):
+                return False, short
+        except OSError as exc:
+            return False, f"the space --finalize needs cannot be measured: {exc}"
         if found := self._eligible_backups(record):
             return True, f"{found[0]} is checked by a restore when --finalize runs"
         return False, f"no backup of the PostgreSQL 19 cluster made after the upgrade is in {self.steps.backup_dir()}"

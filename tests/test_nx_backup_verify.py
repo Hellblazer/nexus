@@ -431,11 +431,13 @@ def test_the_scratch_cluster_is_its_own_server_and_is_gone_afterwards(
     def record_then_stop(self):  # noqa: ANN001, ANN202
         seen["port"], seen["socket_dir"], seen["pgdata"] = self.port, self.socket_dir, self.pgdata
         seen["alive_before"] = _port_accepting("127.0.0.1", self.port)
+        seen["max_wal_size"] = self.psql("postgres", "SHOW max_wal_size;").strip()
         return real_stop(self)
 
     monkeypatch.setattr(verify._ScratchCluster, "stop", record_then_stop)
     verify_backup(dest)
     assert seen["port"] != target.port and seen["alive_before"] is True
+    assert seen["max_wal_size"] == "128MB"  # the default 1GB of WAL sits beside the restored data
     assert not _port_accepting("127.0.0.1", seen["port"])
     assert not seen["pgdata"].exists()
     if os.name != "nt":

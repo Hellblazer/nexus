@@ -77,6 +77,7 @@ full_page_writes = off
 synchronous_commit = off
 autovacuum = off
 wal_level = minimal
+max_wal_size = '128MB'
 max_wal_senders = 0
 logging_collector = off
 max_locks_per_transaction = 256
@@ -270,14 +271,21 @@ def _remove_scratch(root: Path) -> str | None:
     return f"{root} could not be removed" if root.exists() else None
 
 
-def _sweep_dead_scratch(base: Path) -> None:
-    """Remove what a verifier that was killed left under *base*: a scratch directory whose owning pid is not running."""
+def dead_scratch(base: Path) -> list[Path]:
+    """What a verifier that was killed left under *base*: the scratch directories whose owning pid is not running."""
     from nexus.daemon.service_registry import pid_running  # noqa: PLC0415 - as above
 
+    found = []
     for root in sorted(base.glob(f"{_SCRATCH_PREFIX}*")):
         named = _SCRATCH_NAME.fullmatch(root.name)
-        if named is None or root.is_symlink() or not root.is_dir() or pid_running(int(named[1])):
-            continue
+        if named is not None and not root.is_symlink() and root.is_dir() and not pid_running(int(named[1])):
+            found.append(root)
+    return found
+
+
+def sweep_dead_scratch(base: Path) -> None:
+    """Remove :func:`dead_scratch` of *base*, stopping a server still on one."""
+    for root in dead_scratch(base):
         left = _remove_scratch(root)
         if left is None:
             _log.info("backup_verify_leftover_removed", root=str(root))
@@ -431,7 +439,7 @@ def verify_backup(archive: Path, *, config_dir: Path | None = None, work_dir: Pa
     verified: VerifiedBackup | None = None
     try:
         base = _scratch_base(config_dir, work_dir)
-        _sweep_dead_scratch(base)
+        sweep_dead_scratch(base)
         manifest = _read(archive)
         bins, pg_restore = _find_tools(config_dir, archive.resolve(), manifest)
         restored = _in_scratch_cluster(bins, pg_restore, archive.resolve(), manifest, base, failures)

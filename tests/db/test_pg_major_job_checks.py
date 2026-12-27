@@ -15,9 +15,10 @@ import pytest
 from structlog.testing import capture_logs
 
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
-from nexus.db.pg_upgrade import engine_smoke, job, start_fence, validate
+from nexus.db.pg_upgrade import engine_smoke, job, prechecks, start_fence, validate
 from tests.db._pg_major_job_fakes import FakeSteps, upgrade
 from tests.db.test_pg_major_job import (  # noqa: F401 - root and steps are fixtures
+    archive,
     assert_back_on_17,
     fail,
     record,
@@ -94,9 +95,10 @@ def test_an_engine_check_that_says_how_to_fix_itself_gets_no_stay_and_report(roo
 
     result = upgrade(root, steps).run()
 
-    assert (result.ok, result.check_failed) == (False, True), result.message
+    assert (result.ok, result.check_failed) == (False, False), result.message  # another run can pass
     assert "run `nx init --service`" in result.message
     assert "tay on 17" not in result.message and "report the failure" not in result.message
+    assert "run `nx init --service`" in record(root).check_failure  # the next offer still says why
 
 
 def test_a_failure_that_is_no_check_names_no_way_on(root, steps):
@@ -187,3 +189,52 @@ def test_a_failed_verdict_folds_the_poor_indexes_into_the_failure_and_says_nothi
     assert not result.ok
     assert "already under 0.95 on PostgreSQL 17: nexus.damaged in nexus (0.6100)" in result.message
     assert not [line for line in steps.said if line.startswith("HNSW index") or "keeps it as it was" in line]
+
+
+def test_every_index_with_a_low_recall_is_named_for_the_rebuild(root, steps):
+    steps.verdict = verdict(*(low_recall(f"nexus.ix{i}") for i in range(12)))
+
+    result = upgrade(root, steps).run()
+
+    assert all(f"nexus.ix{i}:" in result.message for i in range(12)), result.message
+    assert "REINDEX" in result.message and " more, all listed in " not in result.message
+
+
+def test_other_failures_past_five_are_counted_and_the_full_list_is_named(root, steps):
+    counts = [unmeasured(f"nexus.t{i}", "3 != 2", check="counts") for i in range(8)]
+    steps.verdict = verdict(*counts, low_recall("nexus.ix"))
+
+    result = upgrade(root, steps).run()
+
+    assert [i for i in range(8) if f"nexus.t{i}:" in result.message] == [0, 1, 2, 3, 4], result.message
+    assert "nexus.ix:" in result.message  # a low recall is named however far down it is
+    assert f"and 3 more, all listed in {steps.job_dir / 'validation.json'}" in result.message
+
+
+def test_a_forced_failure_names_no_rebuild(root, steps, monkeypatch):
+    """The drill's variable failed the run, not the indexes: a rebuild would change nothing."""
+    monkeypatch.setenv(job.FAIL_VALIDATION_ENV, "1")
+    steps.verdict = verdict(low_recall())
+
+    result = upgrade(root, steps).run()
+
+    assert (result.ok, result.check_failed) == (False, True), result.message
+    assert "Stay on 17" in result.message and "REINDEX" not in result.message
+
+
+def test_the_plan_names_the_restore_space_only_while_a_restore_is_ahead(root, steps):
+    need = lambda: upgrade(root, steps).plan().sizes.finalize_bytes  # noqa: E731
+    assert need() == prechecks.copy_space_needed(prechecks.tree_bytes(root / "postgres"))
+
+    assert upgrade(root, steps).run().phase == "retained"
+    assert need() == prechecks.copy_space_needed(prechecks.tree_bytes(root / "postgres"))
+
+    archive(steps, "good.dump", made=record(root).admitted_at + 1)
+    assert upgrade(root, steps).finalize().phase == "finalized"
+    assert need() == 0
+
+
+def test_a_cluster_that_was_never_17_names_no_restore_space(root, steps):
+    (root / "postgres/PG_VERSION").write_text("19")
+
+    assert upgrade(root, steps).plan().sizes.finalize_bytes == 0
