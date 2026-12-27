@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 import threading
 from datetime import UTC, datetime
@@ -719,7 +720,7 @@ def test_finalize_without_an_eligible_backup_keeps_the_copy(root, upgraded):
 
 def test_finalize_refuses_before_the_restore_when_the_scratch_cluster_would_not_fit(root, upgraded, monkeypatch):
     archive(upgraded, "good.dump", made=record(root).admitted_at + 1)
-    need = prechecks.tree_bytes(root / "postgres")
+    need = prechecks.copy_space_needed(prechecks.tree_bytes(root / "postgres"))  # more than the data itself
     monkeypatch.setattr(prechecks, "free_bytes", lambda path: need - 1 if path == root else 0)
 
     with pytest.raises(job.PgUpgradeRefused, match="scratch cluster") as refusal:
@@ -728,8 +729,26 @@ def test_finalize_refuses_before_the_restore_when_the_scratch_cluster_would_not_
     assert refusal.value.code == "disk" and "Nothing was removed" in refusal.value.message
     assert not upgraded.verified and version(root / "postgres.pg17") == "17"
     assert record(root).phase is Phase.RETAINED and record(root).finalize_started_at is None
+    status = upgrade(root, upgraded).status()
+    assert not status.finalize_ready and "scratch cluster" in status.reason
     monkeypatch.setattr(prechecks, "free_bytes", lambda _path: need)  # exactly enough
+    assert upgrade(root, upgraded).status().finalize_ready
     assert upgrade(root, upgraded).finalize().phase == "finalized"
+
+
+def test_finalize_counts_what_a_killed_restore_check_left_as_free_space(root, upgraded, monkeypatch):
+    archive(upgraded, "good.dump", made=record(root).admitted_at + 1)
+    gone = subprocess.Popen([sys.executable, "-c", ""])  # noqa: S603 - a pid that is no longer running
+    gone.wait()
+    left = root / f"backup-verify-{gone.pid}-abc"
+    left.mkdir()
+    (left / "restored").write_bytes(b"x" * 4096)
+    need = prechecks.copy_space_needed(prechecks.tree_bytes(root / "postgres"))
+    monkeypatch.setattr(prechecks, "free_bytes", lambda _path: need - 1 if left.exists() else need)
+
+    assert upgrade(root, upgraded).status().finalize_ready and left.exists()  # status removes nothing
+    assert upgrade(root, upgraded).finalize().phase == "finalized"
+    assert not left.exists()
 
 
 def test_finalize_takes_the_newest_eligible_backup_that_restores(root, upgraded):

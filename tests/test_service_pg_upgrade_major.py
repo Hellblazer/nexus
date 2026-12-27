@@ -53,7 +53,7 @@ def job(tmp_path, monkeypatch):
         plan=lambda root: SimpleNamespace(current_major=17, target_major=19, state=None,
             prechecks=[("disk", True, "enough space")], next_action="apply", last_check_failure=None,
             sizes=SimpleNamespace(data_bytes=918000000, free_bytes=2000000000, copy_peak_bytes=1440000000,
-                                  reclaimable_bytes=0)),
+                                  reclaimable_bytes=0, finalize_bytes=3_000_000_000)),
         status=lambda root: SimpleNamespace(phase=None, started_at=None, updated_at=None,
             job_alive=False, retained_until=None, finalize_ready=False, reason="no job", reclaimable_bytes=0),
     )
@@ -71,7 +71,8 @@ def invoke(root, *args):
 def test_default_plan(tmp_path, job):
     result = invoke(tmp_path)
     assert result.exit_code == 0, result.exception
-    for word in ("17", "19", "enough space", "875.5 MiB", "1.9 GiB", "1.3 GiB", "estimate", "--apply", "--check-only"):
+    for word in ("17", "19", "enough space", "875.5 MiB", "1.9 GiB", "1.3 GiB", "estimate", "--apply", "--check-only",
+                 "--finalize later needs about 2.8 GiB"):
         assert word in result.output
     assert not job[1]
     assert "--old-bin" not in pg_upgrade_command(17, tmp_path)
@@ -122,6 +123,14 @@ def test_no_kept_copy_is_said_when_there_is_none(tmp_path, job):
         ok=True, phase="rolled_back", message="restored", smoke_omitted_groups=())
     out = invoke(tmp_path, "--rollback")
     assert out.exit_code == 0 and "disk" not in out.output.lower()
+
+
+def test_the_plan_says_nothing_of_finalize_when_no_restore_is_ahead(tmp_path, job):
+    plan = job[0].plan(tmp_path)
+    plan.sizes.finalize_bytes = 0
+    job[0].plan = lambda root: plan
+    out = invoke(tmp_path)
+    assert out.exit_code == 0 and "--finalize later" not in out.output
 
 
 def test_plan_reports_the_reclaimable_copy(tmp_path, job):

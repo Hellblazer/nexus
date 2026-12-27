@@ -62,7 +62,7 @@ _INCLUDES = frozenset({"include", "include_if_exists", "include_dir"})
 #: In the job directory: the source manifest (embeddings of user text), the last validation's verdict, and the
 #: settings the upgrade did not carry over.
 _MANIFEST_FILE = "source-manifest.json"
-_VALIDATION_FILE = "validation.json"
+VALIDATION_FILE = "validation.json"
 _NOT_CARRIED_FILE = "settings-not-carried.txt"
 #: The prechecks that ask the running 17 server.
 _NEEDS_SERVER = frozenset({"prepared_transactions", "replication_slots", "reembed_jobs"})
@@ -517,7 +517,7 @@ class LocalSteps:
             self._bins(self.next_tree()), target, manifest, user=pg_provision.bootstrap_superuser(),
             password=self._password(), workdir=self._work_dir() / "validate", avoid_ports={self.port()},
         )
-        (self._work_dir() / _VALIDATION_FILE).write_text(
+        (self._work_dir() / VALIDATION_FILE).write_text(
             json.dumps(verdict.to_dict(), indent=2, default=str), encoding="utf-8",
         )
         return verdict
@@ -538,7 +538,7 @@ class LocalSteps:
         ))
 
     def _from_validation_record[T](self, read: Callable[[dict], tuple[T, ...]]) -> tuple[T, ...]:
-        path = self.job_dir / _VALIDATION_FILE
+        path = self.job_dir / VALIDATION_FILE
         try:
             return read(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
