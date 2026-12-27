@@ -94,6 +94,13 @@ def test_every_workflow_parses_and_every_listed_workflow_and_job_exists() -> Non
         assert any(companion.startswith(p) for p in sup.FULL_RUN_JOBS[wf_name]), f"the companion {companion!r} is not a full-run job"
 
 
+def test_the_run_listing_asks_each_listed_workflows_own_file() -> None:
+    """A carried pass is checked against ``actions/workflows/<file>/runs``: a wrong file would list another workflow's runs."""
+    assert set(sup.WORKFLOW_FILES) == set(sup.FULL_RUN_JOBS)
+    for wf_name, file in sup.WORKFLOW_FILES.items():
+        assert yaml.safe_load((WORKFLOWS / file).read_text())["name"] == wf_name, file
+
+
 def test_no_listed_job_gates_a_step_on_what_the_push_changed_or_selected() -> None:
     assert _step_if_violations(_workflows()) == []
 

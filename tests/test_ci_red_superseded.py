@@ -14,7 +14,7 @@ import io
 import json
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -445,8 +445,13 @@ def _service(*runs: tuple[int, str, Mapping[str, str | None]]) -> dict[int, Any]
     return {OLD_RED_RUN: jobs(OLD_RED_RUN, X, SVC, JAVA_FAILED), **{run: jobs(run, sha, SVC, c) for run, sha, c in runs}}
 
 
-def _carried_verdict(rows: Mapping[str, list[Any]], table: Mapping[int, Any], onto: str = BASE) -> sup.Verdict:
-    return sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(table), onto=onto, is_ancestor=_ancestry)
+def _no_newer_runs(workflow: str, after: int) -> list[sup.RunRef]:
+    return []
+
+
+def _carried_verdict(rows: Mapping[str, list[Any]], table: Mapping[int, Any], onto: str = BASE,
+                     runs_of: sup.RunsOf = _no_newer_runs) -> sup.Verdict:
+    return sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(table), onto=onto, is_ancestor=_ancestry, runs_of=runs_of)
 
 
 def test_a_carried_failure_is_superseded_by_the_job_passing_on_a_later_commit_under_the_base() -> None:
@@ -530,7 +535,7 @@ def test_an_ancestry_that_cannot_be_answered_holds() -> None:
         raise sup.Unreadable(f"git does not know {a[:7]}")
 
     v = sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(_service((PASS_RUN, PASSED, JAVA_PASSED))),
-                     onto=BASE, is_ancestor=unknown)
+                     onto=BASE, is_ancestor=unknown, runs_of=_no_newer_runs)
     assert v.state == "holds" and "git does not know" in v.reason, v
 
 
@@ -554,7 +559,7 @@ def test_git_ancestry_reads_the_repository_it_is_run_in(tmp_path: Path, monkeypa
 def test_main_takes_the_base_commit_the_push_goes_onto() -> None:
     table = _service((PASS_RUN, BASE, JAVA_PASSED))
     out = io.StringIO()
-    code = sup.main(["--base", "nexus-develop", "--onto", BASE], store=Store(_carried_red(BASE)), gh=_gh_text(table), out=out,
+    code = sup.main(["--base", "nexus-develop", "--onto", BASE], store=Store(_carried_red(BASE)), gh=_gh_text(table, [(PASS_RUN, BASE, "success")]), out=out,
                     is_ancestor=_ancestry)
     assert code == 0 and out.getvalue() == f"PUSH_RED_SUPERSEDED {T} by {BASE} jobs={SVC}: {JAVA}\n", out.getvalue()
 
@@ -628,8 +633,13 @@ class Store:
         return list(reversed(self.rows[kind]))
 
 
-def _gh_text(table: Mapping[int, Any]):
+def _gh_text(table: Mapping[int, Any], listed: Sequence[tuple[int, str, str | None]] = ()):
+    """``gh api`` over *table*; *listed* is the workflow's develop push runs, newest first."""
     def gh(args: list[str], timeout: float) -> str:
+        if "/actions/workflows/" in args[1]:
+            return json.dumps({"total_count": len(listed), "workflow_runs": [
+                {"id": run_id, "run_attempt": 1, "status": "completed" if c else "in_progress", "conclusion": c, "head_sha": sha}
+                for run_id, sha, c in listed]})
         run_id = int(args[1].split("/runs/")[1].split("/")[0])
         return _page(table[run_id], len(table[run_id]))
     return gh
