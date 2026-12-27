@@ -490,6 +490,7 @@ def test_a_partial_run_that_found_an_owed_push_s_items_mails_and_drops_it_and_sa
     assert verdict["result"] == "findings" and verdict["exit_code"] == 1, f"{verdict}\n{text[-3000:]}"
     (owed,) = _owed_mails(log, "i7")
     assert "tests/test_probe_b.py:1" in owed and "PARTIAL" in owed and REPRODUCE in owed, owed
+    assert owed.endswith(f"\n(run it in a checkout of {tip[:12]})"), "the reproduce line does not say which checkout"
     assert [e["tip"] for e in cb.read_owed(directory, repo)] == [tip], "the mailed entry goes; this partial push is owed"
 
 
@@ -502,6 +503,90 @@ def test_a_run_that_examined_too_little_and_listed_nothing_is_owed(tmp_path: Pat
     (body,) = _mails_to(log, "i7")
     _says(body, owed=True)
     assert [(e["tip"], e["why"]) for e in cb.read_owed(directory, repo)] == [(tip, "error")]
+
+
+# ── a mail is cut at the mailbox's limit, never its reproduce line ──────────────────────────────────────────────────────
+
+#: Files whose reporter command alone is longer than a mail: the widest selection of the real tree is that long too.
+WIDE = {f"tests/test_probe_wide_{n:02d}_{'x' * 120}.py": _bg.PROBE_CLEAN for n in range(30)}
+
+
+def _offender(name: str) -> str:
+    return _bg._probe(_bg.ONE_ITEM.replace("mod_a.py:1", f"{name}:1"))
+
+
+def test_a_partial_report_over_the_widest_selection_keeps_its_items_and_a_whole_reproduce_line(tmp_path: Path, nx) -> None:
+    nx_path, log = nx
+    assert len(lib.reproduce(cb.gate.PYTEST_BASE, sorted(WIDE), [])) > cb.MAIL_BYTES, "the selection is not wide"
+    repo, base, earlier, _tree = _bg._job_repo(tmp_path, {**WIDE, "tests/test_probe_b.py": _offender("tests/test_probe_b.py")})
+    tip, tree2 = _commit(repo, {"tests/test_probe_a.py": ALL_SKIPPED, "tests/test_probe_c.py": _offender("tests/test_probe_c.py")}, "partial")
+    directory = _bg._private(tmp_path)
+    cb.add_owed(directory, repo, {"tip": earlier, "base": base, "to": "i7", "at": time.time(), "why": "deferred"})
+    code, verdict, text = _run(directory, repo, earlier, tip, tree2, nx_path, "i9")
+    assert verdict["result"] == "findings" and verdict["exit_code"] == 1, f"{verdict}\n{text[-3000:]}"
+    # the owed mail reproduces the owed push's range, this push's mail its own
+    for to, since, item in (("i7", base, "tests/test_probe_b.py:1"), ("i9", earlier, "tests/test_probe_c.py:1")):
+        (body,) = _mails_to(log, to)
+        line = "reproduce: " + cb.selection_command(since, tip)
+        assert item in body and "PARTIAL" in body, body
+        assert body.endswith(line), body
+        assert body.index("PARTIAL") < body.index(item) < body.index(line), body
+
+
+def test_a_note_over_the_widest_selection_carries_a_whole_reproduce_line(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    _lab_remote(tmp_path, monkeypatch, f"{DISPATCH}\nsys.exit(98)")
+    repo, base, tip, tree = _bg._job_repo(tmp_path, WIDE)
+    code, verdict, text = _run(_bg._private(tmp_path), repo, base, tip, tree, nx_path)
+    assert verdict["result"] == "unverified" and code == 1, f"{verdict}\n{text[-3000:]}"
+    (note,) = _mails_to(log, "i7")
+    assert "reproduce: " + cb.selection_command(base, tip) in note, note
+
+
+def test_a_report_too_long_for_a_mail_is_cut_above_its_reproduce_line(nx) -> None:
+    nx_path, log = nx
+    tip, again = "a" * 40, cb.selection_command("b" * 40, "a" * 40)
+    items = [f"CLASS_A_ITEM test_x mod_{n}.py:1\tpatches os" for n in range(200)]
+    body, _others = cb.findings_mail(tip, ["tests/test_x.py"], items, {"mod_0.py"}, "", again, set())
+    assert cb.send_mail(nx_path, "i7", tip, body) == ""
+    (sent,) = _mails_to(log, "i7")
+    assert len(sent.encode()) <= cb.MAIL_BYTES and "mod_0.py:1" in sent and "...(cut)" in sent, sent
+    assert sent.endswith("\nreproduce: " + again), sent[-600:]
+
+
+#: An nx that KILLs the job which called it at the first "no report will be made" send while *flag* exists, delivering nothing.
+_KILLS_THE_SENDER = '''\
+#!{python}
+import os, signal, sys
+if os.path.exists({flag!r}) and sys.argv[1:3] == ["tuple", "out"] and "no report will be made" in sys.argv[sys.argv.index("--body") + 1]:
+    os.remove({flag!r})
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(1)
+os.execv({nx!r}, [{nx!r}, *sys.argv[1:]])
+'''
+
+
+def test_a_job_killed_while_it_tells_a_push_it_is_no_longer_owed_leaves_it_to_be_told_again(tmp_path: Path, nx) -> None:
+    nx_path, log = nx
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    later, _ = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "a push this job's tip predates")
+    directory = _bg._private(tmp_path)
+    cb.add_owed(directory, repo, {"tip": later, "base": tip, "to": "i8", "at": time.time() - 4 * 24 * 3600, "why": "deferred"})
+    flag, killer = tmp_path / "kill-once", tmp_path / "killer-nx"
+    flag.touch()
+    killer.write_text(_KILLS_THE_SENDER.format(python=sys.executable, flag=str(flag), nx=nx_path))
+    killer.chmod(0o755)
+    command, job_log, _verdict = _command(directory, repo, base, tip, tree, str(killer), "i7")
+    with job_log.open("ab") as fh:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=cb.gate._env(), start_new_session=True, timeout=200,
+                              check=False)
+    assert done.returncode == -signal.SIGKILL and not flag.exists(), f"the job was not killed at its send\n{job_log.read_text()[-3000:]}"
+    assert _mails_to(log, "i8") == []
+    code, verdict, text = _run(directory, repo, base, tip, tree, str(killer))
+    assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
+    (gone,) = _mails_to(log, "i8")
+    assert later[:12] in gone and "no report will be made" in gone, gone
+    assert later not in cb.owed_path(directory, repo).read_text()
 
 
 # ── one repository, several worktrees ───────────────────────────────────────────────────────────────────────────────────
