@@ -65,6 +65,14 @@ def _store():
 
 
 def _print_tuple_error(e: Exception) -> None:
+    import httpx  # noqa: PLC0415 — deferred: only the error path pays
+
+    if isinstance(e, httpx.HTTPStatusError):   # the identity fence (a mailbox claim): no typed tuple error names it
+        from nexus.identity.refusal import identity_refusal  # noqa: PLC0415 — deferred, as above
+
+        if (refusal := identity_refusal(e)) is not None:
+            click.echo(f"Error: {refusal}", err=True)
+            return
     click.echo(f"Error: {type(e).__name__}: {e}", err=True)
 
 

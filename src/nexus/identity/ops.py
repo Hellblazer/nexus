@@ -46,6 +46,7 @@ from nexus.identity.holder import (
 )
 from nexus.identity.lapse_rebind import HolderFacts, NotHolder, identity_label, rebind_holder
 from nexus.identity.hostname import bindings_here, describe_host, holder_is_local
+from nexus.identity.refusal import engine_said, lapsed_reason, with_renew_hint
 from nexus.identity.sweep import already_recorded_gone, clean_local_files, sweep_host
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
@@ -150,7 +151,7 @@ def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return fn(*args, **kwargs)
     except IdentityApiError as exc:
-        raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+        raise IdentityCommandError(engine_said(exc)) from exc
     except IdentityUnavailableError as exc:
         raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
 
@@ -193,7 +194,7 @@ def _seat_call(env: IdentityEnv, call: Callable[[], Any], identity: str | None, 
             return call()
         except IdentityApiError as exc:
             # bad_created_by is the one refusal a tenant credential's seat call earns for itself; the rest are _call's words
-            said = seat_refusal_message(exc, identity) if exc.code == "bad_created_by" else f"{exc.code or exc.status}: {exc.message}"
+            said = seat_refusal_message(exc, identity) if exc.code == "bad_created_by" else engine_said(exc)
             raise IdentityCommandError(said) from exc
         except IdentityUnavailableError as exc:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
@@ -225,8 +226,8 @@ def _seat_token(env: IdentityEnv, token_file: Path | None = None, *, required: b
     except IdentityConflictError as exc:
         raise IdentityCommandError(str(exc)) from exc
     if record is None and required:
-        raise IdentityCommandError("this process has no live identity token, and in cloud mode a seat is made only through "
-                                   "a live session's own identity token")
+        raise IdentityCommandError(f"{lapsed_reason() or 'this process has no live identity token'}, and in cloud mode a "
+                                   "seat is made only through a live session's own identity token")
     return record
 
 
@@ -602,7 +603,7 @@ def alive_lines(env: IdentityEnv, ref: str | None) -> list[str]:
                                          **gone_kwargs(token))
                 line += " (recorded)" if answer.get("recorded") else " (already recorded)"
             except IdentityApiError as exc:
-                line += f" (not recorded: {exc.code or exc.status})"
+                line += f" (not recorded: {with_renew_hint(str(exc.code or exc.status), exc.code)})"
             except IdentityUnavailableError as exc:
                 line += f" (not recorded: the engine is not answering: {exc})"
             except IdentityCommandError as exc:
@@ -844,7 +845,7 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
             if exc.status == 409 and attempt == 1 and (exc.code == "generation_conflict"
                                                         or (event == "start" and exc.code == "held")):
                 continue  # the seat moved between the read and the bind: read it again, once (as the hook's bind does)
-            raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+            raise IdentityCommandError(engine_said(exc)) from exc
         except IdentityUnavailableError as exc:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
         break

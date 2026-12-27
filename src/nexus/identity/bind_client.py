@@ -172,7 +172,9 @@ def seat_refusal_message(exc: IdentityApiError, identity: str | None = None, *, 
         return f"the credential or {token_source} was not accepted (expired, unknown or another tenant's)" + (
             f": {unauthorized}" if unauthorized else "")
     if code == token_contract.TOKEN_REQUIRED_CODE:
-        return no_token
+        from nexus.identity.refusal import with_renew_hint  # noqa: PLC0415 — deferred: only the error path pays
+
+        return with_renew_hint(no_token, code)
     if code == "not_owner":
         return (f"the identity token names {exc.body.get('token_identity') or 'another identity'}, not "
                 f"{identity or 'the one asked for'}: a session acts only for its own identity")

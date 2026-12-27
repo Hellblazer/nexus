@@ -92,7 +92,9 @@ def _guarded(fn: Callable[..., None]) -> Callable[..., None]:
         except GroupsUnavailableError as exc:
             raise click.ClickException(f"the engine is not answering ({exc})") from exc
         except (GroupsError, NoIdentityError, GenerationSupersededError, IdentityNotHeldError, IdentityConflictError) as exc:
-            raise click.ClickException(str(exc)) from exc
+            from nexus.identity.refusal import with_renew_hint  # noqa: PLC0415 — deferred: only the refusal pays
+
+            raise click.ClickException(with_renew_hint(str(exc), getattr(exc, "code", None))) from exc
 
     return run
 

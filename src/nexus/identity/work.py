@@ -53,6 +53,7 @@ import structlog
 
 from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError
 from nexus.identity.ops import IdentityCommandError, IdentityEnv, find, is_alive
+from nexus.identity.refusal import engine_said, lapsed_reason
 
 _log = structlog.get_logger(__name__)
 
@@ -421,7 +422,7 @@ def _call(fn: Callable[..., Any], *args: Any) -> Any:
     try:
         return fn(*args)
     except IdentityApiError as exc:
-        raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+        raise IdentityCommandError(engine_said(exc)) from exc
     except IdentityUnavailableError as exc:
         raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
 
@@ -683,7 +684,7 @@ def norm_ref(kind: str, ref: str) -> str:
 def _own(who: Callable[[], str | None] | None) -> str:
     identity = (who or caller_identity)()
     if identity is None:
-        raise IdentityCommandError("this process holds no identity (it has no bound Claude session ancestor)")
+        raise IdentityCommandError(lapsed_reason() or "this process holds no identity (it has no bound Claude session ancestor)")
     return identity
 
 
@@ -696,7 +697,7 @@ def register_lines(env: IdentityEnv, kind: str, ref: str, state: str = RUNNING, 
     ref = norm_ref(kind, ref)
     identity = (who or caller_identity)()
     if identity is None:
-        return ["no identity is bound to this process: nothing registered"]
+        return [f"{lapsed_reason() or 'no identity is bound to this process'}: nothing registered"]
     if state == DONE and not any((w.kind, w.ref) == (kind, ref) for w in _call(of, env.client, identity)):
         return [f"{identity} has no {shown(kind)} {ref}: nothing to mark done"]
     row = _call(lambda: register(env.client, identity, kind, ref, state, probe=env))
@@ -708,7 +709,7 @@ def forget_lines(env: IdentityEnv, kind: str, ref: str, *, who: Callable[[], str
     ref = norm_ref(kind, ref)
     identity = (who or caller_identity)()
     if identity is None:
-        return ["no identity is bound to this process: nothing forgotten"]
+        return [f"{lapsed_reason() or 'no identity is bound to this process'}: nothing forgotten"]
     gone = _call(forget, env.client, identity, kind, ref)
     return [f"{identity} forgot {shown(kind)} {ref}" if gone else f"{identity} had no {shown(kind)} {ref}"]
 

@@ -40,6 +40,11 @@ def scope_owner(client: Any, *, identity: str | None = None) -> str:
         from nexus.identity import token_header  # noqa: PLC0415 — deferred: leaf import cost
 
         record = token_header.current()
+        if record is None:
+            from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+            if (lapsed := lapsed_reason()) is not None:
+                raise IdentityScopeError(f"{lapsed}, so it has no identity scratch until it does")
         if record is None and token_header.has_claude_ancestor():
             raise IdentityScopeError(
                 "this process's identity token file not readable yet (its Claude process has no token file, or it is being "

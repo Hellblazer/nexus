@@ -448,6 +448,17 @@ def _post(base_url: str, token: str, route: str, body: dict[str, Any],
     return _request(base_url, token, route, body, budget_s=budget_s)
 
 
+def _token_hint(exc: urllib.error.HTTPError) -> str:
+    """``" (run `! nx identity renew` ...)"`` when a 403's body says the claim wanted a live identity token, else ``""``."""
+    try:
+        code = json.loads(exc.read().decode("utf-8")).get("error")
+        from nexus.identity.refusal import with_renew_hint  # noqa: PLC0415 — deferred: only a 403 pays
+
+        return with_renew_hint("", code)
+    except Exception:  # noqa: BLE001 — a hint never fails the drain
+        return ""
+
+
 def _request(base_url: str, token: str, route: str, body: dict[str, Any] | None,
              *, budget_s: float | None) -> dict[str, Any] | None:
     """GET without a body or POST a body, returning None on a 404. Raises :class:`_Skip`
@@ -497,6 +508,8 @@ def _request(base_url: str, token: str, route: str, body: dict[str, Any] | None,
                 outcome["body"] = None      # ClaimNotFound: a confirmed negative
             else:
                 outcome["status"] = exc.code
+                if exc.code == 403:
+                    outcome["hint"] = _token_hint(exc)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
             # HTTPException (InvalidURL, BadStatusLine, IncompleteRead...) is neither
             # an OSError nor a ValueError: uncaught, it killed this thread, the
@@ -514,7 +527,7 @@ def _request(base_url: str, token: str, route: str, body: dict[str, Any] | None,
         raise _Skip(f"transport failure on {route}: {_transport_error_text(outcome['error'])}")
     if "status" in outcome:
         raise _Skip(
-            f"engine returned HTTP {outcome['status']} on {route}; the outcome is "
+            f"engine returned HTTP {outcome['status']} on {route}{outcome.get('hint', '')}; the outcome is "
             f"UNKNOWN, so nothing is treated as confirmed and any pending record is kept",
         )
     return outcome.get("body")

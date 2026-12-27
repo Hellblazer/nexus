@@ -644,6 +644,10 @@ def _emit_hold(verdict: Any, identity: str, identity_error: Exception | None, ba
         if not identity:
             click.echo("This process holds no identity, so it cannot be the red's owner or a suspect's pusher: `nx identity show` "
                        "says whether it holds one.")
+            from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+            if (lapsed := lapsed_reason()) is not None:
+                click.echo(f"Here {lapsed}, then push again.")
         if verdict.unattributed:
             shown = ", ".join(s[:12] for s in verdict.unattributed[:5]) + (f" (+{len(verdict.unattributed) - 5} more)" if len(verdict.unattributed) > 5 else "")
             click.echo(f"Suspect(s) unattributed (no push record, or one with no stamp the session index maps): {shown}. Their pusher "

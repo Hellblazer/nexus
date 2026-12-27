@@ -51,7 +51,9 @@ def _mine(project: str | None, mine: bool, *, required: bool = False, write: boo
 
         record = token_header.current()
         if record is None:
-            raise click.ClickException("--mine needs an identity, and no identity is bound to this process")
+            from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+            raise click.ClickException(f"--mine needs an identity, and {lapsed_reason() or 'no identity is bound to this process'}")
         owner = record.identity
         if os.environ.get("NX_IDENTITY_TOKEN", "").strip():
             if write:

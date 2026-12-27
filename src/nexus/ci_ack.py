@@ -108,7 +108,10 @@ def stamp_ack_from(subspace: str, dims: dict[str, str] | None) -> dict[str, str]
     assert dims is not None
     identity = counted_identity()
     if not identity:
-        raise ValueError(NO_IDENTITY_MESSAGE)
+        from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+        lapsed = lapsed_reason()
+        raise ValueError(f"{NO_IDENTITY_MESSAGE}. Here {lapsed}" if lapsed else NO_IDENTITY_MESSAGE)
     typed = dims.get("from")
     if typed == identity:
         return dims

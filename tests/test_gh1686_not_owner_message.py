@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -29,7 +30,9 @@ from click.testing import CliRunner
 
 import nexus.mcp.core as core
 from nexus.cli import main
+from nexus.commands import tuple_cmd
 from nexus.db.t2.http_memory_store import HttpMemoryStore
+from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.identity.refusal import identity_refusal
 
 #: What ``IdentityFence.refuse`` writes for ``IdentityException(403, "not_owner", ..., {identity, token_identity})``.
@@ -244,3 +247,34 @@ def test_mcp_memory_put_with_replaces_names_both_entries(refusing, mcp_memory) -
     out = core.memory_put(content="body", project="threads", title="wren", replaces="ephemeral (i12)")
     assert "threads/wren or the entry it replaces (ephemeral (i12)) is fenced to identity i12" in out, out
     assert "Replaced (quarantined" not in out, "a refused replace quarantined nothing"
+
+
+# ── a lapsed token on a mailbox claim (nexus-m1e8q) ─────────────────────────
+
+#: What the engine's fence answers a claim on the caller's own mailbox that carries no live token.
+TOKEN_403: dict[str, Any] = {"error": "identity_token_required",
+                             "message": "a write to the state of i5 needs an identity token", "identity": "i5"}
+
+
+@pytest.fixture()
+def claude_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not a delegated child and not a Codex server, where renew cannot help."""
+    monkeypatch.delenv("NX_IDENTITY_TOKEN", raising=False)
+    monkeypatch.delenv("NX_MCP_HOST", raising=False)
+
+
+def test_a_mailbox_claim_by_the_tuple_in_tool_names_renew(refusing, claude_session, monkeypatch) -> None:
+    store = HttpTupleStore(base_url=refusing(403, TOKEN_403).url, _token="stub-token")
+    monkeypatch.setattr(core, "_t2_index_write", lambda fn, *, op="": fn(SimpleNamespace(tuples=store)))
+    said = core.tuple_in("mailbox/i5", {"to": "i5"}, claimant="i5", lease_s=30)
+    assert "needs an identity token" in str(said) and "`! nx identity renew`" in str(said), said
+
+
+def test_a_mailbox_claim_by_nx_tuple_in_names_renew(refusing, claude_session, monkeypatch) -> None:
+    engine = refusing(403, TOKEN_403)
+    monkeypatch.setattr(tuple_cmd, "_store", lambda: HttpTupleStore(base_url=engine.url, _token="stub-token"))
+    result = CliRunner().invoke(main, ["tuple", "in", "mailbox/i5", "--pattern", "to=i5", "--claimant", "i5",
+                                       "--lease-s", "30"])
+    assert engine.paths == ["/v1/tuples/in"], engine.paths
+    assert result.exit_code == 1 and "`! nx identity renew`" in result.output, result.output
+    assert "HTTPStatusError" not in result.output, result.output
