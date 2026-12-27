@@ -15,7 +15,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
-from nexus.db.pg_upgrade import engine_smoke, job, prechecks, start_fence, validate
+from nexus.db.pg_upgrade import engine_smoke, job, prechecks, start_fence, state, validate
 from tests.db._pg_major_job_fakes import FakeSteps, upgrade
 from tests.db.test_pg_major_job import (  # noqa: F401 - root and steps are fixtures
     archive,
@@ -228,6 +228,10 @@ def test_the_plan_names_the_restore_space_only_while_a_restore_is_ahead(root, st
 
     assert upgrade(root, steps).run().phase == "retained"
     assert need() == prechecks.copy_space_needed(prechecks.tree_bytes(root / "postgres"))
+    interrupted = state.state_path(root).read_bytes()
+    state.begin_finalize(root)  # the removal started: what is left of --finalize restores nothing
+    assert need() == 0
+    state.state_path(root).write_bytes(interrupted)
 
     archive(steps, "good.dump", made=record(root).admitted_at + 1)
     assert upgrade(root, steps).finalize().phase == "finalized"
@@ -238,3 +242,27 @@ def test_a_cluster_that_was_never_17_names_no_restore_space(root, steps):
     (root / "postgres/PG_VERSION").write_text("19")
 
     assert upgrade(root, steps).plan().sizes.finalize_bytes == 0
+
+
+def test_a_later_attempt_that_a_precheck_refuses_drops_the_earlier_check_failure(root, steps):
+    """The offer says "the last attempt failed a check": that was no longer the last one."""
+    steps.verdict = verdict(low_recall())
+    assert upgrade(root, steps).run().check_failed
+    assert "nexus.ix" in upgrade(root, steps).plan().last_check_failure
+    steps.refusals = (prechecks.Refusal("disk", "no space", "free some"),)
+
+    with pytest.raises(job.PgUpgradeRefused, match="no space"):
+        upgrade(root, steps).run()
+
+    assert upgrade(root, steps).plan().last_check_failure is None
+    assert record(root).phase.value == "rolled_back"
+
+
+def test_check_only_leaves_the_earlier_check_failure(root, steps):
+    """It attempts no upgrade."""
+    steps.verdict = verdict(low_recall())
+    assert upgrade(root, steps).run().check_failed
+
+    assert upgrade(root, steps).run(check_only=True).ok
+
+    assert "nexus.ix" in upgrade(root, steps).plan().last_check_failure

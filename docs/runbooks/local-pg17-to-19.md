@@ -114,10 +114,10 @@ The message says which of two ways applies, and `nx upgrade` prints the
 failure again above its next offer.
 
 **Every failure is a measured low recall.** Each reads
-`hnsw_recall <database> <index>: recall@10 ...`. Rebuild the index on
-PostgreSQL 17 and run `--apply` again. PostgreSQL 17 has to be running: if it
-is not, run `nx daemon service start` first. Use the database and the index
-the message names.
+`hnsw_recall <database> <index>: recall@10 ...`. Rebuild each index the
+message names on PostgreSQL 17 and run `--apply` again. PostgreSQL 17 has to be
+running: if it is not, run `nx daemon service start` first. Run the command
+once for each index, with its database and name from the message.
 
 ```bash
 CFG="${NEXUS_CONFIG_DIR:-$HOME/.config/nexus}"

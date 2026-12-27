@@ -182,8 +182,8 @@ class MigrationState:
     #: The ``vector`` extension's version in the source cluster at begin; the reversal check holds the restored
     #: cluster to it.
     source_vector_version: str = ""
-    #: What the check of the copy that rolled this run back said (:func:`record_check_failure`). A new run starts a
-    #: new record, so it lasts until then.
+    #: What the check of the copy that rolled this run back said (:func:`record_check_failure`). It lasts until the
+    #: next attempt to upgrade, one a precheck refuses included.
     check_failure: str | None = None
 
     @property
@@ -543,8 +543,9 @@ def record_rename(config_dir: Path, step: RenameStep) -> MigrationState:
     return _write(config_dir, replace(current, renames=(*current.renames, step.name)))
 
 
-def record_check_failure(config_dir: Path, failure: str) -> MigrationState:
-    """Record, in ``rolled_back``, what the check of the copy that ended the run said. The phase does not change."""
+def record_check_failure(config_dir: Path, failure: str | None) -> MigrationState:
+    """Record, in ``rolled_back``, what the check of the copy that ended the run said, or drop it (``None``). The
+    phase does not change."""
     current = read_state(config_dir)
     if current is None or current.phase is not Phase.ROLLED_BACK:
         was = "nothing" if current is None else current.phase.value
