@@ -3083,7 +3083,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     bundle_judged = bundle_scenario
     bundle_after: bool | None = None
     extension_present: bool | None = None
-    run_dir = cfg.work / f"from-{from_version}"
+    run_dir = cfg.work if cfg.pg_major is not None else cfg.work / f"from-{from_version}"
     home, config, logs, cwd = (
         run_dir / "home",
         run_dir / "config",
@@ -3408,9 +3408,11 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         if cfg.pg_major is not None:
             if stop or findings:
                 raise RuntimeError(f"PG17 setup failed: {why_not_run} {findings}")
+            write_verdict({"setup": setup_prepare, "prepare": prepare}, run_dir / "verdict.json")
             measured = _load_sibling("upgrade_rehearsal_pg_major").exercise(
                 sys.modules[__name__], cfg, env, cwd, config, nx, probe
             )
+            measured["setup"] = setup_prepare
             measured["findings"] = findings  # Includes any strays found by the finally block.
             return measured
         # From here the NEW client runs: a jar override applies to it, never to the old stack above.
@@ -4058,7 +4060,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         major = _load_sibling("upgrade_rehearsal_pg_major")
         if flags != ["--pg-major"] or not args.target_wheel or not expected_engine or draft:
             ap.error("--pg-major requires a candidate wheel, default real seed and automatic starts")
-        return major.run_pair(sys.modules[__name__], cfg, args.json_out or cfg.work / "verdict.json", major.Options(False))
+        return major.run_pair(sys.modules[__name__], cfg, args.json_out or cfg.work / "verdict.json", major.Options(False), part=part)
     say(f"upgrade rehearsal: candidate {label}; starting from {', '.join(versions)}")
     if expected_engine:
         say(f"the candidate pins engine v{expected_engine}; each start checks nx doctor names it")

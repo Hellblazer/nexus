@@ -41,7 +41,7 @@ class Options:
 
 
 def attend(
-    argv: list[str], env: dict[str, str], cwd: Path, options: Options, *, timeout: float
+    argv: list[str], env: dict[str, str], cwd: Path, options: Options, *, timeout: float, log: Path | None = None
 ) -> float:
     """Answer only the migration prompt. Bound the process, never grade elapsed time."""
 
@@ -103,7 +103,7 @@ def attend(
         os.close(master)
         if slave >= 0:
             os.close(slave)
-        (cwd / "pg-major.log").write_bytes(transcript)
+        (log or cwd / "pg-major.log").write_bytes(transcript)
     if consent is None:
         raise RuntimeError("no PostgreSQL migration offer")
     if options.fault:
@@ -114,12 +114,12 @@ def attend(
     return time.monotonic() - consent
 
 
-def run_pair(driver: Any, cfg: Any, output: Path, options: Options) -> int:
+def run_pair(driver: Any, cfg: Any, output: Path, options: Options, *, part: dict | None = None) -> int:
     """Run both legs even if one fails. Publish a passing verdict only after both legs succeed."""
     runs = []
     for fault, target in ((False, 19), (True, 17)):
         leg = "rollback" if fault else "forward"
-        work = cfg.work / leg
+        work = cfg.work / f"from-8.11.0-{leg}"
         try:
             work.mkdir(exist_ok=False)
             case = dataclasses.replace(
@@ -148,7 +148,8 @@ def run_pair(driver: Any, cfg: Any, output: Path, options: Options) -> int:
         passed = complete and all("error" not in item for item in runs)
         driver.write_verdict(
             {"runs": runs, "ceiling_s": JOB_CEILING_S, "complete": complete,
-             "passed": passed, "candidate": cfg.candidate, "engine": cfg.expected_engine},
+             "passed": passed, "candidate": cfg.candidate, "engine": cfg.expected_engine,
+             "source": {k: (part or {}).get(k) for k in ("tree_sha", "tree_diff", "wheel_content_sha256", "host")}},
             output,
         )
     word = "PASSED" if passed else "FAILED"
@@ -242,10 +243,21 @@ def exercise(
         raise RuntimeError("missing PG17 system identifier")
     install(cfg.target_spec, cfg.candidate)
     elapsed = attend(
-        [nx, "upgrade"], env, cwd, options, timeout=driver.PREPARE_CEILING_S
+        [nx, "upgrade"], env, cwd, options, timeout=driver.PREPARE_CEILING_S,
+        log=cwd.parent / "logs/pg-major.log",
     )
-    if not options.fault:
-        command(nx, "daemon", "service", "stop", "--with-pg")
+    if options.fault:
+        # Service startup can repair a partial rollback. Judge the job before allowing that.
+        status = json.loads((config / "pg-upgrade-status.json").read_text())
+        if (status.get("phase"), status.get("source_major"), status.get("target_major")) != ("restored", 17, 19):
+            raise RuntimeError(f"automatic rollback not restored: {status.get('phase')}")
+        check_files(config, options)
+        record = json.loads((config / "service/pg-major-migration.json").read_text())
+        if record.get("system_identifier") != original or f"forced by {FAULT}" not in (record.get("check_failure") or ""):
+            raise RuntimeError("rollback did not record the forced validation failure for this cluster")
+        if sql(identity) != original or before != capture_pg(sql, 17):
+            raise RuntimeError("rollback did not restore the live PG17 cluster and seed")
+    command(nx, "daemon", "service", "stop", "--with-pg")
     command(nx, "daemon", "service", "start")
     target = 17 if options.fault else 19
     current = sql(identity)

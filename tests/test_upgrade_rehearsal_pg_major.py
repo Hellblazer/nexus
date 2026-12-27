@@ -98,7 +98,7 @@ def test_both_starts_are_required_and_isolated(tmp_path: Path, seconds: float | 
         pg.Options(False),
     )
     assert [c[0] for c in calls] == ["8.10.11", "8.10.11"]
-    assert calls[0][1] != calls[1][1]
+    assert [c[1].name for c in calls] == ["from-8.11.0-forward", "from-8.11.0-rollback"]
     assert [c[2] for c in calls] == [False, True]
     evidence = json.loads(out.read_text())
     assert code == expected
@@ -152,6 +152,7 @@ def test_driver_dispatches_measured_pair(
     evidence = json.loads((tmp_path / "verdict.json").read_text())
     assert [row["leg"] for row in evidence["runs"]] == ["forward", "rollback"]
     assert evidence["passed"] == (failed_leg is None)
+    assert evidence["source"]["wheel_content_sha256"]
     assert evidence["ceiling_s"] == 150
     if failed_leg:
         assert [r["error"] for r in evidence["runs"] if "error" in r] == [f"failed {failed_leg}"]
@@ -344,3 +345,56 @@ def test_measurement_uses_durable_job_phases(tmp_path: Path) -> None:
         path.write_text(json.dumps(row))
         with pytest.raises(RuntimeError, match="timing"):
             pg.job_seconds(tmp_path, "413")
+
+@pytest.mark.parametrize("outcome", ["rollback_incomplete", "followup_failed", "missing_fault", "offline", "restored"])
+def test_rollback_must_succeed_before_a_restart_can_repair_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    cfg = SimpleNamespace(pg_major=pg.Options(True), python="python", target_spec="wheel",
+                          candidate="9.0.0", expected_engine=None, sentinel_query="query", sentinel_expect="found")
+    (tmp_path / "service").mkdir()
+    starts = []
+    attempted = False
+    version = ""
+
+    def record(result: str) -> None:
+        status = "restored" if result in {"offline", "missing_fault"} else result
+        (tmp_path / "pg-upgrade-status.json").write_text(json.dumps(
+            {"phase": status, "source_major": 17, "target_major": 19}))
+        (tmp_path / "service/pg-major-migration.json").write_text(json.dumps({
+            "phase": "copied" if result == "rollback_incomplete" else "rolled_back",
+            "system_identifier": "77",
+            "check_failure": None if result == "missing_fault" else f"forced by {pg.FAULT}",
+        }))
+
+    def attend(*args, **kwargs):
+        nonlocal attempted
+        attempted = True
+        record(outcome)
+        return 1.0
+
+    def command(args, **kwargs):
+        nonlocal version
+        if args[0] == "uv":
+            version = "8.11.0" if args[-1] == "conexus==8.11.0" else "9.0.0"
+        if args[-1] == "start":
+            starts.append(args)
+            record("restored")  # a start could hide a failed recovery
+        text = f"nx {version}" if args[-1] == "--version" else "found"
+        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+
+    def query(sql):
+        if attempted and not starts and outcome == "offline":
+            return None
+        return [["77" if "pg_control_system" in sql else _pg_reply(17)(sql)]]
+
+    monkeypatch.setattr(pg, "attend", attend)
+    monkeypatch.setattr(pg, "subprocess", SimpleNamespace(run=command, DEVNULL=-3))
+    args = (driver, cfg, {}, tmp_path, tmp_path, "nx", SimpleNamespace(sql=query))
+    if outcome == "restored":
+        assert pg.exercise(*args)["major"] == 17
+        assert len(starts) == 1
+    else:
+        with pytest.raises(RuntimeError, match="rollback|unavailable|restored"):
+            pg.exercise(*args)
+        assert not starts

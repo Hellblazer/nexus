@@ -698,3 +698,23 @@ def test_the_write_rate_after_reading_is_taken_before_the_restart_thread_is_join
     assert v["write_rate"] is not None
     # the reading before nx upgrade, the reading when it returns, then the join of the restart
     assert events[:3] == ["take", "take", "join"], events
+
+
+def test_pg_major_setup_and_transcript_reach_the_wrapper_evidence_paths(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    major = ur._load_sibling("upgrade_rehearsal_pg_major")
+    cfg = world.cfg()
+    cfg.work.mkdir()
+
+    def exercise(driver, case, env, cwd, config, nx, probe):
+        fault = case.pg_major.fault
+        (cwd.parent / "logs/pg-major.log").write_text("rollback" if fault else "forward")
+        return {"pg_major": True, "major": 17 if fault else 19, "job_seconds": None if fault else 10}
+
+    monkeypatch.setattr(major, "exercise", exercise)
+    assert major.run_pair(ur, cfg, cfg.work / "verdict.json", major.Options(False)) == 0
+    for leg in ("forward", "rollback"):
+        run = world.run_dir(f"8.11.0-{leg}")
+        assert (run / "logs/pg-major.log").read_text() == leg
+        assert json.loads((run / "verdict.json").read_text())["prepare"]
