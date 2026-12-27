@@ -5366,8 +5366,8 @@ admission. Finalization verifies the specified archive or the newest
 eligible backup of this cluster before removing the retained PostgreSQL 17
 copy. That removal ends the rollback option. The restore runs in a scratch
 cluster under the config directory: `--finalize` refuses before it creates
-it when less than the size of the data directory is free there, and the dry
-run names that figure.
+it when less than 1.1 times the data directory plus 1 GiB is free there, and
+the dry run names that figure while a finalize is still ahead.
 
 Exit code 0 means the requested operation completed, 1 indicates a refusal
 or failure, and 2 indicates invalid command usage. A successful status read
