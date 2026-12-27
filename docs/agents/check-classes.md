@@ -201,7 +201,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-394 modules: 137 class U, 257 class A.
+399 modules: 138 class U, 261 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -327,7 +327,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load; the byte budget keeps its 1024 as the alarm line and reports a move below it (Sam 2026-12-04) |
 | `tests/test_beads_prime_md_lint_report_mode.py` | A | docs | tests of the PRIME.md byte budget's report mode and its 1024 alarm line |
 | `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
-| `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper; report mode (batch 4, Sam 2026-12-19) |
+| `tests/test_bounded_subprocess_lint.py` | U | client | routes capture+timeout subprocess calls through one helper: a timed-out call on the stock path hangs a Windows user's session and leaves orphans on POSIX; reclassed from A to U and blocking again (Sam 2026-12-27, RDR-258 Phase 1 review 2, T2 `nexus/sam-ruling-rdr258-review-2-2026-12-27`) |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
 | `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
 | `tests/test_catalog_ttl_check_no_trigger.py` | U | engine | the catalog TTL CHECK routes have no automatic trigger: a hook, rung, doctor row or daemon that reached them would refuse a pre-cut client's note write or validate on a user's database |

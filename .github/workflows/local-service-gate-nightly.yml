@@ -643,7 +643,6 @@ jobs:
             --require "tests/catalog/test_fake_catalog_handler_route_census::test_every_catalog_handler_route_is_faked_or_excluded=1" \
             --require "tests/catalog/test_http_catalog_client::TestFactorySeam::test_no_production_bypass_of_factory=1" \
             --require tests/test_stale_dim_table_reference_lint=6 \
-            --require tests/test_bounded_subprocess_lint=9 \
             --require tests/test_child_pytest_lease_isolation_lint=1 \
             --require tests/scripts/test_ci_pyc_shm_lint=28 \
             --require tests/test_java_counter_tests_assume_lint=2 \
