@@ -788,9 +788,15 @@ removed. The identity token, which lives one hour,
 is refreshed whenever it has under 50 minutes left, so it holds at least 50
 minutes when a sleep begins and a sleep under about 50 minutes never lapses it;
 a sleep longer than about 50 minutes may. The server refreshes a token that is
-still live on its first wake heartbeat. One that has expired cannot be refreshed
-with the data credential (engine 0.1.198): the server stops refreshing until a
-SessionStart bind writes a fresh token into the file, and the hook's `fork`
+still live on its first wake heartbeat. One that has expired, after a long sleep
+or an engine outage past its life, cannot be refreshed with the data credential
+(engine 0.1.198). The server binds the identity again instead, from the same
+Claude process and with no token: the engine reads the same host, pid and
+`startedAt` as the holder, keeps the generation and answers a fresh token, which
+goes into the token file. It does this on the heartbeat the refresh is refused
+and on each one after until it succeeds, and `nx identity renew` does it by hand.
+It renews only what the process still holds: for an identity released, ended or
+taken over it binds nothing, and the next SessionStart decides. The hook's `fork`
 refused for want of a live token starts the identity the process holds again. A Bash `nx` in that window does not send a token its file records as
 expired, since the engine would answer 401 to every request carrying it, reads
 included. A fenced write then gets the engine's 403 `identity_token_required`,
@@ -1830,3 +1836,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-24: Design change under nexus-fban1, Sam's ruling of 2026-12-24 (board ask ephemeral-retention: "yes, at 30"; T2 `nexus/sam-ruling-ephemeral-retention-2026-12-24`): retention removes a leased ephemeral identity 30 days after its `lapsed_at` when no `gone` was recorded, the window a `gone` row already had (a `gone` recorded before the row is removed times it from the verdict). An `unleased` one that did not end is removed only after a `gone` verdict or a release (the next line). It supersedes keeping such rows for a host that might wake; a holder asleep longer binds a new identity. Gone, ended, delegated, seat, live and unleased rows are unchanged, and so is `purge`. Status stays closed.
 - 2026-12-24: the client half (nexus-fban1): a 404 unknown_identity on renew, refresh or release of an identity the client holds is final; the client drops it, stops renewing and offering it, and binds a new one itself on a renewal or refresh (a Codex thread only once a call asks; a session nothing renews, at its next binding SessionStart), a Claude session's server included (data credential, by the row for a resume of a session no index has; a seat is claimed only by NX_SEAT or the launch name, by the server's bind and the SessionStart hook alike; the SessionStart hook and the server create under one per-process lock). A parked nx tuple wait names the new identity and asks to be run again. A token file supplies mailbox_send's default sender until it has been expired 29 days. Design change.
 - 2026-12-25: Design change under nexus-fban1, Sam's ruling of 2026-12-25 (T2 `nexus/sam-ruling-unheld-retention-2026-12-25`: "yes on unheld retention, do it in this change"): retention removes an ephemeral released to `unheld` 30 days after its release, timed from its `release` binding row, so no column or data migration is added and rows released before the engine is deployed age from their actual release. Taking the identity up again keeps it, and a later release starts the 30 days again. Seats, held identities and `purge` (still `409 identity_unheld`) are unchanged. Status stays closed.
+- 2026-12-27: Design change (branch `feature/nexus-identity-lapse-self-heal`, a defect Sam asked for): a Claude-owned lease whose token ran out binds its identity again from the same process with no token, instead of waiting for a SessionStart bind; an engine outage past the token's hour had left every live session unable to write. `nx identity renew` does the same by hand. No engine change: the engine already kept the generation for a same-process bind.

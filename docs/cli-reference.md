@@ -6658,6 +6658,16 @@ A seat nobody holds (`unheld` or `ended`) is bound with the `start` event and pr
 |------|-------------|
 | `--take-over` | Required. Confirms superseding the holder |
 
+### nx identity renew
+
+```
+nx identity renew
+```
+
+Get the Claude session this command runs under a fresh identity token, one that has expired included. The token lives an hour and the session's MCP server refreshes it; after the engine was unreachable past its life, or a long sleep, the server cannot refresh it and instead binds the identity again from the same Claude process, within a minute of the engine answering. `renew` does the same at once, for a person who will not wait or a session whose server is not running. Run it inside the session, from its Bash tool or as `! nx identity renew`.
+
+It keeps the identity and its generation, writes the new token into the session's token file, and prints the identity, generation and expiry (never the token). Exit 1, with nothing bound in its place, from a plain shell; from a delegated `claude -p` child (`NX_IDENTITY_TOKEN` is set; its dispatcher keeps the token); when this Claude process has no token file; when the identity was released, ended or taken over; and when the engine does not answer.
+
 ### nx identity release
 
 ```
