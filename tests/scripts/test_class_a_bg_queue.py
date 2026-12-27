@@ -265,6 +265,17 @@ def test_the_flight_wait_follows_the_run_bound_and_the_reaper_allows_for_the_que
 # ── what is owed ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+#: The queue cap for the runs after a forced deferral. They start the real reporter at once, but a loaded CI host can take past the 3 s cap that forced
+#: the deferral before the start line appears, and a second deferral there mails a note in place of the push's report (CI run 52120390230: 2 mails, not 3).
+UNQUEUED_WAIT_S = 60
+
+
+def _unqueue(flag: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let later runs start: drop *flag* and give them a queue cap they cannot hit."""
+    flag.unlink()
+    _env(monkeypatch, QUEUE_WAIT=UNQUEUED_WAIT_S)
+
+
 def _deferred_then(tmp_path: Path, nx_path: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, str, str, str]:
     """A job for a push with offenders that ends deferred; ``(repo, directory, base, deferred tip, its tree)``. Later runs are not queued."""
     flag, _calls = _queued_or_run(tmp_path, monkeypatch)
@@ -274,7 +285,7 @@ def _deferred_then(tmp_path: Path, nx_path: str, monkeypatch: pytest.MonkeyPatch
     directory = _bg._private(tmp_path)
     code, verdict, text = _run(directory, repo, base, deferred, tree, nx_path, "i7")
     assert verdict["result"] == "deferred" and code == 1, f"{verdict}\n{text[-3000:]}"
-    flag.unlink()
+    _unqueue(flag, monkeypatch)
     return repo, directory, base, deferred, tree
 
 
@@ -304,7 +315,7 @@ def test_a_push_deferred_from_one_worktree_is_judged_by_the_next_job_from_anothe
     directory = _bg._private(tmp_path)
     code, verdict, text = _run(directory, first, base, deferred, tree, nx_path, "i7")
     assert verdict["result"] == "deferred", f"{verdict}\n{text[-3000:]}"
-    flag.unlink()
+    _unqueue(flag, monkeypatch)
     tip, tree2 = _commit(second, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "the next push, from another worktree")
     code, verdict, text = _run(directory, second, deferred, tip, tree2, nx_path, "i9")
     assert code == 0, f"{verdict}\n{text[-3000:]}"
@@ -317,7 +328,8 @@ def test_one_identity_gets_its_own_report_and_the_owed_one_under_different_nonce
     nx_path, log = nx
     repo, directory, _base, deferred, _tree = _deferred_then(tmp_path, nx_path, monkeypatch)
     tip, tree2 = _commit(repo, {"tests/test_probe_b.py": _bg._probe(_bg.ONE_ITEM.replace("mod_a.py:1", "tests/test_probe_b.py:1"))}, "next push")
-    _run(directory, repo, deferred, tip, tree2, nx_path, "i7")
+    code, verdict, text = _run(directory, repo, deferred, tip, tree2, nx_path, "i7")
+    assert verdict["result"] == "findings" and code == 0, f"{verdict}\n{text[-3000:]}"
     nonces = [m[m.index("--nonce") + 1] for m in _bg._mail(log)]
     assert len(nonces) == 3 and len(set(nonces)) == 3, nonces          # the deferred note, this push's report, the owed report
 
