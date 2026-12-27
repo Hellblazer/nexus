@@ -38,9 +38,9 @@ target without switching clusters. Leave out `--old-bin` for a 17 source.
   scratch cluster under the config directory while both clusters are still
   there, so budget about three times the data size plus the archive by
   then. The plan names what the restore needs, and `--finalize` refuses,
-  removing nothing, when less than the size of the data directory is free
-  under the config directory. Running out during the restore can stop the
-  running PostgreSQL 19.
+  removing nothing, when less than 1.1 times the data directory plus 1 GiB
+  is free under the config directory. Running out during the restore can
+  stop the running PostgreSQL 19.
 * **Time.** The plan's figure is a lab speed scaled by the size of your
   data, for the copy alone. A 918 MB lab cluster took about 3 to 4 seconds
   to copy. Reading the source, collecting
@@ -101,12 +101,14 @@ search. Keep the old copy until you are satisfied with the result.
 ## When a check fails
 
 A failed check rolls the run back, and PostgreSQL 17 stays in use. The recall
-check bounds what the move can lose: each HNSW index must reach 0.95 recall,
-or its own recall on 17 less 0.02 where that is lower, on a sample of 20
-queries. Damage already on 17 passes only where 17 was measured; an index with
-no figure from 17 is held to 0.95. The job names each index that 17 answered
-under 0.95; `REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the
-upgrade.
+check bounds what the move can lose on the queries it runs, 20 stored vectors
+per index: each HNSW index must reach 0.95 recall, or its own recall on 17
+less 0.02 where that is lower. It does not look for damage as such. Damage that
+17 already had passes where 17 was measured, because the copy is held to 17's
+own figure. An index with no figure from 17 must reach 0.95, so damage passes
+there when the queries still reach it. Damage that no query reaches is not
+seen. The job names each index that 17 answered under 0.95;
+`REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the upgrade.
 
 The message says which of two ways applies, and `nx upgrade` prints the
 failure again above its next offer.
