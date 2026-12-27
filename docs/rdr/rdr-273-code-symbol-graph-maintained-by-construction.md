@@ -2,7 +2,10 @@
 title: "Code Symbol Graph on the Existing Engine: Store Per-File Facts, Resolve Edges at Query Time"
 id: RDR-273
 type: Architecture
-status: draft
+status: abandoned
+abandoned_date: 2026-12-27
+abandon_reason: >-
+  Decided by Sam on the Step 2 comparison. Nothing shipped. On 15 questions about this repository, agents with grep, with Serena and with the spike graph were equally correct. The graph cost about 28% less than Serena and 24% less than plain grep, under two cents a question, which does not justify building and maintaining it. Serena covers code that is changing, because it reads the live checkout. The design was not shown to be wrong: accuracy and maintenance both held up in the spikes.
 priority: medium
 author:
 reviewed-by:
@@ -15,6 +18,36 @@ related_issues: [RDR-018, RDR-108, RDR-121, RDR-193, RDR-199]
 
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.
+
+## Outcome
+
+**Abandoned on 2026-12-27. Serena stays the tool for symbol questions,
+including on code that is being edited.** Nothing was built.
+
+We ran both Phase 1 steps before acceptance. The graph worked, and it did not
+help enough to be worth owning.
+
+| Ten harder questions, two runs each | Exactly right | Cost each | Tokens |
+| --- | --- | --- | --- |
+| grep | 18 of 20 | $0.073 | 61k |
+| Serena | 18 of 20 | $0.077 | 111k |
+| Graph | 18 of 20 | $0.055 | 43k |
+
+- All three were equally correct, so the graph adds no accuracy.
+- It was cheaper, by about two cents a question. Against that stand new tables,
+  engine routes, an extractor per language and an audit to keep it honest.
+- Serena reads the live checkout, so the maintenance problem in Gaps 2 and 3
+  does not arise. It serves one checkout at a time.
+- The comparison used committed code only. Serena on edited code is a judgement
+  from how it works and was not measured here.
+
+The questions were easy enough that every tool scored near 100%. Reopen the idea
+in a new RDR if agents are seen failing questions that grep and Serena cannot
+answer, or if a graph joined to our design records gets a real consumer. Per-file
+facts with a query-time overlay is the design to start from. Full results and
+limits are in the [evidence record](evidence/rdr-273/README.md).
+
+The rest of this record is the design as it stood.
 
 ## Problem Statement
 
@@ -148,11 +181,13 @@ accuracy samples are small and Python only.
 - [x] A2: Query-time resolution is fast enough at single-developer size —
   **Status**: Verified for `src/` without HTTP or tenant checks —
   **Method**: Spike
-- [ ] A3: Java resolves well enough from per-file facts. Java has overloads
+- [x] A3: Java resolves well enough from per-file facts. Java has overloads
   (several methods with one name), same-package names with no import, and
-  chained calls — **Status**: Unverified — **Method**: Spike
+  chained calls — **Status**: Verified on `service/src/main`: none of 25,380
+  checked edges wrong, 94.8% of in-repository calls found — **Method**: Spike
 - [ ] A4: An agent answers real questions better or cheaper with this than with
-  Serena and grep — **Status**: Unverified — **Method**: Spike
+  Serena and grep — **Status**: Not better. Equally correct and somewhat
+  cheaper, which was judged not enough — **Method**: Spike
 - [ ] A5: A tree-sitter extractor matches the `ast` one used in the spike and
   still gives useful facts for a half-edited file — **Status**: Unverified
   (definition counts match) — **Method**: Spike
@@ -329,8 +364,7 @@ tested against them.
 - Multi-hop questions take one call per hop.
 - No join to our design records.
 
-**Reason for rejection**: Not rejected yet. It is the baseline this design must
-beat (Step 2). If it does not, this RDR is abandoned.
+**Outcome**: Chosen. It was the baseline this design had to beat in Step 2.
 
 ### Alternative 3: Rebuild everything on each change
 
@@ -492,14 +526,7 @@ set before that.
 
 ## Finalization Gate
 
-Not yet run. A3 to A6 are open, and Steps 1 and 2 verify them before any engine
-work begins.
-
-### Open questions for Sam
-
-1. Should Steps 1 and 2 run before this RDR is accepted, as research, or after
-   as its first phase? The draft assumes before, since they can end it.
-2. Is 95% the right accuracy bar?
+Not run. The RDR was abandoned on the Step 2 result. A5 and A6 stay open.
 
 ## References
 
@@ -511,3 +538,4 @@ work begins.
 ## Revision History
 
 - 2026-12-27: Draft.
+- 2026-12-27: Steps 1 and 2 run. Abandoned in favour of Serena.

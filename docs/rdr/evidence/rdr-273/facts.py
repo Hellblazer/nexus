@@ -22,7 +22,7 @@ def ann(n):
     return dotted(n)
 def facts(path,text):
     t=ast.parse(text); mod=modname(path); pkg=mod if path.endswith('__init__.py') else mod.rpartition('.')[0]
-    syms=[];imps={};refs=[];bases=[]
+    syms=[];imps={};refs=[];bases=[];vals=[];called=set()
     for n in ast.walk(t):
         if isinstance(n,ast.Import):
             for a in n.names: imps[a.asname or a.name.split('.')[0]]=(a.name if a.asname else a.name.split('.')[0],None)
@@ -81,9 +81,15 @@ def facts(path,text):
                             if k and k[1].split('.')[-1][:1].isupper(): ty[s.targets[0].id]=k
                     visit(c,q,cls,ty,dict(nested,**inner) if isinstance(nested,dict) else inner)
                     ps=params
-                for dec in c.decorator_list: pass
                 continue
+            if isinstance(c,(ast.Name,ast.Attribute)) and isinstance(c.ctx,ast.Load) and id(c) not in called:
+                d=dotted(c); k=None
+                if d and len(d)==1 and isinstance(nested,dict) and d[0] in nested: k=(mod,nested[d[0]])
+                elif d and d[0] in('self','cls') and cls and len(d)==2: k=(mod,cls[0]+'.'+d[1])
+                elif d and d[0] not in types: k=key(d)
+                if k: vals.append((qual,d[-1],k[0],k[1],'value',c.end_lineno,c.end_col_offset))
             if isinstance(c,ast.Call):
+                called.add(id(c.func))
                 d=dotted(c.func); k=None; how='unknown'
                 nm=c.func.attr if isinstance(c.func,ast.Attribute) else (d[0] if d else None)
                 if d:
@@ -96,4 +102,4 @@ def facts(path,text):
                 if nm: refs.append((qual,nm,k[0] if k else None,k[1] if k else None,how if k else 'unknown',c.func.end_lineno,c.func.end_col_offset))
             visit(c,qual,cls,types,nested)
     visit(t,'',None,{},{})
-    return dict(mod=mod,syms=syms,imps=[(a,)+b for a,b in imps.items()],refs=refs,bases=bases)
+    return dict(mod=mod,syms=syms,imps=[(a,)+b for a,b in imps.items()],refs=refs,bases=bases,vals=vals)

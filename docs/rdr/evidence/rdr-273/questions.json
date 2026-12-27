@@ -1,0 +1,824 @@
+[
+ {
+  "kind": "single",
+  "lang": "py",
+  "target": [
+   "src/nexus/plans/primary_evidence.py",
+   "_Calls._gate"
+  ],
+  "answer": [
+   [
+    "src/nexus/plans/primary_evidence.py",
+    "_Calls.call_timeout"
+   ],
+   [
+    "src/nexus/plans/primary_evidence.py",
+    "_Calls.find"
+   ],
+   [
+    "src/nexus/plans/primary_evidence.py",
+    "_Calls.owner"
+   ],
+   [
+    "src/nexus/plans/primary_evidence.py",
+    "_Calls.resolve"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that uses `_Calls._gate` defined in src/nexus/plans/primary_evidence.py. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "single-py-1"
+ },
+ {
+  "kind": "single",
+  "lang": "py",
+  "target": [
+   "src/nexus/upgrade_ladder/census_progress.py",
+   "NoteStore.save"
+  ],
+  "answer": [
+   [
+    "src/nexus/upgrade_ladder/census_progress.py",
+    "CensusProgress._save"
+   ],
+   [
+    "src/nexus/upgrade_ladder/deferral_log.py",
+    "DeferralLog.record"
+   ],
+   [
+    "src/nexus/upgrade_ladder/owed_restores.py",
+    "OwedRestores._save"
+   ],
+   [
+    "src/nexus/upgrade_ladder/rungs/retire_keys_sweep.py",
+    "RetireKeysSweepRung._remember"
+   ]
+  ],
+  "silent": [
+   [
+    "src/nexus/commands/doctor.py",
+    2034,
+    6,
+    "_synthesize_mineru_probe_pdf"
+   ]
+  ],
+  "prompt": "Find every function or method that uses `NoteStore.save` defined in src/nexus/upgrade_ladder/census_progress.py. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "single-py-2"
+ },
+ {
+  "kind": "single",
+  "lang": "py",
+  "target": [
+   "src/nexus/upgrade_finish.py",
+   "detect_engine_convergence"
+  ],
+  "answer": [
+   [
+    "src/nexus/commands/daemon.py",
+    "restart_stale_cmd"
+   ],
+   [
+    "src/nexus/health.py",
+    "_check_engine_convergence"
+   ],
+   [
+    "src/nexus/upgrade_finish.py",
+    "converge_engine"
+   ],
+   [
+    "src/nexus/upgrade_ladder/preconditions.py",
+    "check_preconditions"
+   ],
+   [
+    "src/nexus/upgrade_ladder/preconditions.py",
+    "converge_preconditions"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that uses `detect_engine_convergence` defined in src/nexus/upgrade_finish.py. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "single-py-3"
+ },
+ {
+  "kind": "multi",
+  "lang": "py",
+  "target": [
+   "src/nexus/_hook_runtime/memory_scan.py",
+   "_unquote"
+  ],
+  "answer": [
+   [
+    "src/nexus/_hook_runtime/memory_scan.py",
+    "declared_replaces"
+   ],
+   [
+    "src/nexus/_hook_runtime/memory_scan.py",
+    "frontmatter_value"
+   ],
+   [
+    "src/nexus/_hook_runtime/memory_scan.py",
+    "scan"
+   ],
+   [
+    "src/nexus/commands/memory.py",
+    "curate_cmd._t2_lines"
+   ],
+   [
+    "src/nexus/hooks/memory_curation_check.py",
+    "check"
+   ],
+   [
+    "src/nexus/memory_curate/__init__.py",
+    "closed_phase_numbers"
+   ],
+   [
+    "src/nexus/memory_curate/__init__.py",
+    "closed_rdr_numbers"
+   ],
+   [
+    "src/nexus/memory_curate/__init__.py",
+    "files_section"
+   ],
+   [
+    "src/nexus/memory_curate/__init__.py",
+    "near_duplicates"
+   ],
+   [
+    "src/nexus/memory_curate/cold.py",
+    "_files"
+   ],
+   [
+    "src/nexus/memory_curate/gate_ttl.py",
+    "open_phase_reason"
+   ]
+  ],
+  "hops": [
+   [
+    1,
+    2
+   ],
+   [
+    2,
+    4
+   ],
+   [
+    3,
+    5
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that can reach `_unquote` defined in src/nexus/_hook_runtime/memory_scan.py in at most 3 steps: those that use it directly, those that use one of those, and those that use one of those again. Do not include the target itself. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "multi-py-1"
+ },
+ {
+  "kind": "multi",
+  "lang": "py",
+  "target": [
+   "src/nexus/_install/winproc_core.py",
+   "process_argv"
+  ],
+  "answer": [
+   [
+    "src/nexus/daemon/aspect_worker_daemon.py",
+    "stop_aspect_workers"
+   ],
+   [
+    "src/nexus/daemon/installer.py",
+    "_stop_background_workers"
+   ],
+   [
+    "src/nexus/daemon/service_registry.py",
+    "holder_identity"
+   ],
+   [
+    "src/nexus/daemon/service_registry.py",
+    "process_argv"
+   ],
+   [
+    "src/nexus/daemon/service_registry.py",
+    "stop_tier_holders"
+   ],
+   [
+    "src/nexus/daemon/storage_service_daemon.py",
+    "_stop_marked_service"
+   ],
+   [
+    "src/nexus/hooks/continuation_verify.py",
+    "_launch_args"
+   ],
+   [
+    "src/nexus/hooks/identity_bind.py",
+    "launch_name_of"
+   ],
+   [
+    "src/nexus/identity/holder.py",
+    "Processes.command_line"
+   ]
+  ],
+  "hops": [
+   [
+    1,
+    1
+   ],
+   [
+    2,
+    3
+   ],
+   [
+    3,
+    5
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that can reach `process_argv` defined in src/nexus/_install/winproc_core.py in at most 3 steps: those that use it directly, those that use one of those, and those that use one of those again. Do not include the target itself. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "multi-py-2"
+ },
+ {
+  "kind": "multi",
+  "lang": "py",
+  "target": [
+   "src/nexus/corpus.py",
+   "embedding_model_for_collection_calibrated"
+  ],
+  "answer": [
+   [
+    "src/nexus/catalog/note_write.py",
+    "_chunk_payload"
+   ],
+   [
+    "src/nexus/catalog/note_write.py",
+    "write_note"
+   ],
+   [
+    "src/nexus/catalog/store_hook.py",
+    "note_pieces"
+   ],
+   [
+    "src/nexus/commands/collection.py",
+    "rename_cmd"
+   ],
+   [
+    "src/nexus/corpus.py",
+    "embedding_model_for_write"
+   ],
+   [
+    "src/nexus/corpus.py",
+    "embedding_model_row_preferred"
+   ],
+   [
+    "src/nexus/doc_indexer.py",
+    "_index_document"
+   ],
+   [
+    "src/nexus/doc_indexer.py",
+    "_target_model"
+   ],
+   [
+    "src/nexus/doc_indexer.py",
+    "index_pdf"
+   ],
+   [
+    "src/nexus/indexer.py",
+    "_repo_target_model"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "_group_calibration_factor"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "_grouped_combined_query"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "query"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "search_aspect_scoped"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "search_graph_hop"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "search_metadata_scoped"
+   ],
+   [
+    "src/nexus/mcp/core.py",
+    "search_topic_scoped"
+   ],
+   [
+    "src/nexus/scoring.py",
+    "_resolve_calibration_factors"
+   ],
+   [
+    "src/nexus/scoring.py",
+    "_resolve_calibration_factors._model_for"
+   ],
+   [
+    "src/nexus/scoring.py",
+    "apply_hybrid_scoring"
+   ],
+   [
+    "src/nexus/scoring.py",
+    "order_by_calibrated_distance"
+   ],
+   [
+    "src/nexus/search_engine.py",
+    "_apply_clustering"
+   ],
+   [
+    "src/nexus/search_engine.py",
+    "_apply_topic_grouping"
+   ],
+   [
+    "src/nexus/search_engine.py",
+    "_cap_enrichment_pool"
+   ]
+  ],
+  "hops": [
+   [
+    1,
+    4
+   ],
+   [
+    2,
+    5
+   ],
+   [
+    3,
+    15
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that can reach `embedding_model_for_collection_calibrated` defined in src/nexus/corpus.py in at most 3 steps: those that use it directly, those that use one of those, and those that use one of those again. Do not include the target itself. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "multi-py-3"
+ },
+ {
+  "kind": "impact",
+  "lang": "py",
+  "target": [
+   "src/nexus/catalog/catalog_protocol.py",
+   "CatalogReader.list_by_collection"
+  ],
+  "answer": [
+   "src/nexus/catalog/manifest_backfill.py",
+   "src/nexus/catalog/orphan_backfill.py",
+   "src/nexus/catalog/store_hook.py",
+   "src/nexus/commands/catalog_cmds/integrity.py",
+   "src/nexus/commands/catalog_cmds/links.py",
+   "src/nexus/commands/catalog_cmds/migration.py",
+   "src/nexus/commands/catalog_cmds/remediation.py",
+   "src/nexus/commands/catalog_cmds/sensitivity.py",
+   "src/nexus/commands/enrich.py",
+   "src/nexus/doc_sensitivity.py",
+   "src/nexus/health.py",
+   "src/nexus/indexer_utils.py",
+   "src/nexus/nxexp_owner.py",
+   "src/nexus/upgrade_ladder/rungs/note_tags_array.py"
+  ],
+  "silent": [
+   [
+    "src/nexus/catalog/store_hook.py",
+    296,
+    30,
+    "_manifest_doc_index_full"
+   ],
+   [
+    "src/nexus/catalog/store_hook.py",
+    1563,
+    25,
+    "title_reap_candidates"
+   ],
+   [
+    "src/nexus/catalog/store_hook.py",
+    1749,
+    27,
+    "lapsed_note_documents"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    202,
+    25,
+    "_catalog_collection_documents"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    1324,
+    37,
+    "_resolve_enrich_targets._coll_entries"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    1385,
+    30,
+    "_resolve_enrich_targets"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    1950,
+    18,
+    "_select_entries"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    3597,
+    30,
+    "_enrich_aspects_delete_all"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    3917,
+    22,
+    "aspects_list_cmd"
+   ],
+   [
+    "src/nexus/commands/enrich.py",
+    4224,
+    65,
+    "aspects_duplicates_cmd.read_rows"
+   ],
+   [
+    "src/nexus/doc_sensitivity.py",
+    110,
+    31,
+    "flagged_in_collection"
+   ],
+   [
+    "src/nexus/doc_sensitivity.py",
+    225,
+    48,
+    "sensitive_chashes"
+   ],
+   [
+    "src/nexus/health.py",
+    11732,
+    34,
+    "_pdf_stubs_in_collection"
+   ],
+   [
+    "src/nexus/indexer_utils.py",
+    297,
+    23,
+    "catalog_documents_for_collection"
+   ],
+   [
+    "src/nexus/nxexp_owner.py",
+    76,
+    22,
+    "_row_owner"
+   ],
+   [
+    "src/nexus/upgrade_ladder/rungs/note_tags_array.py",
+    137,
+    32,
+    "NoteTagsArrayRung._scan"
+   ]
+  ],
+  "by_hand": 16,
+  "prompt": "I want to change the signature of `CatalogReader.list_by_collection` defined in src/nexus/catalog/catalog_protocol.py. Which files contain a use of it that I would have to check? A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Finish with one JSON array of file paths relative to the repository root and nothing after it.",
+  "id": "impact-py-1"
+ },
+ {
+  "kind": "impact",
+  "lang": "py",
+  "target": [
+   "src/nexus/identity/bind_client.py",
+   "IdentityClient.show"
+  ],
+  "answer": [
+   "src/nexus/codex_wake/__init__.py",
+   "src/nexus/doctor_tuple_unclaimed.py",
+   "src/nexus/groups.py",
+   "src/nexus/identity/binder.py",
+   "src/nexus/identity/notes.py",
+   "src/nexus/identity/ops.py",
+   "src/nexus/identity/scratch_scope.py",
+   "src/nexus/identity/work.py",
+   "src/nexus/mcp/identity_lease.py",
+   "src/nexus/mcp/thread_identity.py",
+   "src/nexus/tuple_directory.py"
+  ],
+  "silent": [
+   [
+    "src/nexus/identity/ops.py",
+    157,
+    37,
+    "find"
+   ],
+   [
+    "src/nexus/identity/ops.py",
+    159,
+    33,
+    "find"
+   ],
+   [
+    "src/nexus/identity/ops.py",
+    371,
+    37,
+    "own_identity"
+   ],
+   [
+    "src/nexus/identity/ops.py",
+    387,
+    37,
+    "show_view"
+   ],
+   [
+    "src/nexus/identity/ops.py",
+    560,
+    26,
+    "is_alive"
+   ],
+   [
+    "src/nexus/identity/work.py",
+    409,
+    26,
+    "_label_of"
+   ],
+   [
+    "src/nexus/mcp/identity_lease.py",
+    859,
+    26,
+    "IdentityLease._resume_process"
+   ],
+   [
+    "src/nexus/mcp/identity_lease.py",
+    931,
+    42,
+    "IdentityLease._recover_lapse"
+   ],
+   [
+    "src/nexus/mcp/identity_lease.py",
+    1115,
+    39,
+    "IdentityLease.release_identity"
+   ]
+  ],
+  "by_hand": 9,
+  "prompt": "I want to change the signature of `IdentityClient.show` defined in src/nexus/identity/bind_client.py. Which files contain a use of it that I would have to check? A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under src/ counts. Finish with one JSON array of file paths relative to the repository root and nothing after it.",
+  "id": "impact-py-2"
+ },
+ {
+  "kind": "multi",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.db.PipelineRepository",
+   "narrowed"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+  "answer": [
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "countEmbeddedChunks"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "countUploadedChunks"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "create"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "get"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "hashCondition"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "lockRun"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "readChunks"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "readPagesFrom"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "resolve"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/PipelineRepository.java",
+    "dev.nexus.service.db.PipelineRepository",
+    "resolveIn"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that can reach `PipelineRepository.narrowed` defined in service/src/main/java/dev/nexus/service/db/PipelineRepository.java in at most 3 steps: those that use it directly, those that use one of those, and those that use one of those again. Do not include the target itself. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "multi-java-1"
+ },
+ {
+  "kind": "multi",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.db.CollectionRefusals",
+   "requireSourceById"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/db/CollectionRefusals.java",
+  "answer": [
+   [
+    "service/src/main/java/dev/nexus/service/db/CatalogRepository.java",
+    "dev.nexus.service.db.CatalogRepository",
+    "deleteCollection"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CatalogRepository.java",
+    "dev.nexus.service.db.CatalogRepository",
+    "deleteCollectionTxn"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CatalogRepository.java",
+    "dev.nexus.service.db.CatalogRepository",
+    "supersedeCollection"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CollectionDeleteFence.java",
+    "dev.nexus.service.db.CollectionDeleteFence",
+    "lockByIdFirst"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java",
+    "dev.nexus.service.db.CollectionOneRowRename",
+    "apply"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java",
+    "dev.nexus.service.db.CollectionOneRowRename",
+    "rename"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/CollectionTombstones.java",
+    "dev.nexus.service.db.CollectionTombstones",
+    "supersede"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/http/CatalogHandler.java",
+    "dev.nexus.service.http.CatalogHandler",
+    "handleCollectionSupersede"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/reembed/ReembedRunner.java",
+    "dev.nexus.service.reembed.ReembedRunner",
+    "cutover"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that can reach `CollectionRefusals.requireSourceById` defined in service/src/main/java/dev/nexus/service/db/CollectionRefusals.java in at most 3 steps: those that use it directly, those that use one of those, and those that use one of those again. Do not include the target itself. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "multi-java-2"
+ },
+ {
+  "kind": "impact",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.datamove.MoveStates$State",
+   "boundMs"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/datamove/MoveStates.java",
+  "answer": [
+   "service/src/main/java/dev/nexus/service/datamove/DataMoveWorker.java",
+   "service/src/main/java/dev/nexus/service/datamove/MoveBootWork.java",
+   "service/src/main/java/dev/nexus/service/datamove/MoveStates.java"
+  ],
+  "silent": [],
+  "prompt": "I want to change the signature of `MoveStates.State.boundMs` defined in service/src/main/java/dev/nexus/service/datamove/MoveStates.java. Which files contain a use of it that I would have to check? A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Finish with one JSON array of file paths relative to the repository root and nothing after it.",
+  "id": "impact-java-1"
+ },
+ {
+  "kind": "impact",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.http.EngineJobs",
+   "find"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/http/EngineJobs.java",
+  "answer": [
+   "service/src/main/java/dev/nexus/service/http/CatalogHandler.java",
+   "service/src/main/java/dev/nexus/service/http/CatalogManifestFillRoutes.java",
+   "service/src/main/java/dev/nexus/service/http/ValidateConstraintsHandler.java"
+  ],
+  "silent": [],
+  "prompt": "I want to change the signature of `EngineJobs.find` defined in service/src/main/java/dev/nexus/service/http/EngineJobs.java. Which files contain a use of it that I would have to check? A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Finish with one JSON array of file paths relative to the repository root and nothing after it.",
+  "id": "impact-java-2"
+ },
+ {
+  "kind": "impact",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.vectors.PciReindexState$Subject",
+   "index"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/vectors/PciReindexState.java",
+  "answer": [
+   "service/src/main/java/dev/nexus/service/vectors/PciReconciler.java",
+   "service/src/main/java/dev/nexus/service/vectors/PciReindexPhase.java",
+   "service/src/main/java/dev/nexus/service/vectors/PciReindexState.java"
+  ],
+  "silent": [],
+  "prompt": "I want to change the signature of `PciReindexState.Subject.index` defined in service/src/main/java/dev/nexus/service/vectors/PciReindexState.java. Which files contain a use of it that I would have to check? A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Finish with one JSON array of file paths relative to the repository root and nothing after it.",
+  "id": "impact-java-3"
+ },
+ {
+  "kind": "single",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.db.TaxonomyRegistryReads$TopicHome",
+   "ownsTopic"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java",
+  "answer": [
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java",
+    "dev.nexus.service.db.TaxonomyRegistryReads$TopicHome",
+    "holdsTopic"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java",
+    "dev.nexus.service.db.TaxonomyRepository",
+    "deleteTopic"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java",
+    "dev.nexus.service.db.TaxonomyRepository",
+    "markTopicReviewed"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java",
+    "dev.nexus.service.db.TaxonomyRepository",
+    "mergeTopics"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java",
+    "dev.nexus.service.db.TaxonomyRepository",
+    "renameTopic"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java",
+    "dev.nexus.service.db.TaxonomyRepository",
+    "updateTopicLabel"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that uses `TaxonomyRegistryReads.TopicHome.ownsTopic` defined in service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "single-java-1"
+ },
+ {
+  "kind": "single",
+  "lang": "java",
+  "target": [
+   "dev.nexus.service.vectors.Embedder",
+   "embed"
+  ],
+  "file": "service/src/main/java/dev/nexus/service/vectors/Embedder.java",
+  "answer": [
+   [
+    "service/src/main/java/dev/nexus/service/vectors/AdmissionControlledEmbedder.java",
+    "dev.nexus.service.vectors.AdmissionControlledEmbedder",
+    "embed"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/vectors/Embedder.java",
+    "dev.nexus.service.vectors.Embedder",
+    "embedOne"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/vectors/Embedder.java",
+    "dev.nexus.service.vectors.Embedder",
+    "embedWithUsage"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/vectors/EmbedderRouter.java",
+    "dev.nexus.service.vectors.EmbedderRouter",
+    "embed"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/vectors/EmbedderRouter.java",
+    "dev.nexus.service.vectors.EmbedderRouter",
+    "embedDoubleForCollection"
+   ],
+   [
+    "service/src/main/java/dev/nexus/service/vectors/EmbedderRouter.java",
+    "dev.nexus.service.vectors.EmbedderRouter",
+    "embedForCollection"
+   ]
+  ],
+  "silent": [],
+  "prompt": "Find every function or method that uses `Embedder.embed` defined in service/src/main/java/dev/nexus/service/vectors/Embedder.java. A use is a call, or passing the function itself as a value. Count only uses of this exact definition, not of other functions that share its name. An import line or a comment is not a use. Only code under service/src/main/java/ counts. Name the innermost named function or method that contains the use. For a constructor use <init>. Finish with one JSON array and nothing after it, each item a string of the form path::name, where path is relative to the repository root and name is the bare function or method name.",
+  "id": "single-java-2"
+ }
+]

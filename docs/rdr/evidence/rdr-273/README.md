@@ -56,9 +56,63 @@ definitions (1,323 share a qualified name with an overload), 77,339 calls. Pytho
 
 **Git delta.** `git diff --name-status --find-renames -z HEAD~60` took 35 ms and `git status --porcelain` 40 ms.
 
+## Second round: Java accuracy, Python recall, and the comparison with Serena
+
+| File | What it is |
+| --- | --- |
+| `javafacts.py` | Java facts from tree-sitter, and the resolver over them |
+| `JavacOracle.java` | Every call `javac` 25 attributes, used as the referee for Java |
+| `oracle_recall.py` | 1,500 random Python calls checked with jedi, whatever the graph said about them |
+| `draw_questions.py`, `questions.json` | The 15 questions and answers. Seeded random draw; answers from `javac` and jedi, never from the graph or Serena |
+| `graph_mcp.py` | The proposed tool over the spike facts, held in memory |
+| `bench_run.py`, `bench_grade.py`, `results.json` | The runs, the grading, and one row per run |
+
+**Java accuracy**, calls `javac` places inside the repository:
+
+| | `service/src/main` | Main and tests |
+| --- | --- | --- |
+| Files | 568 | 2,292 |
+| Resolved by the graph and checked | 25,380 | 62,687 |
+| Resolved to the wrong definition | 0 | 29 |
+| Share of in-repository calls found | 94.8% | 96.2% |
+
+`javac` could not attribute 11,083 calls in main, because the generated jOOQ classes were absent, and crashed part
+way through main and tests, leaving most of that run unattributed. Those calls are outside both scores.
+
+**Python recall.** Of 1,500 calls jedi placed 446 inside the repository. The graph found 420 of them (94%), gave a
+different answer for none, and missed 26.
+
+**A fault found before the benchmark.** The Java resolver called a method on a library's return value, such as
+`Optional.get().ownsTopic()`, external, so callers went missing with an unresolved count of zero. Such calls now count
+as unresolved. Silent misses in main fell from 282 to 41, and recall did not change.
+
+**Agent comparison.** 15 questions, three arms, two full repeats, 90 runs. Every arm had shell, read and search tools.
+One arm also had Serena at the commit `sn/.mcp.json` pins, one the graph tool. The checkout held `src/` and
+`service/src/main` only. The ten questions needing more than one hop or asking what a change affects:
+
+| Arm | Exactly right | Cost | Tokens | Tool calls | Time |
+| --- | --- | --- | --- | --- | --- |
+| grep | 18 of 20 | $0.073 | 61k | 4.0 | 16 s |
+| Serena | 18 of 20 | $0.077 | 111k | 6.2 | 41 s |
+| Graph | 18 of 20 | $0.055 | 43k | 3.5 | 11 s |
+
+All three were exactly right on the five single-hop questions, both times. Figures are means per question.
+
+Limits:
+
+- A third repeat was stopped at 38 of 45 runs once the decision was made. It is not in the table or
+  `results.json`. Its finished runs agree: grep and the graph 14 of 15 each, Serena 8 of 8.
+- Everyone scored near 100%, so the questions cannot show whether any tool helps on harder work. Answers had 3 to 24
+  items and widely used functions were excluded.
+- The one shared miss, `multi-java-2`, is a weakness in the question. Every arm listed a method that reaches the target
+  through an interface. `javac` ties that call to the interface, so the frozen answer omits it.
+- jedi had no answer at 26 call sites in three questions. They were settled by reading the code, before any run.
+- Serena's time includes language server start-up, which a long session pays once.
+- One model, one repository, headless runs. No question involved edited code, so the overlay was not compared.
+
 ## Not measured
 
-Java resolution, `tests/` and `scripts/` at graph scale, languages other than Python and Java, PostgreSQL 17 or
+Python `tests/` and `scripts/` at graph scale, languages other than Python and Java, PostgreSQL 17 or
 19, row-level security, and HTTP cost to a local or managed engine.
 
 ## Re-running
@@ -74,4 +128,9 @@ python $E/query_cost.py $E $D
 python $E/replay.py $E 105
 python $E/overlay.py $E $D
 python $E/treesitter_counts.py
+python $E/oracle_recall.py $E
 ```
+
+The second round used a scratch copy of the tree and needs more by hand: JDK 25, the engine's Maven classpath, a file
+list for `JavacOracle.java` (its output is the `jm.tsv` the other scripts read), an MCP config file per arm, and
+`BENCH_MODEL` set for `bench_run.py`. The scripts are kept as a record of the method.
