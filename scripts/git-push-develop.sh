@@ -1110,7 +1110,8 @@ _bounded() {
 }
 
 # _red_superseded_check: after a refusal, ask this checkout's own nexus.ci_red_superseded (the installed nx keeps the identity
-# checks and the override) whether the red's failed jobs have since rerun green on a later develop push (directive: T2
+# checks and the override) whether the red's failed jobs have since rerun green on a later develop commit, up to the one this
+# push goes onto (--onto) or after the red's tip (directive: T2
 # nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16). Sets _superseded_line to its one PUSH_RED_SUPERSEDED line and
 # _superseded_tip to the red's tip; anything else (no Python or source, a crash, a timeout, no marker, a bad line) leaves them
 # empty and the refusal stands. Its reasons go to stderr.
@@ -1135,7 +1136,8 @@ _red_superseded_check() {
   # PYTHONPATH puts this checkout's src ahead of any editable install, and PYTHONSAFEPATH keeps the working directory off
   # sys.path, so the code that runs is the code beside this script, whatever the caller's PYTHONPATH or directory holds.
   _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" PYTHONSAFEPATH=1 "$py" -m nexus.ci_red_superseded \
-    --base "nexus-$branch" --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
+    --base "nexus-$branch" --onto "$(git rev-parse -q --verify "refs/remotes/$remote/$branch^{commit}")" \
+    --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
   if (( rc == 124 )); then
     echo "PUSH_GATE_UNCHECKED the superseded-red check ran past ${_gate_limit}s and was stopped; the refusal stands" >&2
   else

@@ -8,7 +8,15 @@ nothing to the engine, and answers one question. It exists because the engine ca
 has covered it (2026-12-16: the 8.10.1 red stayed open for 3 h after a later push had rerun every failed job green). Design
 record: T2 ``nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16``.
 
-The rule, at the job level. Let *T* be the tip of the open red (the sha of its newest owner row) and *F* the failed jobs
+Two rules, both at the job level. The first is for a failure carried from a commit *X* older than the red's tip *T* (the
+done row of *T* lists another commit's run of a workflow this push did not run). Its failed job *J* is superseded when a run of
+the same workflow on a commit that descends from *X* and is the commit being pushed onto (``--onto``; *T* without it) or an
+ancestor of it completed *J* with success, and no such run on that commit or a later one has *J* failed, still running or
+unread. The runs are those the board's ``--done`` rows list, their own and carried ones; ancestry is ``git merge-base
+--is-ancestor`` in the repository the command runs in, because the push records expire before an old failure's runs do. Every
+condition on *J* below (skipped is not success, a full-run job) applies here too.
+
+The second is the push chain's, for every failed job the first did not cover. Let *T* be the tip of the open red (the sha of its newest owner row) and *F* the failed jobs
 of *T*: for each run of *T*'s newest ``--done`` row whose conclusion is not success, neutral or skipped (a run still in flight
 counts, a failing carried entry counts), the jobs of that run's latest attempt that have failed. *T*'s descendants are
 ordered by the push chain (each ``--push`` row links its ``base`` to its ``sha``, as the engine's ``PushChain`` does). The
@@ -65,7 +73,8 @@ NOT_MARKER = "PUSH_RED_NOT_SUPERSEDED"
 READ_ROWS = 300
 #: Seconds the GitHub reads may take in all. The push script bounds the whole step at 20 s.
 DEADLINE_S = 14.0
-#: More pushes than this since the red and the check reads none of them: a red that old is not one a rerun covered.
+#: More pushes than this since the red and the check reads none of them: a red that old is not one a rerun covered. A carried
+#: failure's later runs are read newest first, at most this many.
 MAX_DESCENDANTS = 12
 MAX_WORKERS = 6
 MAX_JOB_PAGES = 10
@@ -76,12 +85,19 @@ NOT_A_FAILURE = frozenset({"success", "neutral", "skipped"})
 #: ``ruff lint`` has no step-level ``if``; the pytest shards and the lint-marker groups gate only environment steps, never their
 #: test step (the shards' carry steps are inert on a develop push: the carry is for a pull request into main). Any other failed job
 #: holds (a job that gates its work by changed paths ends success with the work skipped, and a selection is the push's own), unless
-#: it reran green on the red's own commit. A new job is not here until the census says it belongs.
-FULL_RUN_JOBS: dict[str, tuple[str, ...]] = {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers")}
+#: it reran green on the red's own commit. A new job is not here until the census says it belongs. Service CI's Java job is gated
+#: at job level only (a push that does not need it gets a skipped job, never a success), so its success means the suite ran.
+FULL_RUN_JOBS: dict[str, tuple[str, ...]] = {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers"),
+                                             "Service CI": ("Java tests + jOOQ codegen drift guard",)}
 #: An aggregate whose own steps are gated by ``needs.changes.outputs.code == 'true'``, the predicate that also gates the jobs named
 #: here: ``(workflow, job)`` counts on *L* only when the named jobs of the same run completed success (so the gate's work ran).
 GATE_NEEDS: dict[tuple[str, str], str] = {("CI", "pytest-gate"): "pytest (Python"}
 
+#: Job states on a newer run that revoke an older green.
+BLOCKING = ("failed", "running", "unread")
+
+#: ``is_ancestor(a, b)``: commit *a* is *b* or an ancestor of it; raises :class:`Unreadable` when that cannot be told.
+Ancestry = Callable[[str, str], bool]
 Gh = Callable[[list[str], float], str]
 JobsOf = Callable[[int], Sequence[Mapping[str, Any]]]
 
@@ -299,11 +315,25 @@ def default_gh(args: list[str], timeout: float) -> str:
         raise Unreadable(f"gh {args[0]} failed: {type(exc).__name__}: {exc}"[:300]) from exc
 
 
+def git_is_ancestor(ancestor: str, descendant: str) -> bool:
+    """An :data:`Ancestry` over ``git merge-base --is-ancestor`` in the repository the command runs in."""
+    from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    what = f"whether {ancestor[:7]} is an ancestor of {descendant[:7]}"
+    try:
+        got = run_bounded(["git", "merge-base", "--is-ancestor", ancestor, descendant], timeout=5.0, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Unreadable(f"git could not say {what}: {type(exc).__name__}: {exc}"[:300]) from exc
+    if got.returncode not in (0, 1):
+        raise Unreadable(f"git could not say {what}: {str(got.stderr or '').strip()[:160]}")
+    return got.returncode == 0
+
+
 # ── the rule ─────────────────────────────────────────────────────────────────────────────────────
 
-def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, list[str]], list[str]]:
-    """``(F, self_green)``: the failed jobs of the tip's failed runs by workflow, and the workflows whose failed run reran green
-    on the tip itself. Raises :class:`Holds` for a run that cannot be explained."""
+def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[tuple[str, str], set[str]], list[str]]:
+    """``(F, self_green)``: the failed jobs of the tip's failed runs, ``(workflow, job)`` to the commits it failed on (the tip,
+    or a carried entry's own), and the workflows whose failed run reran green on the tip itself. Raises :class:`Holds` for a run that cannot be explained."""
     if done.carried is None:
         raise Holds(f"the done row of {tip[:7]} has an unknown carry, so a failing carried workflow cannot be ruled out")
     if done.carried_n > len(done.carried):
@@ -314,7 +344,7 @@ def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, 
     if not failing:
         raise Holds(f"the done row of {tip[:7]} names no failed run, so the open red is not explained by it")
     reads.fetch([r.run_id for r in failing])
-    failed: dict[str, list[str]] = {}
+    failed: dict[tuple[str, str], set[str]] = {}
     self_green: list[str] = []
     for run in failing:
         jobs = reads.get(run)
@@ -323,8 +353,8 @@ def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, 
         states = [_job_state(j) for j in jobs]
         bad = [str(j["name"]) for j, s in zip(jobs, states, strict=True) if s == "failed"]
         if bad:
-            names = failed.setdefault(run.workflow, [])
-            names += [b for b in bad if b not in names]
+            for name in bad:
+                failed.setdefault((run.workflow, name), set()).add(run.sha)
         elif run.conclusion is None:
             continue   # in flight with nothing failed yet: it adds no failed job; a later failure holds the next push by itself
         elif "running" in states:
@@ -335,12 +365,11 @@ def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, 
             raise Holds(f"run {run.run_id} ({run.workflow}) of {tip[:7]} failed but its latest attempt shows no failed job")
     if not failed and not self_green:
         raise Holds(f"no failed job is known on {tip[:7]} yet: its failing runs have not failed a job")
-    for workflow, names in failed.items():
+    for workflow, name in failed:
         allowed = (*FULL_RUN_JOBS.get(workflow, ()), *(j for w, j in GATE_NEEDS if w == workflow))
-        for name in names:
-            if not name.startswith(allowed):
-                raise Holds(f"{workflow}: {name} is not a full-run job (it may end success with its work skipped, or run only the "
-                            f"push's own selection), so a later push's green does not show it passing here; rerun it on {tip[:7]}")
+        if not name.startswith(allowed):
+            raise Holds(f"{workflow}: {name} is not a full-run job (it may end success with its work skipped, or run only the "
+                        f"push's own selection), so a later push's green does not show it passing here; rerun it on {tip[:7]}")
     return failed, self_green
 
 
@@ -358,6 +387,11 @@ def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Re
     run = _own_run(done, workflow)
     if run is None:
         return "absent"
+    return _run_status(run, job, reads, unread)
+
+
+def _run_status(run: RunRef, job: str, reads: _Reads, unread: list[str]) -> str:
+    """:func:`_job_status` of one run of the workflow."""
     try:
         jobs = reads.get(run)
     except Unreadable as exc:
@@ -372,7 +406,7 @@ def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Re
             return bad
     if not all(s == "success" for s in states):
         return "skipped"
-    needs = GATE_NEEDS.get((workflow, job))
+    needs = GATE_NEEDS.get((run.workflow, job))
     if needs is not None:
         backing = [_job_state(j) for j in jobs if str(j.get("name", "")).startswith(needs)]
         if not backing or any(s != "success" for s in backing):
@@ -380,20 +414,23 @@ def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Re
     return "success"
 
 
-def evaluate(owner_rows: Sequence[Any], push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf) -> Verdict:
+def evaluate(owner_rows: Sequence[Any], push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf, *,
+             onto: str = "", is_ancestor: Ancestry | None = None) -> Verdict:
     """The verdict for the open red of *owner_rows*, from the rows of ``--owner``, ``--push`` and ``--done`` and the job lists
-    *jobs_of* gives (a run id to the jobs of its latest attempt; raises :class:`Unreadable`)."""
+    *jobs_of* gives (a run id to the jobs of its latest attempt; raises :class:`Unreadable`). *onto* is the commit being pushed
+    onto; without *is_ancestor* a carried failure is judged by the push chain alone."""
     reds, _acks = ci_reds.split(list(owner_rows))
     if not reds or reds[-1].cleared is not None:
         return Verdict("no-red")
     tip = _sha_of(reds[-1].rows[-1][1])
     try:
-        return _supersession(tip, push_rows, done_rows, jobs_of)
+        return _supersession(tip, push_rows, done_rows, jobs_of, onto.lower() or tip, is_ancestor)
     except Holds as exc:
         return Verdict("holds", tip, reason=str(exc))
 
 
-def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf) -> Verdict:
+def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf, onto: str,
+                  is_ancestor: Ancestry | None) -> Verdict:
     if not tip:
         raise Holds("the newest owner row names no tip")
     newest = newest_done(done_rows)
@@ -403,14 +440,84 @@ def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], 
     failed, self_green = _failed_jobs_of_tip(tip, parse_done(newest[tip]), reads)
     if not failed:
         return Verdict("superseded", tip, tip, tuple(self_green))
-    wanted = [(w, j) for w, js in failed.items() for j in js]
-    labels = tuple(f"{w}: {j}" for w, j in wanted)
+    labels = tuple(f"{w}: {j}" for w, j in failed)
+    covered: dict[tuple[str, str], RunRef] = {}
+    notes: list[str] = []
+    if is_ancestor is not None:
+        runs = _runs_on_the_board(done_rows)
+        for (workflow, job), commits in failed.items():
+            if tip in commits:
+                continue   # the tip's own failure: what reruns it was pushed after the tip, which the push chain below reads
+            try:
+                run, why = _passed_since(workflow, job, commits, onto, runs, reads, is_ancestor)
+            except Unreadable as exc:
+                run, why = None, f"{workflow}: {job}: {exc}"   # this rule only adds lifts: the chain below still judges the job
+            if run is None:
+                notes.append(why)
+            else:
+                covered[(workflow, job)] = run
+    wanted = [wj for wj in failed if wj not in covered]
+    if not wanted:
+        return Verdict("superseded", tip, max(covered.values(), key=lambda r: r.run_id).sha, labels)
+    try:
+        by = _green_after_the_tip(tip, wanted, newest, push_rows, done_rows, reads)
+    except Holds as exc:
+        raise Holds("; ".join((str(exc), *notes))) from exc
+    return Verdict("superseded", tip, by, labels)
+
+
+def _runs_on_the_board(done_rows: Sequence[Any]) -> list[RunRef]:
+    """Every run the ``--done`` rows list, a row's own and its carried entries, once each, newest (highest run id) first.
+    A row that cannot be read lists nothing."""
+    by_id: dict[int, RunRef] = {}
+    for row in done_rows:
+        try:
+            done = parse_done(row)
+        except Unreadable:
+            continue
+        for run in (*done.runs, *(done.carried or ())):
+            by_id[run.run_id] = run
+    return [by_id[run_id] for run_id in sorted(by_id, reverse=True)]
+
+
+def _passed_since(workflow: str, job: str, commits: set[str], onto: str, runs: Sequence[RunRef], reads: _Reads,
+                  is_ancestor: Ancestry) -> tuple[RunRef | None, str]:
+    """The run that shows *job* passing on a commit descending from every one of *commits* (where it failed) and either *onto*
+    or an ancestor of it, with no run of it on that commit or a later one failed, running or unread. ``(None, why)`` without one."""
+    between: list[RunRef] = []
+    for run in runs:
+        if (run.workflow == workflow and run.sha not in commits and all(is_ancestor(c, run.sha) for c in commits)
+                and is_ancestor(run.sha, onto)):
+            between.append(run)
+            if len(between) == MAX_DESCENDANTS:
+                break
+    reads.fetch([r.run_id for r in between])
+    unread: list[str] = []
+    states = [(run, _run_status(run, job, reads, unread)) for run in between]
+    revoked = ""
+    for run, state in states:
+        if state != "success":
+            continue
+        later = next(((o, s) for o, s in states if o is not run and s in BLOCKING and is_ancestor(run.sha, o.sha)), None)
+        if later is None:
+            return run, ""
+        revoked = f"{workflow}: {job} passed on {run.sha[:7]} but {later[1]} on a newer run ({later[0].sha[:7]})"
+    since = ", ".join(sorted(c[:7] for c in commits))
+    why = revoked or f"{workflow}: {job} failed on {since} and no run on the board passed it between there and {onto[:7]}"
+    return None, f"{why} (could not read: {unread[0]})" if unread else why
+
+
+def _green_after_the_tip(tip: str, wanted: Sequence[tuple[str, str]], newest: Mapping[str, Any], push_rows: Sequence[Any],
+                         done_rows: Sequence[Any], reads: _Reads) -> str:
+    """The push after *tip*, by the push chain, on which every job of *wanted* passed and no newer push revokes it; raises
+    :class:`Holds` without one."""
     later = descendants(tip, push_rows)
     if not later:
         raise Holds(f"no push has been recorded after {tip[:7]}")
     if len(later) > MAX_DESCENDANTS:
         raise Holds(f"{len(later)} pushes landed after {tip[:7]}, more than the {MAX_DESCENDANTS} this reads")
     _no_gap_in_the_chain(tip, newest[tip], later, done_rows)
+    workflows = {w for w, _j in wanted}
     dones: dict[str, Done | None] = {}
     unread: list[str] = []
     for sha in later:
@@ -419,15 +526,15 @@ def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], 
         except Unreadable as exc:
             dones[sha] = None
             unread.append(str(exc))
-    reads.fetch([r.run_id for d in dones.values() if d is not None for r in (_own_run(d, w) for w in failed) if r is not None])
+    reads.fetch([r.run_id for d in dones.values() if d is not None for r in (_own_run(d, w) for w in workflows) if r is not None])
     status = {sha: {wj: _job_status(sha, dones[sha], wj[0], wj[1], reads, unread) for wj in wanted} for sha in later}
     for i, sha in enumerate(later):
         done = dones[sha]
         if done is None or done.outcome != "success" or any(s != "success" for s in status[sha].values()):
             continue
-        if any(s in ("failed", "running", "unread") for newer in later[i + 1:] for s in status[newer].values()):
+        if any(s in BLOCKING for newer in later[i + 1:] for s in status[newer].values()):
             continue
-        return Verdict("superseded", tip, sha, labels)
+        return sha
     raise Holds(_why_not(tip, later, dones, status, unread))
 
 
@@ -467,11 +574,13 @@ def _why_not(tip: str, later: list[str], dones: Mapping[str, Done | None], statu
 
 # ── the command ──────────────────────────────────────────────────────────────────────────────────
 
-def main(argv: Sequence[str] | None = None, *, store: Any = None, gh: Gh | None = None, out: Any = None) -> int:
-    """``python -m nexus.ci_red_superseded --base nexus-develop``: 0 and the :data:`MARKER` line when the open red is
+def main(argv: Sequence[str] | None = None, *, store: Any = None, gh: Gh | None = None, out: Any = None,
+         is_ancestor: Ancestry | None = None) -> int:
+    """``python -m nexus.ci_red_superseded --base nexus-develop --onto <sha>``: 0 and the :data:`MARKER` line when the open red is
     superseded; 1 otherwise (a :data:`NOT_MARKER` line gives the reason, and an absent red prints nothing)."""
     parser = argparse.ArgumentParser(prog="python -m nexus.ci_red_superseded", description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--base", required=True, help="The board topic base, <repo>-<branch> (nexus-develop).")
+    parser.add_argument("--onto", default="", help="The commit being pushed onto (origin's develop tip); the red's tip without it.")
     parser.add_argument("--budget-s", type=float, default=DEADLINE_S, help="Seconds the GitHub reads may take in all.")
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
@@ -484,7 +593,8 @@ def main(argv: Sequence[str] | None = None, *, store: Any = None, gh: Gh | None 
     except Exception as exc:  # noqa: BLE001 -- a board that cannot be read never supersedes a red
         click.echo(f"{NOT_MARKER} - could not read board/ci/{args.base}: {type(exc).__name__}: {exc}"[:400], file=out)
         return 1
-    verdict = evaluate(rows["owner"], rows["push"], rows["done"], gh_jobs(gh or default_gh, args.budget_s))
+    verdict = evaluate(rows["owner"], rows["push"], rows["done"], gh_jobs(gh or default_gh, args.budget_s), onto=args.onto,
+                       is_ancestor=is_ancestor or git_is_ancestor)
     line = verdict.line()
     if line:
         click.echo(line, file=out)

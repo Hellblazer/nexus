@@ -34,6 +34,7 @@ ENVIRONMENT_REFS = frozenset({
     # narrow: it adds a check and gates none of the shard's test work.
     "steps.pidns.outputs.on_qwent",
     "steps.verdict.outcome",              # a report step that follows the gate's own verdict
+    "steps.jooqcache.outputs.dir",        # the Java job: set on a pool runner only; gates a diagnostic of the host cache
 })
 _NEEDS = re.compile(r"needs\.[\w.-]+")
 _STEP_OUT = re.compile(r"steps\.\w+\.(?:outputs\.\w+|outcome|conclusion)")

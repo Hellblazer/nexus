@@ -155,10 +155,11 @@ def test_the_skip_name_is_one_record_push_accepts() -> None:
 
 
 def test_the_module_runs_from_this_checkouts_source_with_the_board_base_and_a_budget_inside_the_bound(repos, fake_nx, stub_python) -> None:
+    onto = _origin_develop(repos[0])
     _a, proc, sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_OUT=MARKER_LINE)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     called, pythonpath = sup_log.read_text().splitlines()
-    assert called == "-m nexus.ci_red_superseded --base nexus-develop --budget-s 14"
+    assert called == f"-m nexus.ci_red_superseded --base nexus-develop --onto {onto} --budget-s 14"
     assert pythonpath.split("=", 1)[1].split(os.pathsep)[0] == str(REPO_ROOT / "scripts" / ".." / "src"), pythonpath
 
 
