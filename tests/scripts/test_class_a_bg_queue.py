@@ -117,6 +117,7 @@ def _run(directory: Path, repo: Path, base: str, tip: str, tree: str, nx_path: s
     with log.open("ab") as fh:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=cb.gate._env(), start_new_session=True, timeout=200, check=False)
     text = log.read_text()
+    _bg._stays_on_this_box(text, directory.parent)
     assert verdict.exists(), f"no verdict (exit {done.returncode}); the log ends:\n{text[-3000:]}"
     return done.returncode, json.loads(verdict.read_text()), text
 
@@ -160,19 +161,19 @@ def _says(body: str, *, owed: bool) -> None:
 
 
 def test_time_before_the_start_line_does_not_count_against_the_run_bound_or_the_watchdog(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
-    """27 s before the start line, past the 20 s run bound and past flight wait + bound + margin (23 s), which is all the watchdog allowed before; then a
-    short run. The bounds leave room for a loaded host to check out and select."""
+    """36 s before the start line, past the 30 s run bound and past flight wait + bound + margin (33 s), which is all the watchdog allowed before; then a
+    short run. The checkout and the selection count against the bound: 30 s leaves room for a loaded host (20 s did not once, test_class_a_bg)."""
     nx_path, log = nx
     _lab_remote(tmp_path, monkeypatch, f"""\
         {DISPATCH}
-        time.sleep(27)
+        time.sleep(36)
         out({lib.START_LINE!r})
         out("1 passed")
         """)
-    _env(monkeypatch, TIMEOUT=20, QUEUE_WAIT=90, QUEUE=1, MARGIN=2)
+    _env(monkeypatch, TIMEOUT=30, QUEUE_WAIT=90, QUEUE=1, MARGIN=2)
     code, verdict, text, _tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
-    assert verdict["seconds"] >= 27 and not _bg._mail(log), verdict
+    assert verdict["seconds"] >= 36 and not _bg._mail(log), verdict
 
 
 def test_a_run_past_the_bound_after_its_start_line_is_a_timeout_and_owes_nothing(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,11 +200,11 @@ def test_a_command_that_never_starts_is_deferred_with_a_note_to_reproduce_it_and
         open({str(pidfile)!r}, "w").write(str(child.pid))
         time.sleep(600)
         """)
-    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=5)
+    _env(monkeypatch, TIMEOUT=RUN_BOUND_S, QUEUE_WAIT=5)
     started = time.monotonic()
     code, verdict, text, tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "deferred" and code == 1, f"{verdict}\n{text[-3000:]}"
-    assert time.monotonic() - started < 55, "the queue cap did not end the run; the 60 s run bound did"
+    assert time.monotonic() - started < RUN_BOUND_S - 10, f"the queue cap did not end the run; the {RUN_BOUND_S} s run bound did"
     assert "never started within the 5s queue cap" in verdict["detail"] and "nothing was judged" in verdict["detail"], verdict
     (mail,) = _bg._mail(log)
     body = _bg._body(mail)
@@ -268,19 +269,23 @@ def test_the_flight_wait_follows_the_run_bound_and_the_reaper_allows_for_the_que
 #: The queue cap for the runs after a forced deferral. They start the real reporter at once, but a loaded CI host can take past the 3 s cap that forced
 #: the deferral before the start line appears, and a second deferral there mails a note in place of the push's report (CI run 52120390230: 2 mails, not 3).
 UNQUEUED_WAIT_S = 60
+#: The run bound for a job whose verdict needs the real reporter to finish: the checkout, the selection and the reporter. A loaded CI shard ran them
+#: about 20 times slower than a laptop (4 s) and passed a 60 s bound (CI run 52139345780: timeout at 73.5 s). With the queue cap above it stays
+#: under the 200 s that ``_run`` gives the job.
+RUN_BOUND_S = 120
 
 
 def _unqueue(flag: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let later runs start: drop *flag* and give them a queue cap they cannot hit."""
+    """Let later runs start: drop *flag* and give them a queue cap they cannot hit and a run bound a loaded host fits in."""
     flag.unlink()
-    _env(monkeypatch, QUEUE_WAIT=UNQUEUED_WAIT_S)
+    _env(monkeypatch, QUEUE_WAIT=UNQUEUED_WAIT_S, TIMEOUT=RUN_BOUND_S)
 
 
 def _deferred_then(tmp_path: Path, nx_path: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, str, str, str]:
     """A job for a push with offenders that ends deferred; ``(repo, directory, base, deferred tip, its tree)``. Later runs are not queued."""
     flag, _calls = _queued_or_run(tmp_path, monkeypatch)
     flag.touch()
-    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=3)
+    _env(monkeypatch, TIMEOUT=RUN_BOUND_S, QUEUE_WAIT=3)
     repo, base, deferred, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_FAILS})
     directory = _bg._private(tmp_path)
     code, verdict, text = _run(directory, repo, base, deferred, tree, nx_path, "i7")
@@ -307,7 +312,7 @@ def test_a_push_deferred_from_one_worktree_is_judged_by_the_next_job_from_anothe
     nx_path, log = nx
     flag, calls = _queued_or_run(tmp_path, monkeypatch)
     flag.touch()
-    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=3)
+    _env(monkeypatch, TIMEOUT=RUN_BOUND_S, QUEUE_WAIT=3)
     repo, base, deferred, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_FAILS})
     first, second = tmp_path / "wt-one", tmp_path / "wt-two"
     for path in (first, second):
@@ -422,6 +427,7 @@ def test_an_aborted_run_is_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPa
     finally:
         job.kill()
     assert json.loads(verdict.read_text())["result"] == "aborted"
+    _bg._stays_on_this_box(job_log.read_text(), tmp_path)
     assert [(e["tip"], e["why"]) for e in cb.read_owed(directory, repo)] == [(tip, "aborted")]
     (mail,) = _bg._mail(log)
     _says(_bg._body(mail), owed=True)
@@ -719,7 +725,7 @@ def test_a_range_that_cannot_be_recorded_is_not_claimed_owed(tmp_path: Path, nx,
     nx_path, log = nx
     flag, _calls = _queued_or_run(tmp_path, monkeypatch)
     flag.touch()
-    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=3)
+    _env(monkeypatch, TIMEOUT=RUN_BOUND_S, QUEUE_WAIT=3)
     repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
     directory = _bg._private(tmp_path)
     _block_owed(directory, repo)

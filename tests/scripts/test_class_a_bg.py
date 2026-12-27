@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -171,7 +172,19 @@ def _run_job(tmp_path: Path, nx_path: str, tip_files: dict[str, str], to: str = 
     repo, base, tip, tree = _job_repo(tmp_path, tip_files, **kw)
     started = _launch(repo, base, tip, tree, _private(tmp_path), nx_path, to)
     assert started.pid, started.line
-    return _wait(started.files), started.files, repo, tip
+    verdict = _wait(started.files)
+    _stays_on_this_box(started.files.log.read_text(), tmp_path)
+    return verdict, started.files, repo, tip
+
+
+_ROUTE = re.compile(r"^# route: (\w+)(?: \((.*)\))?; flight lock", re.M)
+
+
+def _stays_on_this_box(log: str, root: Path) -> None:
+    """No job of these tests reaches a lab host: each route the job log names is local, missing, or remote through a stub under the test's own
+    *root*. A ``lab-remote`` found anywhere else on PATH is the real one, which would copy the tree to chas, qwent or hellmini."""
+    for route, found in _ROUTE.findall(log):
+        assert route != "remote" or Path(found).resolve().is_relative_to(root.resolve()), f"a job took a lab-remote outside {root}: {found}"
 
 
 def _worktrees(repo: Path) -> list[str]:
