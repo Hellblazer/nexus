@@ -117,9 +117,12 @@ def _run(directory: Path, repo: Path, base: str, tip: str, tree: str, nx_path: s
     with log.open("ab") as fh:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=cb.gate._env(), start_new_session=True, timeout=200, check=False)
     text = log.read_text()
-    _bg._stays_on_this_box(text, directory.parent)
     assert verdict.exists(), f"no verdict (exit {done.returncode}); the log ends:\n{text[-3000:]}"
-    return done.returncode, json.loads(verdict.read_text()), text
+    said = json.loads(verdict.read_text())
+    stub = directory.parent / "labbin" / "lab-remote"
+    reached = said["result"] != "superseded" and "flight lock" not in said.get("detail", "")      # else it ended before it chose a route
+    _bg._stays_on_this_box(text, directory.parent, stub=stub if stub.exists() and "NX_LOCAL_HEAVY" not in os.environ and reached else None)
+    return done.returncode, said, text
 
 
 def _job(tmp_path: Path, nx_path: str, **kw) -> tuple[int, dict, str, str]:
@@ -179,10 +182,10 @@ def test_time_before_the_start_line_does_not_count_against_the_run_bound_or_the_
 def test_a_run_past_the_bound_after_its_start_line_is_a_timeout_and_owes_nothing(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
     nx_path, _log = nx
     _lab_remote(tmp_path, monkeypatch, f"{DISPATCH}\ntime.sleep(2)\nout({lib.START_LINE!r})\ntime.sleep(600)\n")
-    _env(monkeypatch, TIMEOUT=20, QUEUE_WAIT=60)
+    _env(monkeypatch, TIMEOUT=30, QUEUE_WAIT=60)
     code, verdict, text, _tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "timeout" and code == 1, f"{verdict}\n{text[-3000:]}"
-    assert "20s bound" in verdict["detail"] and verdict["mail"] == "mailed", verdict
+    assert "30s bound" in verdict["detail"] and verdict["mail"] == "mailed", verdict
     (body,) = _mails_to(_log, "i7")
     _says(body, owed=False)
     assert "is not owed" in body, body
@@ -217,7 +220,7 @@ def test_a_command_that_never_starts_is_deferred_with_a_note_to_reproduce_it_and
 def test_a_tip_whose_reporter_prints_no_start_line_has_the_whole_run_counted(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
     nx_path, _log = nx
     _lab_remote(tmp_path, monkeypatch, f"{DISPATCH}\ntime.sleep(600)\n")
-    _env(monkeypatch, TIMEOUT=20, QUEUE_WAIT=5)
+    _env(monkeypatch, TIMEOUT=30, QUEUE_WAIT=5)
     old_reporter = (_bg.REPO_ROOT / "scripts" / "class_a_report.py").read_text().replace(lib.START_LINE, "NO_SUCH_LINE")
     repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN, "scripts/class_a_report.py": old_reporter})
     code, verdict, text = _run(_bg._private(tmp_path), repo, base, tip, tree, nx_path)
@@ -427,7 +430,7 @@ def test_an_aborted_run_is_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPa
     finally:
         job.kill()
     assert json.loads(verdict.read_text())["result"] == "aborted"
-    _bg._stays_on_this_box(job_log.read_text(), tmp_path)
+    _bg._stays_on_this_box(job_log.read_text(), tmp_path, stub=tmp_path / "labbin" / "lab-remote")
     assert [(e["tip"], e["why"]) for e in cb.read_owed(directory, repo)] == [(tip, "aborted")]
     (mail,) = _bg._mail(log)
     _says(_bg._body(mail), owed=True)

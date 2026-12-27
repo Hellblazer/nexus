@@ -168,23 +168,30 @@ def _launch(repo: Path, base: str, tip: str, tree: str, directory: Path, nx_path
     return started
 
 
-def _run_job(tmp_path: Path, nx_path: str, tip_files: dict[str, str], to: str = "i7", **kw) -> tuple[dict, meta.Files, Path, str]:
+def _run_job(tmp_path: Path, nx_path: str, tip_files: dict[str, str], to: str = "i7", *, stub: Path | None = None,
+             **kw) -> tuple[dict, meta.Files, Path, str]:
+    """One detached job over a fresh repository; *stub* is the ``lab-remote`` stub its route must name, when the test put one on PATH."""
     repo, base, tip, tree = _job_repo(tmp_path, tip_files, **kw)
     started = _launch(repo, base, tip, tree, _private(tmp_path), nx_path, to)
     assert started.pid, started.line
     verdict = _wait(started.files)
-    _stays_on_this_box(started.files.log.read_text(), tmp_path)
+    _stays_on_this_box(started.files.log.read_text(), tmp_path, stub=stub)
     return verdict, started.files, repo, tip
 
 
-_ROUTE = re.compile(r"^# route: (\w+)(?: \((.*)\))?; flight lock", re.M)
+_ROUTE = re.compile(r"^# route: (\w+)(?: \((.*?)\))?;", re.M)
 
 
-def _stays_on_this_box(log: str, root: Path) -> None:
+def _stays_on_this_box(log: str, root: Path, *, stub: Path | None = None) -> None:
     """No job of these tests reaches a lab host: each route the job log names is local, missing, or remote through a stub under the test's own
-    *root*. A ``lab-remote`` found anywhere else on PATH is the real one, which would copy the tree to chas, qwent or hellmini."""
-    for route, found in _ROUTE.findall(log):
+    *root*. A ``lab-remote`` found anywhere else on PATH is the real one, which would copy the tree to chas, qwent or hellmini. With *stub*, the log
+    must name that stub's route, so a route line this check cannot read fails here rather than passing unread."""
+    routes = _ROUTE.findall(log)
+    assert routes or "# route:" not in log, f"a route line this check cannot read:\n{log[-3000:]}"
+    for route, found in routes:
         assert route != "remote" or Path(found).resolve().is_relative_to(root.resolve()), f"a job took a lab-remote outside {root}: {found}"
+    if stub is not None:
+        assert ("remote", str(stub)) in routes, f"the job did not name its route through {stub}: {routes}\n{log[-3000:]}"
 
 
 def _worktrees(repo: Path) -> list[str]:
@@ -303,7 +310,7 @@ def test_a_clean_result_and_a_range_that_reaches_nothing_mail_nothing(tmp_path: 
     assert verdict["result"] == "clean" and verdict["detail"] == "class-a: nothing reached" and _mail(log) == [], verdict
 
 
-def _held_start_lab_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: Path) -> None:
+def _held_start_lab_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: Path) -> Path:
     """A ``lab-remote`` stub on PATH that runs the real reporter here, in its own process group, and holds its start line back until *ready* exists (or
     the reporter ends), so the job counts the time before that as queued. Takes the remote route: no NX_LOCAL_HEAVY, no lab-run."""
     stub = tmp_path / "labbin" / "lab-remote"
@@ -326,16 +333,21 @@ def _held_start_lab_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read
         while not os.path.exists({str(ready)!r}) and reporter.poll() is None:
             time.sleep(0.1)
         sys.stdout.buffer.write(first)
-        sys.stdout.flush()
+        print(HELD_MARK, flush=True)
         for line in reporter.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.flush()
         sys.exit(reporter.wait())
-        '''))
+        ''').replace("HELD_MARK", repr(HELD_START_MARK)))
     stub.chmod(0o755)
     clean_path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "lab-run").exists() and not (Path(d) / "lab-remote").exists())
     monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{clean_path}")
     monkeypatch.delenv("NX_LOCAL_HEAVY")
+    return stub
+
+
+#: What the held-start stub prints when it lets the start line through: the run's output from then on, so a timeout mail's output tail holds it.
+HELD_START_MARK = "lab-remote stub: test_slow is running"
 
 
 def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_output_tail(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,18 +369,47 @@ def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_
     # On a loaded CI shard the reporter and the inner pytest took longer to reach test_slow than a fixed bound allowed (20 s on develop 5afd8d4cba,
     # shard 4/6; 60 s was next). The remote route does not count the time before the start line, so the stub holds that line back until test_slow has
     # started its grandchild: the bound then covers the checkout and the selection only, whatever the time the reporter takes to get there.
-    _held_start_lab_remote(tmp_path, monkeypatch, pidfile)
+    stub = _held_start_lab_remote(tmp_path, monkeypatch, pidfile)
     monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "30")
     monkeypatch.setenv("NX_CLASS_A_QUEUE_WAIT_S", "150")
     started = time.monotonic()
-    verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": slow})
+    verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": slow}, stub=stub)
     assert verdict["result"] == "timeout" and verdict["mail"] == "mailed", verdict
     assert time.monotonic() - started < 230, "the bound did not hold"
     (mail,) = _mail(log)
     assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "30s bound" in _body(mail)
+    assert "Its last output:" in _body(mail) and HELD_START_MARK in _body(mail), f"the mail has no output tail:\n{_body(mail)}"
     assert pidfile.exists(), f"the bound fired before the inner test started, so there is no grandchild to check:\n{_body(mail)}"
     pid = int(pidfile.read_text())
     _wait_gone(pid, "the test's own grandchild, which went with the process group")
+    _clean(repo)
+
+
+def test_a_local_reporter_past_its_bound_is_killed_with_its_group_without_being_asked_to_stop(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The local route's reporter timeout: a reporter that hangs on purpose (no race with the runner) is killed with its process group, at once,
+    with no TERM first (that is lab-remote's, which closes its ssh)."""
+    nx_path, log = nx
+    pidfile, termed = tmp_path / "grandchild.pid", tmp_path / "termed"
+    hang = textwrap.dedent(f'''\
+        import pathlib, signal, subprocess, sys, time
+        signal.signal(signal.SIGTERM, lambda *_: pathlib.Path({str(termed)!r}).write_text("asked"))
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        pathlib.Path({str(pidfile)!r}).write_text(str(child.pid))
+        print("waiting in a stuck call", flush=True)
+        time.sleep(600)
+        ''')
+    monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "60")
+    monkeypatch.setenv("NX_STAGE0_META_STOP_S", "1")
+    started = time.monotonic()
+    verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"scripts/class_a_report.py": hang, "tests/test_probe_a.py": PROBE_CLEAN})
+    assert verdict["result"] == "timeout" and verdict["mail"] == "mailed", verdict
+    assert time.monotonic() - started < 150, "the bound did not hold"
+    (mail,) = _mail(log)
+    body = _body(mail)
+    assert f"class-a report for {tip[:12]} did not finish (timeout)" in body, body
+    assert "the reporter ran past the job's 60s bound" in body and "waiting in a stuck call" in body, body
+    _wait_gone(int(pidfile.read_text()), "the reporter's child, which goes with the process group")
+    assert not termed.exists(), "the local route asked the reporter to stop before it killed it"
     _clean(repo)
 
 
@@ -534,7 +575,7 @@ def test_on_a_laptop_the_reporter_goes_through_lab_remote_like_the_meta_tests_jo
     stub.chmod(0o755)
     clean_path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "lab-run").exists() and not (Path(d) / "lab-remote").exists())
     monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{clean_path}")
-    verdict, files, repo, _tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": PROBE_FAILS})
+    verdict, files, repo, _tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": PROBE_FAILS}, stub=stub)
     assert verdict["result"] == "findings" and verdict["items"] == 2 and verdict["mail"] == "mailed", verdict
     (call,) = [json.loads(line) for line in (tmp_path / "lab.log").read_text().splitlines()]
     assert call[:2] == ["-c", "lab-s"] and "--wait" in call and call[call.index("--") + 1:call.index("--") + 4] == ["env", "NX_TEST_T2_SUBSTRATE=none", "PYTHONUNBUFFERED=1"]
