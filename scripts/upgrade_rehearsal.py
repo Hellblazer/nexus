@@ -2750,6 +2750,7 @@ class Config:
     # ``install_cache_off`` says why for the setup row.
     install_cache_dir: Path | None = None
     install_cache_off: str | None = None
+    pg_major: object | None = None
 
 
 def _ambient_uv_dir() -> str:
@@ -3404,6 +3405,14 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 + {True: "has pg_background", False: "lacks pg_background", None: "no extracted bundle (nothing the product refreshes)"}[bundle_before]
                 + ("; the refresh is judged" if bundle_judged else "; not an old-bundle start, the refresh is not judged")
             )
+        if cfg.pg_major is not None:
+            if stop or findings:
+                raise RuntimeError(f"PG17 setup failed: {why_not_run} {findings}")
+            measured = _load_sibling("upgrade_rehearsal_pg_major").exercise(
+                sys.modules[__name__], cfg, env, cwd, config, nx, probe
+            )
+            measured["findings"] = findings  # Includes any strays found by the finally block.
+            return measured
         # From here the NEW client runs: a jar override applies to it, never to the old stack above.
         cur["env"] = engine_env(
             env,
@@ -3766,6 +3775,7 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="work dir; one from-<version> subdir per run",
     )
+    ap.add_argument("--pg-major", action="store_true", help="measure 8.11.0 PG17 migration and validation rollback separately")
     tgt = ap.add_mutually_exclusive_group(required=True)
     tgt.add_argument(
         "--target-wheel", type=Path, help="the candidate: a built conexus wheel"
@@ -4044,6 +4054,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         install_cache_off="--no-install-cache" if args.no_install_cache else None,
     )
     cfg.work.mkdir(parents=True, exist_ok=True)
+    if args.pg_major:
+        major = _load_sibling("upgrade_rehearsal_pg_major")
+        if flags != ["--pg-major"] or not args.target_wheel or not expected_engine or draft:
+            ap.error("--pg-major requires a candidate wheel, default real seed and automatic starts")
+        return major.run_pair(sys.modules[__name__], cfg, args.json_out or cfg.work / "verdict.json", major.Options(False))
     say(f"upgrade rehearsal: candidate {label}; starting from {', '.join(versions)}")
     if expected_engine:
         say(f"the candidate pins engine v{expected_engine}; each start checks nx doctor names it")
