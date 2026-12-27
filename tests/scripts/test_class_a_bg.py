@@ -303,6 +303,41 @@ def test_a_clean_result_and_a_range_that_reaches_nothing_mail_nothing(tmp_path: 
     assert verdict["result"] == "clean" and verdict["detail"] == "class-a: nothing reached" and _mail(log) == [], verdict
 
 
+def _held_start_lab_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: Path) -> None:
+    """A ``lab-remote`` stub on PATH that runs the real reporter here, in its own process group, and holds its start line back until *ready* exists (or
+    the reporter ends), so the job counts the time before that as queued. Takes the remote route: no NX_LOCAL_HEAVY, no lab-run."""
+    stub = tmp_path / "labbin" / "lab-remote"
+    stub.parent.mkdir()
+    stub.write_text(textwrap.dedent(f'''\
+        #!{sys.executable}
+        import os, subprocess, sys, time
+        argv = sys.argv[1:]
+        cmd, run, j = argv[argv.index("--") + 1:], [], 0
+        while j < len(cmd):
+            if cmd[j:j + 3] == ["uv", "run", "python"]:
+                run.append(sys.executable)
+                j += 3
+            else:
+                run.append(cmd[j])
+                j += 1
+        print(f"lab-remote: stub lab-s in {{os.getcwd()}}: {{' '.join(run)}}", flush=True)
+        reporter = subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        first = reporter.stdout.readline()
+        while not os.path.exists({str(ready)!r}) and reporter.poll() is None:
+            time.sleep(0.1)
+        sys.stdout.buffer.write(first)
+        sys.stdout.flush()
+        for line in reporter.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.flush()
+        sys.exit(reporter.wait())
+        '''))
+    stub.chmod(0o755)
+    clean_path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "lab-run").exists() and not (Path(d) / "lab-remote").exists())
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{clean_path}")
+    monkeypatch.delenv("NX_LOCAL_HEAVY")
+
+
 def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_output_tail(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
     nx_path, log = nx
     pidfile = tmp_path / "grandchild.pid"
@@ -319,15 +354,18 @@ def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_
             print("waiting in a stuck call", flush=True)
             time.sleep(600)
         ''')
-    # The bound must leave room for the job to set up its worktree and start the inner pytest on a loaded CI shard: at 20 s the bound
-    # fired before test_slow ran (develop 5afd8d4cba, shard 4/6), so no grandchild existed to check.
-    monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "60")
+    # On a loaded CI shard the reporter and the inner pytest took longer to reach test_slow than a fixed bound allowed (20 s on develop 5afd8d4cba,
+    # shard 4/6; 60 s was next). The remote route does not count the time before the start line, so the stub holds that line back until test_slow has
+    # started its grandchild: the bound then covers the checkout and the selection only, whatever the time the reporter takes to get there.
+    _held_start_lab_remote(tmp_path, monkeypatch, pidfile)
+    monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "30")
+    monkeypatch.setenv("NX_CLASS_A_QUEUE_WAIT_S", "150")
     started = time.monotonic()
     verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": slow})
     assert verdict["result"] == "timeout" and verdict["mail"] == "mailed", verdict
-    assert time.monotonic() - started < 300, "the bound did not hold"
+    assert time.monotonic() - started < 230, "the bound did not hold"
     (mail,) = _mail(log)
-    assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "60s bound" in _body(mail)
+    assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "30s bound" in _body(mail)
     assert pidfile.exists(), f"the bound fired before the inner test started, so there is no grandchild to check:\n{_body(mail)}"
     pid = int(pidfile.read_text())
     _wait_gone(pid, "the test's own grandchild, which went with the process group")
