@@ -39,8 +39,9 @@ class _Entry:
 class _StubCat:
     """Reader stub: just enough surface for the three commands."""
 
-    def __init__(self, entries: list[_Entry]):
+    def __init__(self, entries: list[_Entry], root: Path | str = "/nonexistent-root-vxgnh"):
         self._entries = entries
+        self._root = str(root)
 
     def by_owner(self, _owner):
         return list(self._entries)
@@ -56,7 +57,7 @@ class _StubCat:
         return rows[offset : offset + limit], len(rows)
 
     def owners_with_roots(self):
-        return {"1.1": "/nonexistent-root-vxgnh"}
+        return {"1.1": self._root}
 
     def find(self, _q):
         return list(self._entries)
@@ -174,9 +175,9 @@ def test_gc_falls_back_without_capability(runner, monkeypatch):
 
 
 def test_prune_stale_routes_through_delete_many(runner, monkeypatch, tmp_path):
-    # Relative file_path anchored at a nonexistent owner root → stale.
+    # Relative file_path missing under a present owner root → stale.
     cat = _StubCat([_Entry("1.1.1", file_path="src/gone_a.py"),
-                    _Entry("1.1.2", file_path="src/gone_b.py")])
+                    _Entry("1.1.2", file_path="src/gone_b.py")], root=tmp_path)
     writer = _BatchWriter()
     _wire(monkeypatch, cat, writer)
 
@@ -191,8 +192,8 @@ def test_prune_stale_routes_through_delete_many(runner, monkeypatch, tmp_path):
     assert "deleted 2 catalog entries" in result.output
 
 
-def test_prune_stale_falls_back_without_capability(runner, monkeypatch):
-    cat = _StubCat([_Entry("1.1.1", file_path="src/gone.py")])
+def test_prune_stale_falls_back_without_capability(runner, monkeypatch, tmp_path):
+    cat = _StubCat([_Entry("1.1.1", file_path="src/gone.py")], root=tmp_path)
     writer = _FallbackWriter()
     _wire(monkeypatch, cat, writer)
 

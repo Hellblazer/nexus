@@ -1788,7 +1788,7 @@ Drop catalog entries whose `file_path` is missing on disk. This is the supported
 
 A whitespace-only `--collection` is a usage error (exit 2, `--collection is blank; name a physical collection.`).
 
-Never deleted: entries with empty `file_path` (MCP-stored), basename-only paths (remediable, not stale), paths that exist, relative-path entries whose owner has no `repo_root` (presence cannot be verified; repair the owner first), and, when `--source-dir` is set with `--rdr-prefix-skip` (the default; `--no-rdr-prefix-skip` disables it), RDR entries whose `rdr-NNN-` prefix matches a file under the source dir (a plausible rename; prefer remediation over destructive prune). Relative paths are resolved against the owner's `repo_root`, not the cwd (nexus-6ims).
+Never deleted: entries with empty `file_path` (MCP-stored), basename-only paths (remediable, not stale), paths that exist, relative-path entries whose owner has no `repo_root` (presence cannot be verified; repair the owner first), entries whose owner's `repo_root` is not a directory on this machine (a cloud clone, another machine, or a deleted checkout; reported as a separate skip count), absolute paths under an owner with no `repo_root` whose parent directory is not on this machine, and, when `--source-dir` is set with `--rdr-prefix-skip` (the default; `--no-rdr-prefix-skip` disables it), RDR entries whose `rdr-NNN-` prefix matches a file under the source dir (a plausible rename; prefer remediation over destructive prune). Relative paths are resolved against the owner's `repo_root`, not the cwd (nexus-6ims).
 
 ### nx catalog link-density
 

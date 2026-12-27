@@ -21,6 +21,7 @@ through the ``nexus.commands.catalog`` module object inside each command body
 """
 from __future__ import annotations
 
+import os
 import re as _re
 import sys
 from pathlib import Path
@@ -496,6 +497,8 @@ def prune_stale_cmd(
       * Empty file_path (MCP-stored entries with no source file).
       * Basename-only file_path (no ``/``) — remediable, not stale.
       * file_path that exists on disk.
+      * Entries whose owner's repo_root (or, with none recorded, the parent
+        directory of an absolute path) is not on this machine.
       * RDR entries whose ``rdr-NNN-`` prefix matches a file under
         --source-dir, when --rdr-prefix-skip is on (default).
     """
@@ -541,6 +544,7 @@ def prune_stale_cmd(
     stale: list = []  # entries to delete
     skipped_replacement: list = []  # entries with RDR-prefix replacement
     skipped_no_root: list = []  # owner has no repo_root — can't verify
+    skipped_root_absent: list = []  # the tree is not on this machine — can't verify
     for entry in entries:
         fp = entry.file_path or ""
         if not fp:  # MCP-stored, no source file
@@ -548,14 +552,13 @@ def prune_stale_cmd(
         if "/" not in fp:  # basename-only — remediable
             continue
 
+        parts = str(entry.tumbler).split(".")
+        owner_id = ".".join(parts[:2]) if len(parts) >= 2 else ""
+        root = owner_roots.get(owner_id, "")
         if fp.startswith("/"):
             resolved = Path(fp)
         else:
             # Relative path — anchor at owner.repo_root.
-            t_str = str(entry.tumbler)
-            parts = t_str.split(".")
-            owner_id = ".".join(parts[:2]) if len(parts) >= 2 else ""
-            root = owner_roots.get(owner_id, "")
             if not root:
                 # Owner has no repo_root (registered before RDR-060
                 # added the column). Cannot verify presence; refuse to
@@ -566,6 +569,13 @@ def prune_stale_cmd(
             resolved = Path(root) / fp
 
         if resolved.exists():  # live, not stale
+            continue
+
+        # A missing file proves nothing where its tree is not here at all (a cloud clone, another machine, an
+        # unmounted volume). With no recorded root, an absolute path is judged only if its parent directory is here.
+        base = root or resolved.parent
+        if not os.path.isdir(base):
+            skipped_root_absent.append(entry)
             continue
 
         # Stale candidate. If a same-prefix replacement exists, prefer
@@ -587,6 +597,11 @@ def prune_stale_cmd(
         parts_msg.append(
             f"skipped {n_no_root} relative-path entries whose owner has "
             f"no repo_root (cannot verify)"
+        )
+    if skipped_root_absent:
+        parts_msg.append(
+            f"skipped {len(skipped_root_absent)} entries whose repo_root or base "
+            f"directory is not on this machine"
         )
     suffix = f" ({'; '.join(parts_msg)})" if parts_msg else ""
     click.echo(

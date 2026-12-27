@@ -83,6 +83,7 @@ class _FakeEngine:
         rows = docs + [deleted]
         random.Random(7).shuffle(rows)  # insertion order is not tumbler order
         self.rows = rows
+        self.root = str(tmp)  # owner 1.2's repo_root: present, so its missing files are judged stale
 
     def _live(self) -> list[dict[str, Any]]:
         return sorted((d for d in self.rows if not d.get("deleted_at")), key=_tkey)
@@ -90,7 +91,7 @@ class _FakeEngine:
     def get(self, path: str, **params: Any) -> dict[str, Any]:
         self.requests.append((path, dict(params)))
         if path == "/owners/all-with-roots":
-            return {"owners": []}
+            return {"owners": [{"tumbler_prefix": "1.2", "repo_root": self.root}]}
         assert path == "/list", path
         live = self._live()
         if (c := params.get("collection")) and c.strip():
