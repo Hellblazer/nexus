@@ -11,9 +11,15 @@ It only ever renews what the process still holds. An identity that was released,
 session raises :class:`NotHolder`, and nothing is bound in its place: a release clears the holder without bumping the
 generation, so a blind ``start`` would take back a seat somebody freed on purpose. The next SessionStart decides.
 
-The read that names the holder and the bind are two calls, so the bind compares too: a seat goes through
-``resume-thread``, which compares the holder and the session index, and an ephemeral through
-``bind-ephemeral-thread``, which compares the holder's session and the session index.
+The read that names the holder and the bind are two calls, so the bind compares too. A seat goes through
+``resume-thread``, which compares the generation, the holder (session and process) and the session index. An ephemeral
+goes through ``bind-ephemeral-thread``, which compares the generation, the holder's session id and the session index:
+not the holder's process, and an ephemeral released since the read is admitted and bound at the next generation, so a
+caller writes no token from an answer at another generation than the one it asked for.
+
+Both routes need the session index to name the identity. A second Claude process that resumes the same session id moves
+the index to the ephemeral identity it gets, and the holder is then refused ``409 binding_changed`` although it still
+holds the identity (RDR-253, a known limit).
 """
 from __future__ import annotations
 
@@ -35,7 +41,26 @@ class HolderFacts:
 
 
 class NotHolder(Exception):
-    """The engine does not hold the identity for this process; the message says why."""
+    """The engine does not hold the identity for this process; the message says why. ``kind`` and ``name`` are the
+    identity's (None for one the engine has no record of), ``state`` its state as read, and ``code`` the engine's 409
+    when it refused the bind itself. ``binding_changed`` there means the read found this process the holder at this
+    generation, so it is the session index that names another identity."""
+
+    def __init__(self, message: str, *, kind: str | None = None, name: str | None = None, state: str | None = None,
+                 code: str | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.name, self.state, self.code = kind, name, state, code
+
+
+def identity_label(identity: str, kind: object, name: object) -> str:
+    """*identity* as a person reads it: ``seat alpha (i3)``, ``ephemeral identity i5``, else the id alone."""
+    match kind:
+        case "seat":
+            return f"seat {name} ({identity})" if name else f"seat {identity}"
+        case "ephemeral":
+            return f"ephemeral identity {identity}"
+        case _:
+            return identity
 
 
 def _holds(holder: Mapping[str, Any], facts: HolderFacts) -> bool:
@@ -56,18 +81,20 @@ def rebind_holder(client: Any, identity: str, generation: int, facts: HolderFact
         if exc.status == 404 and exc.code == "unknown_identity":
             raise NotHolder(f"the engine has no identity {identity}") from exc
         raise
-    state, holder = view.get("state"), view.get("holder")
+    state, holder, kind = view.get("state"), view.get("holder"), view.get("kind")
+    what = identity_label(identity, kind, view.get("name"))
+    seen: dict[str, Any] = {"kind": kind, "name": view.get("name"), "state": state}
     if state not in ("live", "lapsed") or not isinstance(holder, Mapping):
-        raise NotHolder(f"{identity} is {state}: no process holds it")
+        raise NotHolder(f"{what} is {state}: no process holds it", **seen)
     if view.get("generation") != generation:
-        raise NotHolder(f"{identity} is at generation {view.get('generation')}, not {generation}: another process took it over")
+        raise NotHolder(f"{what} is at generation {view.get('generation')}, not {generation}: another process took it over",
+                        **seen)
     if not _holds(holder, facts):
-        raise NotHolder(f"{identity} is held by another process (pid {holder.get('pid')} on {holder.get('host')})")
+        raise NotHolder(f"{what} is held by another process (pid {holder.get('pid')} on {holder.get('host')})", **seen)
     # the holder row's own values go back unchanged (session, pane, lease): a re-bind renews a token, nothing else
     evidence = evidence_body(session_id=holder.get("session_id"), host=holder.get("host"), pid=holder.get("pid"),
                              started_at=holder.get("started_at"), proc_start=holder.get("proc_start"),
                              pane=holder.get("pane"), lease=view.get("lease"), client_version=client_version)
-    kind = view.get("kind")
     try:
         match kind:
             case "seat":
@@ -75,8 +102,8 @@ def rebind_holder(client: Any, identity: str, generation: int, facts: HolderFact
             case "ephemeral":
                 return dict(client.bind_ephemeral_thread(identity, "start", generation, evidence))
             case _:
-                raise NotHolder(f"{identity} is {kind}: its dispatcher keeps its token, no process binds it again")
+                raise NotHolder(f"{what} is {kind}: it lasts only its dispatch, no process binds it again", **seen)
     except IdentityApiError as exc:
         if exc.status != 409:
             raise
-        raise NotHolder(f"the engine would not bind {identity} again ({exc.code}: {exc.message})") from exc
+        raise NotHolder(f"the engine would not bind {what} again ({exc.code}: {exc.message})", code=exc.code, **seen) from exc

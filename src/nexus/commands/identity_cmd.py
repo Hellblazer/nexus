@@ -134,7 +134,8 @@ def renew_cmd(ctx: click.Context) -> None:
     Run it inside the session (from its Bash tool, or as '! nx identity renew'). It binds the identity the session
     already holds again, at the same generation, and writes the new token into the session's token file; it prints the
     identity, generation and expiry, never the token. It is refused from a plain shell, from a delegated claude -p
-    child, and when the identity was released, ended or taken over, in which case nothing is bound in its place.
+    child, when the identity was released, ended or taken over, and when another Claude process resumed this session id
+    (run /clear then); nothing is bound in its place.
 
     The session's MCP server does this by itself within a minute of the engine answering again, so it is for when you
     will not wait or the server is not running.

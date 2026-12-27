@@ -1465,7 +1465,7 @@ def current() -> IdentityLease | None:
 
 def renewed_identity() -> str:
     """The identity this server's Claude-owned lease holds and renews, or ``""``. It stands after the token has run
-    out (a sleep in a cloud install, until the next SessionStart): the identity exists as long as its renewal is taken.
+    out, while the lease takes it up again: the identity exists as long as its renewal is taken.
     The lease drops it when the engine says it has none, and does not name it once a renewal is answered ``not_held``."""
     lease = _LEASE
     if lease is None or lease._process_session is not None or not lease.bound or lease._not_held:

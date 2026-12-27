@@ -176,7 +176,7 @@ def test_a_route_that_names_no_entry_says_so_without_inventing_one() -> None:
     ("status", "body", "reason"),
     [
         (403, {"error": "identity_token_required", "message": "a write to the state of i12 needs an identity token"},
-         "a write to the state of i12 needs an identity token"),
+         "a write to the state of i12 needs an identity token (run `! nx identity renew` in the session to get a fresh token)"),
         (403, {"error": "identity_line_immutable", "message": "an entry that names [i12] may not drop or change its identity: line"},
          "an entry that names [i12] may not drop or change its identity: line"),
         (409, {"error": "generation_superseded", "message": "i12 is at generation 3; this token is for 2"},

@@ -148,8 +148,10 @@ Terms used below:
   token's expiry lapsed (268-research-22). A refresh the engine refuses with
   403 `identity_token_required` lapses the token (src/nexus/mcp/identity_lease.py,
   `_lapse`). What follows depends on who owns the lease. A Claude-owned lease
-  stops refreshing, because the SessionStart hook writes the next token
-  (tests/identity/test_bind_refresh_token.py). A Codex process-owned lease starts
+  stops refreshing and binds the identity again from the same Claude process in
+  the same `tick()`, and on each later one until the engine answers
+  (tests/identity/test_bind_refresh_token.py,
+  tests/identity/test_lapse_recovery_engine.py). A Codex process-owned lease starts
   the same identity again in the same `tick()`
   (tests/identity/test_codex_lease_edges.py,
   `test_a_refresh_answered_identity_token_required_starts_a_codex_identity_again_in_the_same_tick`).
@@ -1879,3 +1881,4 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |
 | 2026-12-24 | Amended after the close (status stays closed): the prompt's mail check never creates an identity (nexus-fban1). A thread gets one on its first nexus tool call, so a thread that has only taken prompts cannot be mailed (Session context and mail, Step 6, Idle delivery, Consequences). The review round added: the heartbeat creates nothing after a peek finds nothing, and threads with no identity take no cache slot (Session context and mail); the Minimum Viable Validation and its Test Plan scenario start from a thread that has made one nexus tool call. `docs/mcp-hosts.md` (the `mailbox_peek` contract), `docs/codex.md` (Identity and mail) and the Codex skill guidance say the same. |
 | 2026-12-25 | Amended after the close (status stays closed): retention removes a released or lapsed ephemeral identity after 30 days (Sam's rulings of 2026-12-24 and 2026-12-25, nexus-fban1; RDR-253 history), so Session context and mail, Risks, Step 8 and Open Question 1 say that a thread's identity, address and queued mail are kept for 30 days and not for good. |
+| 2026-12-27 | Amended after the close (status stays closed): the Lease glossary entry says a Claude-owned lease whose token is refused binds its identity again itself, instead of waiting for a SessionStart hook (nexus-m1e8q; RDR-253 history). |

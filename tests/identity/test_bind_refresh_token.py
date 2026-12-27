@@ -2,7 +2,8 @@
 """RDR-253 engine 0.1.198 hardening, the client half (nexus-hczdo; Sam 2026-11-19, option A, cap 5).
 
 A data credential's ``refresh`` or ``fork`` must carry the identity's own live token (the fence's check); an expired token
-cannot refresh, and the session rebinds on its next start. The seat cap is 5 per identity: the sixth is ``409 seat_limit``.
+cannot refresh, and the lease binds the identity again from the same process (nexus-m1e8q). The seat cap is 5 per identity:
+the sixth is ``409 seat_limit``.
 Tenant-free: an httpx MockTransport stands for the engine, and the lease runs on a fake engine and injected clocks.
 """
 from __future__ import annotations
@@ -168,13 +169,26 @@ def test_seat_limit_through_nx_identity_create_is_a_command_error_with_that_line
 
 
 class _Engine:
-    """A fake engine that records the token each bind carried and can refuse a refresh."""
+    """A fake engine that records the token each bind carried and can refuse a refresh. ``show`` and ``resume_thread`` are
+    what a lapsed lease takes the identity up again with; ``held_elsewhere`` names another process as its holder."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.tokens: list[tuple[str, str | None]] = []
         self.refuse_bind: IdentityApiError | None = None
         self.unreachable = False
+        self.held_elsewhere = False
+
+    def show(self, identity: str) -> dict:
+        self.calls.append(("show", (identity,)))
+        return {"id": identity, "kind": "seat", "name": "alpha", "state": "live", "generation": 1, "lease": "leased",
+                "holder": {"host": HOST, "pid": 101 if self.held_elsewhere else 100, "started_at": 100_000,
+                           "proc_start": T0, "session_id": "sid-1"}}
+
+    def resume_thread(self, identity: str, generation: int, holder: Any, evidence: Any) -> dict:
+        self.calls.append(("resume_thread", (identity, generation)))
+        return {"id": identity, "generation": generation, "identity_token": f"tok-rebound-{len(self.calls)}",
+                "identity_token_expires_in_seconds": 3600}
 
     def renew(self, identity: str, generation: int, client_version: str | None = None) -> dict:
         self.calls.append(("renew", (identity, generation)))
@@ -277,11 +291,28 @@ def test_the_lease_refresh_and_fork_carry_the_token_being_refreshed(tmp_path: Pa
     assert ("refresh", refreshed_with) in engine.tokens, "the refresh carries the token the lease holds, the one it replaces"
 
 
-def test_a_refresh_answered_identity_token_required_lapses_the_token_logs_once_and_stops_refreshing(tmp_path: Path) -> None:
+def test_a_refresh_answered_identity_token_required_lapses_the_token_and_binds_the_identity_again(tmp_path: Path) -> None:
     clocks = _Clocks()
     lease, engine, _ = _lease(tmp_path, clocks)
     _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)           # a refresh is due
     engine.refuse_bind = REFUSED
+    with capture_logs() as logs:
+        report = lease.tick()
+    assert report.recovered and report.renewed and not report.refreshed and report.error is None, report
+    assert engine.count("refresh") == 1 and engine.count("resume_thread") == 1
+    record = read_token_file(_path(tmp_path))
+    assert record.token == lease.token and record.token.startswith("tok-rebound") and record.generation == 1
+    assert len([e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]) == 1
+    assert not any(e.get("event") == "identity_lease_refused" for e in logs), "not the generic per-tick refusal warning"
+    assert lease.bound and not lease.superseded
+    assert engine.count("start") == 0 and engine.count("resume") == 0, "only the compare-and-set route, never a blind bind"
+
+
+def test_a_lapsed_lease_that_cannot_take_its_identity_up_again_stops_refreshing_and_says_so_once(tmp_path: Path) -> None:
+    clocks = _Clocks()
+    lease, engine, _ = _lease(tmp_path, clocks)
+    _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)           # a refresh is due
+    engine.refuse_bind, engine.held_elsewhere = REFUSED, True
     on_disk = _path(tmp_path).read_bytes()
     with capture_logs() as logs:
         first = lease.tick()
@@ -289,8 +320,10 @@ def test_a_refresh_answered_identity_token_required_lapses_the_token_logs_once_a
             clocks.advance(HEARTBEAT_S)
             report = lease.tick()
             assert report.renewed and not report.refreshed and report.error is None, "the heartbeat goes on; only refresh stops"
-    assert first.error is None and not first.refreshed
-    assert engine.count("refresh") == 1, "no refresh after the refusal, until a SessionStart bind writes a fresh token"
+    assert first.error is None and not first.refreshed and not first.recovered
+    assert engine.count("refresh") == 1, "no refresh after the refusal, until a token can be had again"
+    assert engine.count("resume_thread") == 0, "the holder is another process"
+    assert len([e for e in logs if e.get("event") == "identity_lapse_not_recovered"]) == 1
     said = [e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]
     assert len(said) == 1, "logged once, not once a minute"
     assert not any(e.get("event") == "identity_lease_refused" for e in logs), "not the generic per-tick refusal warning"
@@ -299,7 +332,7 @@ def test_a_refresh_answered_identity_token_required_lapses_the_token_logs_once_a
     assert engine.count("start") == 0 and engine.count("resume") == 0, "no fallback bind"
 
 
-def test_a_fork_refused_identity_token_required_lapses_it_too_and_never_blocks_the_renewal(tmp_path: Path) -> None:
+def test_a_fork_refused_identity_token_required_lapses_it_too_and_is_sent_again_once_bound_again(tmp_path: Path) -> None:
     clocks = _Clocks()
     lease, engine, procs = _lease(tmp_path, clocks)
     engine.session = lambda sid: (_ for _ in ()).throw(IdentityApiError(404, "unknown_session", "no", {}))   # type: ignore[method-assign]
@@ -308,10 +341,12 @@ def test_a_fork_refused_identity_token_required_lapses_it_too_and_never_blocks_t
     procs.write_registry(100, 100_000, T0, session_id="branch-sid")
     with capture_logs() as logs:
         report = lease.tick()
+        rebound, engine.refuse_bind = lease.token, None              # the engine takes the fresh token
         clocks.advance(HEARTBEAT_S)
-        lease.tick()
-    assert report.renewed and report.error is None, "the seat keeps its lease"
-    assert engine.count("fork") == 1
+        second = lease.tick()
+    assert report.renewed and report.recovered and report.error is None, "the seat keeps its lease"
+    assert second.forked and engine.count("fork") == 2
+    assert ("fork", rebound) in engine.tokens and rebound.startswith("tok-rebound")
     assert len([e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]) == 1
 
 
@@ -330,6 +365,7 @@ def test_a_refused_fork_never_stops_the_renewal_on_the_same_tick(tmp_path: Path,
     lease, engine, procs = _lease(tmp_path, clocks, fork_grace=grace)
     engine.session = lambda sid: (_ for _ in ()).throw(IdentityApiError(404, "unknown_session", "no", {}))   # type: ignore[method-assign]
     engine.refuse_bind = refusal
+    engine.held_elsewhere = True                  # a lapse that cannot be healed: the fork's token stays lapsed
     _file(tmp_path, token, expires_at=clocks.wall + 3_000 if token else None)
     procs.write_registry(100, 100_000, T0, session_id="branch-sid")
     for _ in range(3):
@@ -373,7 +409,7 @@ def test_a_new_live_token_in_the_file_ends_the_lapse(tmp_path: Path) -> None:
     clocks = _Clocks()
     lease, engine, _ = _lease(tmp_path, clocks)
     _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)
-    engine.refuse_bind = REFUSED
+    engine.refuse_bind, engine.held_elsewhere = REFUSED, True          # the lease cannot heal this one itself
     lease.tick()
     clocks.advance(HEARTBEAT_S)
     lease.tick()
@@ -481,7 +517,7 @@ def test_the_token_file_of_a_lapsed_lease_is_read_back_unchanged(tmp_path: Path)
     lease, engine, _ = _lease(tmp_path, clocks)
     _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)
     before = read_token_file(_path(tmp_path))
-    engine.refuse_bind = REFUSED
+    engine.refuse_bind, engine.held_elsewhere = REFUSED, True
     lease.tick()
     assert read_token_file(_path(tmp_path)) == before
 
@@ -537,7 +573,7 @@ def test_a_newer_but_expired_token_in_the_file_does_not_clear_the_lapse(tmp_path
     clocks = _Clocks()
     lease, engine, _ = _lease(tmp_path, clocks)
     _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)
-    engine.refuse_bind = REFUSED
+    engine.refuse_bind, engine.held_elsewhere = REFUSED, True
     lease.tick()
     assert lease._token_lapsed
     _file(tmp_path, "tok-dead", expires_at=clocks.wall - 10)           # a different token, but already past its life
@@ -551,7 +587,7 @@ def test_a_wake_seen_while_lapsed_is_forgotten_so_a_later_rebind_is_not_refreshe
     clocks = _Clocks()
     lease, engine, _ = _lease(tmp_path, clocks)
     _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)
-    engine.refuse_bind = REFUSED
+    engine.refuse_bind, engine.held_elsewhere = REFUSED, True
     lease.tick()
     assert lease._token_lapsed
     clocks.sleep(300)                                  # a wake while there is nothing to refresh

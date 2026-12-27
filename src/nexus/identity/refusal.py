@@ -48,7 +48,8 @@ def identity_refusal(exc: "httpx.HTTPStatusError") -> str | None:
     ``not_owner`` (403): ``refused: threads/x is fenced to identity i12; only its holder can write it (this session is i5)``,
     or ``refused: threads/x or the entry it replaces (old) is fenced to ...`` for a put that replaces. ``fenced to`` is true
     whether the title is already i12's or a new title whose content names i12. Without an owner in the body it says
-    ``another identity``. The other fence codes carry the engine's own reason after the entry's name."""
+    ``another identity``. The other fence codes carry the engine's own reason after the entry's name, and
+    ``identity_token_required`` names ``nx identity renew`` after it."""
     response = exc.response
     try:
         body = response.json()
@@ -70,4 +71,6 @@ def identity_refusal(exc: "httpx.HTTPStatusError") -> str | None:
         caller = body.get("token_identity")
         return f"refused: {name} {fenced}; only its holder can write it" + (f" (this session is {caller})" if caller else "")
     reason = str(body.get("message") or code).strip()
+    if code == "identity_token_required":   # an expired token reads as none: the person can get a fresh one
+        reason += " (run `! nx identity renew` in the session to get a fresh token)"
     return f"refused: {name}: {reason}"

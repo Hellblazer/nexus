@@ -208,11 +208,15 @@ def row_a_taken_over_seat_stays_lapsed_and_nothing_is_bound_in_its_place(world: 
 
 
 def _renew(world: World, pid: int, *, environ: dict[str, str] | None = None) -> Result:
+    return _cli(world, pid, ["renew"], environ=environ)
+
+
+def _cli(world: World, pid: int, args: list[str], *, environ: dict[str, str] | None = None) -> Result:
     env = IdentityEnv(client=world.data_client, procs=world.procs, identity_dir=world.identity_dir,
                       environ=environ or {}, caller=lambda: CallerFacts(claude_pid=pid, ancestors=(pid,)),
                       clock=lambda: world.now, client_version=VERSION,
                       command_name=lambda p: "claude" if p != 300 else "zsh")
-    return CliRunner().invoke(identity_group, ["renew"], obj={"identity_env": env})
+    return CliRunner().invoke(identity_group, args, obj={"identity_env": env})
 
 
 def row_nx_identity_renew_from_a_child_of_the_holder_renews_an_expired_token(world: World) -> None:
@@ -239,7 +243,7 @@ def row_nx_identity_renew_refuses_a_plain_shell_a_delegated_child_and_a_seat_the
     shell = _renew(world, 300)
     assert shell.exit_code == 1 and "no Claude session ancestor" in shell.output, shell.output
     child = _renew(world, 100, environ={"NX_IDENTITY_TOKEN": str(world.tmp / "delegated.token")})
-    assert child.exit_code == 1 and "delegated" in child.output, child.output
+    assert child.exit_code == 1 and "delegated" in child.output and "dispatching session" in child.output, child.output
     assert world.events(alpha) == ["start"] and _file(world, 100).token == dead
 
     # another process holds it at the very generation this file names
@@ -252,7 +256,8 @@ def row_nx_identity_renew_refuses_a_plain_shell_a_delegated_child_and_a_seat_the
     write_token_file(path, TokenFile(**{**record.__dict__, "generation": 2}))
     other = _renew(world, 100)
     assert other.exit_code == 1 and "held by another process" in other.output, other.output
-    assert "nothing was bound" in other.output and "nx identity claim" in other.output
+    assert "nothing was bound" in other.output and "/clear" in other.output
+    assert "nx identity claim" not in other.output, "a held seat is taken over only by a tenant credential"
     assert world.identity(alpha)["holder"]["pid"] == 101 and world.identity(alpha)["generation"] == 2
 
     # released: nobody holds it, and renew does not take it back
@@ -260,6 +265,62 @@ def row_nx_identity_renew_refuses_a_plain_shell_a_delegated_child_and_a_seat_the
     freed = _renew(world, 100)
     assert freed.exit_code == 1 and "no process holds it" in freed.output, freed.output
     assert world.identity(alpha)["state"] == "unheld" and _file(world, 100).token == dead
+
+    # the advice it gave for a seat nobody holds works with the data credential
+    assert f"nx identity claim {world.q('alpha')} --take-over" in freed.output, freed.output
+    claimed = _cli(world, 100, ["claim", world.q("alpha"), "--take-over"])
+    assert claimed.exit_code == 0, claimed.output
+    assert world.identity(alpha)["holder"]["pid"] == 100 and _file(world, 100).token != dead
+
+
+def _assert_the_index_theft_is_fail_safe(world: World, lease: IdentityLease, alpha: str, thief: int, session: str) -> None:
+    """A second Claude process resumes *session*, which holder pid 100 is running, then pid 100's token runs out."""
+    world.process(thief, os_start=T1, session_id=session)
+    second = world.hook(thief, "resume", session, client=world.data_client)
+    assert second.identity != alpha and world.indexed(session)["identity"] == second.identity, second
+    generation = world.identity(alpha)["generation"]
+    dead = _expire(world, alpha, 100)
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            world.now += HEARTBEAT_S
+            assert not lease.tick().recovered
+    assert _said(logs, "identity_lapse_not_recovered") == 1
+    view = world.identity(alpha)
+    assert view["state"] in ("live", "lapsed") and view["generation"] == generation, "the seat stays held"
+    assert view["holder"]["pid"] == 100 and _file(world, 100).token == dead, "the holder stays lapsed"
+    assert [b["id"] for b in world.client.bindings_by_host(world.host, pid=100)] == [alpha], "no replacement is bound"
+    refused = _renew(world, 100)
+    assert refused.exit_code == 1, refused.output
+    assert "another Claude process resumed this session id" in refused.output, refused.output
+    assert f"seat {world.q('alpha')} ({alpha})" in refused.output and "/clear" in refused.output, refused.output
+    assert "nx identity claim" not in refused.output, refused.output
+    assert _file(world, 100).token == dead
+
+
+def row_a_second_claude_resuming_the_holders_session_leaves_the_holder_lapsed_until_it_clears_or_resumes_another(
+        world: World) -> None:
+    """A known limit (RDR-253): the second process moves the session index to its own ephemeral identity, so the engine
+    refuses the holder's re-bind ``409 binding_changed``. The row holds the fail-safe behaviour and the two ways back
+    that ``nx identity renew`` names."""
+    alpha = _bound_seat(world)                                                 # pid 100, session sid-100
+    assert world.hook(100, "clear", "sid-100b", client=world.data_client).identity == alpha
+    engine = _Engine(world.data_client)
+    lease = _lease(world, engine, 100)
+    assert lease.tick().renewed
+
+    _assert_the_index_theft_is_fail_safe(world, lease, alpha, 101, "sid-100b")
+    dead = _file(world, 100).token
+    back = world.hook(100, "resume", "sid-100", client=world.data_client)      # an earlier session of this process
+    assert (back.identity, back.generation) == (alpha, 1) and _file(world, 100).token != dead, back
+    world.now += HEARTBEAT_S
+    assert lease.tick().renewed and lease.token == _file(world, 100).token
+
+    _assert_the_index_theft_is_fail_safe(world, lease, alpha, 102, "sid-100")
+    dead = _file(world, 100).token
+    cleared = world.hook(100, "clear", "sid-100c", client=world.data_client)
+    assert (cleared.identity, cleared.generation) == (alpha, 1) and _file(world, 100).token != dead, cleared
+    world.now += HEARTBEAT_S
+    assert lease.tick().renewed and lease.token == _file(world, 100).token
 
 
 ROWS = (
@@ -269,4 +330,5 @@ ROWS = (
     row_a_taken_over_seat_stays_lapsed_and_nothing_is_bound_in_its_place,
     row_nx_identity_renew_from_a_child_of_the_holder_renews_an_expired_token,
     row_nx_identity_renew_refuses_a_plain_shell_a_delegated_child_and_a_seat_the_process_does_not_hold,
+    row_a_second_claude_resuming_the_holders_session_leaves_the_holder_lapsed_until_it_clears_or_resumes_another,
 )
