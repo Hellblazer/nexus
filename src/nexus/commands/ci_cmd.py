@@ -450,7 +450,7 @@ def ci_ack_cmd(sha: str, base: str | None, topic: str | None, not_mine: bool, no
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     if not identity:
-        raise click.ClickException(ci_ack.NO_IDENTITY_MESSAGE)
+        raise click.ClickException(ci_ack.no_identity_message())
     try:
         store = _store()
         if topic is None:

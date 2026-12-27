@@ -39,6 +39,19 @@ RENEW_HINT = "run `! nx identity renew` in the session to get a fresh token"
 _FENCE_CODES = frozenset({"not_owner", "identity_token_required", "identity_line_immutable", "generation_superseded", "identity_not_held"})
 
 
+def _tuple_target(request: "httpx.Request") -> str | None:
+    """What a refused tuple request named: its subspace (a claim), else ``this claim`` (an ack, nack, renew or release,
+    which carry a claim id only). ``None`` for any other route."""
+    if not request.url.path.startswith("/v1/tuples/"):
+        return None
+    try:
+        body = json.loads(request.content or b"null")
+    except Exception:  # noqa: BLE001 — as in :func:`_request_entry`
+        body = None
+    subspace = body.get("subspace") if isinstance(body, dict) else None
+    return str(subspace) if subspace else "this claim"
+
+
 def _request_entry(request: "httpx.Request") -> tuple[str, str, str] | None:
     """``(project, title, replaces)`` the refused request named, from its JSON body (put, put_replacing, import) or its
     query string (delete by project and title); ``replaces`` is ``""`` when none. ``None`` when it named no entry (an
@@ -56,9 +69,17 @@ def _request_entry(request: "httpx.Request") -> tuple[str, str, str] | None:
 
 
 def _renew_can_help() -> bool:
-    """False where ``nx identity renew`` cannot get this process a token: a delegated child (``NX_IDENTITY_TOKEN``),
-    which renew refuses, and a Codex server (``NX_MCP_HOST``), whose threads bind their own."""
-    return not any(os.environ.get(name, "").strip() for name in ("NX_IDENTITY_TOKEN", "NX_MCP_HOST"))
+    """Whether ``nx identity renew`` can get this process a token: it runs under a Claude process. False for a delegated
+    child (``NX_IDENTITY_TOKEN``), which renew refuses, and for a Codex server (``NX_MCP_HOST``), a Codex shell or a
+    plain shell, which have no Claude ancestor for renew to act for."""
+    if os.environ.get("NX_IDENTITY_TOKEN", "").strip():
+        return False
+    try:
+        from nexus.identity import token_header  # noqa: PLC0415 — deferred: leaf import cost
+
+        return token_header.has_claude_ancestor()
+    except Exception:  # noqa: BLE001 — the hint never fails the refusal it follows
+        return False
 
 
 def with_renew_hint(message: str, code: object) -> str:
@@ -107,7 +128,7 @@ def identity_refusal(exc: "httpx.HTTPStatusError") -> str | None:
         return None
     entry = _request_entry(exc.request)
     if entry is None:
-        name = "this entry"
+        name = _tuple_target(exc.request) or "this entry"
     elif entry[2]:
         name = f"{entry[0]}/{entry[1]} or the entry it replaces ({entry[2]})"
     else:

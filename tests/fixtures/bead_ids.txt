@@ -2687,6 +2687,7 @@ nexus-9vg5g
 nexus-9vg5g.1
 nexus-9vkil
 nexus-9w282
+nexus-9wg0j
 nexus-9wqqt
 nexus-9wxu6
 nexus-9wxu6.1
@@ -5228,6 +5229,7 @@ nexus-j07g
 nexus-j0krk
 nexus-j0nec
 nexus-j0nec.1
+nexus-j1gat
 nexus-j1l13
 nexus-j1l13.1
 nexus-j1ro
@@ -5811,6 +5813,7 @@ nexus-l7uwn
 nexus-l828
 nexus-l84aj
 nexus-l8o33
+nexus-l8qzv
 nexus-l8xnz
 nexus-l8ybx
 nexus-l9hd8
