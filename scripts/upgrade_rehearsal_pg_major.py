@@ -157,6 +157,20 @@ def run_pair(driver: Any, cfg: Any, output: Path, options: Options, *, part: dic
     return int(not passed)
 
 
+def record_setup(
+    run_dir: Path, install: dict | None, seed: dict | None, prepare: dict | None, failure: str | None
+) -> dict:
+    """Keep the ordinary 6e setup evidence even if the old service failed to start."""
+    setup = {k: v for k, v in (("install", install), ("prepare", seed)) if v is not None}
+    evidence = {"setup": setup, "prepare": prepare}
+    if failure is not None:
+        evidence["error"] = f"PG17 setup failed: {failure}"
+    (run_dir / "verdict.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
+    if failure is not None:
+        raise RuntimeError(evidence["error"])
+    return setup
+
+
 def check_files(config: Path, options: Options) -> None:
     if options.fault:
         state = json.loads((config / "service/pg-major-migration.json").read_text())

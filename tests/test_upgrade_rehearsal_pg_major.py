@@ -370,6 +370,7 @@ def test_rollback_must_succeed_before_a_restart_can_repair_it(
     def attend(*args, **kwargs):
         nonlocal attempted
         attempted = True
+        assert kwargs["log"] == tmp_path.parent / "logs/pg-major.log"
         record(outcome)
         return 1.0
 

@@ -3406,13 +3406,14 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 + ("; the refresh is judged" if bundle_judged else "; not an old-bundle start, the refresh is not judged")
             )
         if cfg.pg_major is not None:
-            if stop or findings:
-                raise RuntimeError(f"PG17 setup failed: {why_not_run} {findings}")
-            write_verdict({"setup": setup_prepare, "prepare": prepare}, run_dir / "verdict.json")
-            measured = _load_sibling("upgrade_rehearsal_pg_major").exercise(
+            major = _load_sibling("upgrade_rehearsal_pg_major")
+            setup = major.record_setup(
+                run_dir, setup_install, setup_prepare, prepare, f"{why_not_run} {findings}" if stop or findings else None
+            )
+            measured = major.exercise(
                 sys.modules[__name__], cfg, env, cwd, config, nx, probe
             )
-            measured["setup"] = setup_prepare
+            measured["setup"] = setup
             measured["findings"] = findings  # Includes any strays found by the finally block.
             return measured
         # From here the NEW client runs: a jar override applies to it, never to the old stack above.
