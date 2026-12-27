@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import pytest
 
 import _push_check_class_a as lib
 import class_a_bg as cb
+import stage0_handover as handover
 import stage0_meta_bg as meta
 from tests._module_seam import setattr_in
 from tests._settle import settle
@@ -140,6 +142,20 @@ def _ran(calls: Path) -> set[str]:
     return set(json.loads(line))
 
 
+REPRODUCE = "reproduce: NX_TEST_T2_SUBSTRATE=none uv run python scripts/class_a_report.py"
+OWED = "owed to the next class-A job"
+
+
+def _mails_to(log: Path, to: str) -> list[str]:
+    return [_bg._body(m) for m in _bg._mail(log) if f"mailbox/{to}" in m]
+
+
+def _says(body: str, *, owed: bool) -> None:
+    """The mail of a push that was not judged: its status says whether a later job owes it a report, and how to run the scan by hand."""
+    assert REPRODUCE in body, body
+    assert (OWED in body) is owed, body
+
+
 # ── the bound and the queue cap ─────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -166,6 +182,9 @@ def test_a_run_past_the_bound_after_its_start_line_is_a_timeout_and_owes_nothing
     code, verdict, text, _tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "timeout" and code == 1, f"{verdict}\n{text[-3000:]}"
     assert "20s bound" in verdict["detail"] and verdict["mail"] == "mailed", verdict
+    (body,) = _mails_to(_log, "i7")
+    _says(body, owed=False)
+    assert "is not owed" in body, body
     assert cb.read_owed(_bg._private(tmp_path), tmp_path / "repo") == []
 
 
@@ -344,7 +363,9 @@ def test_a_job_that_gave_up_waiting_for_the_flight_lock_is_owed_and_the_next_job
         os.close(holder)
     assert verdict["result"] == "unverified" and code == 1 and not calls.exists(), f"{verdict}\n{text[-3000:]}"
     (note,) = [_bg._body(m) for m in _bg._mail(log)]
-    assert f"class-a report for {waited[:12]} did not finish (unverified)" in note and "owed to the next class-A job" in note, note
+    assert f"class-a report for {waited[:12]} did not finish (unverified)" in note, note
+    _says(note, owed=True)
+    assert "select_affected_tests.py --full-closure --base " + base in note, "no file list exists: the selection command"
 
     monkeypatch.delenv("NX_CLASS_A_QUEUE_S")
     tip, tree2 = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "next push")
@@ -363,10 +384,14 @@ def test_a_job_that_gave_up_waiting_for_the_flight_lock_is_owed_and_the_next_job
     pytest.param("sys.exit(1)", id="never-dispatched"),
 ])
 def test_a_remote_run_that_judged_nothing_is_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
-    nx_path, _log = nx
+    nx_path, log = nx
     _lab_remote(tmp_path, monkeypatch, body)
     code, verdict, text, tip = _job(tmp_path, nx_path)
     assert verdict["result"] == "unverified" and code == 1, f"{verdict}\n{text[-3000:]}"
+    (note,) = _mails_to(log, "i7")
+    assert f"class-a report for {tip[:12]} did not finish (unverified)" in note and verdict["mail"] == "mailed", (note, verdict)
+    _says(note, owed=True)
+    assert "tests/test_probe_a.py" in note, "the file list is known, so the reproduce line names it"
     assert [(e["tip"], e["why"]) for e in cb.read_owed(_bg._private(tmp_path), tmp_path / "repo")] == [(tip, "unverified")]
 
 
@@ -387,7 +412,8 @@ def test_an_aborted_run_is_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPa
     assert json.loads(verdict.read_text())["result"] == "aborted"
     assert [(e["tip"], e["why"]) for e in cb.read_owed(directory, repo)] == [(tip, "aborted")]
     (mail,) = _bg._mail(log)
-    assert "owed to the next class-A job" in _bg._body(mail)
+    _says(_bg._body(mail), owed=True)
+    assert "tests/test_probe_a.py" in _bg._body(mail), "stopped in the reporter: the reproduce line names the files"
 
 
 def test_the_scan_starts_from_the_oldest_owed_base_whatever_order_the_pushes_were_recorded_in(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,3 +456,244 @@ def test_an_owed_push_this_tip_does_not_contain_stays_owed(tmp_path: Path, nx, m
     code, verdict, text = _run(directory, repo, base, tip, tree, nx_path)
     assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
     assert [e["tip"] for e in cb.read_owed(directory, repo)] == [later] and not _bg._mail(log)
+
+
+# ── a partial run judges nothing ────────────────────────────────────────────────────────────────────────────────────────
+
+IMPORT_ERROR = "import no_such_module_nexus_2jomg\n" + _bg.PROBE_CLEAN
+ALL_SKIPPED = _bg._probe('pytest.skip("not here")')
+
+
+def test_a_partial_run_keeps_an_owed_push_it_found_nothing_for_and_owes_its_own(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A collection error at the tip interrupts pytest: the owed push's offenders never ran, so it must stay owed."""
+    nx_path, log = nx
+    repo, directory, _base, deferred, _tree = _deferred_then(tmp_path, nx_path, monkeypatch)
+    tip, tree2 = _commit(repo, {"tests/test_probe_b.py": IMPORT_ERROR}, "a push with a collection error")
+    code, verdict, text = _run(directory, repo, deferred, tip, tree2, nx_path, "i9")
+    assert verdict["result"] == "findings" and verdict["exit_code"] == 1 and code == 0, f"{verdict}\n{text[-3000:]}"
+    assert [e["tip"] for e in cb.read_owed(directory, repo)] == [deferred, tip], f"{verdict}\n{text[-3000:]}"
+    assert _owed_mails(log, "i7") == []
+    (body,) = _mails_to(log, "i9")
+    assert "PARTIAL" in body, body
+    _says(body, owed=True)
+
+
+def test_a_partial_run_that_found_an_owed_push_s_items_mails_and_drops_it_and_says_it_was_partial(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    _flag, _calls = _queued_or_run(tmp_path, monkeypatch)
+    offender = _bg._probe(_bg.ONE_ITEM.replace("mod_a.py:1", "tests/test_probe_b.py:1"))
+    repo, base, earlier, _tree = _bg._job_repo(tmp_path, {"tests/test_probe_b.py": offender})
+    tip, tree2 = _commit(repo, {"tests/test_probe_a.py": ALL_SKIPPED}, "the floor's tests are all skipped")
+    directory = _bg._private(tmp_path)
+    cb.add_owed(directory, repo, {"tip": earlier, "base": base, "to": "i7", "at": time.time(), "why": "deferred"})
+    code, verdict, text = _run(directory, repo, earlier, tip, tree2, nx_path, "i9")
+    assert verdict["result"] == "findings" and verdict["exit_code"] == 1, f"{verdict}\n{text[-3000:]}"
+    (owed,) = _owed_mails(log, "i7")
+    assert "tests/test_probe_b.py:1" in owed and "PARTIAL" in owed and REPRODUCE in owed, owed
+    assert [e["tip"] for e in cb.read_owed(directory, repo)] == [tip], "the mailed entry goes; this partial push is owed"
+
+
+def test_a_run_that_examined_too_little_and_listed_nothing_is_owed(tmp_path: Path, nx) -> None:
+    nx_path, log = nx
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": ALL_SKIPPED})
+    directory = _bg._private(tmp_path)
+    code, verdict, text = _run(directory, repo, base, tip, tree, nx_path, "i7")
+    assert verdict["result"] == "error" and code == 1, f"{verdict}\n{text[-3000:]}"
+    (body,) = _mails_to(log, "i7")
+    _says(body, owed=True)
+    assert [(e["tip"], e["why"]) for e in cb.read_owed(directory, repo)] == [(tip, "error")]
+
+
+# ── one repository, several worktrees ───────────────────────────────────────────────────────────────────────────────────
+
+
+def _two_worktrees(tmp_path: Path, repo: Path, at: str) -> tuple[Path, Path]:
+    first, second = tmp_path / "wt-one", tmp_path / "wt-two"
+    for path in (first, second):
+        _bg._git("worktree", "add", "-q", "--detach", str(path), at, cwd=repo)
+    return first, second
+
+
+def _start(command: list[str], log: Path, cwd: Path) -> subprocess.Popen:
+    """The job as a live process, with the worktree it was pushed from as its working directory, as the launcher starts it."""
+    with log.open("ab") as fh:
+        return subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=cb.gate._env(), start_new_session=True)
+
+
+def _wait_started(log: Path) -> None:
+    settle(lambda: "" if "# class-a job pid=" in log.read_text() else "the job has not started", 120, interval=0.1, what="the job's first line")
+
+
+def test_a_job_from_one_worktree_waits_on_the_flight_lock_another_worktree_s_job_holds(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, _log = nx
+    _flag, calls = _queued_or_run(tmp_path, monkeypatch)
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    first, second = _two_worktrees(tmp_path, repo, tip)
+    directory = _bg._private(tmp_path)
+    holder = meta._open_lock(cb.flight_path(directory, first))
+    try:
+        assert meta._try_lock(holder)
+        _env(monkeypatch, QUEUE=2)
+        code, verdict, text = _run(directory, second, base, tip, tree, nx_path)
+    finally:
+        os.close(holder)
+    assert verdict["result"] == "unverified" and "held this repository's flight lock" in verdict["detail"], f"{verdict}\n{text[-3000:]}"
+    assert code == 1 and not calls.exists()
+
+
+def test_a_queued_job_is_superseded_by_a_newer_launch_from_another_worktree(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    repo, base, tip_a, tree_a = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    first, second = _two_worktrees(tmp_path, repo, tip_a)
+    tip_b, tree_b = _commit(second, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "the newer push, from the other worktree")
+    directory = _bg._private(tmp_path)
+    _env(monkeypatch, QUEUE=90)
+    command, job_log, verdict = _command(directory, first, base, tip_a, tree_a, nx_path, "i7")
+    holder = meta._open_lock(cb.flight_path(directory, first))
+    job = None
+    try:
+        assert meta._try_lock(holder)
+        job = _start(command, job_log, first)
+        _wait_started(job_log)
+        newer = cb.launch(second, sys.executable, tip_a, tip_b, tree_b, directory, nx_path, "i8")
+        assert job.wait(timeout=200) == 0, job_log.read_text()[-3000:]
+    finally:
+        if job is not None:
+            job.kill()
+        os.close(holder)
+    assert json.loads(verdict.read_text())["result"] == "superseded", job_log.read_text()[-3000:]
+    (note,) = _mails_to(log, "i7")
+    assert f"class-a report for {tip_a[:12]} did not finish (superseded)" in note, note
+    _says(note, owed=True)
+    assert _bg._wait(newer.files)["result"] == "clean"
+
+
+def test_an_older_push_s_later_latest_note_does_not_supersede_a_newer_push(tmp_path: Path, nx) -> None:
+    """The older launch finished writing latest.json after the newer one did: the newer tip is no ancestor of the older, so it runs."""
+    nx_path, _log = nx
+    repo, _base, older, _tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    newer, tree = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "the newer push")
+    directory = _bg._private(tmp_path)
+    handover.write_private_json(cb.latest_path(directory, repo), {"tip": older, "at": time.time() + 60})
+    code, verdict, text = _run(directory, repo, older, newer, tree, nx_path)
+    assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
+
+
+def test_a_push_whose_worktree_was_removed_while_its_job_waited_is_still_judged(tmp_path: Path, nx) -> None:
+    """A one-shot worktree is removed after its push. The job runs the scripts of that worktree and has it as its working directory."""
+    nx_path, log = nx
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_FAILS})
+    pusher = tmp_path / "wt-gone"
+    _bg._git("worktree", "add", "-q", "--detach", str(pusher), tip, cwd=repo)
+    for script in (_bg.REPO_ROOT / "scripts").glob("*.py"):
+        shutil.copy(script, pusher / "scripts" / script.name)
+    directory = _bg._private(tmp_path)
+    command, job_log, verdict = _command(directory, pusher, base, tip, tree, nx_path, "i7")
+    command[1] = str(pusher / "scripts" / "class_a_bg.py")
+    holder = meta._open_lock(cb.flight_path(directory, repo))
+    job = None
+    try:
+        assert meta._try_lock(holder)
+        job = _start(command, job_log, pusher)
+        _wait_started(job_log)
+        _bg._git("worktree", "remove", "--force", str(pusher), cwd=repo)
+        os.close(holder)
+        holder = -1
+        code = job.wait(timeout=200)
+    finally:
+        if job is not None:
+            job.kill()
+        if holder >= 0:
+            os.close(holder)
+    said = json.loads(verdict.read_text())
+    assert said["result"] == "findings" and said["items"] == 2 and code == 0, f"{said}\n{job_log.read_text()[-3000:]}"
+    (body,) = _mails_to(log, "i7")
+    assert "CLASS_A_ITEM test_probe_a tests/test_probe_a.py:2" in body and said["mail"] == "mailed", (body, said)
+
+
+# ── an owed push is never dropped without a word ────────────────────────────────────────────────────────────────────────
+
+
+def _block_owed(directory: Path, repo: Path) -> None:
+    cb.owed_path(directory, repo).mkdir()          # the atomic rename onto a directory fails, so no entry can be written
+
+
+def test_a_range_that_cannot_be_recorded_is_not_claimed_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    flag, _calls = _queued_or_run(tmp_path, monkeypatch)
+    flag.touch()
+    _env(monkeypatch, TIMEOUT=60, QUEUE_WAIT=3)
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    directory = _bg._private(tmp_path)
+    _block_owed(directory, repo)
+    code, verdict, text = _run(directory, repo, base, tip, tree, nx_path, "i7")
+    assert verdict["result"] == "deferred" and "NOT recorded" in verdict.get("owed_error", ""), f"{verdict}\n{text[-3000:]}"
+    (body,) = _mails_to(log, "i7")
+    _says(body, owed=False)
+    assert "could NOT be recorded" in body, body
+
+
+def test_a_job_that_gave_up_on_the_lock_is_mailed_even_when_its_range_cannot_be_recorded(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    _queued_or_run(tmp_path, monkeypatch)
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    directory = _bg._private(tmp_path)
+    _block_owed(directory, repo)
+    holder = meta._open_lock(cb.flight_path(directory, repo))
+    try:
+        assert meta._try_lock(holder)
+        _env(monkeypatch, QUEUE=2)
+        code, verdict, text = _run(directory, repo, base, tip, tree, nx_path, "i7")
+    finally:
+        os.close(holder)
+    assert verdict["result"] == "unverified" and verdict["mail"] == "mailed", f"{verdict}\n{text[-3000:]}"
+    (body,) = _mails_to(log, "i7")
+    _says(body, owed=False)
+
+
+def test_an_owed_push_too_old_to_scan_is_told_no_report_will_be_made_and_kept_until_that_mail_is_sent(tmp_path: Path, nx,
+                                                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    _queued_or_run(tmp_path, monkeypatch)
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    later, _ = _commit(repo, {"tests/test_probe_b.py": _bg.PROBE_CLEAN}, "a push this job's tip predates")
+    directory = _bg._private(tmp_path)
+    cb.add_owed(directory, repo, {"tip": later, "base": tip, "to": "i8", "at": time.time() - 4 * 24 * 3600, "why": "deferred"})
+    monkeypatch.setenv("STUB_NX_TUPLE_EXIT", "1")
+    _run(directory, repo, base, tip, tree, nx_path)
+    assert later in cb.owed_path(directory, repo).read_text(), "the mail failed, so a later job tries again"
+    log.write_text("")
+    monkeypatch.delenv("STUB_NX_TUPLE_EXIT")
+    code, verdict, text = _run(directory, repo, base, tip, tree, nx_path)
+    assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
+    (gone,) = _mails_to(log, "i8")
+    assert later[:12] in gone and "no report will be made" in gone and "3 days" in gone, gone
+    assert f"--base {tip}" in gone and f"checkout of {later[:12]}" in gone, gone
+    assert later not in cb.owed_path(directory, repo).read_text()
+
+
+def test_the_owed_push_that_no_longer_fits_the_list_is_told_no_report_will_be_made(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, log = nx
+    _queued_or_run(tmp_path, monkeypatch)
+    repo, base, tip, tree = _bg._job_repo(tmp_path, {"tests/test_probe_a.py": _bg.PROBE_CLEAN})
+    later = []
+    for n in range(cb.OWED_KEEP + 1):
+        _bg._git("commit", "-q", "--allow-empty", "-m", f"later {n}", cwd=repo)
+        later.append(_bg._git("rev-parse", "HEAD", cwd=repo))
+    directory = _bg._private(tmp_path)
+    for n, sha in enumerate(later):
+        cb.add_owed(directory, repo, {"tip": sha, "base": tip, "to": "i8", "at": time.time() - 100 + n, "why": "deferred"})
+    code, verdict, text = _run(directory, repo, base, tip, tree, nx_path)
+    assert verdict["result"] == "clean" and code == 0, f"{verdict}\n{text[-3000:]}"
+    (gone,) = _mails_to(log, "i8")
+    assert later[0][:12] in gone and "no report will be made" in gone, gone
+    assert [e["tip"] for e in cb.read_owed(directory, repo)] == later[1:]
+
+
+def test_a_relaunch_of_an_owed_push_whose_report_mail_fails_leaves_it_owed(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
+    nx_path, _log = nx
+    repo, directory, base, deferred, tree = _deferred_then(tmp_path, nx_path, monkeypatch)
+    monkeypatch.setenv("STUB_NX_TUPLE_EXIT", "1")
+    code, verdict, text = _run(directory, repo, base, deferred, tree, nx_path, "i7")
+    assert verdict["result"] == "findings" and verdict["mail"].startswith("not mailed"), f"{verdict}\n{text[-3000:]}"
+    assert [e["tip"] for e in cb.read_owed(directory, repo)] == [deferred]

@@ -48,6 +48,7 @@ _s0 = _load("_git_push_develop_stage0_helpers", "test_git_push_develop_sh_stage0
 repos, fake_nx, armed = _h.repos, _h.fake_nx, _h.armed
 _commit_paths, _push = _h._commit_paths, _h._push
 
+REPRODUCE = "reproduce: NX_TEST_T2_SUBSTRATE=none uv run python scripts/class_a_report.py"
 ONE_ITEM = 'raise AssertionError("1 offender\\nCLASS_A_ITEM mod_a.py:1\\tpatches os")'
 TWO_ITEMS = 'raise AssertionError("2 offenders\\nCLASS_A_ITEM mod_a.py:1\\tpatches os\\nCLASS_A_ITEM tests/test_probe_a.py:2\\tpatches os")'
 THREE_ITEMS = 'raise AssertionError("2 offenders\\nCLASS_A_ITEM mod_a.py:1\\tpatches os\\nCLASS_A_ITEM mod_c.py:5\\tpatches os")'
@@ -72,7 +73,7 @@ CI = ("jobs:\n  test-class-a-report:\n    steps:\n      - run: |\n          uv r
       "            --require tests/test_probe_a=1 \\\n            --min-tests 1 \\\n            -- uv run pytest -m class_a -q -p no:cacheprovider\n")
 PYPROJECT = '[project]\nname = "x"\nversion = "0"\ndependencies = ["pytest"]\n'
 #: A nx stand-in: logs its argv; `identity show` answers like the real command; `tuple out` succeeds.
-STUB_NX = '#!/usr/bin/env python3\nimport json, os, sys\nopen(os.environ["STUB_NX_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")\n' \
+STUB_NX = '#!/usr/bin/env python3\nimport json, os, sys\nos.getcwd()\nopen(os.environ["STUB_NX_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\\n")\n' \
           'if sys.argv[1:3] == ["identity", "show"]:\n    print("i7 tamsin (seat)")\nsys.exit(int(os.environ.get("STUB_NX_TUPLE_EXIT", "0")) if sys.argv[1:3] == ["tuple", "out"] else 0)\n'
 
 
@@ -326,7 +327,9 @@ def test_a_selection_past_the_bound_is_a_mailed_timeout_and_the_worktree_goes(tm
     monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "4")
     verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": PROBE_FAILS})
     assert verdict["result"] == "timeout" and "the selection ran past 4s" in verdict["detail"] and verdict["mail"] == "mailed", verdict
-    assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(_mail(log)[0])
+    body = _body(_mail(log)[0])
+    assert f"class-a report for {tip[:12]} did not finish (timeout)" in body
+    assert "is not owed" in body and REPRODUCE in body and "select_affected_tests.py --full-closure --base" in body, body
     _clean(repo)
 
 
@@ -344,6 +347,7 @@ def test_a_hang_before_the_selection_still_ends_within_the_bound_plus_the_margin
     assert verdict["result"] == "timeout" and "'outbound paths'" in verdict["detail"] and "killed its own process group" in verdict["detail"], verdict
     (mail,) = _mail(log)
     assert "did not finish (timeout)" in _body(mail) and verdict["mail"] == "mailed"
+    assert "is not owed" in _body(mail) and REPRODUCE in _body(mail), _body(mail)
     _wait_gone(started.pid, "the job")
     _wait_gone(int(pidfile.read_text()), "the hung git")
     assert not meta._held(started.files.lock)
@@ -356,13 +360,17 @@ def test_a_crash_is_a_mailed_note_and_the_worktree_goes(tmp_path: Path, nx) -> N
     assert verdict["result"] == "error" and "could not run" in verdict["detail"], verdict
     (mail,) = _mail(log)
     assert f"class-a report for {tip[:12]} did not finish (error)" in _body(mail)
+    assert "owed to the next class-A job" in _body(mail) and REPRODUCE in _body(mail), _body(mail)
+    assert [e["tip"] for e in cb.read_owed(_private(tmp_path), repo)] == [tip]
     _clean(repo)
 
 
 def test_a_tip_without_the_reporter_is_a_mailed_note(tmp_path: Path, nx) -> None:
     nx_path, log = nx
-    verdict, *_ = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": PROBE_FAILS}, reporter=False)
+    verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": PROBE_FAILS}, reporter=False)
     assert verdict["result"] == "error" and "scripts/class_a_report.py" in verdict["detail"] and len(_mail(log)) == 1
+    assert "owed to the next class-A job" in _body(_mail(log)[0]) and REPRODUCE in _body(_mail(log)[0])
+    assert [e["tip"] for e in cb.read_owed(_private(tmp_path), repo)] == [tip]
 
 
 def test_a_pusher_with_no_identity_gets_no_mail_and_the_verdict_says_why_and_the_next_stage_0_announces_it(tmp_path: Path, nx) -> None:
@@ -417,7 +425,8 @@ def test_one_job_runs_at_a_time_and_a_superseded_push_is_not_dropped_its_range_a
     assert vb["result"] == "superseded" and "newer tip" in vb["detail"] and "NOT recorded" not in vb["detail"], vb
     assert va["result"] == "clean" and vc["result"] == "findings", (va, vc)
     assert vb["finished_at"] <= va["finished_at"] <= vc["finished_at"], "C waited for A; B never ran"
-    to_b = [m for m in _mail(log) if m[2] == "mailbox/i8"]
+    (note, *to_b) = [m for m in _mail(log) if m[2] == "mailbox/i8"]
+    assert "did not finish (superseded)" in _body(note) and "owed to the next class-A job" in _body(note) and REPRODUCE in _body(note)
     assert len(to_b) == 1, "B's offender, in a file B changed, reaches B's identity although B never ran"
     assert f"your push {tip_b[:12]}" in _body(to_b[0]) and f"superseded by the newer push {tip_c[:12]}" in _body(to_b[0])
     assert "CLASS_A_ITEM test_probe_b tests/test_probe_b.py:1\tpatches os  [in a file you changed]" in _body(to_b[0])
@@ -430,13 +439,13 @@ def test_one_job_runs_at_a_time_and_a_superseded_push_is_not_dropped_its_range_a
 def test_a_newer_launch_supersedes_by_the_launch_time_not_by_when_the_job_process_started(tmp_path: Path) -> None:
     """A job that gets going late on a loaded host (nice, a busy lab box) must still see a launch that came after its own."""
     directory = _private(tmp_path)
-    repo = tmp_path / "r"
-    repo.mkdir()
-    _git("init", "-q", cwd=repo)                          # latest.json is keyed by the repository
-    handover.write_private_json(cb.latest_path(directory, repo), {"tip": "c" * 40, "at": 1000.0})
-    assert cb._superseded(directory, repo, "b" * 40, 999.0), "launched before the newest note: superseded, however late its process started"
-    assert not cb._superseded(directory, repo, "b" * 40, 1001.0), "launched after the newest note was written: an older note never supersedes it"
-    assert not cb._superseded(directory, repo, "c" * 40, 0.0), "the newest launch is never superseded by itself"
+    repo, older, newer, _tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_CLEAN})
+    handover.write_private_json(cb.latest_path(directory, repo), {"tip": newer, "at": 1000.0})
+    assert cb._superseded(directory, repo, older, 999.0), "launched before the newest note: superseded, however late its process started"
+    assert not cb._superseded(directory, repo, older, 1001.0), "launched after the newest note was written: an older note never supersedes it"
+    assert not cb._superseded(directory, repo, newer, 0.0), "the newest launch is never superseded by itself"
+    handover.write_private_json(cb.latest_path(directory, repo), {"tip": older, "at": 1000.0})
+    assert not cb._superseded(directory, repo, newer, 999.0), "a note naming an older tip supersedes nothing"
 
 
 def test_a_launch_that_started_no_job_supersedes_nothing(tmp_path: Path, nx) -> None:
@@ -483,9 +492,12 @@ def test_on_a_laptop_the_reporter_goes_through_lab_remote_like_the_meta_tests_jo
     monkeypatch.setenv("PATH", clean_path)                       # no lab-remote, no lab-run, no NX_LOCAL_HEAVY: a laptop runs nothing
     other = tmp_path / "second"
     other.mkdir()
-    verdict, files, *_ = _run_job(other, nx_path, {"tests/test_probe_a.py": PROBE_FAILS})
-    assert verdict["result"] == "unverified" and verdict["mail"].startswith("not mailed: nothing was judged"), verdict
-    assert "PUSH_CLASS_A_UNMAILED" in (meta.last_class_a_unmailed_line(files.verdict.parent) or "")
+    log.write_text("")
+    verdict, _files, repo, tip = _run_job(other, nx_path, {"tests/test_probe_a.py": PROBE_FAILS})
+    assert verdict["result"] == "unverified" and verdict["mail"] == "mailed", verdict
+    (note,) = [_body(m) for m in _mail(log)]
+    assert "was not run" in note and "owed to the next class-A job" in note and REPRODUCE in note, note
+    assert tip in [e["tip"] for e in cb.read_owed(_private(other), repo)]
 
 
 def _wait_log(files: meta.Files, text: str, limit: float = 240) -> None:
@@ -650,7 +662,11 @@ def test_the_prune_covers_the_flight_latest_seen_and_owed_files(tmp_path: Path) 
     os.utime(directory / "keep-me.json", (old, old))
     handover._prune(directory, directory / "none")
     left = sorted(p.name for p in directory.iterdir())
-    assert left == sorted(["0123abcd.class-a.seen-i123.json", "keep-me.json"]), left
+    assert left == sorted(["0123abcd.class-a.owed.json", "0123abcd.class-a.seen-i123.json", "keep-me.json"]), left
+    older = time.time() - 31 * 24 * 3600
+    os.utime(directory / "0123abcd.class-a.owed.json", (older, older))
+    handover._prune(directory, directory / "none")
+    assert not (directory / "0123abcd.class-a.owed.json").exists()
 
 
 def test_the_stage_0_advisory_prints_the_at_base_line_for_this_checkout_only(tmp_path: Path) -> None:

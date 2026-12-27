@@ -192,7 +192,7 @@
 # step of --allowed-paths-from-range) reuses a green leg. Develop only.
 # Class-A report (nexus-zzbtl): after PUSH_OK, after the push lock is released and after the push record is written, this script also starts scripts/class_a_bg.py launch, a detached job
 # with the meta-tests job's lifetime handling (own session, log, kernel-released flock, own worktree of the tip, nice; a 600 s bound and a watchdog over
-# every phase; lab-remote on a laptop; one at a time per checkout). It runs the class_a test files the pushed range reaches through
+# every phase; lab-remote on a laptop; one at a time per repository). It runs the class_a test files the pushed range reaches through
 # scripts/class_a_report.py and mails the pusher's identity (nx tuple out mailbox/<identity>, read before the lock) the CLASS_A_ITEM lines it found,
 # marked [in a file you changed] or [in a file you did not change], or a note after a timeout or a crash. The launch is bounded (20 s) and its failure is
 # one note; PUSH_CLASS_A_DEFERRED prints only when a job really starts; a refused or print-only push starts none; the job refuses nothing and writes no
