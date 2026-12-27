@@ -1,5 +1,15 @@
 # Changelog
 
+## [8.12.0] - 2026-12-27
+
+Plugin version aligned with conexus 8.12.0. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/hooks/scripts/_audience.py`: the user setting `ask_notify_url` (a phone push for blocking asks), unset by default (nexus-0bcjx)
+- `conexus/hooks/scripts/_lost_start.py`: reads the CLI's session-start markers and builds the notice for a start that did not finish (nexus-fban1)
+- `conexus/hooks/scripts/settings_notice.py`: at any prompt, tells the user once that a session start of this Claude process did not finish (nexus-fban1)
+- `conexus/commands/continuation.md`, `conexus/commands/setup.md`, `conexus/skills/mailbox/SKILL.md`, `conexus/skills/peer-messaging/SKILL.md` and the new `conexus/skills/proactive-work/SKILL.md`: opt-in team work and recovery of acknowledged assignments (nexus-shw40)
+- `codex/conexus`: the generated Codex mirrors of the changes above, with the regenerated scripts manifest, registry and skill hashes (nexus-0bcjx, nexus-shw40)
+
 ## [8.11.0] - 2026-12-24
 
 Plugin version aligned with conexus 8.11.0. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.

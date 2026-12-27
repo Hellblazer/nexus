@@ -1,3 +1,0 @@
-### Fixed
-
-- **The engine's host-wide identity listing no longer grows with every process recorded gone, and is one statement when no lapse is due.** `GET /v1/identity/bindings?host=` without a `pid` leaves out a lapsed holder already recorded gone (`include_gone=1` returns it), and reads records and aliases in one select instead of two statements a row. A lookup by `pid` returns what it did, for every client. An identity purged while a listing is running is left out instead of failing it. An installed older client's SessionStart sweep stops sending one `gone` call for each recorded-gone holder, and its `nx identity show --all` and Phase 2 gate no longer list them (nexus-fban1).

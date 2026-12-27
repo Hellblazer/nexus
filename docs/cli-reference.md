@@ -4620,6 +4620,8 @@ It is opt-in on purpose and is never part of the default sweep or `--json`: it s
 
 The rows below are written up at length because their remedies are not obvious from the row text.
 
+**PostgreSQL major upgrade.** On a local Linux or macOS install, `nx doctor` warns while the cluster still uses PostgreSQL 17 and names `nx upgrade` or a `nx daemon service pg-upgrade` preview; while a retained PostgreSQL 17 copy holds disk after the upgrade, with the `--finalize` step that removes it once `nx backup` has run on PostgreSQL 19; and while an upgrade is recorded part way. On Windows it warns that the PostgreSQL 19 migration is not available there yet.
+
 **Ownerless writes (nexus-20onx).** `nx doctor`'s "Ownerless writes" row reads the
 engine's `GET /v1/status` counters `ownerless_writes_refused_total` and
 `ownerless_writes_would_refuse_total` (RDR-223 Phase 3 Step 2). It warns when either
@@ -8163,6 +8165,8 @@ Structured asks on the threads board (RDR-245, nexus-wc4jj.7): the mediator's to
 | `show <ref> [--json]` | Every field of one ask: numbered options with the recommendation marked, the version, the asker identity, the entry age, the raw ask lines, the repeated and bad-valued fields, and the answer record for this version, if any |
 | `answer <ref> <n\|text> --expect VERSION [--note TEXT] [--via cli\|mediator] [--user-words TEXT] [--batch-words TEXT] [--replace]` | Answer one ask. A number picks that option; any other text is a note-only answer that authorizes no option |
 | `digest` | Every answer of the last seven days, newest first: time, `via`, the user's words, the batch reply they came from, and the tuple id (or the `sending` / `failed` status) |
+
+A blocking ask can also be pushed to a phone: set `ask_notify_url` (see [settings](settings.md)). Nothing is sent while it is unset.
 
 ### nx ask answer
 
