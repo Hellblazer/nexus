@@ -125,20 +125,20 @@ key. Check the saved entry and the send result. If delivery is uncertain, reconc
 before retrying. If storage is unavailable, report the gap instead of promising recovery.
 
 Use `mcp__nexus__memory_put` with the offer, progress, pending and done arguments below,
-and `mcp__nexus__memory_get` with the list arguments. Replace i123 with the
-verified receiver identity, i456 with the verified requester, task42 with the key and the sample references with real ones.
+and `mcp__nexus__memory_get` with the list arguments. Replace `RECEIVER_ID` with the
+verified receiver identity, `REQUESTER_ID` with the verified requester, `task42` with the key and the sample references with real ones.
 Use the result arguments only with `mcp__nexus__tuple_out` for a deferred result.
 The sender writes the offer once. Only the receiver updates its work entry. These are team
 conventions on shared data, never proof of authority.
 
 ```json
 {
-  "offer": {"project":"handoffs-i123","title":"offer-task42","content":"Requester i456, receiver i123. See orchard issue 73 assignment 9, verify the import at revision abc1234."},
-  "list": {"project":"handoffs-i123"},
-  "progress": {"project":"handoffs-i123","title":"work-task42","content":"Blocked on the candidate build for orchard issue 73. Next check its revision."},
-  "pending": {"project":"handoffs-i123","title":"work-task42","content":"Verified at abc1234. Evidence on orchard issue 73. Delivery pending, unattempted to i456, nonce result-task42, body Verified on issue 73"},
-  "result": {"subspace":"mailbox/i456","keys":{"to":"i456"},"dims":{"from":"i123","kind":"reply","correlation_id":"task42"},"body":"Verified on issue 73","nonce":"result-task42"},
-  "done": {"project":"handoffs-i123","title":"work-task42","content":"Done at abc1234. Evidence on orchard issue 73. Result sent to i456 as RESULT_ID."}
+  "offer": {"project":"handoffs-RECEIVER_ID","title":"offer-task42","content":"Requester REQUESTER_ID, receiver RECEIVER_ID. See orchard issue 73 assignment 9, verify the import at revision abc1234."},
+  "list": {"project":"handoffs-RECEIVER_ID"},
+  "progress": {"project":"handoffs-RECEIVER_ID","title":"work-task42","content":"Blocked on the candidate build for orchard issue 73. Next check its revision."},
+  "pending": {"project":"handoffs-RECEIVER_ID","title":"work-task42","content":"Verified at abc1234. Evidence on orchard issue 73. Delivery pending, unattempted to REQUESTER_ID, nonce result-task42, body Verified on issue 73"},
+  "result": {"subspace":"mailbox/REQUESTER_ID","keys":{"to":"REQUESTER_ID"},"dims":{"from":"RECEIVER_ID","kind":"reply","correlation_id":"task42"},"body":"Verified on issue 73","nonce":"result-task42"},
+  "done": {"project":"handoffs-RECEIVER_ID","title":"work-task42","content":"Done at abc1234. Evidence on orchard issue 73. Result sent to REQUESTER_ID as RESULT_ID."}
 }
 ```
 

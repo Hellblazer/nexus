@@ -76,7 +76,7 @@ def test_proactive_handoff_examples_ship_in_both_plugins(delivered_skills: Path)
     source = ROOT / "conexus/skills/proactive-work/SKILL.md"
     examples = _handoff_examples(source)
     assert _handoff_examples(delivered_skills / "proactive-work/SKILL.md") == examples
-    assert examples["offer"]["project"] == examples["list"]["project"] == "handoffs-i123"
+    assert examples["offer"]["project"] == examples["list"]["project"] == "handoffs-RECEIVER_ID"
     assert examples["offer"]["title"] != examples["progress"]["title"] == examples["pending"]["title"] == examples["done"]["title"]
     assert examples["list"].get("title", "") == ""
 
@@ -119,7 +119,7 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             handoff = _handoff_examples(delivered_skills / "proactive-work/SKILL.md")
             key = uuid.uuid4().hex
             origin = json.loads((await call(sender, "tuple_subscriptions"))[0])["subspace"].removeprefix("mailbox/")
-            args = json.loads(json.dumps(handoff).replace("i123", me).replace("i456", origin).replace("task42", key))
+            args = json.loads(json.dumps(handoff).replace("RECEIVER_ID", me).replace("REQUESTER_ID", origin).replace("task42", key))
             stored, = await call(sender, "memory_put", **args["offer"])
             assert stored.startswith("Stored:"), stored
             await call(sender, "mailbox_send", to=me, body="older", kind="request", correlation_id=key)
@@ -170,7 +170,7 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
             # Execution finished before the interruption. Only delivery remains.
             found, destination, work = await recover(me)
             assert "Delivery pending" in work and destination == origin and found == key
-            result = json.loads(json.dumps(handoff["result"]).replace("i123", me).replace("i456", destination)
+            result = json.loads(json.dumps(handoff["result"]).replace("RECEIVER_ID", me).replace("REQUESTER_ID", destination)
                                 .replace("task42", found))
             attempting = args["pending"]["content"].replace("unattempted", "attempting")
             await call(owner, "memory_put", **{**args["pending"], "content": attempting})
