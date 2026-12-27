@@ -5352,7 +5352,7 @@ uses them again when they are of the pinned release.
 
 When validation or the engine check of the copy fails, the run is rolled back
 and the message says what to do. `nx upgrade` keeps that message and prints
-it above its next offer. See
+it above its offers until a later attempt gets past the prechecks. See
 [When a check fails](runbooks/local-pg17-to-19.md#when-a-check-fails).
 
 From admission until `--finalize`, the PostgreSQL bundle is not replaced:

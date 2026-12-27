@@ -111,7 +111,7 @@ seen. The job names each index that 17 answered under 0.95;
 `REINDEX INDEX CONCURRENTLY` rebuilds it, before or after the upgrade.
 
 The message says which of two ways applies, and `nx upgrade` prints the
-failure again above its next offer.
+failure again above its offers until a later attempt gets past the prechecks.
 
 **Every failure is a measured low recall.** Each reads
 `hnsw_recall <database> <index>: recall@10 ...`. Rebuild each index the

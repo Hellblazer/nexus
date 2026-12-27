@@ -12,7 +12,7 @@ from nexus.commands import service_pg_upgrade as pg
 from nexus.commands import upgrade as up
 from nexus.daemon import pg_bundle_refresh
 from nexus.daemon.pg_bundle_source import pg_upgrade_command
-from nexus.db.pg_upgrade import cutover, engine_smoke, state, validate
+from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, state, validate
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import read_state, state_path
 from nexus.progress.step_report import StepReporter, no_ticker
@@ -184,11 +184,15 @@ def test_after_a_failed_check_the_remedy_is_to_say_no_and_the_next_offer_says_wh
     assert "every step is safe to repeat" not in result.output
     assert "run `nx upgrade` again and answer n at the PostgreSQL prompt" in result.output
 
+    real_job.refusals = (prechecks.Refusal("disk", "no space", "free some"),)
+    with pytest.raises(pg_job.PgUpgradeRefused, match="no space"):
+        pg_job.run(install.root)  # a later attempt that changed nothing: the offer keeps the warning
+
     again = invoke(answer="n\n")
 
     assert again.exit_code == 0, again.exception
     said, prompt = again.output.index("counts nexus nexus.chunks: 3 != 2"), again.output.index("[y/N]")
-    assert "The last attempt failed a check" in again.output and said < prompt
+    assert "An earlier attempt failed a check" in again.output and said < prompt
     assert install.calls[-1] == "ladder"
 
 

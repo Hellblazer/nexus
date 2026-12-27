@@ -406,8 +406,6 @@ class UpgradeJob:
 
     def _fresh(self, record: MigrationState | None) -> JobResult:
         self._abandon_if_dead(record)
-        if (last := self._read()) is not None and last.check_failure:
-            self._remember_failed_check(None)  # the next offer describes this attempt, not an earlier one
         failure: Exception | None = None
         with self._spawn_hold() as hold:
             self._check_engine_version()
@@ -690,9 +688,8 @@ class UpgradeJob:
         self._remember_failed_check("\n".join(filter(None, (str(exc), exc.way_on))))
         return replace(self._result(record, False, message), check_failed=exc.way_on is not None)
 
-    def _remember_failed_check(self, failure: str | None) -> None:
-        """Keep *failure* on the record, for the next offer of the upgrade to show; ``None`` drops what an earlier
-        attempt kept."""
+    def _remember_failed_check(self, failure: str) -> None:
+        """Keep *failure* on the record, for later offers of the upgrade to show."""
         try:
             state.record_check_failure(self.root, failure)
         except (MigrationStateError, OSError) as exc:

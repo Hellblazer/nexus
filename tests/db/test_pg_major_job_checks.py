@@ -244,18 +244,28 @@ def test_a_cluster_that_was_never_17_names_no_restore_space(root, steps):
     assert upgrade(root, steps).plan().sizes.finalize_bytes == 0
 
 
-def test_a_later_attempt_that_a_precheck_refuses_drops_the_earlier_check_failure(root, steps):
-    """The offer says "the last attempt failed a check": that was no longer the last one."""
+def test_a_later_attempt_that_a_precheck_refuses_keeps_the_earlier_check_failure(root, steps):
+    """Nothing about the data changed, so the next attempt will likely fail the same check: the offer still warns."""
     steps.verdict = verdict(low_recall())
     assert upgrade(root, steps).run().check_failed
-    assert "nexus.ix" in upgrade(root, steps).plan().last_check_failure
     steps.refusals = (prechecks.Refusal("disk", "no space", "free some"),)
 
     with pytest.raises(job.PgUpgradeRefused, match="no space"):
         upgrade(root, steps).run()
 
-    assert upgrade(root, steps).plan().last_check_failure is None
+    assert "nexus.ix:" in upgrade(root, steps).plan().last_check_failure
     assert record(root).phase.value == "rolled_back"
+
+
+def test_a_later_attempt_that_fails_a_check_of_its_own_replaces_the_earlier_one(root, steps):
+    steps.verdict = verdict(low_recall("nexus.first"))
+    assert upgrade(root, steps).run().check_failed
+    steps.verdict = verdict(low_recall("nexus.second"))
+
+    assert upgrade(root, steps).run().check_failed
+
+    shown = upgrade(root, steps).plan().last_check_failure
+    assert "nexus.second:" in shown and "nexus.first" not in shown
 
 
 def test_check_only_leaves_the_earlier_check_failure(root, steps):

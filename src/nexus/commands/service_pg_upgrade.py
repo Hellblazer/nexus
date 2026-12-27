@@ -100,7 +100,7 @@ def _show_plan(plan: Any) -> None:
         click.echo(f"{name} {'OK' if ok else 'FAILED'}: {detail}")
     click.echo(f"Next action: {plan.next_action}")
     if plan.last_check_failure:
-        click.echo(f"The last attempt failed a check of the PostgreSQL 19 copy:\n{plan.last_check_failure}")
+        click.echo(f"An earlier attempt failed a check of the PostgreSQL 19 copy:\n{plan.last_check_failure}")
 
 
 def _kept_copy_line(job: ModuleType, root: Path) -> str:
