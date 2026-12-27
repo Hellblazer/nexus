@@ -15,7 +15,7 @@ import pytest
 
 from nexus import ci_red_superseded as sup
 from tests.test_ci_red_superseded import (
-    AFTER, BASE, CI, DETECT, GREEN, GREEN_RUN, JAVA, JAVA_FAILED, JAVA_PASSED, L1, L2, LATER_RUN, LINT, NEWER_RUN, PASS_RUN,
+    AFTER, BASE, CI, DETECT, FAILED, GREEN, GREEN_RUN, JAVA, JAVA_FAILED, JAVA_PASSED, L1, L2, LATER_RUN, LINT, NEWER_RUN, PASS_RUN,
     PASSED, RED_RUN, SHARD, SVC, T, X, Github, Store, _ancestry, _carried_red, _carried_verdict, _gh_text, _red, _row, _service,
     _table, _verdict, done, jobs, push,
 )
@@ -111,7 +111,8 @@ def test_a_row_that_names_no_commit_holds_the_push_chain_however_old_it_is() -> 
 
 # ── 2. a newer run that has not listed the job yet ───────────────────────────────────────────────
 
-_UNLISTED = {"no-jobs-yet": {}, "a-job-it-needs-still-running": {DETECT: None}}
+# The last shape: the job it needs has finished and the job itself is not listed yet, so every listed job reads completed.
+_UNLISTED = {"no-jobs-yet": {}, "a-job-it-needs-still-running": {DETECT: None}, "every-listed-job-finished": {DETECT: "success"}}
 
 
 @pytest.mark.parametrize("shape", sorted(_UNLISTED))
@@ -132,19 +133,23 @@ def test_a_newer_run_in_flight_without_the_job_revokes_the_push_chains_green(sha
     assert v.state == "holds" and "running" in v.reason, v
 
 
-def test_a_run_one_row_still_has_in_flight_is_in_flight_whatever_another_row_says() -> None:
-    """A rerun: an older row's success does not settle a job the newest row's run has not listed again."""
+@pytest.mark.parametrize("in_flight_first", [True, False], ids=["in-flight-row-seen-first", "completed-row-seen-first"])
+def test_a_run_one_row_still_has_in_flight_is_in_flight_whatever_another_row_says(in_flight_first: bool) -> None:
+    """A rerun: another row's success does not settle a job the run still in flight has not listed again, in either order."""
+    in_flight = done(BASE, [[LATER_RUN, 1, SVC, None]], _AT, outcome="failure", state="failing")
+    completed = done(BASE, [[LATER_RUN, 1, SVC, "success"]], "2026-12-27T09:00:00Z")
     rows = _carried_red(PASSED)
-    rows["done"] += [done(BASE, [[LATER_RUN, 1, SVC, None]], _AT, outcome="failure", state="failing"),
-                     done(BASE, [[LATER_RUN, 1, SVC, "success"]], "2026-12-27T09:00:00Z")]
-    v = _carried_verdict(rows, _service(_PASS, (LATER_RUN, BASE, {DETECT: None})))
+    rows["done"] += [in_flight, completed] if in_flight_first else [completed, in_flight]
+    v = _carried_verdict(rows, _service(_PASS, (LATER_RUN, BASE, {DETECT: "success"})))
     assert v.state == "holds" and "running on a newer run" in v.reason, v
 
 
-def test_a_newer_run_in_flight_whose_listed_jobs_have_all_finished_without_the_job_says_nothing() -> None:
-    rows = _carried_red(PASSED)
-    rows["done"].append(done(BASE, [[LATER_RUN, 1, SVC, None]], _AT, outcome="failure", state="failing"))
-    assert _carried_verdict(rows, _service(_PASS, (LATER_RUN, BASE, {DETECT: "success"}))).superseded
+@pytest.mark.parametrize("shape", sorted(_UNLISTED))
+def test_an_unfinished_run_only_github_lists_revokes_the_pass_before_it_lists_the_job(shape: str) -> None:
+    _control()
+    table = _service(_PASS, (LATER_RUN, BASE, _UNLISTED[shape]))
+    v = _carried_verdict(_carried_red(PASSED), table, runs_of=_listing(_listed(LATER_RUN, BASE, None)))
+    assert v.state == "holds" and "running on a newer develop run" in v.reason, v
 
 
 # ── 3. a newer run whose done row has expired ────────────────────────────────────────────────────
@@ -183,9 +188,13 @@ def test_a_newer_listed_failure_whose_jobs_cannot_be_read_holds() -> None:
     assert v.state == "holds" and "unread on a newer develop run" in v.reason and "HTTP 502" in v.reason, v
 
 
-def test_a_listing_that_cannot_be_read_holds() -> None:
+@pytest.mark.parametrize("error", [sup.Unreadable("gh api failed: boom"), RuntimeError("boom")], ids=["unreadable", "other"])
+def test_a_listing_that_cannot_be_read_holds(error: Exception) -> None:
+    """``gh_runs`` raises :class:`sup.Unreadable`; anything else out of the listing is made one."""
+    _control()
+
     def runs_of(workflow: str, after: int) -> list[sup.RunRef]:
-        raise RuntimeError("boom")
+        raise error
 
     v = _carried_verdict(_carried_red(PASSED), _service(_PASS), runs_of=runs_of)
     assert v.state == "holds" and "boom" in v.reason, v
@@ -237,6 +246,27 @@ def test_gh_runs_pages_newest_first_until_it_reaches_the_passing_run() -> None:
 def test_a_run_listing_that_does_not_reach_the_passing_run_is_unreadable(pages: dict[int, str]) -> None:
     with pytest.raises(sup.Unreadable):
         sup.gh_runs(_paged(pages, []))(SVC, 10)
+
+
+def test_gh_runs_fetches_each_page_once_however_far_back_a_later_question_reaches() -> None:
+    seen: list[str] = []
+    pages = {1: _runs_page([(30, BASE, "failure"), (20, BASE, None)], 1104), 2: _runs_page([(10, X, "failure")], 1104)}
+    runs_of = sup.gh_runs(_paged(pages, seen))
+    assert [r.run_id for r in runs_of(SVC, 20)] == [30] and len(seen) == 1
+    assert [r.run_id for r in runs_of(SVC, 10)] == [30, 20] and len(seen) == 2
+    assert [r.run_id for r in runs_of(SVC, 30)] == [] and len(seen) == 2
+
+
+def test_two_failed_jobs_of_one_workflow_read_its_run_listing_once() -> None:
+    rows = _carried_red(PASSED)
+    rows["done"] = [done(T, [[RED_RUN, 1, SVC, "success"]], "2026-12-27T10:27:00Z", carried=[[CI, 501, "failure", X]]),
+                    done(L1, [[104, 1, SVC, "success"]], "2026-12-25T21:30:00Z", carried=[[CI, PASS_RUN, "success", PASSED]])]
+    table = {501: jobs(501, X, CI, FAILED), PASS_RUN: jobs(PASS_RUN, PASSED, CI, GREEN)}
+    seen: list[str] = []
+    runs_of = sup.gh_runs(_paged({1: _runs_page([(PASS_RUN, PASSED, "success")], 1)}, seen))
+    v = _carried_verdict(rows, table, runs_of=runs_of)
+    assert v.superseded and len(v.jobs) == 2, v
+    assert len(seen) == 1 and "/workflows/ci.yml/" in seen[0], seen
 
 
 def test_gh_runs_of_a_workflow_with_no_known_file_is_unreadable() -> None:

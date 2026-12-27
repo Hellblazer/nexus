@@ -32,8 +32,8 @@ red is superseded by a descendant *L* when, for every failed job *J* of workflow
   reading would clear a red nothing reran;
 * *J* is failed, still running or unread on a newer descendant (it revokes the green). "Still running" is observable only
   through a row that says so: a clean in-flight run writes no ``--done`` row (only a failing state does), so a newest push with no
-  done row says nothing about *J* and does not revoke an earlier green. A run a row has in flight that does not list *J* yet (the
-  jobs API omits a job whose ``needs`` have not finished) counts as running while its job list is empty or has an unfinished job;
+  done row says nothing about *J* and does not revoke an earlier green. A run in flight (by any row, or by the run listing) that
+  does not list *J* counts as running, whatever its job list shows: the jobs API omits a job until its ``needs`` have finished;
 * a done row of the passing commit or a later one cannot be read whole (no commit, an entry this cannot read, fewer runs or
   carried entries listed than counted): what it dropped may be the failure that revokes the green. A plain ``carried: null``
   is a gated run still in flight and is whole;
@@ -369,8 +369,10 @@ def gh_jobs(gh: Gh, deadline_s: float = DEADLINE_S, clock: Callable[[], float] =
 def gh_runs(gh: Gh, deadline_s: float = DEADLINE_S, clock: Callable[[], float] = time.monotonic,
             repo: str = "{owner}/{repo}", branch: str = DEVELOP_BRANCH) -> RunsOf:
     """A :data:`RunsOf` over ``gh api``. The listing is newest first, so it is paged only back to the run asked about (which
-    ``--paginate`` cannot do: the workflow's whole history is over a thousand runs); one that never gets there is unreadable."""
+    ``--paginate`` cannot do: the workflow's whole history is over a thousand runs); one that never gets there is unreadable.
+    A page is fetched once for the life of the returned callable (one evaluation), so several failed jobs of a workflow share it."""
     end = clock() + deadline_s
+    pages: dict[str, tuple[list[dict[str, Any]], int]] = {}
 
     def runs_of(workflow: str, after: int) -> list[RunRef]:
         file = WORKFLOW_FILES.get(workflow)
@@ -381,7 +383,9 @@ def gh_runs(gh: Gh, deadline_s: float = DEADLINE_S, clock: Callable[[], float] =
         seen = 0
         for page in range(1, MAX_JOB_PAGES + 1):
             path = f"repos/{repo}/actions/workflows/{file}/runs?branch={branch}&event=push&per_page=100&page={page}"
-            listed, total = _gh_page(gh, path, "workflow_runs", what, end, deadline_s, clock)
+            if path not in pages:
+                pages[path] = _gh_page(gh, path, "workflow_runs", what, end, deadline_s, clock)
+            listed, total = pages[path]
             reached = False
             for entry in listed:
                 run_id, attempt = _int(entry.get("id")), _int(entry.get("run_attempt"))
@@ -500,10 +504,10 @@ def _run_status(run: RunRef, job: str, reads: _Reads, unread: list[str]) -> str:
         return "unread"
     states = [_job_state(j) for j in jobs if j["name"] == job]
     if not states:
-        # The jobs API omits a job whose needs have not finished, and a run waiting on its concurrency group lists none.
-        if run.conclusion is None and (not jobs or any(_job_state(j) == "running" for j in jobs)):
-            return "running"
-        return "absent"
+        # The jobs API omits a job whose needs have not finished (a run waiting on its concurrency group lists none), and between
+        # the last of those finishing and the job being listed every listed job reads completed. So a run in flight that does not
+        # list the job has not said anything about it yet, and that holds.
+        return "running" if run.conclusion is None else "absent"
     for bad in ("running", "failed"):
         if bad in states:
             return bad
