@@ -96,9 +96,9 @@ TWO SEPARATE SWEEPS in this file:
    + this new lint file only; see nexus-78blw comment thread) and is
    left for a follow-up bead.
 
-REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact totals made +/-1 churn a red develop run (4 in the
-2026-09-23..11-23 window, 87 vs 86; the total moved 12 times, net 0; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4,
-item 5). The setattr exemptions fail only above ``EXEMPT_ALARM_LINE`` (5; baseline ``_SETATTR_EXEMPT_CEILING``; T2
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact counts made +/-1 churn a red develop run (T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 5); the by-value import total that churned most was dropped at
+review 2 (T2 ``nexus/sam-ruling-rdr258-review-2-2026-12-27``). The setattr exemptions fail only above ``EXEMPT_ALARM_LINE`` (5; baseline ``_SETATTR_EXEMPT_CEILING``; T2
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 5). Below the line they print a report line with the move.
 A stale exemption (an anchor that no longer resolves or names a live call) is a report item on that line. Kept failing, as
 defects and not counts: an unexempted setattr site and a module-level by-value import.
