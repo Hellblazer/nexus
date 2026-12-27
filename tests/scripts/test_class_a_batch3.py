@@ -31,7 +31,7 @@ WHOLE_MODULES: dict[str, tuple[str, int]] = {
     "tests/test_collection_name_parse_census.py": ("tests/test_collection_name_parse_census", 19),
     "tests/test_host_harness_scratch_scope_lint.py": ("tests/test_host_harness_scratch_scope_lint", 11),
     "tests/test_mode_string_site_census.py": ("tests/test_mode_string_site_census", 2),
-    "tests/test_nexus_config_dir_setattr_lint.py": ("tests/test_nexus_config_dir_setattr_lint", 24),
+    "tests/test_nexus_config_dir_setattr_lint.py": ("tests/test_nexus_config_dir_setattr_lint", 23),
     "tests/test_vw594_fence_coverage_gate.py": ("tests/test_vw594_fence_coverage_gate", 58),
 }
 

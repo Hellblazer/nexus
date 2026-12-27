@@ -23,7 +23,7 @@ CENSUS = {
     "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
     "tests/test_mode_string_site_census.py": "mode_string_site_census",
     "tests/test_ddl_uncounted_clusters_lint.py": "ddl_uncounted_clusters_lint",
-    "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_by_value_imports",
+    "tests/test_nexus_config_dir_setattr_lint.py": "nexus_config_dir_setattr_exemptions",
     "tests/test_skip_bound_lint.py": "skip_bound_lint",
     "tests/test_engine_test_http_timeout_lint.py": "engine_test_http_timeout_bare_clients",
     "tests/test_structlog_event_names.py": "structlog_event_names",
@@ -60,7 +60,7 @@ def test_each_lint_leg_check_is_read_under_the_name_its_line_prints(path, name):
 
 @pytest.mark.parametrize(("path", "keys"), sorted((p, cr.value_keys(p)) for p in cr.NUMERIC_VALUE_KEYS if len(cr.value_keys(p)) > 1))
 def test_every_key_of_a_two_valued_module_is_printed_by_it_and_the_module_is_reviewed(path, keys):
-    """The second line of a two-valued check (4, 5, 7, 14, 20) is read only if the review lists its name: pin every key, not the first."""
+    """The second line of a two-valued check (4, 7, 14, 20) is read only if the review lists its name: pin every key, not the first."""
     text = (REPO / path).read_text(encoding="utf-8")
     assert path in cr.NUMERIC_MODULES and len(set(keys)) == len(keys) == 2, path
     for key in keys:

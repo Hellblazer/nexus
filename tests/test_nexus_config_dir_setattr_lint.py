@@ -4,8 +4,8 @@
 # guards: nexus-78blw; src/nexus
 # class: A
 """Repo-wide lint: no NEW ``monkeypatch.setattr``/``mock.patch`` on
-``nexus_config_dir`` in ``tests/``, and a tracked count of the ``from
-nexus.config import nexus_config_dir`` by-value imports in ``src/nexus/``.
+``nexus_config_dir`` in ``tests/``, and no MODULE-LEVEL ``from
+nexus.config import nexus_config_dir`` by-value import in ``src/nexus/``.
 
 THE DEFECT CLASS (nexus-78blw, T2 ``nexus/gc-purge-marker-xdist-leak-
 2026-08-20``): a consumer module that does ``from nexus.config import
@@ -74,8 +74,7 @@ TWO SEPARATE SWEEPS in this file:
    SHRINK (a site gets converted to ``setenv``) or grow with a new,
    individually-documented entry AND a conscious ceiling bump in the
    same diff.
-2. ``test_module_level_by_value_import_count`` /
-   ``test_module_level_by_value_imports_are_tracked`` -- an AST census
+2. ``test_module_level_by_value_import_ratchet`` -- an AST census
    of ``from nexus.config import nexus_config_dir`` in ``src/nexus/``,
    split by MODULE-LEVEL (the genuinely vulnerable shape -- captured
    once at import time, exactly the ``gc_purge_marker.py`` bug class)
@@ -83,8 +82,10 @@ TWO SEPARATE SWEEPS in this file:
    function-local import statement, and therefore re-resolves the
    CURRENT ``nexus.config.nexus_config_dir``, on every call -- this repo
    marks these ``# noqa: PLC0415`` throughout, and the census confirms
-   they are not the same defect). Both counts are tracked ratchets so a
-   NEW module-level by-value import cannot land silently. The 4 that
+   they are not the same defect). Only the module-level shape fails; a
+   function-scoped one is not counted (Sam, 2026-12-27, RDR-258 Phase 1
+   review 2: the total of by-value imports and its line of 88 are gone).
+   The 4 that
    were in the tree when this lint was authored (fix pattern: ``from
    nexus import config as _config`` + ``_config.nexus_config_dir()``,
    the pattern ``gc_purge_marker.py`` / ``commands/t3.py`` /
@@ -97,10 +98,10 @@ TWO SEPARATE SWEEPS in this file:
 
 REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact totals made +/-1 churn a red develop run (4 in the
 2026-09-23..11-23 window, 87 vs 86; the total moved 12 times, net 0; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4,
-item 5). Two counts now fail only above their line (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 5): the total
-of by-value imports above ``TOTAL_ALARM_LINE`` (88, its window high; baseline ``_TOTAL_BY_VALUE_IMPORT_BASELINE``) and the setattr
-exemptions above ``EXEMPT_ALARM_LINE`` (5; baseline ``_SETATTR_EXEMPT_CEILING``). Below its line each prints a report line with the move.
-A stale exemption (an anchor that no longer resolves or names a live call) is a report item on the exemptions line. Kept failing, as defects and not counts: an unexempted setattr site and a module-level by-value import.
+item 5). The setattr exemptions fail only above ``EXEMPT_ALARM_LINE`` (5; baseline ``_SETATTR_EXEMPT_CEILING``; T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 5). Below the line they print a report line with the move.
+A stale exemption (an anchor that no longer resolves or names a live call) is a report item on that line. Kept failing, as
+defects and not counts: an unexempted setattr site and a module-level by-value import.
 """
 
 from __future__ import annotations
@@ -116,12 +117,9 @@ from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
 pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
-TOTAL_NAME = "nexus_config_dir_by_value_imports"
 EXEMPT_NAME = "nexus_config_dir_setattr_exemptions"
-TOTAL_HISTORY_ENV = "NX_CONFIG_DIR_BY_VALUE_HISTORY"
 EXEMPT_HISTORY_ENV = "NX_CONFIG_DIR_SETATTR_EXEMPT_HISTORY"
-#: Sam's lines (2026-12-04): each count fails only above its own.
-TOTAL_ALARM_LINE = 88
+#: Sam's line (2026-12-04): the count fails only above it.
 EXEMPT_ALARM_LINE = 5
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -439,6 +437,15 @@ def test_setattr_exempt_anchor_survives_insertion_above_it(tmp_path: Path) -> No
 # ── Sweep 2: src/nexus/ module-level by-value imports ──────────────────────
 
 
+def _parse(path: Path) -> ast.Module | None:
+    """The syntax tree of *path*, or None when it cannot be read as Python. The import census skips such a file, and the
+    module-level ratchet's non-vacuity assert counts only the files that parsed."""
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (SyntaxError, UnicodeDecodeError):
+        return None
+
+
 def _classify_import_sites(path: Path) -> tuple[list[int], list[int]]:
     """Return ``(module_level_linenos, function_scoped_linenos)`` for every
     site in *path* that captures ``nexus_config_dir`` BY VALUE, in either
@@ -490,9 +497,8 @@ def _classify_import_sites(path: Path) -> tuple[list[int], list[int]]:
     re-resolves the CURRENT ``nexus.config.nexus_config_dir``, every time
     that line runs.
     """
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (SyntaxError, UnicodeDecodeError):
+    tree = _parse(path)
+    if tree is None:
         return [], []
     module_level: list[int] = []
     function_scoped: list[int] = []
@@ -575,28 +581,9 @@ def _all_import_sites() -> tuple[dict[str, list[int]], dict[str, list[int]]]:
 _MODULE_LEVEL_BY_VALUE_IMPORT_EXEMPT: frozenset[str] = frozenset()
 _MODULE_LEVEL_BY_VALUE_IMPORT_CEILING = 0
 
-# Informational ratchet on the TOTAL by-value-import count (module-level +
-# function-scoped/deferred). The function-scoped majority is SAFE (Python
-# re-executes a function-local import statement -- and therefore
-# re-resolves the CURRENT nexus.config.nexus_config_dir -- on every call;
-# this repo marks these `# noqa: PLC0415` throughout), so this ratchet is
-# not a "must fix" gate the way the module-level one is. It exists so a
-# NEW site (of either shape) is a conscious, reviewed addition rather than
-# a silent one -- growth is expected and fine as the codebase grows;
-# bump the ceiling in the same diff. Dropped from 81 to 77 by nexus-grg79:
-# the 4 module-level sites it converted no longer match this census at
-# all (`from nexus import config as _config` is a different import shape
-# than `from nexus.config import nexus_config_dir`), so the total shrank
-# by exactly the 4 it fixed rather than shifting into the function-scoped
-# bucket.
-# nexus-lgdel: src/nexus/remediation/consent.py's function-scoped
-# `from nexus.config import nexus_config_dir` import (inside
-# remediation_opt_in()) was deleted with the whole file, shrinking the
-# total by 1.
-_TOTAL_BY_VALUE_IMPORT_BASELINE = 84  # -1: mcp/core.py's tuple_subscribe helper no longer leases a name, so its deferred site is gone (nexus-hczdo.2.1)  # -1: init._start_service_step takes its config dir as an argument (nexus-5yn9c)  # -1: mcp/core.py _t1_session_shutdown reads the config dir through the module attribute (nexus-g5mir)  # -1: preconditions.py's lockstep-marker read moved into nexus.lockstep_marker, which uses the module attribute (nexus-sv2wx.28)  # +1: upgrade_ladder/preconditions.py's lockstep-marker precondition (nexus-f9bgu), function-scoped deferred  # +1: health.py `_check_tenant_model_partitions` (RDR-225 nexus-3wh8d.16), function-scoped deferred  # -1: a function-scoped site deleted with the unused wheel routing library (cleanup step A5, nexus-0r1uz)  # -1: a function-scoped site deleted with the ledger/projection/census stack (cleanup step A1, nexus-0r1uz)  # -1: load_service_credentials_into_env deleted (d667cebdd, no callers)  # +1: nexus.hooks.mcp_connect_check (nexus-veh77), function-scoped deferred; -1: that site deleted with the warning (nexus-qxyqz)  # +3: nexus.hooks.mcp_connect_wait and two mcp/core.py _t1_lifespan connect-marker sites (nexus-veh77), each function-scoped deferred  # +1: nexus.hooks._routing_lib._default_config_dir (nexus-t9klx), function-scoped deferred -- the routing guards mirrored this resolution in a plugin-side stdlib copy until they moved into the wheel  # +1: mcp/core.py's tuple_subscribe helper (nexus-rplay.11), function-scoped deferred  # +1: _session_end_launcher._sweep_local_garbage (nexus-fjwk7), deferred  # -1: _session_end_census.capability_census_log_path deleted at nexus-gjv9b PART 3; +1: upgrade_finish.py aspect-worker respawn (nexus-06fu4/restart-stale fix); the 3o4lt bump to 79 was reverted by switching doc_indexer to a module import  # +2: health.py's two new RDR-205 tuple doctor rows (nexus-em75s.10), each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +2: RDR-211 Phase 1 Step 3 channel-delivery doctor row (nexus-rplay.13) -- health.py's `_check_tuple_channel_delivery` and mcp/core.py's `_start_channel_waiter`, each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +1: installer.py's `_render_for_service` (nexus-cd1k0.3 review round 3 finding 4b), function-scoped deferred -- resolves the config dir a generated unit's `--config-dir` argv carries  # +1: nexus.hooks.tuple_ledger_project.project (bead nexus-b5ugt, the in-process RDR-205 ledger tuple projector port), function-scoped deferred  # +1: beads_prime.manage_status (nexus-i4odo follow-up, T2 review-wave2-daemon-2026-09-23), function-scoped deferred -- resolves config.yml's path so the "could not read <path>" message names it
-
-
 def test_module_level_by_value_import_ratchet() -> None:
+    parsed = sum(1 for path in _iter_py_files(SRC_ROOT) if _parse(path) is not None)
+    assert parsed > 200, f"the census parsed only {parsed} file(s) under {SRC_ROOT}: the scan is vacuous"
     module_level, _ = _all_import_sites()
     flat = [
         f"{rel}:{lineno}"
@@ -641,17 +628,6 @@ def test_module_level_by_value_import_exempt_entries_are_live() -> None:
         + "\n\nRetarget if the line moved, or delete the entry and lower "
         "`_MODULE_LEVEL_BY_VALUE_IMPORT_CEILING` if the site was fixed."
     )
-
-
-def test_total_by_value_import_count_is_within_its_alarm_line() -> None:
-    """Fails only above ``TOTAL_ALARM_LINE``. Most of these are safe function-scoped ``# noqa: PLC0415`` deferred imports, so a
-    rise or a fall against ``_TOTAL_BY_VALUE_IMPORT_BASELINE`` is a report item; a MODULE-LEVEL one fails its own test."""
-    module_level, function_scoped = _all_import_sites()
-    total = sum(len(v) for v in module_level.values()) + sum(len(v) for v in function_scoped.values())
-    assert total > 0, "the census found no by-value import at all: the scan is vacuous"
-    _settle(TOTAL_NAME, TOTAL_HISTORY_ENV, total, _TOTAL_BY_VALUE_IMPORT_BASELINE, TOTAL_ALARM_LINE, "by-value imports",
-            "Set _TOTAL_BY_VALUE_IMPORT_BASELINE to the live count once the new site is reviewed; a module-level "
-            "site also needs the module-attribute fix (test_module_level_by_value_import_ratchet).")
 
 
 # ── falsification controls (non-vacuity) ────────────────────────────────
