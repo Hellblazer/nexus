@@ -11,7 +11,6 @@ import json
 import shutil
 import subprocess
 import sys
-import time
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,6 +24,7 @@ from nexus.util.process_group import safe_killpg_group
 from nexus.db.pg_upgrade.source_check import target_identifier
 from tests._child_process import group_alive
 from tests._chunk_seed import seed_file_include
+from tests._settle import settle
 from tests.daemon._major_assets import assets
 from tests.daemon._major_cluster import cluster
 from tests.daemon._major_fault import crash_at
@@ -76,14 +76,17 @@ def _job_processes(db: Any) -> list[int]:
 
 
 def _check_exited(handles: dict[int, int], timeout_s: float = 0) -> None:
-    deadline = time.monotonic() + timeout_s
-    for pid, handle in handles.items():
-        api = service_registry._ctypes_win_process_api()
-        status = api.wait_zero(handle)
-        while status == service_registry.WAIT_TIMEOUT and time.monotonic() < deadline:
-            time.sleep(0.05)
-            status = api.wait_zero(handle)
-        assert status == service_registry.WAIT_OBJECT_0, f"copy process {pid} did not exit: wait={status:#x}"
+    def pending() -> list[int]:
+        live = []
+        for pid, handle in handles.items():
+            status = service_registry._ctypes_win_process_api().wait_zero(handle)
+            if status == service_registry.WAIT_TIMEOUT:
+                live.append(pid)
+            else:
+                assert status == service_registry.WAIT_OBJECT_0, f"copy process {pid}: wait={status:#x}"
+        return live
+
+    settle(pending, deadline=timeout_s, interval=0.05, what="Windows copy processes")
 
 
 def _crash(db: Any, point: str, marker: Path, stack: ExitStack, handles: dict[int, int]) -> list[int]:
