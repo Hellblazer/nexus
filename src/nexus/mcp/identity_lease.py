@@ -694,7 +694,8 @@ class IdentityLease:
             newer = current.session_id if (current.session_id and sid in current.session_ids and current.session_id in ids
                                            and ids.index(current.session_id) > ids.index(sid)) else sid
             return TokenFile(**{**current.__dict__, "token": token, "expires_at": expires,
-                                "session_id": newer or current.session_id, "session_ids": ids, "written_at": 0.0})
+                                "session_id": newer or current.session_id, "session_ids": ids, "written_at": 0.0,
+                                "declined_session_id": None})  # the file is stamped anew: a note kept would look new
 
         update_token_file(path, swap)
 

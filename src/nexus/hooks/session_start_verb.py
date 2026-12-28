@@ -72,7 +72,7 @@ def run(payload: dict | None) -> HookResult:
     watch = StartWatch.begin(session_id=session_id, source=source)
     try:
         output = hooks.session_start(claude_session_id=session_id, source=source)
-        output = watch.with_report(with_resume(with_curation(output, payload), payload))
+        output = watch.with_report(with_handoff(with_resume(with_curation(output, payload), payload), payload))
     except Exception:
         watch.crashed()  # it printed nothing: the marker stays, tagged
         raise
@@ -100,5 +100,16 @@ def with_resume(output: str | None, payload: dict | None) -> str | None:
         from nexus.hooks.resume_line import with_resume_line  # noqa: PLC0415 -- guarded so a broken read never costs the guidance
 
         return with_resume_line(output, payload)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return output
+
+
+def with_handoff(output: str | None, payload: dict | None) -> str | None:
+    """nexus-tkk8s.3: the one line of a fresh ``startup`` while a handoff waits for the identity just bound. It rides
+    this verb because the bind has finished here; nothing it does can cost the guidance above it."""
+    try:
+        from nexus.hooks.continuation_verify import with_fresh_start_line  # noqa: PLC0415 -- guarded so a broken check never costs the guidance
+
+        return with_fresh_start_line(output, payload)
     except Exception:  # noqa: BLE001 -- see the docstring
         return output

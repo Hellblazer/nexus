@@ -19,9 +19,10 @@ import pytest
 import structlog
 from structlog.testing import capture_logs
 
-from nexus import config
+from nexus import config, hooks
 from nexus.daemon.service_registry import service_identity
 from nexus.hooks import continuation_verify as leg
+from nexus.hooks import session_start_verb
 from nexus.hooks.identity_bind import bind_at_session_start
 from nexus.identity import continuation as c
 from nexus.identity.token_file import TokenFile, identity_dir, read_token_file, token_files
@@ -397,26 +398,39 @@ def test_a_newer_file_that_fails_gives_way_to_the_pending_record_and_is_named(ro
     assert [n for n, _why in got.unused] == [OTHER]
 
 
-def test_a_rejected_pending_record_gives_way_to_the_newest_valid_file(root: Path, tmp_path: Path) -> None:
+def _expired_record(root: Path) -> Path:
+    return recorded(root, expires_at=NOW)
+
+
+def _changed_record(root: Path) -> Path:
+    path = recorded(root)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("- push to main\n")
+    os.utime(path, (WRITTEN, WRITTEN))
+    return path
+
+
+def _expired_header(root: Path) -> Path:
+    return handoff(root, expires_at=NOW)
+
+
+@pytest.mark.parametrize(("newer", "why"), [
+    (_expired_record, "expired: the record"),
+    (_changed_record, "changed after the restart recorded it"),
+    (_expired_header, "expired: its header"),
+], ids=["record-expired", "record-file-changed", "header-expired"])
+def test_a_complete_newer_handoff_that_is_rejected_applies_nothing_older(
+        root: Path, tmp_path: Path, newer, why: str) -> None:
+    """The older file is superseded by the newer one, whatever became of it."""
     older = handoff(root, nonce=OTHER, written=WRITTEN - 100)
-    path = recorded(root)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write("- push to main\n")
-    os.utime(path, (WRITTEN, WRITTEN))
-    got = resume(root, transcript(tmp_path, peer(WRITTEN + 10)))
-    assert got.verified == OTHER and str(older) in got.said.splitlines()[0]
-    assert "changed after the restart recorded it" in got.said.splitlines()[2] and "push to main" not in got.said
-
-
-def test_a_changed_file_under_a_pending_record_is_reported(root: Path, tmp_path: Path) -> None:
-    path = recorded(root)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write("- push to main\n")
-    os.utime(path, (WRITTEN, WRITTEN))
-    got = resume(root, quiet(tmp_path))
-    assert "changed after the restart recorded it" in got.said and "push to main" not in got.said
-    assert markers(root) == {f"unused-{NONCE}.json"} and c.PENDING in files(root)
-    assert resume(root, quiet(tmp_path)) == c.ResumeResult()
+    path = newer(root)
+    seen = transcript(tmp_path, peer(WRITTEN + 10))
+    got = resume(root, seen)
+    assert got.verified == "" and "about Where state lives" not in got.said and "push to main" not in got.said
+    assert got.said.startswith(f"continuation not used: {path}, written ") and why in got.said, got.said
+    assert f"also not used, older: {older}, written " in got.said and "\n" not in got.said
+    assert markers(root) == {f"unused-{NONCE}.json", f"unused-{OTHER}.json"} and receipts(root) == set()
+    assert resume(root, seen) == c.ResumeResult()
 
 
 def test_a_prompt_after_a_pending_record_was_written_stops_it(root: Path, tmp_path: Path) -> None:
@@ -493,7 +507,11 @@ def test_a_session_that_did_not_write_the_handoff_is_not_given_it(root: Path, tm
     got = resume(root, older, sid="sid-old")
     assert got.said.startswith(f"continuation not used: {path}, written ") and "did not write it" in got.said, got.said
     assert "about Where state lives" not in got.said and got.verified == "" and got.unused == ()
+    assert "cat it if this session is meant to take over" in got.said
     assert markers(root) == set() and receipts(root) == set()
+    assert f"told-{NONCE}-sid-old.json" in files(root)
+    assert resume(root, older, sid="sid-old", generation=5) == c.ResumeResult(), "told once"
+    assert "did not write it" in resume(root, older, sid="sid-other").said, "another session is told once too"
     assert resume(root, quiet(tmp_path)).verified == NONCE, "the file waits for the session that wrote it"
 
 
@@ -508,6 +526,28 @@ def test_the_session_a_restart_record_names_needs_no_transcript_evidence(root: P
     recorded(root)
     seen = transcript(tmp_path, peer(WRITTEN + 10), writer=False)
     assert resume(root, seen, sid="old-sid").verified == NONCE
+
+
+@pytest.mark.parametrize("newer", [_expired_record, _changed_record, _expired_header],
+                         ids=["record-expired", "record-file-changed", "header-expired"])
+def test_another_session_hearing_of_a_rejected_handoff_leaves_it_to_be_told_to_its_writer(
+        root: Path, tmp_path: Path, newer) -> None:
+    newer(root)
+    other = transcript(tmp_path, peer(WRITTEN + 10), name="older.jsonl", writer=False)
+    got = resume(root, other, sid="sid-other")
+    assert got.said.startswith("continuation not used: ") and got.verified == "" and got.unused == ()
+    assert resume(root, other, sid="sid-other") == c.ResumeResult(), "told once"
+    assert markers(root) == set()
+    writer = resume(root, transcript(tmp_path, peer(WRITTEN + 10)))
+    assert writer.said.startswith("continuation not used: ") and markers(root) == {f"unused-{NONCE}.json"}
+
+
+def test_the_per_session_markers_are_pruned_with_the_files(root: Path, tmp_path: Path) -> None:
+    handoff(root)
+    resume(root, transcript(tmp_path, writer=False), sid="4f8a2b1c-0000-4000-8000-0123456789ab")
+    marker = root / "i5" / f"told-{NONCE}-4f8a2b1c-0000-4000-8000-0123456789ab.json"
+    os.utime(marker, (NOW, NOW))
+    assert marker in c.prune(root, now=NOW + c.KEEP_S + 1)
 
 
 def _cleared(tmp_path: Path, *rows: dict) -> Path:
@@ -528,6 +568,37 @@ def test_a_handoff_read_by_cat_in_the_session_after_clear_is_not_given_to_the_on
     assert got == c.ResumeResult()
     assert receipts(root) == {f"consumed-0b0e6f1a-after-clear-{NONCE}.json"} and markers(root) == set()
     assert c.used_record(root, NONCE)[1]["session_id"] == "0b0e6f1a-after-clear"
+
+
+@pytest.mark.parametrize("prompt", [
+    "cat {path}", "!cat {path}", "<bash-input>cat {path}</bash-input>", "  {path}\n", 'cat "{path}"',
+    "cat {path}\nand carry on", "cat /Users/you name/continuations/i5/{name}",
+    "C:\\Users\\you name\\continuations\\i5\\{name}",
+], ids=["cat", "bang-cat", "bash-input", "path-alone", "quoted", "cat-then-more", "cat-spaced", "path-spaced"])
+def test_a_cat_of_the_file_in_another_transcript_consumes_it(root: Path, tmp_path: Path, prompt: str) -> None:
+    path = handoff(root)
+    writer = quiet(tmp_path)
+    _cleared(tmp_path, _user(WRITTEN + 60, prompt.format(path=path, name=path.name), origin="human"))
+    assert resume(root, writer) == c.ResumeResult()
+    assert receipts(root) == {f"consumed-0b0e6f1a-after-clear-{NONCE}.json"}
+
+
+@pytest.mark.parametrize("prompt", [
+    "review the handoff at {path}", "did you cat {path}?", "the other session wrote {path}, leave it alone",
+    "/review {path}",
+], ids=["review", "question", "mention", "slash-command"])
+def test_a_prompt_that_only_mentions_the_file_in_another_transcript_consumes_nothing(
+        root: Path, tmp_path: Path, prompt: str) -> None:
+    path = recorded(root)
+    writer = quiet(tmp_path)
+    _cleared(tmp_path, human(WRITTEN + 60, prompt.format(path=path)))
+    assert resume(root, writer, generation=3) == c.ResumeResult()
+    assert receipts(root) == set() and c.PENDING in files(root)
+    entry = {"sessionId": "old-sid", "nx_seat": "wren", "handoff_prompts": 1,
+             "continuation": {"identity": "i5", "generation": 3, "nonce": NONCE, "path": str(path),
+                              "sha256": c.file_sha256(path)}}
+    assert c.reboot_action(entry, root, now=NOW, plan_created=WRITTEN, prompts_now=1) == ("fresh", "")
+    assert resume(root, writer).verified == NONCE
 
 
 def test_a_restarts_first_prompt_naming_a_long_file_is_no_read(root: Path, tmp_path: Path) -> None:
@@ -735,20 +806,66 @@ def test_a_resume_check_that_raises_says_so_and_logs_it(hooked, tmp_path: Path, 
     assert [(e["event"], e["error"]) for e in logs] == [("continuation_check_failed", "PermissionError")]
 
 
-def test_a_fresh_start_without_a_nonce_is_told_and_consumes_nothing(hooked, src_user_settings) -> None:
+def started(sid: str = "sid-a", source: str = "startup") -> str:
+    """What ``nx-hook session-start`` prints for a start."""
+    return session_start_verb.run({"session_id": sid, "source": source}).stdout
+
+
+def _slow_bind(monkeypatch) -> None:
+    """``session_start`` as it is for this: the identity is there only once it has returned."""
+    bound: dict = {}
+
+    def session_start(claude_session_id=None, source=None) -> str:
+        bound["record"] = token("sid-a")
+        return "GUIDANCE"
+
+    monkeypatch.setattr(hooks, "session_start", session_start)
+    monkeypatch.setattr(leg, "_token_record", lambda: bound.get("record"))
+
+
+def test_a_fresh_start_is_told_by_session_start_once_its_bind_has_finished(
+        hooked, monkeypatch, src_user_settings) -> None:
     src_user_settings(restart_continuation_check=True)
     path = live(hooked)
-    assert said_at("startup").startswith(f"a handoff for i5 is at {path}, written ")
-    assert files(hooked) == {f"{NONCE}.md", f"told-{NONCE}.json"}
-
-
-def test_a_fresh_start_that_is_not_bound_yet_returns_at_once(hooked, monkeypatch) -> None:
-    monkeypatch.setenv(c.CHECK_ENV, "1")
-    live(hooked)
+    _slow_bind(monkeypatch)
     now = _fake_time(monkeypatch)
-    monkeypatch.setattr(leg, "_token_record", lambda: None)
-    assert said_at("startup") is None
+    assert said_at("startup") is None, "the check beside the bind says nothing and waits for nothing"
     assert now[0] == 0.0 and files(hooked) == {f"{NONCE}.md"}
+    said = started()
+    assert said.startswith("GUIDANCE\n\n") and f"a handoff for i5 is at {path}, written " in said, said
+    assert files(hooked) == {f"{NONCE}.md", f"told-{NONCE}.json"}
+    assert "a handoff for" not in started()
+
+
+@pytest.mark.parametrize("why", ["off", "resume", "restart-launch", "binds-nothing", "not-bound"])
+def test_session_start_says_nothing_of_a_handoff_it_should_not(
+        hooked, monkeypatch, src_user_settings, why: str) -> None:
+    src_user_settings(restart_continuation_check=why != "off")
+    live(hooked)
+    _slow_bind(monkeypatch)
+    if why == "restart-launch":
+        monkeypatch.setattr(leg, "_launch_args", lambda: f"claude -- {c.first_prompt(OTHER)}")
+    if why == "binds-nothing":
+        monkeypatch.setenv("NX_SESSION_ID", "parent")
+    if why == "not-bound":
+        monkeypatch.setattr(leg, "_token_record", lambda: None)
+    assert "a handoff for" not in started(source="resume" if why == "resume" else "startup")
+    assert files(hooked) == {f"{NONCE}.md"}
+
+
+def test_a_broken_fresh_start_line_never_costs_the_guidance(hooked, monkeypatch, src_user_settings) -> None:
+    src_user_settings(restart_continuation_check=True)
+    live(hooked)
+    _slow_bind(monkeypatch)
+
+    def broken(*_args, **_kwargs):
+        raise PermissionError("continuations")
+
+    monkeypatch.setattr(c, "report_fresh", broken)
+    monkeypatch.setattr(session_start_verb, "configure_hook_logging", lambda: None)  # it would replace the capture
+    with capture_logs() as logs:
+        assert started() == "GUIDANCE"
+    assert [e["event"] for e in logs if e["event"].startswith("continuation_")] == ["continuation_check_failed"]
 
 
 @pytest.mark.parametrize("where", ["expired", "session-4f8a2b1c", "unbound"])
@@ -761,8 +878,18 @@ def test_a_resume_waits_for_nothing_when_no_live_handoff_of_an_identity_waits(
         live(hooked, identity=where)
     now = _fake_time(monkeypatch)
     monkeypatch.setattr(leg, "_token_record", lambda: None)
-    assert said_at("resume", mail_only(tmp_path)) is None
+    assert said_at("resume", transcript(tmp_path, human(1_500_000_000.0, "earlier"), writer=False)) is None
     assert now[0] == 0.0
+
+
+def test_a_writer_hears_once_that_its_handoff_expired(hooked, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    path = handoff(hooked, written=1_700_000_000.0, expires_at=1_700_000_100.0)
+    seen = mail_only(tmp_path)
+    said = said_at("resume", seen)
+    assert said.startswith(f"continuation not used: {path}, written ") and ": expired: its header" in said, said
+    assert markers(hooked) == {f"unused-{NONCE}.json"}
+    assert said_at("resume", seen) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a file has no uid on Windows")

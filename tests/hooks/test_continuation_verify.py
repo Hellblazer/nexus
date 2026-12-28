@@ -228,3 +228,28 @@ def test_the_check_finds_the_identity_the_bind_beside_it_wrote_under_the_registr
     assert done.stdout.startswith(f"continuation verified: {path} nonce {NONCE} identity i1 generation 3 -> 4"), (
         done.stdout, done.stderr)
     assert [p.name.split(".", 1)[1] for p in (cfg / "identity").glob("*.token")] == ["123000.token"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
+def test_session_start_finds_the_identity_its_bind_wrote_and_tells_a_fresh_start(tmp_path) -> None:
+    """The fresh-start line as ``session-start`` adds it: after the bind, in a process that has to find its own
+    ``claude``, that process's command line (no restart prompt) and its token file."""
+    cfg, home = tmp_path / "cfg", tmp_path / "home"
+    (home / ".claude" / "sessions").mkdir(parents=True)
+    path = _armed(c.continuations_root(cfg), "i1")
+    driver = tmp_path / "start.py"
+    driver.write_text(_BIND + "from nexus.hooks.session_start_verb import with_handoff\n"
+                      'print(with_handoff("GUIDANCE", {"session_id": "new-sid", "source": "startup"}))\n',
+                      encoding="utf-8")
+    claude = tmp_path / "claude"
+    claude.symlink_to("/bin/bash")
+    script = (f'printf \'{{"pid": %s, "startedAt": 123000, "sessionId": "new-sid"}}\' $$ > "{home}/.claude/sessions/$$.json"\n'
+              f'"{sys.executable}" "{driver}" $$\n'
+              f'rc=$?; exit $rc')
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "NEXUS_CONFIG_DIR": str(cfg), c.CHECK_ENV: "1",
+           "PYTHONPATH": str(REPO)}
+    done = subprocess.run([str(claude), "-c", script, "claude", "-n", "wren"], env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(f"GUIDANCE\n\na handoff for i1 is at {path}, written "), (done.stdout, done.stderr)
+    assert (cfg / "continuations" / "i1" / c.PENDING).exists(), "a fresh start consumes nothing"

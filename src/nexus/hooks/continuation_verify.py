@@ -10,13 +10,15 @@ or ``continuation REFUSED`` with the reason and none of the text
 reads a file outside its working directory, which would stop it on a permission prompt.
 
 A ``resume`` gives the session that wrote a handoff it back, when no start consumed it, after the same checks and a
-look at its transcript (:func:`nexus.identity.continuation.check_resume`). A ``startup`` with no restart prompt only
-says such a file exists (:func:`nexus.identity.continuation.report_fresh`).
+look at its transcript (:func:`nexus.identity.continuation.check_resume`).
 
 It is its own hooks.json entry: Claude Code caps each hook's output, and the session guidance and the file together
 would pass the cap. It runs beside ``session-start``, which binds the identity. A launch on a continuation prompt
-waits for that bind, and so does a resume while a live handoff is waiting. A fresh start with no restart prompt never
-waits: it says its line only when the identity is bound already.
+waits for that bind, and so does a resume while there is a handoff to check.
+
+A ``startup`` with no restart prompt is only told that a file exists
+(:func:`nexus.identity.continuation.report_fresh`). That one line comes from ``session-start`` itself
+(:func:`with_fresh_start_line`), once its bind has finished, so no start waits for it.
 
 Off unless the account's ``restart_continuation_check`` setting is true, or the process was launched with
 ``NX_RESTART_CONTINUATION_CHECK=1``, which a restart script sets on the launches it makes onto a continuation. Off, no
@@ -127,26 +129,28 @@ def _root() -> Path:
 
 
 def continuation_line(session_id: str) -> str | None:
-    """What a starting session is given: the restart check's answer for a launch on a continuation prompt, else word
-    that a handoff is waiting, else None."""
+    """What a starting session is given: the restart check's answer for a launch on a continuation prompt, else None."""
     from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
 
     args = _launch_args()
     if args is not None and continuation.launch_nonce(args) is None:
-        return _fresh_start_line()
+        return None
     identity, generation = _once_bound(_held_identity)
     return continuation.check_start(_root(), identity=identity, generation=generation, session_id=session_id,
                                     launch_args=args, now=time.time())
 
 
-def _fresh_start_line() -> str | None:
+def _fresh_start_line(session_id: str) -> str | None:
     from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
 
     if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner()), now=time.time()):
         return None
-    identity, _generation = _held_identity()  # no wait: a start that is told nothing loses nothing
-    if identity is None:
+    identity, _generation = _held_for(session_id, time.time())
+    if not identity:
         return None
+    args = _launch_args()
+    if args is None or continuation.launch_nonce(args) is not None:
+        return None  # a launch on a continuation prompt is the restart check's to answer
     return continuation.report_fresh(root, identity=identity, now=time.time(), owner=owner)
 
 
@@ -155,7 +159,8 @@ def resume_line(session_id: str, transcript_path: str | None) -> str | None:
     from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
 
     started = time.time()
-    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner()), now=started):
+    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner()), now=started,
+                                                     transcript_path=transcript_path):
         return None
     identity, generation = _once_bound(lambda: _held_for(session_id, started))
     if identity is None:
@@ -200,6 +205,24 @@ def _broken_line(exc: Exception) -> str | None:
     if args is not None and continuation.launch_nonce(args) is None:
         return None
     return continuation.refusal(f"the check itself failed: {type(exc).__name__}")
+
+
+def with_fresh_start_line(output: str | None, payload: dict | None) -> str | None:
+    """*output*, what ``session-start`` prints, with the line a fresh start with no restart prompt is told: that a
+    handoff waits for the identity it has just bound."""
+    if not isinstance(payload, dict) or payload.get("source") != "startup":
+        return output
+    session_id = payload.get("session_id")
+    if not isinstance(session_id, str) or not session_id or not _enabled():
+        return output
+    try:
+        line = _fresh_start_line(session_id)
+    except Exception as exc:  # noqa: BLE001 -- a broken line is logged; it never costs the guidance
+        _log_broken(exc)
+        return output
+    if not line:
+        return output
+    return f"{output}\n\n{line}" if output else line
 
 
 def continuation_context(payload: dict | None) -> str | None:
