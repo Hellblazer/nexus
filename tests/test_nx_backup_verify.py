@@ -37,6 +37,7 @@ from nexus.cli import main
 from nexus.commands import backup_cmd
 from nexus.config import nexus_config_dir
 from nexus.daemon.service_registry import pid_running, process_command
+from tests._settle import settle
 
 posix_mode = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 
@@ -705,10 +706,7 @@ def test_a_leftover_standalone_backend_is_stopped_before_its_directory_goes(tmp_
     try:
         # Popen returns before the child execs; until then its command line is this test's, which a pid reuse check
         # rightly reads as another process
-        deadline = time.monotonic() + 30
-        while "--single" not in process_command(backend.pid):
-            assert time.monotonic() < deadline, f"the backend's command line never named --single: {process_command(backend.pid)!r}"
-            time.sleep(0.01)
+        settle(lambda: "--single" not in process_command(backend.pid), 30, what="the backend's exec")
         (root / "data" / "postmaster.pid").write_text(f"-{backend.pid}\n{root / 'data'}\n", encoding="utf-8")
 
         _refused(tmp_path / "nothing.dump", work_dir=tmp_path / "work")
