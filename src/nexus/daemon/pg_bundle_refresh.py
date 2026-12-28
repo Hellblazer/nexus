@@ -36,6 +36,7 @@ major version, or one that would drop pg_background, before anything is stopped.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -89,8 +90,10 @@ def install_and_extract_pg_bundle(
     extracted enters nothing and stops nothing. *on_installed* runs between the two steps, and
     *notes* gets what the swap has to say (:func:`swap_in_pg_bundle`).
     """
-    _save_unsaved_pair(config_dir, notes)  # a pair an earlier run could not save, before a newer download
-    archive, provenance = fetch_pg_bundle(tag, config_dir, installed_by=installed_by, on_installed=on_installed)
+    save_unsaved_pair(config_dir, notes)  # a pair an earlier run could not save, before a newer download
+    archive, provenance = fetch_pg_bundle(
+        tag, config_dir, installed_by=installed_by, on_installed=on_installed, notes=notes,
+    )
     return archive, provenance, swap_in_pg_bundle(archive, config_dir, quiesce, notes)
 
 
@@ -100,12 +103,14 @@ def fetch_pg_bundle(
     *,
     installed_by: str,
     on_installed: Callable[[Path, dict], None] | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[Path, dict]:
-    """The download half: fetch, verify and place the archive. Stops nothing."""
+    """The download half: fetch, verify and place the archive. Stops nothing. *notes* gets what placing it kept of
+    the pair it wrote over."""
     # Module attribute, read at call time: the callers' tests replace this seam.
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
 
-    archive, provenance = binary_install.install_pg_bundle(tag, config_dir, installed_by=installed_by)
+    archive, provenance = binary_install.install_pg_bundle(tag, config_dir, installed_by=installed_by, notes=notes)
     if on_installed is not None:
         on_installed(archive, provenance)
     return archive, provenance
@@ -141,7 +146,7 @@ def settle_interrupted_swap(
     )
 
 
-def _save_unsaved_pair(config_dir: Path, notes: list[str] | None) -> None:
+def save_unsaved_pair(config_dir: Path, notes: list[str] | None) -> None:
     """:func:`_save_waiting_pair` before a newer download is looked for: a pair an earlier run could not save may wait
     under its digest, where nothing else looks. Under the upgrade fence, because it writes the recovery pair: while an
     upgrade forbids that, the pair is left as it is and the caller's own checks say why. Never raises."""
@@ -161,26 +166,27 @@ def _save_unsaved_pair(config_dir: Path, notes: list[str] | None) -> None:
 def _save_waiting_pair(config_dir: Path, notes: list[str] | None) -> bool:
     """Save as the recovery pair the ``pg-pending`` download that the proven tree was made from. True when nothing is
     left to save (there is no such download, or the tree is unproven and its proof will save it). Never raises."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     root = pg_bundle.bundle_extract_root(config_dir)
     if not pg_bundle.is_bundle_extracted(root) or pg_bundle.swap_is_unproven(root):
         return True
     try:
-        waiting = _waiting_download_of(root, config_dir)
+        waiting = _waiting_download_of(root, binary_install.pg_bundle_dest(config_dir))
     except OSError as exc:
         _pair_not_saved(config_dir, exc, notes)
         return False
     return waiting is None or _promote_pending(waiting, config_dir, notes)
 
 
-def _waiting_download_of(root: Path, config_dir: Path) -> Path | None:
-    """The archive in ``pg-pending`` that the tree at *root* was made from: the waiting download, or one that moved
-    beside it under its digest when a later one arrived. ``None`` when there is none. Raises ``OSError``."""
+def _waiting_download_of(root: Path, dest: Path) -> Path | None:
+    """The archive in ``pg-pending`` (beside the recovery archive *dest*) that the tree at *root* was made from: the
+    waiting download, or one that moved beside it under its digest when a later one arrived. ``None`` when there is
+    none. Raises ``OSError``."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
-    dest = binary_install.pg_bundle_dest(config_dir)
     made_from = pg_bundle._recorded_identity(root)  # noqa: SLF001
     for waiting in sorted((dest.parent / _PENDING_DIR).glob(f"{dest.stem}*{dest.suffix}")):
         if made_from == f"sha256={binary_install.compute_sha256(waiting)}\n":
@@ -189,13 +195,38 @@ def _waiting_download_of(root: Path, config_dir: Path) -> Path | None:
 
 
 def _pair_not_saved(config_dir: Path, exc: Exception, notes: list[str] | None) -> None:
-    """Say that the recovery files of the bundle now in service could not be saved. Never raises."""
+    """Say that the recovery files of the bundle now in service could not be saved, and what tries again. It takes the
+    place of an earlier such note. Never raises."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
     _log.warning("pg_bundle_pending_promotion_failed", config_dir=str(config_dir), error=str(exc))
-    if notes is not None:
-        notes.append(
-            f"the new bundle is in service but its recovery files could not be saved ({exc}); the previous ones "
-            "stay, and the next `nx upgrade` saves them"
+    if notes is None:
+        return
+    _drop_not_saved(notes)
+    held = ""
+    replaced = pg_bundle._replaced_dir(pg_bundle.bundle_extract_root(config_dir))  # noqa: SLF001
+    full = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+    if isinstance(exc, OSError) and exc.errno in full and replaced.is_dir():
+        held = (
+            f". Free disk space first: the replaced bundle tree stays in {replaced.name}/ under the config directory "
+            "until they are saved, and takes space"
         )
+    notes.append(
+        f"{_NOT_SAVED} ({exc}); `nx daemon service install-binary {binary_install.PINNED_SERVICE_TAG or '<tag>'}` or "
+        f"the next PostgreSQL bundle refresh tries again{held}"
+    )
+
+
+def _drop_not_saved(notes: list[str]) -> None:
+    """A note of a failed save no longer holds once a later one goes through."""
+    notes[:] = [note for note in notes if not note.startswith(_NOT_SAVED)]
+
+
+def _say_kept(said: list[str], notes: list[str] | None) -> None:
+    """Add to *notes* what :func:`_keep_previous` kept, each note once."""
+    if notes is not None:
+        notes.extend([note for note in said if note not in notes])
 
 
 def _receipt_of(waiting: Path, dest: Path) -> Path:
@@ -210,25 +241,34 @@ def _receipt_of(waiting: Path, dest: Path) -> Path:
 _PENDING_DIR = "pg-pending"
 #: Under ``<config>/service/``: the recovery pair the last swap replaced, to restore by hand. Nothing reads it.
 _PREVIOUS_DIR = "pg-previous"
+#: Under ``<config>/service/``: a pair written over that the replaced tree's marker does not name, so it is not offered
+#: as the previous one. The next such pair replaces it. Nothing reads it.
+_UNVERIFIED_DIR = "pg-unverified"
 UNPROVEN_TEXT = "a PostgreSQL bundle swap was interrupted before PostgreSQL had started on the new bundle"
 _RESTORE_PREVIOUS = (
     "the previous PostgreSQL bundle archive is kept in service/pg-previous under the config directory until the next "
     "swap. To go back to it: `nx daemon service stop --with-pg`, copy service/pg-previous/* over service/, remove "
     "pg-bundle/, then `nx init`; a later `nx upgrade` replaces it again"
 )
-_NOTHING_PREVIOUS = (
+_KEPT_UNVERIFIED = (
     "the PostgreSQL bundle archive that was in service/ under the config directory cannot be shown to be the one the "
-    "replaced bundle was made from, so nothing was saved to service/pg-previous"
+    "replaced bundle was made from, so it was not saved to service/pg-previous; a copy of it is in "
+    "service/pg-unverified until another such archive replaces it"
 )
+_NOT_SAVED = "the new bundle is in service but its recovery files could not be saved"
 
 
-def _keep_previous(dest: Path, incoming_sha: object, replaced: Path | None) -> bool | None:
-    """Copy the recovery pair about to be replaced to ``pg-previous``. False when there is no whole pair to keep (the
-    one there is missing a half, disagrees with itself, or is the incoming one). ``None`` when there is one that the
-    marker of *replaced*, the tree being replaced, does not name, by digest or by the older name, size and mtime: it
-    may be of a bundle that never started. *replaced* ``None`` means there is no tree to ask (a lost extraction), and
-    any whole pair is kept. Unless True, what was kept before stays. Raises ``OSError`` when the copy fails, so the
-    pair is not overwritten without it."""
+def _keep_previous(dest: Path, incoming_sha: object, replaced: Path | None) -> list[str]:
+    """Keep a copy of the recovery pair about to be written over; returns what to say about it.
+
+    The pair goes to ``pg-previous`` when the marker of *replaced*, the tree being replaced, names it (by digest or by
+    the older name, size and mtime), or when there is no marker to ask: *replaced* is ``None`` (a lost extraction),
+    absent (released code removed the tree before it saved) or unreadable. A marker that names something else cannot
+    show the pair was ever in use (it may be of a bundle that never started): the pair goes to ``pg-unverified``, and
+    ``pg-previous`` gets the replaced tree's own download when one still waits in ``pg-pending`` (the save failed
+    across two swaps). Nothing is kept, and both places stay as they are, when there is no whole pair (a half missing,
+    disagreeing with itself, or the incoming one). Raises ``OSError`` when a copy fails, so the pair is not written
+    over without it."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
@@ -236,19 +276,36 @@ def _keep_previous(dest: Path, incoming_sha: object, replaced: Path | None) -> b
     try:
         sha = json.loads(receipt.read_text(encoding="utf-8")).get("sha256")
         if sha == incoming_sha or binary_install.compute_sha256(dest) != sha:
-            return False
+            return []
     except (FileNotFoundError, ValueError, AttributeError):
-        return False
-    if replaced is not None and pg_bundle._recorded_identity(replaced) not in (  # noqa: SLF001
-        f"sha256={sha}\n", pg_bundle._legacy_archive_identity(dest),  # noqa: SLF001
-    ):
-        _log.info("pg_bundle_previous_archive_not_kept", archive=str(dest), replaced=str(replaced))
-        return None
+        return []
     previous = dest.parent / _PREVIOUS_DIR
-    previous.mkdir(parents=True, exist_ok=True)
-    for kept in (dest, receipt):
-        binary_install._atomic_copy(kept, previous / kept.name, executable=False)  # noqa: SLF001
-    return True
+    marker = pg_bundle._recorded_identity(replaced) if replaced is not None else None  # noqa: SLF001
+    if marker is None or marker in (f"sha256={sha}\n", pg_bundle._legacy_archive_identity(dest)):  # noqa: SLF001
+        _copy_pair(dest, receipt, previous, dest.name)
+        return [_RESTORE_PREVIOUS]
+    _log.info("pg_bundle_previous_archive_unverified", archive=str(dest), replaced=str(replaced))
+    _copy_pair(dest, receipt, dest.parent / _UNVERIFIED_DIR, dest.name)
+    own = _waiting_download_of(replaced, dest)
+    if own is None:
+        return [_KEPT_UNVERIFIED]
+    own_receipt = _receipt_of(own, dest)
+    try:
+        if f"sha256={json.loads(own_receipt.read_text(encoding='utf-8')).get('sha256')}\n" != marker:
+            return [_KEPT_UNVERIFIED]
+    except (FileNotFoundError, ValueError, AttributeError):
+        return [_KEPT_UNVERIFIED]
+    _copy_pair(own, own_receipt, previous, dest.name)
+    return [_KEPT_UNVERIFIED, _RESTORE_PREVIOUS]
+
+
+def _copy_pair(archive: Path, receipt: Path, into: Path, name: str) -> None:
+    """Copy a recovery pair into *into*, the archive as *name* and the receipt under its usual name."""
+    from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
+
+    into.mkdir(parents=True, exist_ok=True)
+    binary_install._atomic_copy(archive, into / name, executable=False)  # noqa: SLF001
+    binary_install._atomic_copy(receipt, into / binary_install._PG_SIDECAR_NAME, executable=False)  # noqa: SLF001
 
 
 def _keep_waiting_download(pending: Path, incoming_sha: str) -> None:
@@ -304,16 +361,18 @@ def _promote_pending(archive: Path, config_dir: Path, notes: list[str] | None = 
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
-    if archive.parent.name != _PENDING_DIR:
-        return True
     dest = binary_install.pg_bundle_dest(config_dir)
+    if archive.parent.name != _PENDING_DIR:
+        if archive == dest and notes is not None:  # the tree's pair is in the recovery place
+            _drop_not_saved(notes)
+        return True
     try:
         meta = json.loads(_receipt_of(archive, dest).read_text(encoding="utf-8"))
         root = pg_bundle.bundle_extract_root(config_dir)
         marker = root / pg_bundle._EXTRACT_MARKER  # noqa: SLF001
         if marker.read_text(encoding="utf-8") != f"sha256={meta.get('sha256')}\n":
             return True
-        kept = _keep_previous(dest, meta.get("sha256"), pg_bundle._replaced_dir(root))  # noqa: SLF001
+        said = _keep_previous(dest, meta.get("sha256"), pg_bundle._replaced_dir(root))  # noqa: SLF001
         binary_install._atomic_copy(archive, dest, executable=False)  # noqa: SLF001
         binary_install._atomic_write_json(dest.parent / binary_install._PG_SIDECAR_NAME, meta)  # noqa: SLF001
     except (OSError, ValueError, AttributeError) as exc:
@@ -322,10 +381,11 @@ def _promote_pending(archive: Path, config_dir: Path, notes: list[str] | None = 
     _discard_pending(archive, dest)
     if not pg_bundle.swap_is_unproven(root):  # the pair is saved: nothing asks about the replaced tree again
         shutil.rmtree(pg_bundle._replaced_dir(root), ignore_errors=True)  # noqa: SLF001
-    if kept:
+    if _RESTORE_PREVIOUS in said:
         _log.info("pg_bundle_previous_archive_kept", config_dir=str(config_dir), note=_RESTORE_PREVIOUS)
-    if notes is not None and kept is not False:
-        notes.append(_RESTORE_PREVIOUS if kept else _NOTHING_PREVIOUS)
+    if notes is not None:
+        _drop_not_saved(notes)
+    _say_kept(said, notes)
     return True
 
 
@@ -534,7 +594,9 @@ def override_held_note(config_dir: Path, tag: str) -> str | None:
     )
 
 
-def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
+def place_verified_archive(
+    config_dir: Path, archive: Path, dest: Path, provenance: dict, notes: list[str] | None = None,
+) -> Path:
     """Check the staged candidate, then place it; returns where it now is.
 
     While nothing has started on the extracted tree, or it was made from other bytes and a recovery archive or its
@@ -546,9 +608,11 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
 
     Refused while a major-version upgrade is unfinished: admission moves this pair by its recorded digests. One that
     is admitted and not finalized takes only the archive it admitted.
+
+    *notes* gets what was kept of a pair written over in the recovery place (:func:`_keep_previous`).
     """
     with _start_fence(config_dir, archive):
-        return _place_archive(config_dir, archive, dest, provenance)
+        return _place_archive(config_dir, archive, dest, provenance, notes)
 
 
 def _start_fence(config_dir: Path, archive: Path | None) -> AbstractContextManager[None]:
@@ -571,7 +635,9 @@ def _frozen_reason(config_dir: Path) -> str | None:
     return bundle_change_refusal(Path(config_dir).absolute())
 
 
-def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
+def _place_archive(
+    config_dir: Path, archive: Path, dest: Path, provenance: dict, notes: list[str] | None = None,
+) -> Path:
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred import
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred import
 
@@ -606,8 +672,9 @@ def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict
             binary_install._atomic_copy(archive, pending, executable=False)
             binary_install._atomic_write_json(pending.parent / binary_install._PG_SIDECAR_NAME, provenance)
             return pending
-        _keep_previous(dest, provenance["sha256"], pg_bundle._replaced_dir(root) if extracted else None)  # noqa: SLF001
+        said = _keep_previous(dest, provenance["sha256"], pg_bundle._replaced_dir(root) if extracted else None)  # noqa: SLF001
         binary_install._atomic_copy(archive, dest, executable=False)
+        _say_kept(said, notes)
     try:
         binary_install._atomic_write_json(dest.parent / binary_install._PG_SIDECAR_NAME, provenance)
     except OSError as exc:
@@ -618,7 +685,7 @@ def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict
     return dest
 
 
-def _placed_archive(config_dir: Path, tag: str) -> Path | None:
+def _placed_archive(config_dir: Path, tag: str, notes: list[str] | None = None) -> Path | None:
     """Reuse a verified download. A pending or previously refused candidate must qualify again."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
 
@@ -633,7 +700,7 @@ def _placed_archive(config_dir: Path, tag: str) -> Path | None:
         except (OSError, ValueError, AttributeError):
             continue
         if archive != dest:
-            return place_verified_archive(config_dir, archive, dest, meta)
+            return place_verified_archive(config_dir, archive, dest, meta, notes)
         return dest
     return None
 
@@ -679,7 +746,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         if waiting := _awaits_pg_upgrade(config_dir):
             prep.done = waiting
             return prep
-        _save_unsaved_pair(config_dir, prep.notes)  # before a newer download is looked for
+        save_unsaved_pair(config_dir, prep.notes)  # before a newer download is looked for
         if kept_pg17(config_dir, tag) is not None:
             # An install held without pg_background is told why; any other kept install is as it should be.
             lacks = bundle_lacks_pg_background(config_dir)
@@ -694,9 +761,11 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
         prep.done = BundleRefresh(problem=_lacks_text(config_dir, tag))
         return prep
     try:
-        archive = _placed_archive(config_dir, tag)
+        archive = _placed_archive(config_dir, tag, prep.notes)
         if archive is None:
-            archive, _prov = fetch_pg_bundle(tag, config_dir, installed_by="upgrade-finish engine convergence")
+            archive, _prov = fetch_pg_bundle(
+                tag, config_dir, installed_by="upgrade-finish engine convergence", notes=prep.notes,
+            )
         swaps = pg_bundle.prestage_bundle(archive, root)
         if swaps and prep.lacked and not pg_bundle.bundle_has_pg_background(pg_bundle.staging_dir(root)):
             pg_bundle.discard_staging(root)  # lacking for lacking: a restart of PostgreSQL for nothing
@@ -750,11 +819,11 @@ def apply_refresh(
     except pg_bundle.PgBundleSwapRefused as exc:
         _log.warning("pg_bundle_refresh_refused", tag=prep.tag, error=str(exc))
         _REFRESH_FAILURES[(str(config_dir), prep.tag)] = (str(exc), True)
-        return BundleRefresh(problem=str(exc))
+        return BundleRefresh(problem=str(exc), notes=notes)
     except Exception as exc:  # noqa: BLE001 - "never raises": every failure here leaves the old bundle
         _log.warning("pg_bundle_refresh_failed", tag=prep.tag, stage="swap", error=str(exc), exc_info=True)
         _REFRESH_FAILURES[(str(config_dir), prep.tag)] = (str(exc), False)
-        return BundleRefresh(problem=str(exc), next_step=_retry_text(config_dir, prep.tag))
+        return BundleRefresh(problem=str(exc), next_step=_retry_text(config_dir, prep.tag), notes=notes)
     refreshed = (marker.read_text(encoding="utf-8") if marker.is_file() else "") != before
     if (prep.lacked or refreshed) and not pg_bundle.bundle_has_pg_background(root):
         return BundleRefresh(refreshed=False, problem=_lacks_text(config_dir, prep.tag), notes=notes)

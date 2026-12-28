@@ -4,8 +4,10 @@ be removed, an install that had no recovery pair before the swap, what each surf
 that keep a bad pair or a missing tree from being acted on."""
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -255,6 +257,252 @@ def _previous_archive(world) -> Path:
     return dest.parent / "pg-previous" / dest.name
 
 
+def _unverified_archive(world) -> Path:
+    dest = binary_install.pg_bundle_dest(world.cfg)
+    return dest.parent / "pg-unverified" / dest.name
+
+
+def _receipt_digest(archive: Path) -> str:
+    return json.loads((archive.parent / "nexus-pg.meta.json").read_text(encoding="utf-8"))["sha256"]
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("marker", ["source-only", "legacy-rewritten"])
+def test_the_archive_a_legacy_marker_cannot_name_is_kept_apart_before_it_is_written_over(world, monkeypatch, marker):
+    """A healthy install whose marker predates the digest format: ``service/`` holds the archive the tree was made
+    from, but the marker cannot show it."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    before = _pair(world)[0]
+    dest = binary_install.pg_bundle_dest(world.cfg)
+    if marker == "source-only":
+        text = f"source={dest}\n"
+    else:
+        text = pg_bundle._legacy_archive_identity(dest)
+        os.utime(dest, ns=(1, 1))  # the file was rewritten since the marker was
+    (world.root / pg_bundle._EXTRACT_MARKER).write_text(text, encoding="utf-8")
+    _servers(world, monkeypatch)
+
+    said = "\n".join(_leg(tag, world))
+
+    assert _pair(world)[0] == world.variants[_VARIANT].read_bytes(), said
+    assert _unverified_archive(world).read_bytes() == before
+    assert _receipt_digest(_unverified_archive(world)) == _digest(before)
+    assert not _previous_archive(world).parent.exists()
+    assert "a copy of it is in service/pg-unverified" in said and "To go back to it" not in said, said
+
+
+@pytest.mark.parametrize("replaced", ["absent", "unreadable"])
+@pytest.mark.parametrize("route", ["converged", "engine-change", "install-seam", "install-binary"])
+def test_an_unsaved_pair_with_no_replaced_tree_to_ask_is_kept_as_previous(world, monkeypatch, route, replaced):
+    """What 8.11.0 and 8.12.0 leave after a save that failed: they removed the replaced tree before saving."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    before = _pair(world)[0]
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _swap("install-binary", world, monkeypatch, tag)
+    if replaced == "absent":
+        shutil.rmtree(_old_tree_kept(world))
+    else:
+        (_old_tree_kept(world) / pg_bundle._EXTRACT_MARKER).write_bytes(b"\xff\xfe")
+    assert _pair(world)[0] == before and _tree_variant(world) == "pg17"
+    _servers(world, monkeypatch)
+
+    said = _swap(route, world, monkeypatch, tag)
+
+    assert _pair(world)[0] == world.variants[_VARIANT].read_bytes(), said
+    assert _previous_archive(world).read_bytes() == before
+    assert _receipt_digest(_previous_archive(world)) == _digest(before)
+    assert not _unverified_archive(world).parent.exists()
+
+
+@pytest.mark.parametrize("route", ["converged", "install-binary"])
+def test_a_pair_saved_by_placing_its_own_download_says_what_it_kept_and_drops_the_failure(world, monkeypatch, route):
+    """The save before the download fails; the download is the bytes the tree was made from, so placing it saves the
+    pair. That placement has no swap to report through."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    before = _pair(world)[0]
+    (world.root / pg_bundle._EXTRACT_MARKER).write_text("source=/elsewhere\n", encoding="utf-8")
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-unverified")
+        _swap("install-binary", world, monkeypatch, tag)
+    assert _pair(world)[0] == before and _old_tree_kept(world).is_dir()
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-unverified", times=1)
+
+        said = _swap(route, world, monkeypatch, tag)
+
+    assert _pair(world)[0] == world.variants[_VARIANT].read_bytes(), said
+    assert _unverified_archive(world).read_bytes() == before
+    assert "a copy of it is in service/pg-unverified" in said, said
+    assert "could not be saved" not in said, said
+
+
+@pytest.mark.parametrize("route", ["install-seam", "install-binary"])
+@pytest.mark.parametrize("disk", ["full-for-one-copy", "full-to-the-end-of-the-run"])
+def test_a_second_swap_over_an_unsaved_pair_keeps_both_archives(world, monkeypatch, disk, route):
+    """A is saved; B is swapped in and cannot be saved; C is swapped in while the save before the download fails
+    again. B is the previous bundle and A must survive too."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    first = _pair(world)[0]
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _leg(tag, world)
+    second = world.variants[_VARIANT].read_bytes()
+    third = _newer_release(world)
+    assert _pair(world)[0] == first and _tree_variant(world) == "pg17"
+    notes: list[str] = []
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous", times=1 if disk == "full-for-one-copy" else None)
+        if route == "install-binary":
+            said = _swap(route, world, monkeypatch, tag)
+        else:
+            pg_bundle_refresh.install_and_extract_pg_bundle(
+                tag, world.cfg, installed_by="test", quiesce=None, notes=notes,
+            )
+            said = "\n".join(notes)
+    assert _tree_variant(world) == "newer", said
+    if disk == "full-to-the-end-of-the-run":
+        assert _pair(world)[0] == first and said.count("could not be saved") == 1, said
+        said = _swap("install-binary", world, monkeypatch, tag)
+
+    assert _pair(world)[0] == third, said
+    assert _previous_archive(world).read_bytes() == second
+    assert _receipt_digest(_previous_archive(world)) == _digest(second)
+    assert _unverified_archive(world).read_bytes() == first
+    assert "To go back to it" in said and "service/pg-unverified" in said, said
+    assert "could not be saved" not in said, said
+
+
+def test_a_save_that_fails_again_is_said_when_the_run_goes_on_to_a_swap(world, monkeypatch):
+    """The newer download already waits beside the proven tree's; the converged leg swaps it in."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    first = _pair(world)[0]
+    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    second = world.variants[_VARIANT].read_bytes()
+    third = _newer_release(world)
+    with pytest.raises(replace_quiesce.ReplaceBlockedError):
+        _swap("install-seam", world, monkeypatch, tag)
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _leg(tag, world)  # proves the tree; its pair stays unsaved
+    assert _pair(world)[0] == first and _old_tree_kept(world).is_dir()
+    _disk_full_at(monkeypatch, "pg-previous", times=1)
+
+    said = "\n".join(_leg(tag, world))  # the save before the download fails; the one after the swap does not
+
+    assert _tree_variant(world) == "newer" and _pair(world)[0] == third, said
+    assert _previous_archive(world).read_bytes() == second
+    assert _unverified_archive(world).read_bytes() == first
+    assert "could not be saved" not in said and "service/pg-unverified" in said, said
+
+
+def _proven_but_unsaved_with_a_newer_download_waiting(world, monkeypatch, tag: str) -> bytes:
+    """B is the proven tree and could not be saved; C waits in ``pg-pending``. Returns B's archive."""
+    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
+    second = world.variants[_VARIANT].read_bytes()
+    _newer_release(world)
+    with pytest.raises(replace_quiesce.ReplaceBlockedError):
+        _swap("install-seam", world, monkeypatch, tag)
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _leg(tag, world)
+    return second
+
+
+@pytest.mark.parametrize("receipt", ["missing", "of-other-bytes"])
+def test_a_waiting_download_without_its_own_receipt_is_not_offered_as_previous(world, monkeypatch, receipt):
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    first = _pair(world)[0]
+    second = _proven_but_unsaved_with_a_newer_download_waiting(world, monkeypatch, tag)
+    pending = binary_install.pg_bundle_dest(world.cfg).parent / "pg-pending"
+    own = pending / f"nexus-pg.meta.{_digest(second)[:12]}.json"
+    if receipt == "missing":
+        own.unlink()
+    else:
+        own.write_text(json.dumps({"asset": "nexus-pg.txz", "sha256": _digest(first)}), encoding="utf-8")
+
+    said = "\n".join(_leg(tag, world))
+
+    assert _tree_variant(world) == "newer", said
+    assert _pair(world)[0] == world.variants[_VARIANT].read_bytes(), said  # the new pair is still saved
+    assert not _previous_archive(world).exists()
+    assert _unverified_archive(world).read_bytes() == first
+    assert "To go back to it" not in said, said
+
+
+def test_a_swap_that_fails_still_says_the_pair_was_not_saved(world, monkeypatch):
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    _proven_but_unsaved_with_a_newer_download_waiting(world, monkeypatch, tag)
+    _servers(world, monkeypatch, stop_fails_after_start=True)  # PostgreSQL will not stop for the newer one
+    _disk_full_at(monkeypatch, "pg-previous")
+
+    said = "\n".join(_leg(tag, world))
+
+    assert _tree_variant(world) == "pg17", said
+    assert "was not refreshed" in said and "recovery files could not be saved" in said, said
+
+
+@pytest.mark.parametrize("error, lingers", [
+    (OSError(errno.ENOSPC, "No space left on device"), True),
+    (OSError(errno.EACCES, "Permission denied"), False),
+], ids=["disk-full", "other"])
+def test_a_save_that_failed_names_what_tries_again(world, monkeypatch, error, lingers):
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    _servers(world, monkeypatch)
+    _disk_full_at(monkeypatch, "pg-previous", error=error)
+
+    said = "\n".join(_leg(tag, world))
+
+    assert f"`nx daemon service install-binary {tag}` or the next PostgreSQL bundle refresh tries again" in said, said
+    assert "next `nx upgrade`" not in said, said
+    assert _old_tree_kept(world).is_dir()
+    assert ("pg-bundle.replaced/" in said and "Free disk space first" in said) is lingers, said
+
+
+def test_install_binary_saves_an_unsaved_pair_of_a_tree_it_keeps(world, monkeypatch):
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    before = _pair(world)[0]
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _leg(tag, world)
+    held = world.release / "held.txz"
+    held.write_bytes(world.variants[_VARIANT].read_bytes())
+    monkeypatch.setenv("NEXUS_PG_BUNDLE", str(held))  # an override holds the package: install-binary keeps the tree
+    world.fetched.clear()
+
+    said = _swap("install-binary", world, monkeypatch, tag)
+
+    assert "Keeping PostgreSQL 17" in said and not world.fetched, said
+    assert _pair(world)[0] == held.read_bytes() and _previous_archive(world).read_bytes() == before, said
+
+
 def test_a_bundle_that_never_started_is_not_kept_as_the_previous_one(world, monkeypatch):
     tag = _unpaired_install(world, monkeypatch)
     _legacy_tree(world)
@@ -269,7 +517,8 @@ def test_a_bundle_that_never_started_is_not_kept_as_the_previous_one(world, monk
 
     assert _tree_variant(world) == "newer" and _pair(world)[0] == newer, said
     assert not _previous_archive(world).parent.exists()
-    assert "nothing was saved to service/pg-previous" in said and "To go back to it" not in said, said
+    assert _unverified_archive(world).read_bytes() == failed
+    assert "not saved to service/pg-previous" in said and "To go back to it" not in said, said
 
 
 def test_the_archive_a_legacy_marker_names_is_still_kept_as_the_previous_one(world, monkeypatch):
@@ -287,12 +536,14 @@ def test_the_archive_a_legacy_marker_names_is_still_kept_as_the_previous_one(wor
     assert "To go back to it" in said, said
 
 
-def _disk_full_at_the_previous_copy(monkeypatch) -> None:
-    real_copy = binary_install._atomic_copy
+def _disk_full_at(monkeypatch, directory: str, *, times: int | None = None, error: OSError | None = None) -> None:
+    """A copy into ``service/<directory>/`` fails, every time or only the first *times* times."""
+    real_copy, failed = binary_install._atomic_copy, []
 
     def _copy(src, dst, **kw):
-        if dst.parent.name == "pg-previous":
-            raise OSError("disk full")
+        if dst.parent.name == directory and (times is None or len(failed) < times):
+            failed.append(dst)
+            raise error or OSError("disk full")
         return real_copy(src, dst, **kw)
 
     monkeypatch.setattr(binary_install, "_atomic_copy", _copy)
@@ -306,7 +557,7 @@ def test_a_previous_pair_that_could_not_be_copied_is_copied_by_the_next_run(worl
     _servers(world, monkeypatch)
 
     with monkeypatch.context() as full:
-        _disk_full_at_the_previous_copy(full)
+        _disk_full_at(full, "pg-previous")
         said = _swap("install-binary", world, monkeypatch, tag)
     assert "recovery files could not be saved" in said and _pair(world) == before, said
 
@@ -317,7 +568,7 @@ def test_a_previous_pair_that_could_not_be_copied_is_copied_by_the_next_run(worl
     assert not _old_tree_kept(world).exists()
 
 
-@pytest.mark.parametrize("route", ["converged", "engine-change", "install-seam"])
+@pytest.mark.parametrize("route", ["converged", "engine-change", "install-seam", "install-binary"])
 def test_a_pair_that_could_not_be_saved_is_saved_before_a_newer_download_is_taken(world, monkeypatch, route):
     tag = _pin(monkeypatch, _PINNED)
     _installed_pair(world)
@@ -330,16 +581,18 @@ def test_a_pair_that_could_not_be_saved_is_saved_before_a_newer_download_is_take
         _swap("install-seam", world, monkeypatch, tag)
     _servers(world, monkeypatch)
     with monkeypatch.context() as full:
-        _disk_full_at_the_previous_copy(full)
+        _disk_full_at(full, "pg-previous")
         said = "\n".join(_leg(tag, world))
     assert "recovery files could not be saved" in said and _pair(world) == before and _old_tree_kept(world).is_dir()
 
     said = _swap(route, world, monkeypatch, tag)
 
     assert not _old_tree_kept(world).exists(), said
-    if route == "install-seam":  # asked for outright, the newer one is then taken, with the saved pair behind it
+    if route.startswith("install-"):  # asked for outright, the newer one is then taken, with the saved pair behind it
         assert _tree_variant(world) == "newer" and _pair(world)[0] == newer
         assert _previous_archive(world).read_bytes() == proven
+        if route == "install-binary":
+            assert said.count("To go back to it") == 1, said  # two saves in one run, said once
     else:
         assert _tree_variant(world) == "pg17" and _pair(world)[0] == proven, said
         assert _previous_archive(world).read_bytes() == before[0] and "To go back to it" in said, said
@@ -362,34 +615,6 @@ def test_the_archive_of_a_lost_tree_is_kept_when_another_is_placed_over_it(world
     assert _previous_archive(world).read_bytes() == before[0] and dest.read_bytes() == incoming.read_bytes()
 
 
-def test_a_save_that_fails_again_is_said_when_the_run_goes_on_to_a_swap(world, monkeypatch):
-    tag = _pin(monkeypatch, _PINNED)
-    _installed_pair(world)
-    _release(world)
-    _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
-    _newer_release(world)
-    with pytest.raises(replace_quiesce.ReplaceBlockedError):
-        _swap("install-seam", world, monkeypatch, tag)
-    _servers(world, monkeypatch)
-    with monkeypatch.context() as full:
-        _disk_full_at_the_previous_copy(full)
-        _leg(tag, world)  # proves the tree; its pair stays unsaved
-    real_copy, failed = binary_install._atomic_copy, []
-
-    def _full_once(src, dst, **kw):
-        if dst.parent.name == "pg-previous" and not failed:
-            failed.append(dst)
-            raise OSError("disk full")
-        return real_copy(src, dst, **kw)
-
-    monkeypatch.setattr(binary_install, "_atomic_copy", _full_once)
-
-    said = "\n".join(_leg(tag, world))  # the save before the download fails; the one after the swap does not
-
-    assert _tree_variant(world) == "newer" and failed, said
-    assert "recovery files could not be saved (disk full)" in said, said
-
-
 @pytest.mark.parametrize("route", ["install-seam", "install-binary", "converged"])
 def test_an_unsaved_pair_is_left_as_it_is_while_an_upgrade_is_not_finalized(world, monkeypatch, route):
     tag = _pin(monkeypatch, _PINNED)
@@ -399,7 +624,7 @@ def test_an_unsaved_pair_is_left_as_it_is_while_an_upgrade_is_not_finalized(worl
     _leave_an_unproven_tree(world, monkeypatch, tag, "interrupted")
     _servers(world, monkeypatch)
     with monkeypatch.context() as full:
-        _disk_full_at_the_previous_copy(full)
+        _disk_full_at(full, "pg-previous")
         _leg(tag, world)
     assert _pair(world) == before and _old_tree_kept(world).is_dir()
     # From admission to finalize an upgrade works from the recovery pair as it recorded it (nexus-3rc7t.9).
