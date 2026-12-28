@@ -180,7 +180,7 @@ registrations:
   decision: D5
 - key: SessionStart hooks/scripts/nx_hook_shim.py continuation-check
   event: SessionStart
-  matcher: startup
+  matcher: startup|resume
   argv:
   - hooks/scripts/nx_hook_shim.py
   - continuation-check
@@ -189,7 +189,7 @@ registrations:
   - nexus.hooks.continuation_verify
   audience: EVERY-USER
   gate: none
-  evidence: 'nexus-7t5q1: a restarted session is given its verified continuation; says nothing and reads no file unless restart_continuation_check is set or a restart script launched it (rule below)'
+  evidence: 'nexus-7t5q1, nexus-tkk8s.3: a restarted or resumed session is given its verified continuation; says nothing and reads no file unless restart_continuation_check is set or a restart script launched it (rule below)'
   target_state: as is
   phase: '-'
 - key: SessionStart hooks/scripts/compact_checkpoint.py inject
@@ -1169,7 +1169,7 @@ rules:
   module: nexus.hooks.continuation_verify
   audience: SETTING:restart_continuation_check
   gate: setting
-  evidence: 'nexus-7t5q1: SessionStart says continuation verified or REFUSED for a session launched on a restart continuation prompt only when the user sets restart_continuation_check; off, nothing is read and nothing printed'
+  evidence: 'nexus-7t5q1, nexus-tkk8s.3: SessionStart says continuation verified or REFUSED for a session launched on a restart continuation prompt, verified on resume or not used for a resumed one, and that a handoff waits on a fresh start without the prompt, only when the user sets restart_continuation_check or a restart script set its variable on the launch; off, no continuation file is read or written and nothing printed or logged'
   target_state: as is
   phase: '-'
 - id: U1b

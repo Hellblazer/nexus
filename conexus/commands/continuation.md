@@ -6,7 +6,7 @@ argument-hint: [topic-or-arc-slug] (optional; defaults to current branch)
 
 # Continuation prompt builder
 
-Generates a handoff document that a future Claude Code session can read to pick up cold. It is stored at `<nexus config>/continuations/<identity>/<nonce>.md` (`~/.config/nexus` unless `NEXUS_CONFIG_DIR` says otherwise), mode 0600, so it survives a reboot; files over 7 days old are removed when a new one is named. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes.
+Generates a handoff document that a future Claude Code session can read to pick up cold. It is stored at `<nexus config>/continuations/<identity>/<nonce>.md` (`~/.config/nexus` unless `NEXUS_CONFIG_DIR` says otherwise), mode 0600, so it survives a reboot; files over 7 days old are removed when a new one is named. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes. With the `restart_continuation_check` setting on, a resume of the same identity also checks the file and is given it if no prompt was typed since it was written, and a fresh start of that identity is told the file is there.
 
 !`nx command-context continuation`
 

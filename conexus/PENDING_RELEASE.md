@@ -47,5 +47,11 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/hooks.json` — nexus-tkk8s.3, `continuation-check` runs on a resume as well as a startup, in its own group.
+- `conexus/commands/continuation.md` — nexus-tkk8s.3, says a resume or fresh start of the same identity checks the file.
+- `conexus/README.md` — nexus-tkk8s.3, the hook table row for the resume check.
+- `codex/conexus/skills/continuation/full-skill-1.md` — nexus-tkk8s.3, the generated Codex mirror of the continuation command.
+- `codex/conexus/skill-files.json` — nexus-tkk8s.3, regenerated for that mirror.
+
 ## Deferred to the next client release
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The ``continuation-check`` SessionStart hook: give a restarted session its verified continuation (nexus-7t5q1).
+"""The ``continuation-check`` SessionStart hook: give a restarted or resumed session its verified continuation
+(nexus-7t5q1, nexus-tkk8s.3).
 
 A restart that hands a fresh session a handoff file writes a record beside it: the identity that wrote the file, its
 generation, the file's sha256, a nonce and an expiry. The new session's first prompt names the nonce. This hook
@@ -8,13 +9,18 @@ or ``continuation REFUSED`` with the reason and none of the text
 (:func:`nexus.identity.continuation.check_start` holds the rules). The text goes into context so the session never
 reads a file outside its working directory, which would stop it on a permission prompt.
 
+A ``resume`` gives the session a handoff of its identity that no start consumed, after the same checks and a look at
+its transcript (:func:`nexus.identity.continuation.check_resume`). A ``startup`` with no restart prompt only says such
+a file exists (:func:`nexus.identity.continuation.report_fresh`).
+
 It is its own hooks.json entry: Claude Code caps each hook's output, and the session guidance and the file together
-would pass the cap. It runs beside ``session-start``, which binds the identity, so a launch on a continuation prompt
-waits for the bind; any other start returns at once.
+would pass the cap. It runs beside ``session-start``, which binds the identity, so a launch on a continuation prompt,
+and any start while a handoff is waiting, waits for the bind; any other start returns at once.
 
 Off unless the account's ``restart_continuation_check`` setting is true, or the process was launched with
-``NX_RESTART_CONTINUATION_CHECK=1``, which a restart script sets on the launches it makes onto a continuation. Only a
-``startup`` start is checked. A check that raises on such a launch says REFUSED: silence must never read as
+``NX_RESTART_CONTINUATION_CHECK=1``, which a restart script sets on the launches it makes onto a continuation. Off, no
+continuation file is read or written and nothing is printed or logged. Only ``startup`` and ``resume`` are checked. A
+check that raises on a restart launch says REFUSED, and on a resume says it did not check: silence must never read as
 permission.
 """
 from __future__ import annotations
@@ -50,36 +56,108 @@ def _launch_args() -> str | None:
     return (" ".join(line.argv) if line is not None else "") or None
 
 
-def _held_identity() -> tuple[str | None, int | None]:
-    """The identity and generation the bind gave this process, from its token file."""
+def _log():
+    import structlog  # noqa: PLC0415 -- deferred: hook import cost
+
+    return structlog.get_logger("nexus.hooks.continuation_verify")
+
+
+def _token_record():
+    """This process's token file record, or None."""
     from nexus.identity import token_header  # noqa: PLC0415 -- deferred: hook import cost
 
-    record = token_header.recorded()
+    return token_header.recorded()
+
+
+def _held_identity() -> tuple[str | None, int | None]:
+    """The identity and generation the bind gave this process, from its token file."""
+    record = _token_record()
     return (None, None) if record is None else (record.identity, record.generation)
 
 
-def _identity_once_bound() -> tuple[str | None, int | None]:
-    """:func:`_held_identity`, waited for up to :data:`BIND_WAIT_S`: the bind runs in the hook beside this one."""
+def _held_for(session_id: str) -> tuple[str | None, int | None]:
+    """:func:`_held_identity` once the record names *session_id*. After a ``/resume`` in a running process the file
+    holds the session being left until the bind rewrites it."""
+    record = _token_record()
+    if record is None or (record.session_id != session_id and session_id not in record.session_ids):
+        return None, None
+    return record.identity, record.generation
+
+
+def _once_bound(held) -> tuple[str | None, int | None]:
+    """*held*'s answer, waited for up to :data:`BIND_WAIT_S`: the bind runs in the hook beside this one."""
     deadline = _clock() + BIND_WAIT_S
     while True:
-        held = _held_identity()
-        if held[0] is not None or _clock() >= deadline:
-            return held
+        answer = held()
+        if answer[0] is not None or _clock() >= deadline:
+            return answer
         _sleep(BIND_POLL_S)
 
 
-def continuation_line(session_id: str) -> str | None:
-    """What a starting session is given, or None when it was launched on no continuation."""
+def _binds_nothing() -> bool:
+    """A nested ``claude -p`` (it inherited ``NX_SESSION_ID``), a delegated child (handed its parent's token) or a
+    harness with binding off has no identity of its own: it is told of no handoff and waits for none."""
+    return (os.environ.get("NX_IDENTITY_BIND", "").strip() == "0"
+            or any(os.environ.get(name, "").strip() for name in ("NX_SESSION_ID", "NX_IDENTITY_TOKEN")))
+
+
+def _owner() -> str | None:
+    """Whose handoff files count: this user's uid, or None on Windows, where a file has none."""
+    if os.name == "nt":
+        return None
+    from nexus.daemon.service_registry import service_identity  # noqa: PLC0415 -- deferred: hook import cost
+
+    return service_identity()
+
+
+def _root() -> Path:
     from nexus import config  # noqa: PLC0415 -- deferred: hook import cost
     from nexus.identity import continuation  # noqa: PLC0415
 
+    return continuation.continuations_root(config.nexus_config_dir())
+
+
+def continuation_line(session_id: str) -> str | None:
+    """What a starting session is given: the restart check's answer for a launch on a continuation prompt, else word
+    that a handoff is waiting, else None."""
+    from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
+
     args = _launch_args()
     if args is not None and continuation.launch_nonce(args) is None:
-        return None
-    identity, generation = _identity_once_bound()
-    root: Path = continuation.continuations_root(config.nexus_config_dir())
-    return continuation.check_start(root, identity=identity, generation=generation, session_id=session_id,
+        return _fresh_start_line()
+    identity, generation = _once_bound(_held_identity)
+    return continuation.check_start(_root(), identity=identity, generation=generation, session_id=session_id,
                                     launch_args=args, now=time.time())
+
+
+def _fresh_start_line() -> str | None:
+    from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
+
+    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner())):
+        return None
+    identity, _generation = _once_bound(_held_identity)
+    if identity is None:
+        return None
+    return continuation.report_fresh(root, identity=identity, now=time.time(), owner=owner)
+
+
+def resume_line(session_id: str, transcript_path: str | None) -> str | None:
+    """What a resumed session is told about a handoff no start consumed, or None."""
+    from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
+
+    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner())):
+        return None
+    identity, generation = _once_bound(lambda: _held_for(session_id))
+    if identity is None:
+        _log().warning("continuation_resume_unbound", session_id=session_id)
+        return None
+    result = continuation.check_resume(root, identity=identity, generation=generation, session_id=session_id,
+                                       transcript_path=transcript_path, now=time.time(), owner=owner)
+    if result.verified:
+        _log().info("continuation_resume_verified", identity=identity, nonce=result.verified)
+    for nonce, reason in result.unused:
+        _log().info("continuation_unused", identity=identity, nonce=nonce, reason=reason)
+    return result.said
 
 
 def _enabled() -> bool:
@@ -93,10 +171,15 @@ def _enabled() -> bool:
         return False
 
 
+def _log_broken(exc: Exception) -> None:
+    _log().warning("continuation_check_failed", error=type(exc).__name__, detail=str(exc))
+
+
 def _broken_line(exc: Exception) -> str | None:
     """REFUSED for a launch on a continuation prompt (or one whose arguments cannot be read); else nothing to say."""
     from nexus.identity import continuation  # noqa: PLC0415
 
+    _log_broken(exc)
     try:
         args = _launch_args()
     except Exception:  # noqa: BLE001 -- unreadable arguments: assume the launch named a file
@@ -108,13 +191,22 @@ def _broken_line(exc: Exception) -> str | None:
 
 def continuation_context(payload: dict | None) -> str | None:
     """What this start adds to the session's context, or None."""
-    if not isinstance(payload, dict) or payload.get("source") != "startup":
+    source = payload.get("source") if isinstance(payload, dict) else None
+    if source not in ("startup", "resume"):
         return None
     session_id = payload.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return None
     if not _enabled():
         return None
+    if source == "resume":
+        try:
+            transcript = payload.get("transcript_path")
+            return resume_line(session_id, transcript if isinstance(transcript, str) else None)
+        except Exception as exc:  # noqa: BLE001 -- a broken check says so; it never lets the file through
+            _log_broken(exc)
+            return (f"continuation not checked: the check itself failed ({type(exc).__name__}). Nothing of a "
+                    f"continuation is in your context.")
     try:
         return continuation_line(session_id)
     except Exception as exc:  # noqa: BLE001 -- a broken check refuses; it never lets the file through

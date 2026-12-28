@@ -10,6 +10,11 @@ file's sha256. The new session's SessionStart check (:func:`check_start`) compar
 started and answers ``continuation verified`` once, followed by the file's text so the session never has to read it,
 or ``continuation REFUSED`` with the reason and none of the text.
 
+A session that is resumed instead has its history, so :func:`check_resume` also reads its transcript: a handoff no
+start consumed is applied after the same checks when no prompt was typed since it was written, recorded as read when a
+prompt named the file (``cat`` after ``/clear``), and otherwise reported once (``unused-<nonce>.json``). A fresh start
+without a restart prompt has neither, so :func:`report_fresh` only says the file is there.
+
 Standard library only, and no ``nexus`` import: ``scripts/claude-restart-sessions`` loads this file by path.
 """
 from __future__ import annotations
@@ -22,8 +27,9 @@ import secrets
 import tempfile
 import time
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 #: The sections a continuation carries under its ``# Continuation:`` title, in the order the command asks for them.
 HEADINGS: tuple[str, ...] = (
@@ -51,12 +57,16 @@ CONTEXT_CAP: int = 10_000
 FULL_DOCUMENT_CHARS: int = 9_000
 
 PENDING: str = "expected.json"
+#: How many older handoffs one "not used" line names before it only counts them.
+NAMED_OLDER: int = 5
 #: Set to 1 by a restart script on each launch it makes onto a continuation: it turns the start check on for that
 #: process where the user setting is off (the plugin default).
 CHECK_ENV: str = "NX_RESTART_CONTINUATION_CHECK"
 _NONCE = r"[0-9a-f]{32}"
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
-_PRUNABLE = re.compile(rf"{_NONCE}\.md|{_NONCE}\.draft\.txt|consumed-[A-Za-z0-9_-]+\.json|expected\.json")
+_DOCUMENT_NAME = re.compile(rf"({_NONCE})\.md")
+_PRUNABLE = re.compile(
+    rf"{_NONCE}\.md|{_NONCE}\.draft\.txt|consumed-[A-Za-z0-9_-]+\.json|unused-{_NONCE}\.json|expected\.json")
 _LAUNCH_NONCE = re.compile(rf"Restart continuation ({_NONCE}): ")
 
 
@@ -149,6 +159,21 @@ def _section_starts(document: str) -> list[tuple[int, str]]:
     return starts
 
 
+def _header(document: str) -> dict[str, str]:
+    """The ``Continuation-*`` lines above the title, outside any fenced code block."""
+    header: dict[str, str] = {}
+    fenced = False
+    for raw in document.splitlines():
+        line = raw.strip()
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and line.startswith("# ") and line.lower().startswith(TITLE_PREFIX.lower()):
+            break
+        elif not fenced and (match := re.fullmatch(r"(Continuation-[A-Za-z]+):\s*(\S+)", line)):
+            header[match.group(1)] = match.group(2)
+    return header
+
+
 def validate_document(text: str, identity: str, nonce: str) -> str:
     """"" when *text* is a whole continuation for *identity* and *nonce*, else why it is not.
 
@@ -161,7 +186,7 @@ def validate_document(text: str, identity: str, nonce: str) -> str:
     marker = completion_line(identity, nonce)
     if not said or said[-1] != marker:
         return f"its last line is not {marker!r}"
-    header: dict[str, str] = {}
+    header = _header(text)
     title = False
     sections: dict[str, bool] = {}
     current: str | None = None
@@ -178,9 +203,6 @@ def validate_document(text: str, identity: str, nonce: str) -> str:
             current = _section(name)
             if current is not None:
                 sections.setdefault(current, False)
-            continue
-        elif not title and (match := re.fullmatch(r"(Continuation-[A-Za-z]+):\s*(\S+)", line)):
-            header[match.group(1)] = match.group(2)
             continue
         if current is not None and line and line != marker:
             sections[current] = True
@@ -250,18 +272,23 @@ def used_record(root: Path, nonce: str) -> tuple[Path, dict[str, Any]] | None:
 
 
 def consumed_by(path: Path) -> str:
-    """The session id a consumed record's file name carries."""
-    return Path(path).stem.removeprefix("consumed-")
+    """The session id a consumed record's file name carries: ``consumed-<session>.json`` after a restart,
+    ``consumed-<session>-<nonce>.json`` after a resume."""
+    return re.sub(rf"-{_NONCE}$", "", Path(path).stem.removeprefix("consumed-"))
 
 
 def verified(root: Path, identity: str, session_id: str, nonce: str) -> bool:
-    """Whether the start check of *session_id* verified the record carrying *nonce* (it then renamed the record)."""
+    """Whether a check of *session_id* consumed the record carrying *nonce*."""
     try:
-        path = Path(root) / safe_name(identity) / f"consumed-{safe_name(session_id)}.json"
+        directory = Path(root) / safe_name(identity)
+        stem = f"consumed-{safe_name(session_id)}"
     except ValueError:
         return False
-    record = read_record(path)
-    return record is not None and record.get("nonce") == nonce
+    for name in (f"{stem}.json", f"{stem}-{nonce}.json"):
+        record = read_record(directory / name)
+        if record is not None and record.get("nonce") == nonce:
+            return True
+    return False
 
 
 def first_prompt(nonce: str, rest: str = "") -> str:
@@ -389,6 +416,318 @@ def check_start(root: Path, *, identity: str | None, generation: int | None, ses
     except (OSError, ValueError) as exc:
         return refusal(f"the record could not be marked used ({type(exc).__name__}); another start may hold it")
     return said
+
+
+class ResumeResult(NamedTuple):
+    """What a resume check did: *said* is what the session is given (None for nothing), *verified* the nonce it
+    applied ("" for none), *unused* each (nonce, reason) it reported as not used."""
+
+    said: str | None = None
+    verified: str = ""
+    unused: tuple[tuple[str, str], ...] = ()
+
+
+class _Candidate(NamedTuple):
+    """A handoff no start has consumed and no resume has reported: the file, when it was written, and the restart
+    record that waits on it (None for a file ``/conexus:continuation`` wrote by hand)."""
+
+    nonce: str
+    path: Path
+    written_at: float
+    record: dict[str, Any] | None = None
+
+
+def _number(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _parse_instant(text: str) -> float | None:
+    """An ISO-8601 time as epoch seconds (no zone means UTC), or None."""
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _spent(directory: Path) -> set[str]:
+    """The nonces in *directory* that no later check offers again."""
+    spent = {path.stem.removeprefix("unused-") for path in directory.glob("unused-*.json")}
+    for path in directory.glob("consumed-*.json"):
+        record = read_record(path)
+        if record is not None and isinstance(record.get("nonce"), str):
+            spent.add(record["nonce"])
+    return spent
+
+
+def _candidates(directory: Path, owner: str | None) -> list[_Candidate]:
+    """What is waiting in one identity's *directory*: the pending record's handoff first, then the header-only files,
+    newest first. A header-only file must be a regular file (never a symlink) whose ``st_uid`` is *owner*: the
+    caller's ``service_identity()``, or None on Windows, where a file has no uid."""
+    if directory.is_symlink() or not directory.is_dir():
+        return []
+    spent = _spent(directory)
+    waiting: list[_Candidate] = []
+    record = read_record(directory / PENDING)
+    if record is not None and re.fullmatch(_NONCE, nonce := str(record.get("nonce") or "")) and nonce not in spent:
+        written = _number(record.get("written_at"))
+        if written is None:
+            written = (directory / PENDING).stat().st_mtime
+        waiting.append(_Candidate(nonce, Path(str(record.get("path") or "")), written, record))
+        spent.add(nonce)
+    files: list[_Candidate] = []
+    for path in directory.iterdir():
+        match = _DOCUMENT_NAME.fullmatch(path.name)
+        if match is None or match.group(1) in spent or path.is_symlink() or not path.is_file():
+            continue
+        stat = path.stat()
+        if owner is not None and str(stat.st_uid) != owner:
+            continue
+        files.append(_Candidate(match.group(1), path, stat.st_mtime))
+    return waiting + sorted(files, key=lambda found: found.written_at, reverse=True)
+
+
+def awaiting(root: Path, *, owner: str | None) -> bool:
+    """Whether any identity has a handoff no start has consumed and no resume has reported: what a check asks before
+    it waits for the identity bind."""
+    return any(_candidates(directory, owner) for directory in Path(root).glob("*"))
+
+
+def _examine(found: _Candidate, identity: str, now: float) -> tuple[str, str, int]:
+    """(why *found* cannot be applied to *identity*, or "", its text, the generation it was written at): the rules of
+    :func:`check_start` against the restart record, or against the file's own header when there is none."""
+    record = found.record
+    if record is not None:
+        if record.get("identity") != identity:
+            return f"identity: the record is for {record.get('identity')}", "", 0
+        generation, expires = record.get("generation"), _number(record.get("expires_at"))
+        if not isinstance(generation, int):
+            return "its record states no generation", "", 0
+        if expires is None or now >= expires:
+            return f"expired: the record was good until {'no stated time' if expires is None else iso(expires)}", "", 0
+    try:
+        data = found.path.read_bytes()
+    except OSError as exc:
+        return f"it cannot be read ({type(exc).__name__})", "", 0
+    if record is not None and hashlib.sha256(data).hexdigest() != record.get("sha256"):
+        return "it changed after the restart recorded it (sha256 differs)", "", 0
+    document = _as_shown(data)
+    if why := validate_document(document, identity, found.nonce):
+        return why, "", 0
+    if record is None:
+        header = _header(document)
+        try:
+            generation = int(header["Continuation-Generation"])
+        except ValueError:
+            return "its header's generation is not a number", "", 0
+        expires = _parse_instant(header["Continuation-Expires"])
+        if expires is None:
+            return "its header's expiry cannot be read", "", 0
+        if now >= expires:
+            return f"expired: its header was good until {iso(expires)}", "", 0
+    return "", document, generation
+
+
+def _typed_text(row: Mapping[str, Any]) -> str | None:
+    """The text of a transcript row a person typed as a prompt, else None. Peer, channel, task and system rows,
+    command output and tool results are not prompts. A row with no ``origin`` (an older Claude Code, or ``!``
+    shell input) counts when it does not open like something the harness wrote."""
+    if row.get("isSidechain"):
+        return None
+    if row.get("type") == "attachment":
+        sent = row.get("attachment")
+        if not isinstance(sent, dict) or sent.get("type") != "queued_command" or sent.get("commandMode") != "prompt":
+            return None
+        origin = sent.get("origin")
+        content: Any = sent.get("prompt")
+        if not isinstance(origin, dict) or origin.get("kind") != "human":
+            return None
+    elif row.get("type") == "user":
+        if row.get("isMeta") or row.get("isCompactSummary"):
+            return None
+        origin, message = row.get("origin"), row.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+    else:
+        return None
+    if isinstance(content, list):
+        if any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
+            return None
+        text = " ".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
+    else:
+        text = str(content or "")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if kind == "human":
+        return text
+    opening = text.lstrip()
+    if kind is None and (opening.startswith("<bash-input>") or (opening and not opening.startswith(("<", "[")))):
+        return text
+    return None
+
+
+def human_prompts(transcript: Path | str | None, after: float) -> list[str] | None:
+    """The prompts a person typed after *after* in the *transcript*, or None when it cannot be read. A queued prompt
+    that is also recorded as a user row is one prompt; a row with no readable time counts."""
+    if not transcript:
+        return None
+    typed: list[str] = []
+    queued: list[str] = []
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"user"' not in line and '"queued_command"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or (text := _typed_text(row)) is None:
+                    continue
+                at = _parse_instant(str(row.get("timestamp") or ""))
+                if at is None or at > after:
+                    (queued if row.get("type") == "attachment" else typed).append(text)
+    except OSError:
+        return None
+    return typed + [text for text in queued if text not in typed]
+
+
+def _written(found: _Candidate) -> str:
+    return f"{found.path}, written {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(found.written_at))}"
+
+
+def _named(older: list[_Candidate]) -> str:
+    named = "; ".join(_written(found) for found in older[:NAMED_OLDER])
+    return f"{named}; and {len(older) - NAMED_OLDER} more" if len(older) > NAMED_OLDER else named
+
+
+def _write_json(path: Path, body: Mapping[str, Any]) -> None:
+    """*body* at *path*, mode 0600, replacing atomically."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".write-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(dict(body), fh)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _mark_unused(directory: Path, found: list[_Candidate], *, session_id: str, reason: str,
+                 now: float) -> tuple[tuple[str, str], ...]:
+    """Record each of *found* as reported, so it is said once. A marker that cannot be written means it is said again
+    at the next resume."""
+    for one in found:
+        try:
+            _write_json(directory / f"unused-{one.nonce}.json",
+                        {"nonce": one.nonce, "session_id": session_id, "reason": reason, "at": now})
+        except OSError:
+            pass
+    return tuple((one.nonce, reason) for one in found)
+
+
+def _consume(directory: Path, found: _Candidate, *, identity: str, session_id: str, generation: int,
+             expires_at: float) -> None:
+    """Write ``consumed-<session>-<nonce>.json``: from the pending record, which is renamed to it, or a new record for
+    a header-only file."""
+    receipt = directory / f"consumed-{safe_name(session_id)}-{found.nonce}.json"
+    if found.record is not None:
+        os.rename(directory / PENDING, receipt)
+        record = dict(found.record)
+    else:
+        record = new_record(identity=identity, generation=generation, nonce=found.nonce, path=found.path,
+                            expires_at=expires_at, written_at=found.written_at, old_session_id="")
+    _write_json(receipt, {**record, "session_id": session_id, "via": "resume"})
+
+
+def check_resume(root: Path, *, identity: str | None, generation: int | None, session_id: str,
+                 transcript_path: str | None, now: float, owner: str | None) -> ResumeResult:
+    """What a resumed session is told about a handoff its identity holds and no start consumed.
+
+    The handoff is the pending record's, else the newest header-only file; an expired record gives way to a newer file.
+    A prompt in the transcript that names it means ``cat`` read it: the receipt is written and nothing is said. A
+    session still at the generation the file was written at has not been restarted, so nothing is decided. It is
+    applied when :func:`check_start`'s rules hold and no prompt was typed since it was written; else one
+    ``continuation not used`` line says why. Every other waiting file that is older than the one decided on is named
+    once (all of them when one is applied).
+    """
+    nothing = ResumeResult()
+    if not identity or not _SAFE_NAME.fullmatch(identity) or generation is None:
+        return nothing
+    directory = Path(root) / identity
+    waiting = _candidates(directory, owner)
+    if not waiting:
+        return nothing
+    chosen = waiting[0]
+    if chosen.record is not None and len(waiting) > 1 and waiting[1].written_at > chosen.written_at:
+        expires = _number(chosen.record.get("expires_at"))
+        if expires is None or now >= expires:
+            chosen = waiting[1]
+    others = [one for one in waiting if one is not chosen]
+    older = [one for one in others if one.written_at <= chosen.written_at or one.record is not None]
+
+    prompts = human_prompts(transcript_path, chosen.written_at)
+    if prompts is None:
+        return ResumeResult(said=f"continuation not used: {_written(chosen)}: this session's transcript cannot be "
+                                 f"read, so it is not known whether a prompt followed it")
+    why, document, written_at_generation = _examine(chosen, identity, now)
+    if any(f"{chosen.nonce}.md" in text for text in prompts):
+        try:
+            _consume(directory, chosen, identity=identity, session_id=session_id, generation=written_at_generation,
+                     expires_at=now)
+        except (OSError, ValueError) as exc:
+            return ResumeResult(said=f"continuation not used: {_written(chosen)}: its receipt could not be written "
+                                     f"({type(exc).__name__})")
+        if not older:
+            return nothing
+        reason = "a later handoff was read"
+        return ResumeResult(said=f"continuation not used: {_named(older)}: {reason}",
+                            unused=_mark_unused(directory, older, session_id=session_id, reason=reason, now=now))
+    if not why and prompts:
+        why = f"the session took {len(prompts)} prompt{'s' if len(prompts) > 1 else ''} after it was written"
+    if not why and generation == written_at_generation:
+        return nothing
+    if not why and generation != written_at_generation + 1:
+        why = f"generation: expected {written_at_generation + 1}, this session holds {generation}"
+
+    if not why:
+        verdict = (f"continuation verified on resume: {chosen.path} nonce {chosen.nonce} identity {identity} "
+                   f"generation {written_at_generation} -> {generation}")
+        if chosen.record is None:
+            verdict += " (checked against its header; no restart record)"
+        superseded = "another handoff was applied instead"
+        if others:
+            verdict += f"\ncontinuation not used: {_named(others)}: {superseded}"
+        said = _verified_context(verdict, str(chosen.path), document, chosen.record or {})
+        if said is None:
+            why = f"it does not fit in the {CONTEXT_CAP} characters a check may add"
+        else:
+            expires = (_number(chosen.record.get("expires_at")) if chosen.record is not None
+                       else _parse_instant(_header(document)["Continuation-Expires"]))
+            try:
+                _consume(directory, chosen, identity=identity, session_id=session_id,
+                         generation=written_at_generation, expires_at=expires or now)
+            except (OSError, ValueError) as exc:
+                return ResumeResult(said=f"continuation not used: {_written(chosen)}: its receipt could not be "
+                                         f"written ({type(exc).__name__})")
+            return ResumeResult(said=said, verified=chosen.nonce, unused=_mark_unused(
+                directory, others, session_id=session_id, reason=superseded, now=now))
+
+    line = f"continuation not used: {_written(chosen)}: {why}"
+    if older:
+        line = f"{line}; also not used, older: {_named(older)}"
+    return ResumeResult(said=line, unused=_mark_unused(
+        directory, [chosen, *older], session_id=session_id, reason=why, now=now))
+
+
+def report_fresh(root: Path, *, identity: str, now: float, owner: str | None) -> str | None:
+    """What a fresh start with no restart prompt is told: that a handoff waits for *identity*. It has no transcript to
+    show whether ``cat`` already read the file, so nothing is applied and nothing is written."""
+    if not _SAFE_NAME.fullmatch(identity or ""):
+        return None
+    for found in _candidates(Path(root) / identity, owner):
+        if not _examine(found, identity, now)[0]:
+            return (f"a handoff for {identity} is at {_written(found)}; not applied: a fresh start cannot tell "
+                    f"whether it was already read")
+    return None
 
 
 def reboot_action(entry: Mapping[str, Any], root: Path, *, now: float, plan_created: float,

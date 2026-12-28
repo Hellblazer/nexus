@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The SessionStart hook that gives a restarted session its verified continuation (nexus-7t5q1). The rules themselves
-are tests/test_restart_continuation.py; here: the setting, the start source, the wait for the identity bind, the
-registration, and one run of the real hook entry point with nothing stubbed."""
+are tests/test_restart_continuation.py and, for a resume, tests/identity/test_continuation_resume.py; here: the setting,
+the start source, the wait for the identity bind, the registration, and one run of the real hook entry point with
+nothing stubbed."""
 from __future__ import annotations
 
 import json
@@ -85,21 +86,26 @@ def test_off_by_default_nothing_is_read_or_said(pending, monkeypatch) -> None:
     assert (pending / "i5" / c.PENDING).exists()
 
 
-@pytest.mark.parametrize("payload", [_payload("resume"), _payload("clear"), _payload("compact"), {},
-                                     {"source": "startup"}],
-                         ids=["resume", "clear", "compact", "empty", "no-session-id"])
-def test_only_a_startup_start_is_checked(pending, src_user_settings, payload) -> None:
+@pytest.mark.parametrize("payload", [_payload("clear"), _payload("compact"), _payload("fork"), {},
+                                     {"source": "startup"}, {"source": "resume"}],
+                         ids=["clear", "compact", "fork", "empty", "startup-no-session-id", "resume-no-session-id"])
+def test_only_a_startup_or_a_resume_is_checked(pending, src_user_settings, payload) -> None:
     src_user_settings(restart_continuation_check=True)
     assert leg.run(payload).stdout is None and leg.run(None).stdout is None
     assert (pending / "i5" / c.PENDING).exists()
 
 
-def test_a_session_launched_on_no_continuation_is_told_nothing_and_waits_for_nothing(
-        pending, src_user_settings, monkeypatch) -> None:
+@pytest.mark.parametrize("source", ["startup", "resume"])
+def test_with_no_handoff_waiting_a_start_is_told_nothing_and_waits_for_nothing(
+        pending, src_user_settings, monkeypatch, source: str) -> None:
     src_user_settings(restart_continuation_check=True)
+    for path in (pending / "i5").iterdir():
+        path.unlink()
     monkeypatch.setattr(leg, "_launch_args", lambda: "claude -n wren")
-    monkeypatch.setattr(leg, "_held_identity", lambda: pytest.fail("waited for an identity nothing needs"))
-    assert _said() is None
+    now = _fake_time(monkeypatch)
+    monkeypatch.setattr(leg, "_token_record", lambda: pytest.fail("waited for an identity nothing needs"))
+    assert leg.run(_payload(source)).stdout is None
+    assert now[0] == 0.0
 
 
 def test_a_launch_by_the_restart_script_is_checked_with_the_setting_off(pending, monkeypatch) -> None:
@@ -144,12 +150,12 @@ def test_a_check_that_raises_on_a_continuation_launch_says_refused(pending, monk
     assert _said() is None
 
 
-def test_the_hook_is_its_own_startup_entry_and_session_start_no_longer_carries_it() -> None:
+def test_the_hook_is_its_own_startup_and_resume_entry_and_session_start_no_longer_carries_it() -> None:
     """Its own output: the file and the session guidance together would pass the cap on one hook's context."""
     groups = json.loads((REPO / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
     [group] = [g for g in groups for h in g["hooks"] if h["args"][-1] == "continuation-check"]
-    assert group["matcher"] == "startup"
-    [hook] = [h for h in group["hooks"] if h["args"][-1] == "continuation-check"]
+    assert group["matcher"] == "startup|resume"
+    [hook] = group["hooks"]  # alone: a resume must not run the startup-only version and connect hooks
     assert hook["args"][-2].endswith("hooks/scripts/nx_hook_shim.py")
     assert hook["timeout"] >= 30 + leg.BIND_WAIT_S
     assert entry.VERB_TABLE["continuation-check"] == "nexus.hooks.continuation_verify"

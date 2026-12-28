@@ -174,7 +174,12 @@
               "mcp-connect-wait"
             ],
             "timeout": 50
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume",
+        "hooks": [
           {
             "type": "command",
             "command": "uv",
