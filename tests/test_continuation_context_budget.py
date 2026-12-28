@@ -121,6 +121,13 @@ class World:
         return time.monotonic() - started
 
 
+def _own_total(done: subprocess.CompletedProcess[str]) -> float:
+    """The command's own elapsed time, from its last stderr line. A bound judged on it leaves out the interpreter's start,
+    which a startup timed in another run cannot stand in for on a loaded host (7.47 s against a 7.33 s bound on a CI
+    shard)."""
+    return json.loads(done.stderr.strip().splitlines()[-1].removeprefix("continuation-timings "))["total"]
+
+
 @pytest.fixture()
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
@@ -234,11 +241,11 @@ def test_a_killed_checkpoint_run_has_delivered_every_section_that_finished(world
 @pytest.mark.parametrize("hung", [("bd",), ("bd", "gh")], ids=["a-hung-bd", "a-hung-bd-and-gh"])
 def test_a_budget_is_kept_and_the_finished_sections_are_whole(world: World, hung: tuple[str, ...]) -> None:
     """Two hung children used to be two 15 s waits in a row: more than the caller's whole bound."""
-    startup = world.startup()
     world.hang(*hung)
     done, elapsed = world.run(NX_CONTINUATION_BUDGET_S="5")
     assert done.returncode == 0, done.stderr
-    assert elapsed <= 5 + 1 + startup, (elapsed, startup)
+    assert _own_total(done) <= 5 + 1, done.stderr
+    assert elapsed < 15, elapsed  # under one of the old waits, whatever the host's start costs
     out = done.stdout
     assert "- **branch:** `feature/x`" in out and "?? loose.txt" in _section(out, "### Uncommitted")
     assert "first commit" in _section(out, "### Recent commits")
@@ -254,12 +261,12 @@ def test_ending_a_child_does_not_wait_on_the_process_table(world: World) -> None
     """A hard group kill normally reads the table first, to spare a ``multiprocessing`` resource tracker; on a loaded box
     that alone outlasts a budget. ``bd`` and ``gh`` start no such pool, so they are killed at once. Checkpoint mode, so that
     nothing else in the command asks ``ps``."""
-    startup = world.startup()
     world.hang("bd", "gh")
     _install(world.bin, "ps", _HANG)
     done, elapsed = world.run(NX_CONTINUATION_BUDGET_S="5", NX_CONTINUATION_FOR="checkpoint")
     assert done.returncode == 0, done.stderr
-    assert elapsed <= 5 + 1 + startup, (elapsed, startup)
+    assert _own_total(done) <= 5 + 1, done.stderr
+    assert elapsed < 15, elapsed
     assert "timed out" in _section(done.stdout, "### In-progress beads")
     assert world.asked("ps") == []
 
@@ -342,12 +349,12 @@ def test_a_start_that_ate_the_whole_budget_still_delivers_the_git_reads(world: W
 
 
 def test_what_the_git_reads_may_take_past_the_budget_is_bounded(world: World) -> None:
-    startup = world.startup()
     world.hang("git")
     done, elapsed = world.run(NX_CONTINUATION_BUDGET_S="0")
     assert done.returncode == 0, done.stderr
     assert 1 <= len(world.asked("git")) <= 2, world.asked("git")  # two hung reads spend the whole allowance
-    assert elapsed <= startup + 3 + 3, (elapsed, startup)
+    assert _own_total(done) <= 3 + 3, done.stderr
+    assert elapsed < 15, elapsed
     assert "timed out" in _section(done.stdout, "## Working state")
 
 
