@@ -79,7 +79,7 @@ def test_what_arrived_is_kept_when_something_else_still_holds_the_pipe(
     finally:
         if pid_file.exists():
             try:
-                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGTERM)
             except OSError:
                 pass
 
