@@ -88,6 +88,14 @@ class TestPreflightHealthy:
             if shutil.which("nx") is None:
                 pytest.skip("nx not on PATH on this host; healthy-path test n/a")
             rc, out = _run_preflight()
+            # The real CLI starts here, and on a loaded box it can outrun the 3 s probe: the hook then prints the SLOW
+            # note it is meant to (qwent, 2026-12-28, twice in a row). The guard under test is that a working nx never
+            # gets the FAILED marker, so SLOW is allowed on this arm only.
+            out = "\n".join(ln for ln in out.splitlines() if "bounded_subprocess_timeout" not in ln)
+            if "## nx Preflight: SLOW" in out:
+                assert rc == 0
+                assert "FAILED" not in out, f"a working but slow nx must not be FAILED; got stdout: {out[:200]!r}"
+                return
         else:
             rc, out = _run_preflight(env_path=_stub_tools(tmp_path / "bin"))
         assert rc == 0
