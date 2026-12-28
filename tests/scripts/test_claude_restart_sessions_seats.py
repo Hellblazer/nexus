@@ -24,6 +24,7 @@ import pytest
 
 from nexus.identity.token_file import TokenFile, identity_dir, token_path, write_token_file
 from tests._restart_identity import hand_over_unverified
+from tests._restart_launch import read_call
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 
@@ -253,7 +254,7 @@ def test_restart_makes_the_seat_before_it_relaunches_under_the_name(crs, nx, mon
     hand_over_unverified(crs, monkeypatch)
     eph = nx.ephemeral("old-sid")
     typed: list[tuple] = []
-    monkeypatch.setattr(crs, "tmux", lambda *a: typed.append((a, list(nx.seats))))
+    monkeypatch.setattr(crs, "tmux", lambda *a: typed.append((read_call(crs, a), list(nx.seats))))
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
     monkeypatch.setattr(crs, "alive", lambda _pid: False)
     fake_clock(crs, monkeypatch)

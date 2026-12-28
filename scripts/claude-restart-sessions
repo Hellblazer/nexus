@@ -5,9 +5,10 @@ Reads ~/.claude/sessions/<pid>.json (session id, name, cwd, tmux pane, idle/busy
 status), optionally updates the plugin marketplaces and plugins first, then, one
 session as soon as it is idle (a busy one holds up no other; the caller's own
 session goes last): exits it (Ctrl-C twice, then SIGTERM if
-needed), and types `claude <its original flags> --resume <current session id>`
-back into the same pane, in the same directory. A repeat of an earlier --channels (or
-development-channel) flag with the same values is dropped from that line, so the flags do
+needed), and runs `claude <its original flags> --resume <current session id>`
+in the same pane, in the same directory: the command is written to a file and the pane is
+typed only the short line that sources it. A repeat of an earlier --channels (or
+development-channel) flag with the same values is dropped from that command, so the flags do
 not pile up one per restart. Once every restart is done, each resumed session gets one
 wake prompt, saying what it was restarted onto and to re-read its board entry: as conexus
 mail with the same origin note and marker as every ask from here when it has the channel
@@ -23,7 +24,8 @@ a native install on macOS or Linux, and answers "Unknown command: /restart" else
 development channel, the session is exited and relaunched as described next. --no-slash-restart always does that.
 
 It always runs detached inside the tmux server (tmux run-shell -b), so it can
-restart the session that started it. Progress goes to ~/.claude/restart-sessions.log.
+restart the session that started it. Progress goes to ~/.claude/restart-sessions.log (mode 0600: it records launch
+commands).
 
 The foreground decides which sessions to restart and writes them to a plan file
 (~/.claude/restart-plans/, mode 0600, pruned after a day), which the detached half is told to read: it restarts
@@ -214,6 +216,7 @@ Usage:
   claude-restart-sessions --skip conexus-b8 --no-update --wait 900
 """
 import argparse
+import contextlib
 import ctypes
 import functools
 import glob
@@ -257,6 +260,17 @@ MARKER_NAME = re.compile(r"[^/]{8}-[0-9a-f]{12}")
 LAST_RUN = Path.home() / ".claude" / "restart-last.json"
 #: Where a run's plan goes: the sessions the foreground decided on, read back by the detached half (one file per run).
 PLAN_DIR = Path.home() / ".claude" / "restart-plans"
+#: Launch commands are written here and the pane is typed only the short line that sources the file (nexus-qu0om).
+#: The pane's shell may still be running its startup files (a respawned pane), and until its line editor is up the
+#: terminal is in canonical mode, which on macOS keeps 1,024 bytes of a line and drops the rest, Enter included. On
+#: 2026-12-27 a launch command of about 2,100 characters was typed into such a shell, so claude never started and the
+#: 8.12.0 restart stalled. tmux delivers the same command whole to a shell that is ready. The invariant: what is typed
+#: stays under 1,024 bytes.
+LAUNCH_DIR = Path.home() / ".claude" / "restart-launch"
+#: Characters of the session's name kept in a launch file's name.
+LAUNCH_NAME_MAX = 40
+#: Seconds the pane's shell has to run a typed launch line before it is typed once more.
+LAUNCH_ACK_S = 5
 #: A plan older than this by its own `created` field is refused, and a plan file older than this is pruned.
 PLAN_MAX_AGE_S = 24 * 3600.0
 #: A plan lists a few dozen sessions; a larger file is not one.
@@ -321,9 +335,18 @@ def nexus_plugins() -> tuple[str, ...]:
 
 
 def log(msg: str) -> None:
-    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    """Print *msg* and append it to LOG.
+
+    The log records launch commands, inline --mcp-config and --settings JSON included, so like a launch file it is
+    readable by this user only. An argument read from a process can hold a byte that is not UTF-8; it is written as a
+    backslash escape, so that no line raises after a session has been exited.
+    """
+    line = f"{time.strftime('%H:%M:%S')} {msg}".encode("utf-8", "backslashreplace").decode("utf-8")
     print(line, flush=True)
-    with LOG.open("a", encoding="utf-8") as fh:
+    with open(LOG, "a", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as fh:
+        if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):  # never a device: LOG pointed at /dev/null stays as it is
+            with contextlib.suppress(OSError):
+                os.fchmod(fh.fileno(), 0o600)  # an earlier run left it 0644
         fh.write(line + "\n")
 
 
@@ -921,6 +944,8 @@ class RelaunchStalled(Exception):
     The 7.96.0 restart WARNed and moved on, exiting six more sessions that could not be brought back
     either; a relaunch that does not come up means whatever is wrong is wrong for the next one too.
     ``session`` is the session dict (id, name, cwd, argv) and ``pane`` where the relaunch was typed.
+    A launch file that cannot be written stops the run the same way, before anything is exited, and
+    carries no session: none was lost.
     """
 
     def __init__(self, message: str, session: dict | None = None, pane: str = "") -> None:
@@ -1082,21 +1107,32 @@ def _drop_plan(path: str) -> None:
         pass
 
 
-def prune_plans(now: float | None = None) -> None:
-    """Remove plan-*.json files in PLAN_DIR older than a day (a run that died before its detached half could delete
-    its plan). Regular files only: a symlink is neither followed nor removed. Never raises."""
+def _prune_old(directory: Path, prefix: str, suffix: str, now: float | None) -> None:
+    """Remove the *prefix*...*suffix* files in *directory* older than a day. Regular files only: a symlink is neither
+    followed nor removed. Never raises."""
     now = time.time() if now is None else now
     try:
-        entries = list(os.scandir(PLAN_DIR))
+        entries = list(os.scandir(directory))
     except OSError:
         return
     for e in entries:
         try:
-            if (e.name.startswith("plan-") and e.name.endswith(".json") and e.is_file(follow_symlinks=False)
+            if (e.name.startswith(prefix) and e.name.endswith(suffix) and e.is_file(follow_symlinks=False)
                     and now - e.stat(follow_symlinks=False).st_mtime > PLAN_MAX_AGE_S):
                 os.unlink(e.path)
         except OSError:
             pass
+
+
+def prune_plans(now: float | None = None) -> None:
+    """Remove plan-*.json files in PLAN_DIR older than a day (a run that died before its detached half could delete
+    its plan)."""
+    _prune_old(PLAN_DIR, "plan-", ".json", now)
+
+
+def prune_launch_files(now: float | None = None) -> None:
+    """Remove launch files in LAUNCH_DIR older than a day. One that ran removed itself; what is left never did."""
+    _prune_old(LAUNCH_DIR, "", ".sh", now)
 
 
 def load_plan(path: str) -> tuple[tuple[str, int], list[dict], int]:
@@ -1468,6 +1504,13 @@ def restart(s: dict, handoff: str = "") -> bool:
             return False
         log(f"{name}: /restart not taken ({why}); exiting and resuming instead")
     cmd = relaunch_command(s, fresh=bool(handoff), first_prompt=first)
+    # Written before anything is exited: a file that cannot be written leaves the session running.
+    try:
+        launch = write_launch_file(cmd, name)
+    except OSError as e:
+        raise RelaunchStalled(f"{name}: its launch file could not be written ({e}); left running, "
+                              f"not restarted") from e
+    log(f"{name}: launch command for pane {s['pane']}: {cmd}")  # the file removes itself when it runs
     if dev_channel_swapped(s):
         log(f"{name}: relaunching on --channels {PLUGIN_CHANNEL} instead of {DEV_CHANNEL_FLAG} server:nexus, "
             f"whose channel dialog would hold the first prompt")
@@ -1536,8 +1579,7 @@ def restart(s: dict, handoff: str = "") -> bool:
             release_pane(s["pane"], *kept)
     if handoff:
         record_launch(s, "")  # it may bind the seat without ever registering a session file
-    tmux("send-keys", "-t", pane, "-l", cmd)
-    tmux("send-keys", "-t", pane, "Enter")
+    type_launch(pane, launch, name)
     # A fresh start registers slower than a resume (a new transcript, hooks, MCP servers);
     # on 2026-10-30 one took over 60 s and was left empty with no handoff fed.
     for _ in range(180 if handoff else 60):
@@ -1861,6 +1903,57 @@ _live_session_ids = functools.partial(_RC._live_session_ids, _HOST)
 revive_plan = functools.partial(_RC.revive_plan, _HOST)
 hold_for_reboot = functools.partial(_RC.hold_for_reboot, _HOST)
 _write_handoffs = functools.partial(_RC._write_handoffs, _HOST)
+
+
+def write_launch_file(cmd: str, name: str) -> Path:
+    """Write *cmd* to a private file under LAUNCH_DIR, for the pane's shell to source, and return its path.
+
+    Sourced, the command runs as if typed (same shell, cwd change, env prefix). Before it, the file removes itself
+    (an open file stays readable after unlink), which is how type_launch knows the line ran, and it discards the
+    terminal's pending input: a line typed a second time while the shell was still starting would otherwise reach
+    claude as its first prompt. The flush runs with -I: it runs in the pane's directory, whose modules it must not
+    import.
+    """
+    LAUNCH_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:LAUNCH_NAME_MAX] or "session"
+    path = LAUNCH_DIR / f"{safe}-{uuid.uuid4().hex[:12]}.sh"
+    flush = f"{shlex.quote(sys.executable)} -I -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(f"command rm -f {shlex.quote(str(path))}\n{flush}\n{cmd}\n")
+    return path
+
+
+def sourced_launch_line(path: Path) -> str:
+    """The line typed into a pane to run the launch file at *path*."""
+    return f". {shlex.quote(str(path))}"
+
+
+def _launch_ran(path: Path) -> bool:
+    """Wait up to LAUNCH_ACK_S for the launch file at *path* to remove itself."""
+    for _ in range(LAUNCH_ACK_S):
+        if not path.exists():
+            return True
+        time.sleep(1)
+    return not path.exists()
+
+
+def type_launch(pane: str, path: Path, name: str) -> None:
+    """Type the line that runs *path* into *pane*, and see that its shell ran it.
+
+    A file still there after LAUNCH_ACK_S means the line was lost or spoiled (a startup prompt that took its first
+    key), or the shell is not ready yet: the pane's line is cleared (C-u) and typed once more. Still there after
+    that, it is logged, and the caller's wait for a session file decides.
+    """
+    for again in (False, True):
+        if again:
+            log(f"{name}: pane {pane} has not run {path} after {LAUNCH_ACK_S}s; clearing its line and typing it again")
+            tmux("send-keys", "-t", pane, "C-u")
+        tmux("send-keys", "-t", pane, "-l", sourced_launch_line(path))
+        tmux("send-keys", "-t", pane, "Enter")
+        if _launch_ran(path):
+            return
+    log(f"WARN {name}: pane {pane} has not run the launch file {path} although its line was typed twice")
 
 
 def ask_line(s: dict, path: str) -> str:
@@ -3759,6 +3852,7 @@ def main() -> int:
         server, skipped_n = None, 0
         if not a.dry_run:
             prune_plans()
+            prune_launch_files()
         if found:  # none: the "no interactive tmux Claude sessions found" answer below stands
             before = len(found)
             server, found, problem = check_server(found, quiet=a.dry_run)
@@ -3956,7 +4050,8 @@ def stop_report(a: argparse.Namespace, found: list[dict], e: RelaunchStalled) ->
             f"bring it back by hand with: {relaunch_command(s)}")
     back = [x for x in found if x["sessionId"] in RESULTS]
     skips = [label(x) for x in [*back, *([s] if s else [])]]
-    log("rerun the rest after that (a ready round first, or add --force): " + rerun_command(a, skips))
+    log(f"rerun the rest{' after that' if s else ''} (a ready round first, or add --force): "
+        + rerun_command(a, skips))
     unnamed = [x for x in [*back, *([s] if s else [])] if not x.get("name")]
     if unnamed:
         log("sessions with no name, skipped above by session id prefix: "
@@ -3967,7 +4062,8 @@ def stop_report(a: argparse.Namespace, found: list[dict], e: RelaunchStalled) ->
     me = getattr(a, "caller_pane", "")
     if me:
         try:
-            msg = f"claude-restart-sessions STOPPED at {label(s) if s else '?'}: relaunch produced no session; see {LOG}"
+            why = f" at {label(s)}: relaunch produced no session" if s else f": {e}"
+            msg = f"claude-restart-sessions STOPPED{why}; see {LOG}"
             tmux_run("display-message", "-d", "20000", "-t", me, msg.replace("#", "##"))  # a message is a format
         except Exception:  # noqa: BLE001 -- a notice that cannot be shown must not hide the stop
             pass

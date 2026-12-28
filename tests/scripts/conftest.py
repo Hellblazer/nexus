@@ -100,6 +100,16 @@ def push_record_nx_stub(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytes
 
 
 @pytest.fixture(autouse=True)
+def _restart_tests_write_launch_files_under_tmp(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """restart() writes the launch command to a file under the script's LAUNCH_DIR, fixed from HOME when the script
+    loads. Every restart test module names its loaded script ``crs``: point that at this test's own directory."""
+    if request.node.path.name.startswith("test_claude_restart") and "crs" in request.fixturenames:
+        monkeypatch.setattr(request.getfixturevalue("crs"), "LAUNCH_DIR", tmp_path / "restart-launch")
+
+
+@pytest.fixture(autouse=True)
 def _restart_tests_reach_no_tmux_server_of_this_machine(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[None]:

@@ -31,6 +31,7 @@ from tests._restart_fake_clock import fake_clock as _fake_clock
 from tests._restart_identity import hand_over_unverified
 from tests._restart_identity import continuation_doc as _continuation_doc
 from tests._restart_identity import identity_stub as _identity_stub
+from tests._restart_launch import read_call, typed_command
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "claude-restart-sessions"
 
@@ -558,7 +559,7 @@ def test_restart_logs_and_types_the_plugin_channel_form_for_a_dev_channel_sessio
     handoff.write_text("# a\n# b\n", encoding="utf-8")
     hand_over_unverified(crs, monkeypatch)
     typed: list[tuple] = []
-    monkeypatch.setattr(crs, "tmux", lambda *a: typed.append(a))
+    monkeypatch.setattr(crs, "tmux", lambda *a: typed.append(read_call(crs, a)))
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
     monkeypatch.setattr(crs, "alive", lambda _pid: False)  # the old pid is already gone
     _fake_clock(crs, monkeypatch)
@@ -2536,6 +2537,7 @@ class FakeTmux:
         self.calls: list[list[str]] = []
         self.kills: list[tuple[int, int]] = []
         self.next_new = 9
+        self.crs = None  # set by _fake_tmux: reads a sourced launch line back into its command
 
     def alive(self, pid: int) -> bool:
         for pane in self.panes.values():
@@ -2597,9 +2599,10 @@ class FakeTmux:
                 if pane.state != "live" or pane.wrapper_alive:  # a dead pane or a dying wrapper takes no keys
                     pane.lost.append(rest[-1])
                     return no() if pane.state != "live" else ok()
-                pane.typed.append(rest[-1])
-                if "--resume" in rest[-1] and pane.registers:
-                    sid = rest[-1].split("--resume ", 1)[1].split()[0]
+                line = typed_command(self.crs, rest[-1])
+                pane.typed.append(line)
+                if "--resume" in line and pane.registers:
+                    sid = line.split("--resume ", 1)[1].split()[0]
                     self.alive_pids.add(NEW_PID)
                     (self.dir / f"{pane.name}-new.json").write_text(json.dumps(
                         {"kind": "interactive", "pid": NEW_PID, "sessionId": sid, "name": pane.name,
@@ -2666,6 +2669,7 @@ def _fake_tmux(crs, monkeypatch, tmp_path: Path, panes: list[_Pane], **kw) -> Fa
     sessions = tmp_path / "sessions"
     sessions.mkdir(exist_ok=True)
     fake = FakeTmux(sessions, panes, **kw)
+    fake.crs = crs
     monkeypatch.setattr(crs, "SESSIONS", sessions)
     monkeypatch.setattr(crs, "LOG", tmp_path / "restart.log")
     monkeypatch.setattr(crs, "save_draft", lambda *_a: ("", ""))
