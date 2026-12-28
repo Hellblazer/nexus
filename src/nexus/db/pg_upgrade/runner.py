@@ -136,13 +136,14 @@ def spawn_program(
     """Spawn an isolated program. The caller owns the returned Windows job until release."""
     if not WINDOWS:
         return subprocess.Popen(
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT,
+            argv_off_cwd(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT,
             start_new_session=True,
         ), None
     # A venv's python.exe may itself spawn a child before assignment. Use the real interpreter.
     python = console_python(getattr(sys, "_base_executable", sys.executable))
     proc = subprocess.Popen(
-        [python, "-I", "-S", "-c", _WINDOWS_LAUNCHER, *argv], cwd=cwd, env=env,
+        argv_off_cwd([python, "-I", "-S", "-c", _WINDOWS_LAUNCHER, *argv_off_cwd(argv)]),
+        cwd=cwd, env=env,
         stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.STDOUT,
         creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
     )
@@ -193,7 +194,7 @@ def run_program(
         return text.replace(password, "***") if password else text
 
     try:
-        proc, job = spawn_program(argv_off_cwd(argv), cwd=cwd, env=env, stdout=subprocess.PIPE)
+        proc, job = spawn_program(argv, cwd=cwd, env=env, stdout=subprocess.PIPE)
     except OSError as exc:
         raise ProgramFailed(f"{name} could not start: {exc}") from None
     try:

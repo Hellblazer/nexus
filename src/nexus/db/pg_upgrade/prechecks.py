@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import stat
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +60,6 @@ _UPGRADE_TOOLS: tuple[str, ...] = (
 #: rollback's source check also runs (``postgres``, ``pg_controldata``). pg_upgrade and vacuumdb run from the 19 tree.
 _SOURCE_TOOLS: tuple[str, ...] = ("postgres", "pg_controldata", "pg_resetwal")
 _QUERY_TIMEOUT_S: float = 60.0
-_MOUNTINFO = Path("/proc/self/mountinfo")
 _MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 _PREPARED_SQL = "SELECT gid || ' (database ' || database || ')' FROM pg_catalog.pg_prepared_xacts ORDER BY 1"
@@ -107,7 +107,9 @@ def tree_bytes(root: Path) -> int:
 
 def read_mountinfo() -> str:
     """This process's mount table (Linux)."""
-    return os.fsdecode(_MOUNTINFO.read_bytes())
+    if sys.platform == "win32":
+        raise OSError("Windows has no Linux mount table")
+    return os.fsdecode(Path("/proc/self/mountinfo").read_bytes())
 
 
 def mount_targets(mountinfo: str) -> frozenset[str]:

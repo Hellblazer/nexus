@@ -255,7 +255,7 @@ def test_copy_detection_includes_contained_windows_command() -> None:
     command = ["python.exe", "-I", "-S", "-c", "launcher", "pg_upgrade.exe", "--copy"]
     assert _is_pg_upgrade_copy(command)
     assert not _is_pg_upgrade_copy([*command[:-1], "--check"])
-    assert not _is_pg_upgrade_copy(["pg_ctl.exe", "start"])
+    assert not _is_pg_upgrade_copy(["pg_ctl.exe", "status"])
 
 
 def test_windows_worker_must_be_the_recorded_launchers_pg_upgrade(tmp_path: Path) -> None:

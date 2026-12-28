@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from nexus.daemon.service_registry import pid_running
-from nexus.db.pg_upgrade import engine_smoke, runner, start_fence
+from nexus.db.pg_upgrade import engine_smoke, prechecks, runner, start_fence
 from nexus.db.pg_upgrade.state import MigrationStateError
 from tests._module_seam import setattr_in
 
@@ -125,3 +125,23 @@ def test_junction_never_opened_as_data(tmp_path, operation):
         else:
             start_fence.live_server(data)
     assert version.read_text(encoding="utf-8") == "19"
+
+
+def test_windows_mount_reader_never_opens_proc(monkeypatch):
+    setattr_in(monkeypatch, prechecks, "sys.platform", "win32")
+    with pytest.raises(OSError, match="mount table"):
+        prechecks.read_mountinfo()
+
+
+def test_direct_windows_spawn_resolves_child_before_launcher(tmp_path, monkeypatch):
+    resolved = str(tmp_path / "pg_ctl.exe")
+    monkeypatch.setattr(runner, "WINDOWS", True)
+    monkeypatch.setattr(runner, "argv_off_cwd", lambda argv: [resolved, *argv[1:]] if argv[0] == "pg_ctl" else argv)
+
+    def launch(argv, **kwargs):
+        assert argv[-2:] == [resolved, "--version"]
+        raise OSError("checked launch")
+
+    setattr_in(monkeypatch, runner, "subprocess.Popen", launch)
+    with pytest.raises(OSError, match="checked launch"):
+        runner.spawn_program(["pg_ctl", "--version"], cwd=tmp_path, env={}, stdout=subprocess.PIPE)
