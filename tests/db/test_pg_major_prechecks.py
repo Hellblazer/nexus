@@ -30,11 +30,7 @@ from nexus.db.pg_upgrade import prechecks as pc
 from nexus.db.pg_upgrade import state
 from tests import _engine_substrate as substrate
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="the migration refuses Windows (D4), and its fake trees and socket-only cluster are POSIX",
-)
-
+_EXE = ".exe" if sys.platform == "win32" else ""
 GIB = 1024**3
 #: pg_upgrade itself and what it checks its new binary directory for besides initdb, pg_ctl and psql
 #: (``check_bin_dir`` in PostgreSQL 19's ``exec.c``).
@@ -83,7 +79,7 @@ def _tree(root: Path, extensions: dict[str, str], *, archive: bytes, more_tools:
     bin_dir = root / "bundle" / "bin"
     bin_dir.mkdir(parents=True)
     bins = pg_provision.PgBinaries.from_dir(bin_dir)
-    for path in (bins.initdb, bins.pg_ctl, bins.psql, bins.createdb, *(bin_dir / name for name in more_tools)):
+    for path in (bins.initdb, bins.pg_ctl, bins.psql, bins.createdb, *(bin_dir / f"{name}{_EXE}" for name in more_tools)):
         path.write_text("")
     share = root / "bundle" / "share" / "postgresql" / "extension"
     share.mkdir(parents=True)
@@ -120,7 +116,7 @@ def world(tmp_path: Path) -> pc.PrecheckInputs:
         environ={},
         euid=1000,
         pinned_tag="engine-service-v1.0.3",
-        platform="linux",
+        platform=sys.platform,
         busy_reason=lambda: None,
         mountinfo=lambda: _ROOT_MOUNT,
         tree_outdated=lambda config, tag: False,
@@ -158,10 +154,25 @@ def test_every_check_is_evaluated_and_reported_together(world: pc.PrecheckInputs
     assert [r.check for r in refusals] == ["root", "override", "tablespaces", "engine_idle", "disk_data", "disk_logs"]
 
 
-def test_windows_is_refused_and_names_the_later_release(world: pc.PrecheckInputs) -> None:
-    # The fake trees hold no .exe, so a win32 run over them also reports the 19 tree; the platform comes first.
-    refusal = pc.run_prechecks(_with(world, platform="win32", euid=None))[0]
-    assert refusal.check == "platform" and "later release" in refusal.remedy
+def test_windows_checks_both_native_tool_sets(world: pc.PrecheckInputs) -> None:
+    windows = _with(world, platform="win32", euid=None)
+    if sys.platform == "win32":
+        # Leave the native extraction markers and standard tools in place.
+        for tree in (world.config_dir / "pg-bundle", world.next_tree):
+            (tree / "bundle/bin/postgres.exe").rename(tree / "bundle/bin/postgres")
+    assert {r.check for r in pc.run_prechecks(windows)} == {"source_tree", "target_tree"}
+    for tree in (world.config_dir / "pg-bundle", world.next_tree):
+        for tool in (tree / "bundle/bin").iterdir():
+            # Host extraction detection also requires its native executable names.
+            if tool.suffix != ".exe":
+                tool.with_suffix(".exe").write_bytes(tool.read_bytes())
+    assert pc.run_prechecks(windows) == ()
+
+
+def test_junction_on_same_volume_is_not_a_movable_cluster(world, monkeypatch):
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == world.pgdata)
+    refusal = _refused(world, "data_dir_movable")
+    assert "junction" in refusal.reason
 
 
 def test_root_is_refused(world: pc.PrecheckInputs) -> None:
@@ -288,7 +299,7 @@ def test_a_staged_bundle_of_another_major_is_refused(world: pc.PrecheckInputs) -
 def test_an_incomplete_19_bundle_is_refused_by_name(world: pc.PrecheckInputs, missing: str) -> None:
     bundle = world.next_tree / "bundle"
     path = (bundle / "share" / "postgresql" / "extension" / "amcheck.control" if missing == "amcheck"
-            else bundle / "bin" / missing)
+            else bundle / "bin" / f"{missing}{_EXE}")
     path.unlink()
     assert missing in _refused(world, "target_tree").reason
 
@@ -464,14 +475,20 @@ def test_the_disk_probes_measure_a_real_directory(tmp_path: Path) -> None:
         pc.tree_bytes(tmp_path / "absent")
 
 
+def _symlink(link: Path, target: Path, *, directory: bool = True) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("this Windows account lacks the symlink privilege")
+        raise
+
+
 def test_a_data_directory_that_is_a_symlink_is_measured_through_it(tmp_path: Path) -> None:
     (tmp_path / "real").mkdir()
     (tmp_path / "real" / "f").write_bytes(b"x" * 100_000)
     link = tmp_path / "postgres"
-    try:
-        link.symlink_to(tmp_path / "real", target_is_directory=True)
-    except OSError:
-        pytest.skip("this account may not create symlinks")
+    _symlink(link, tmp_path / "real")
     assert pc.tree_bytes(link) >= 100_000
 
 
@@ -487,15 +504,25 @@ def test_a_symlinked_directory_the_swap_renames_is_refused(
     path, real = world.config_dir / name, tmp_path / "elsewhere" / name
     real.parent.mkdir()
     path.rename(real)
-    path.symlink_to(real, target_is_directory=True)
+    _symlink(path, real)
     refusal = _refused(world, check)
     assert "symlink" in refusal.reason
     assert str(real.resolve()) in refusal.remedy
 
 
+@pytest.fixture
+def posix_world(world: pc.PrecheckInputs) -> pc.PrecheckInputs:
+    """Simulate POSIX mount rules while keeping the host binaries used for extraction detection."""
+    if sys.platform == "win32":
+        for tree in (world.config_dir / "pg-bundle", world.next_tree):
+            for tool in (tree / "bundle/bin").glob("*.exe"):
+                tool.with_suffix("").touch()
+    return _with(world, platform="linux")
+
+
 @pytest.mark.parametrize(("check", "name"), _RENAMED.items())
-def test_a_mount_point_the_swap_renames_is_refused(world: pc.PrecheckInputs, check: str, name: str) -> None:
-    mounted = world.config_dir / name
+def test_a_mount_point_the_swap_renames_is_refused(posix_world: pc.PrecheckInputs, check: str, name: str) -> None:
+    mounted = posix_world.config_dir / name
 
     def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
         info = os.stat(path, follow_symlinks=follow_symlinks)
@@ -505,19 +532,19 @@ def test_a_mount_point_the_swap_renames_is_refused(world: pc.PrecheckInputs, che
         fields[2] += 1  # st_dev: another filesystem than its parent's
         return os.stat_result(fields)
 
-    refusal = _refused(_with(world, platform="darwin", stat_path=stat_path), check)
+    refusal = _refused(_with(posix_world, platform="darwin", stat_path=stat_path), check)
     assert "mount point" in refusal.reason
     assert str(mounted.resolve()) in refusal.remedy
 
 
 @pytest.mark.parametrize(("check", "name"), _RENAMED.items())
 def test_a_linux_mount_target_on_the_same_filesystem_is_refused(
-    world: pc.PrecheckInputs, tmp_path: Path, check: str, name: str,
+    posix_world: pc.PrecheckInputs, tmp_path: Path, check: str, name: str,
 ) -> None:
     """A bind mount has its parent's device id, so only the mount table shows it."""
     config = tmp_path / "my nexus config"
-    world.config_dir.rename(config)
-    inputs = _with(world, config_dir=config, pgdata=config / "postgres", next_tree=config / "pg-bundle.next")
+    posix_world.config_dir.rename(config)
+    inputs = _with(posix_world, config_dir=config, pgdata=config / "postgres", next_tree=config / "pg-bundle.next")
     table = _mount_table(config / name)
     assert "my\\040nexus\\040config" in table
     refusal = _refused(_with(inputs, mountinfo=lambda: table), check)
@@ -525,10 +552,10 @@ def test_a_linux_mount_target_on_the_same_filesystem_is_refused(
     assert str((config / name).resolve()) in refusal.remedy
 
 
-def test_a_mount_above_below_or_beside_a_renamed_directory_is_not_refused(world: pc.PrecheckInputs) -> None:
-    config = world.config_dir
+def test_a_mount_above_below_or_beside_a_renamed_directory_is_not_refused(posix_world: pc.PrecheckInputs) -> None:
+    config = posix_world.config_dir
     table = _mount_table(config, config / "postgres" / "pg_tblspc", config / "pg-bundle.next", config / "work")
-    assert pc.run_prechecks(_with(world, mountinfo=lambda: table)) == ()
+    assert pc.run_prechecks(_with(posix_world, mountinfo=lambda: table)) == ()
 
 
 def _no_mount_table() -> str:
@@ -537,15 +564,15 @@ def _no_mount_table() -> str:
 
 @pytest.mark.parametrize("mountinfo", [_no_mount_table, lambda: "", lambda: "22 1 8:1\n"])
 def test_a_mount_table_that_cannot_be_read_is_a_refusal(
-    world: pc.PrecheckInputs, mountinfo: Callable[[], str],
+    posix_world: pc.PrecheckInputs, mountinfo: Callable[[], str],
 ) -> None:
-    refusals = pc.run_prechecks(_with(world, mountinfo=mountinfo))
+    refusals = pc.run_prechecks(_with(posix_world, mountinfo=mountinfo))
     assert [r.check for r in refusals] == list(_RENAMED)
     assert all(r.reason.startswith("could not check") for r in refusals)
 
 
-def test_off_linux_the_mount_table_is_not_read(world: pc.PrecheckInputs) -> None:
-    assert pc.run_prechecks(_with(world, platform="darwin", mountinfo=_no_mount_table)) == ()
+def test_off_linux_the_mount_table_is_not_read(posix_world: pc.PrecheckInputs) -> None:
+    assert pc.run_prechecks(_with(posix_world, platform="darwin", mountinfo=_no_mount_table)) == ()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/mountinfo is Linux's")
@@ -559,7 +586,7 @@ def test_a_symlinked_config_directory_is_refused_for_the_recovery_pair_alone(
     """A link above the renamed names moves nothing, but the cutover's recovery pair moves need a regular
     directory, so it is refused here and not after the copy."""
     link = tmp_path / "config-link"
-    link.symlink_to(world.config_dir, target_is_directory=True)
+    _symlink(link, world.config_dir)
     inputs = _with(
         world, config_dir=link, pgdata=link / "postgres", next_tree=link / "pg-bundle.next",
     )
@@ -580,7 +607,7 @@ def test_an_absent_directory_is_left_to_the_checks_that_read_it(world: pc.Preche
 def test_a_17_bundle_without_a_tool_the_migration_runs_from_it_is_refused(
     world: pc.PrecheckInputs, missing: str,
 ) -> None:
-    (world.config_dir / "pg-bundle" / "bundle" / "bin" / missing).unlink()
+    (world.config_dir / "pg-bundle" / "bundle" / "bin" / f"{missing}{_EXE}").unlink()
     refusal = _refused(world, "source_tree")
     assert missing in refusal.reason
     assert "install-binary engine-service-v1.0.3" in refusal.remedy
@@ -637,7 +664,7 @@ def test_an_occupied_retained_copy_name_is_refused_by_path(
     elif kind == "file":
         path.write_text("")
     else:
-        path.symlink_to(tmp_path / "gone")
+        _symlink(path, tmp_path / "gone", directory=False)
     refusal = _refused(world, "retained_copy")
     assert str(path) in refusal.reason and str(path) in refusal.remedy
 
@@ -648,6 +675,8 @@ def test_an_occupied_retained_copy_name_is_refused_by_path(
 @pytest.fixture(scope="module")
 def cluster() -> Iterator[tuple[Path, Path]]:
     """``(pgdata, bin_dir)`` of a running cluster that allows prepared transactions and replication slots."""
+    if sys.platform == "win32":
+        pytest.skip("this cluster connects over a Unix socket in PGDATA")
     with substrate.throwaway_pg_cluster(prefix="nx_prechk_") as pgdata:
         bin_dir = substrate._pg_bin()  # noqa: SLF001 — the bundle the cluster above was made from
         with (pgdata / "postgresql.conf").open("a") as conf:

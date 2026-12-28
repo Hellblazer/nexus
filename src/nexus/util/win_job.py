@@ -302,6 +302,24 @@ def create_job(
         return None
 
 
+def clear_kill_on_close(job: int | None) -> bool:
+    """Let a successfully started server outlive its launcher's job handle.
+
+    Only for a fresh startup job created without CPU or memory limits. The
+    caller still owns the handle and must close it, even on failure.
+    """
+    if not IS_WINDOWS or _kernel32 is None or not job:
+        return False
+    try:
+        info = _JobObjectExtendedLimitInformation()
+        return bool(_kernel32.SetInformationJobObject(
+            job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.pointer(info), ctypes.sizeof(info),
+        ))
+    except (OSError, ctypes.ArgumentError) as exc:
+        _log.debug("win_job_clear_limit_exception", exc_class=type(exc).__name__)
+        return False
+
+
 def terminated_by_limit(job: int | None) -> bool:
     """True when the OS ended a process of *job* for exceeding a job limit
     (``TotalTerminatedProcesses`` > 0). ``False`` off Windows, for a falsy
@@ -373,7 +391,7 @@ def assign_process(job: int | None, pid: int) -> bool:
 
 
 def close_job(job: int | None) -> bool:
-    """Close *job*'s handle, killing every process still assigned to it.
+    """Close *job*'s handle, killing its processes unless :func:`clear_kill_on_close` succeeded.
 
     This IS the tree-kill operation: the job was created with
     ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``, so the last handle closing
@@ -438,6 +456,7 @@ __all__ = [
     "CTRL_BREAK_EVENT",
     "IS_WINDOWS",
     "assign_process",
+    "clear_kill_on_close",
     "close_job",
     "create_job",
     "send_ctrl_break",

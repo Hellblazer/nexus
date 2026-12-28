@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Kill the job process (SIGKILL: no handler, no cleanup) at each phase, then run it again (nexus-3rc7t.15).
+"""Kill the job process (no handler, no cleanup) at each phase, then run it again (nexus-3rc7t.15).
 
 The child runs the real job over :class:`tests.db._pg_major_job_fakes.FakeSteps`; only what is on disk survives
 into the next run.
@@ -19,14 +19,12 @@ from nexus.db.pg_upgrade.state import Phase
 from tests._child_process import kill_if_identity
 from tests.db._pg_major_job_fakes import FakeSteps, make_install, patch_controldata, upgrade
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
-
 _REPO = Path(__file__).resolve().parents[2]
 _CHILD = """
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 from pathlib import Path
 
-from nexus.db.pg_upgrade import cutover, start_fence, state
+from nexus.db.pg_upgrade import cutover, runner, start_fence, state
 from tests.db._pg_major_job_fakes import FakeSteps, patch_controldata, upgrade
 
 root, where = Path(sys.argv[1]), sys.argv[2]
@@ -37,16 +35,21 @@ steps.service = True
 
 
 def die():
-    os.kill(os.getpid(), signal.SIGKILL)
+    # TerminateProcess on Windows. Use a distinct code so an ordinary failure cannot pass.
+    os.kill(os.getpid(), 91 if sys.platform == "win32" else signal.SIGKILL)
 
 
 def die_leaving_a_program_running():
     work = root / "work"
     work.mkdir()
-    program = subprocess.Popen(
-        [sys.executable, "-I", "-c", "import time; time.sleep(120)", str(work)], cwd=work, start_new_session=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    code = ("import os, pathlib, time; pathlib.Path('running').write_text(str(os.getpid())); time.sleep(120)")
+    program, job = runner.spawn_program(
+        [sys.executable, "-I", "-c", code, str(work)], cwd=work, env=dict(os.environ), stdout=subprocess.DEVNULL,
     )
+    deadline = time.monotonic() + 30
+    while not (work / "running").exists() or not (work / "running").read_text():
+        assert time.monotonic() < deadline and program.poll() is None
+        time.sleep(0.05)
     start_fence.record_job_process(root, program.pid, work)
     (root / "program.pid").write_text(str(program.pid))
     die()
@@ -105,7 +108,7 @@ def killed(root: Path, where: str) -> None:
         [sys.executable, "-c", textwrap.dedent(_CHILD), str(root), where], cwd=_REPO, capture_output=True,
         text=True, timeout=120,
     )
-    assert done.returncode == -9, f"{done.returncode}\n{done.stdout}\n{done.stderr}"
+    assert done.returncode == (91 if sys.platform == "win32" else -9), f"{done.returncode}\n{done.stdout}\n{done.stderr}"
 
 
 @pytest.fixture
@@ -202,7 +205,13 @@ def test_the_program_a_killed_run_left_is_stopped_by_the_next(root):
     killed(root, "program:copy")
     pid = int((root / "program.pid").read_text())
     try:
-        assert start_fence._works_in(pid, root / "work")
+        if sys.platform == "win32":
+            # Kill-on-close must reach both the launcher and its already-running child.
+            child = int((root / "work/running").read_text())
+            assert child != pid
+            assert not start_fence.wait_for_exit([pid, child], timeout_s=30)
+        else:
+            assert start_fence._works_in(pid, root / "work")
 
         result = upgrade(root, after_the_crash(root)).run()
 
@@ -212,4 +221,5 @@ def test_the_program_a_killed_run_left_is_stopped_by_the_next(root):
             time.sleep(0.05)
         assert not start_fence.pid_running(pid)
     finally:
-        kill_if_identity(pid, str(root / "work"))
+        if sys.platform != "win32":
+            kill_if_identity(pid, str(root / "work"))

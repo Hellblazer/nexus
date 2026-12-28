@@ -2,7 +2,6 @@
 """Route the managed major upgrade without invoking a live copy job."""
 import inspect
 import json
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,9 +56,6 @@ def job(tmp_path, monkeypatch):
         status=lambda root: SimpleNamespace(phase=None, started_at=None, updated_at=None,
             job_alive=False, retained_until=None, finalize_ready=False, reason="no job", reclaimable_bytes=0),
     )
-    # Exercise the supported dispatch path on every host. The Windows
-    # contract below checks the platform gate before loading the job.
-    monkeypatch.setattr(command, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(command, "_job", lambda: api)
     return api, calls
 
@@ -68,7 +64,10 @@ def invoke(root, *args):
     return CliRunner().invoke(command.pg_upgrade_cmd, ["--config-dir", str(root), *args])
 
 
-def test_default_plan(tmp_path, job):
+@pytest.mark.parametrize("windows", [False, True])
+def test_default_plan(tmp_path, job, windows, monkeypatch):
+    if windows:
+        monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
     result = invoke(tmp_path)
     assert result.exit_code == 0, result.exception
     for word in ("17", "19", "enough space", "875.5 MiB", "1.9 GiB", "1.3 GiB", "estimate", "--apply", "--check-only",
@@ -85,7 +84,10 @@ def test_default_plan(tmp_path, job):
     (["--rollback", "--discard-writes-since-upgrade"], {"discard_writes": True}),
     (["--finalize"], {"backup": None}),
 ])
-def test_dispatch(tmp_path, job, args, expected):
+@pytest.mark.parametrize("windows", [False, True])
+def test_dispatch(tmp_path, job, args, expected, windows, monkeypatch):
+    if windows:
+        monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
     result = invoke(tmp_path, *args)
     assert result.exit_code == 0, result.exception
     assert job[1] == [(tmp_path, expected)]
@@ -198,17 +200,6 @@ def test_refusal(tmp_path, job):
     assert result.exit_code == 1 and "busy" in result.output
 
 
-@pytest.mark.parametrize("args", [[], ["--check-only"], ["--apply"], ["--rollback"], ["--finalize"]])
-def test_windows(tmp_path, monkeypatch, args):
-    (tmp_path / "postgres").mkdir()
-    (tmp_path / "postgres/PG_VERSION").write_text("17\n")
-    if sys.platform != "win32":
-        monkeypatch.setattr(command, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setattr(command, "_job", lambda: pytest.fail("Windows loaded the migration job"))
-    result = invoke(tmp_path, *args)
-    assert result.exit_code == 1 and "Windows" in result.output and "17" in result.output
-
-
 def test_dry_run_does_not_trigger_upgrade_finish(tmp_path, job, monkeypatch):
     calls = []
     monkeypatch.setattr("nexus.upgrade_finish.check_version_transition", lambda *a, **kw: calls.append(a))
@@ -248,7 +239,6 @@ def real(tmp_path, monkeypatch):
     return SimpleNamespace(root=tmp_path, steps=steps)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 def test_apply_then_rollback_through_the_real_job(real):
     applied = invoke(real.root, "--apply")
     assert applied.exit_code == 0, (applied.output, applied.exception)
@@ -271,7 +261,6 @@ def test_apply_then_rollback_through_the_real_job(real):
     assert f"reclaimable {_human_bytes(row['job']['reclaimable_bytes'])}" in shown.output
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 def test_finalize_through_the_real_job_streams_its_lines(real):
     assert invoke(real.root, "--apply").exit_code == 0
     out = invoke(real.root, "--finalize")
@@ -297,7 +286,6 @@ def test_finalize_through_the_real_job_streams_its_lines(real):
     assert all(line in done.output for line in streamed)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 @pytest.mark.parametrize("mode", ["--apply", "--check-only"])
 def test_a_cluster_already_on_19_is_answered_before_anything_starts(real, mode):
     (real.root / "postgres/PG_VERSION").write_text("19\n")

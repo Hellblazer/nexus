@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus.daemon.binary_install import _PG_SIDECAR_NAME, binary_sidecar_path
-from nexus.daemon.binary_lifecycle import well_known_binary_path
+from nexus.daemon.binary_install import _PG_SIDECAR_NAME, binary_sidecar_path, verify_installed_binary
+from nexus.daemon.binary_lifecycle import read_installed_provenance, well_known_binary_path
 from nexus.daemon.storage_service_daemon import engine_launch_argv, stop_storage_service
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.onnx_model_root import service_onnx_models_root
@@ -30,13 +30,19 @@ _PAIR_SUFFIXES = ("", ".next", ".pg17")
 
 
 def _cli_env(home: Path, config: Path) -> dict[str, str]:
-    keep = ("JAVA_HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP")
+    keep = ("JAVA_HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
+            "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "PROGRAMDATA", "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PROCESSOR_IDENTIFIER")
     env = {key: os.environ[key] for key in keep if key in os.environ}
     return {
         **env,
         # The daemon resolves nx on PATH when it launches its supervisor.
         "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH") or os.defpath)),
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData/Roaming"),
+        "LOCALAPPDATA": str(home / "AppData/Local"),
+        "PYTHONUTF8": "1",
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "NEXUS_CONFIG_DIR": str(config),
@@ -83,7 +89,8 @@ class MajorCluster:
     def sql(self, query: str) -> str:
         """Run SQL against the live pair as its bootstrap user."""
         paths = self._bundle_paths()
-        psql = next((path / "psql" for path in paths if (path / "psql").is_file()), None)
+        clients = (pg_provision.PgBinaries.from_dir(path).psql for path in paths)
+        psql = next((path for path in clients if path.is_file()), None)
         if psql is None:
             raise RuntimeError(f"No bundled psql under {self.config}")
         cmd = [
@@ -142,7 +149,8 @@ def _remove_fixture(config_dir: Path) -> None:
                 if (data / "postmaster.pid").is_file():
                     stops.callback(_stop_postmaster, data, dirs)
 
-    stop_and_remove_cluster(dirs[0] / "pg_ctl", config_dir / "postgres", remove_dir=config_dir, run=stop_slots)
+    ctl = pg_provision.PgBinaries.from_dir(dirs[0]).pg_ctl
+    stop_and_remove_cluster(ctl, config_dir / "postgres", remove_dir=config_dir, run=stop_slots)
 
 
 def _stop_postmaster(data: Path, dirs: list[Path]) -> None:
@@ -150,7 +158,7 @@ def _stop_postmaster(data: Path, dirs: list[Path]) -> None:
     matching = next((path for path in dirs if pg_bundle.bundle_major(path) == major), None)
     if matching is None:
         raise RuntimeError(f"No PostgreSQL {major} pg_ctl for the fixture data directory {data}")
-    ctl = str(matching / "pg_ctl")
+    ctl = str(pg_provision.PgBinaries.from_dir(matching).pg_ctl)
     result = pg_provision._run([ctl, "-D", str(data), "status"], check=False, timeout=15)
     if result.returncode == 3:  # stopped, but the pid file can survive an immediate halt
         (data / "postmaster.pid").unlink(missing_ok=True)
@@ -173,7 +181,8 @@ def _set_checksums(source: MajorCluster, enabled: bool) -> None:
     bins = pg_provision.PgBinaries.from_dir(source.source_bin)
     pg_provision._run([str(bins.pg_ctl), "-D", str(data_dir), "-m", "fast", "stop"], timeout=60)
     mode = "--enable" if enabled else "--disable"
-    pg_provision._run([str(bins.bin_dir / "pg_checksums"), "-D", str(data_dir), mode], timeout=120)
+    checksums = bins.bin_dir / f"pg_checksums{bins.pg_ctl.suffix}"
+    pg_provision._run([str(checksums), "-D", str(data_dir), mode], timeout=120)
     pg_provision._start_cluster(bins, data_dir, source.pg_port)
 
 
@@ -187,11 +196,20 @@ def _assert_source(source: MajorCluster, catalog: str, checksums: bool) -> None:
     assert int(source.sql("SELECT count(*) FROM public.databasechangelog;")) > 0
 
 
-def _install_engine(config_dir: Path) -> None:
+def install_released_engine(config_dir: Path) -> None:
     """The engine as ``install-binary`` leaves it: the released binary and its receipt."""
     released = released_engine()
-    shutil.copy2(well_known_binary_path(released), well_known_binary_path(config_dir))
+    receipt = read_installed_provenance(released)
+    if not receipt or receipt.get("tag") != _TARGET_TAG:
+        raise RuntimeError(f"Expected engine {_TARGET_TAG} under {released}")
+    binary, dest = well_known_binary_path(released), well_known_binary_path(config_dir)
+    shutil.copy2(binary, dest)
+    for name in receipt.get("support_files", {}):
+        shutil.copyfile(binary.with_name(name), dest.with_name(name))
     shutil.copyfile(binary_sidecar_path(released), binary_sidecar_path(config_dir))
+    verdict = verify_installed_binary(config_dir)
+    if not verdict.ok:
+        raise RuntimeError(verdict.reason)
 
 
 @contextmanager
@@ -223,7 +241,7 @@ def cluster(tmp_path: Path, assets: MajorAssets, catalog: str, checksums: bool) 
                 pg_provision.provision(config_dir)
             service_dir = config_dir / "service"
             service_dir.mkdir(exist_ok=True)
-            _install_engine(config_dir)
+            install_released_engine(config_dir)
             shutil.copyfile(assets.source, service_dir / assets.source.name)
             shutil.copyfile(assets.source.with_name(_PG_SIDECAR_NAME), service_dir / _PG_SIDECAR_NAME)
         try:

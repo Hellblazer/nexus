@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +19,7 @@ def barrier(marker: Path) -> None:
     pending = marker.with_suffix(".pending")
     pending.write_text(str(os.getpid()), encoding="utf-8")
     pending.replace(marker)
-    signal.pause()
+    threading.Event().wait()
     raise AssertionError("fault child resumed")
 
 
@@ -33,6 +34,11 @@ def crash_at(
     assert not marker.exists()
     deadline = time.monotonic() + timeout
     log = marker.with_suffix(".log")
+    # Like multiprocessing on Windows, bypass the venv redirector so that
+    # the process we kill is the interpreter waiting at the barrier.
+    if sys.platform == "win32" and argv[0] == sys.executable and sys.prefix != sys.base_prefix:
+        env = {**env, "__PYVENV_LAUNCHER__": sys.executable}
+        argv = [sys._base_executable, *argv[1:]]
     with (
         log.open("wb") as output,
         subprocess.Popen(
@@ -57,7 +63,7 @@ def crash_at(
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=15)
-        assert proc.returncode == -signal.SIGKILL
+        assert proc.returncode == (1 if sys.platform == "win32" else -signal.SIGKILL)
 
 
 def copy_started(config: Path) -> bool:
@@ -75,23 +81,85 @@ def copy_started(config: Path) -> bool:
 
 
 def _is_pg_upgrade_copy(argv: object) -> bool:
-    return isinstance(argv, (tuple, list)) and Path(argv[0]).name == "pg_upgrade" and "--check" not in argv
+    if not isinstance(argv, (tuple, list)) or "--check" in argv:
+        return False
+    # The Windows job contains a launcher, then the actual command.
+    return any(Path(arg).name in {"pg_upgrade", "pg_upgrade.exe"} for arg in argv)
+
+
+def _copy_worker(
+    launcher: int, exe: Path, processes: list[tuple[int, int]], image: Callable[[int], Path | None],
+) -> int:
+    matches = [pid for pid, parent in processes if parent == launcher and image(pid) == exe]
+    assert len(matches) == 1, f"expected one pg_upgrade child of {launcher}, found {matches}"
+    # pg_upgrade.exe may re-exec itself with a restricted token on Windows.
+    # Its original process waits for the second one to do the actual copy.
+    leader = matches[0]
+    children = [pid for pid, parent in processes if parent == leader and image(pid) == exe]
+    assert len(children) <= 1, f"ambiguous pg_upgrade workers of {leader}: {children}"
+    return children[0] if children else leader
+
+
+def _windows_copy(marker: Path, *, kill_leader: bool) -> Callable[[subprocess.Popen], bool]:
+    """Suspend the real pg_upgrade inside the CLI's kill-on-close job. Windows
+    copies with threads, so the process pair is the recorded Python launcher
+    and its pg_upgrade child. Killing only the launcher must leave the copy
+    alive until we kill the CLI and the kernel closes its job handle.
+    """
+    import _winapi  # noqa: PLC0415
+    import ctypes  # noqa: PLC0415
+
+    from nexus._install import winproc_core  # noqa: PLC0415
+
+    api = winproc_core.ctypes_win_info_api()
+    suspend = ctypes.WinDLL("ntdll").NtSuspendProcess
+    suspend.argtypes = [ctypes.c_void_p]
+    suspend.restype = ctypes.c_long
+
+    def freeze(proc: subprocess.Popen) -> bool:
+        exe = next(Path(arg).with_suffix(".exe") for arg in proc.args if Path(arg).stem == "pg_upgrade")
+        processes = api.snapshot()
+        assert processes is not None
+        worker = _copy_worker(
+            proc.pid, exe, processes, lambda pid: Path(winproc_core.process_image_path(pid, api)),
+        )
+        parent = dict(processes)[worker]
+        if parent != proc.pid:
+            assert winproc_core.parent_pid(parent, api) == proc.pid
+            assert Path(winproc_core.process_image_path(parent, api)) == exe
+        # Check identity on the same handle used to suspend the child.
+        # PROCESS_SUSPEND_RESUME | PROCESS_QUERY_INFORMATION
+        handle = _winapi.OpenProcess(0x0800 | 0x0400, False, worker)
+        try:
+            assert api.parent_pid(handle) == parent and Path(api.image_path(handle) or "") == exe
+            status = suspend(handle)
+            assert status == 0, f"could not suspend pg_upgrade pid {worker}: {status:#x}"
+        finally:
+            _winapi.CloseHandle(handle)
+        if kill_leader:
+            proc.kill()
+            assert proc.wait(timeout=15) == 1
+        chain = [worker] if parent == proc.pid else [parent, worker]
+        marker.with_suffix(".worker").write_text(json.dumps(chain), encoding="ascii")
+        return True
+
+    return freeze
 
 
 def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Popen], bool]) -> None:
     """Run *act* on pg_upgrade mid copy, once the job has recorded it, then stop at the barrier when it says it did
     its work. After the record, so the recovery and the test can both name the process group."""
-    from nexus.db.pg_upgrade import start_fence  # noqa: PLC0415
+    from nexus.db.pg_upgrade import runner, start_fence  # noqa: PLC0415
 
-    original = subprocess.Popen
+    original = runner.spawn_program
     record = start_fence.record_job_process
     copies: dict[int, subprocess.Popen] = {}
 
-    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen:
-        proc = original(*args, **kwargs)
+    def launch(*args: Any, **kwargs: Any) -> tuple[subprocess.Popen, int | None]:
+        proc, job = original(*args, **kwargs)
         if _is_pg_upgrade_copy(proc.args):
             copies[proc.pid] = proc
-        return proc
+        return proc, job
 
     def recorded(root: Path, pid: int, cwd: Path) -> None:
         record(root, pid, cwd)
@@ -104,7 +172,7 @@ def _at_recorded_copy(config: Path, marker: Path, act: Callable[[subprocess.Pope
             time.sleep(0.01)
         raise AssertionError("missed pg_upgrade copy")
 
-    subprocess.Popen = launch  # type: ignore[misc,assignment]
+    runner.spawn_program = launch
     start_fence.record_job_process = recorded
 
 
@@ -220,6 +288,8 @@ def main() -> None:
             engine_smoke.verified_sql_groups = interrupt
         else:
             engine_smoke.smoke_live = observe_live(engine_smoke, point, marker)
+    elif sys.platform == "win32" and point in {"copy", "copy_alive"}:
+        _at_recorded_copy(config, marker, _windows_copy(marker, kill_leader=point == "copy"))
     elif point == "copy":
         _interrupt_copy(config, marker)
     elif point == "copy_alive":

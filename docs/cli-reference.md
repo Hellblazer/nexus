@@ -4620,7 +4620,7 @@ It is opt-in on purpose and is never part of the default sweep or `--json`: it s
 
 The rows below are written up at length because their remedies are not obvious from the row text.
 
-**PostgreSQL major upgrade.** On a local Linux or macOS install, `nx doctor` warns while the cluster still uses PostgreSQL 17 and names `nx upgrade` or a `nx daemon service pg-upgrade` preview; while a retained PostgreSQL 17 copy holds disk after the upgrade, with the `--finalize` step that removes it once `nx backup` has run on PostgreSQL 19; and while an upgrade is recorded part way. On Windows it warns that the PostgreSQL 19 migration is not available there yet.
+**PostgreSQL major upgrade.** On local Linux, macOS and Windows x64 installations, `nx doctor` offers a preview with `nx daemon service pg-upgrade` while PostgreSQL 17 is in use. It reports interrupted migrations and tells you how to resume or roll back. After migration, it reports the retained 17 copy and explains how to finalize once you have a verified PostgreSQL 19 backup.
 
 **Ownerless writes (nexus-20onx).** `nx doctor`'s "Ownerless writes" row reads the
 engine's `GET /v1/status` counters `ownerless_writes_refused_total` and
@@ -5304,7 +5304,7 @@ still running.
 
 #### From PostgreSQL 17 to 19
 
-On Linux and macOS, use the managed binaries. Omit `--old-bin`. Pass the
+On Linux, macOS and Windows x64, use the managed binaries. Omit `--old-bin`. Pass the
 same `--config-dir DIR` on every invocation if you use a custom directory.
 
 ```

@@ -59,7 +59,7 @@ def _current(root: Path) -> tuple[MigrationState, NextAction]:
         record.tree_path, record.tree_retained_path, record.tree_next_path, root / "service",
     )
     for path in (*paths, root / "service/pg17-retained"):
-        if path.is_symlink() or path.is_mount() or (path.exists() and not path.is_dir()):
+        if path.is_symlink() or path.is_junction() or path.is_mount() or (path.exists() and not path.is_dir()):
             raise IllegalTransition(f"unsafe upgrade path: {path}")
     resolved = [p.resolve() for p in paths]
     if any(p.is_relative_to(q) or q.is_relative_to(p)
@@ -74,7 +74,7 @@ def _rename(root: Path, record: MigrationState, plan: NextAction) -> None:
         state.fsync_dir(parent)
     for step in plan.renames:
         state.record_rename(root, step)
-        if step.target.exists() or step.target.is_symlink():
+        if step.target.exists() or step.target.is_symlink() or step.target.is_junction():
             raise IllegalTransition(f"refusing to replace an occupied directory: {step.target}")
         replace_with_retry(step.source, step.target, raise_original=True)
         state.fsync_dir(step.source.parent)

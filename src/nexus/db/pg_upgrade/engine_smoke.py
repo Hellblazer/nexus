@@ -18,6 +18,7 @@ import structlog
 from nexus._winsec import make_user_dir
 from nexus.config import get_credential, local_embed_profile
 from nexus.daemon.local_engine_env import LOCAL_ENGINE_OPERATOR_ENVS, apply_local_engine_env
+from nexus.daemon.service_registry import request_graceful_stop
 from nexus.daemon.storage_service_daemon import local_engine_launcher
 from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
@@ -25,9 +26,11 @@ from nexus.db.onnx_model_root import ENV_MODEL_DIR, ENV_ORT_NATIVE_DIR, service_
 from nexus.db.pg_upgrade import state
 from nexus.db.pg_upgrade.engine_requests import SmokeResult, check_engine
 from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, QueryRunner
+from nexus.db.pg_upgrade.runner import spawn_program
 from nexus.db.pg_upgrade.validate import SERVING_COLLECTION_SQL, SourceManifest, ValidationVerdict
 from nexus.db.service_endpoint import discover_lease, host_port_url, select_service_token
 from nexus.util.nx_argv import argv_off_cwd
+from nexus.util.process_group import release
 
 _log = structlog.get_logger(__name__)
 
@@ -77,7 +80,20 @@ def _wait_for_port(child: subprocess.Popen[bytes], port_file: Path, log: Path) -
     raise RuntimeError(f"private engine did not bind within {_BIND_SECONDS}s. Log {log}")
 
 
-def _stop(child: subprocess.Popen[bytes]) -> None:
+def _stop(child: subprocess.Popen[bytes], job: int | None) -> None:
+    if job is not None:
+        try:
+            if child.poll() is None:
+                request_graceful_stop(child.pid)
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    _log.warning("pg_major_private_engine_stop_timeout", pid=child.pid)
+        finally:
+            release(job)
+            if child.poll() is None:
+                child.wait(timeout=10)
+        return
     if child.poll() is None:
         child.terminate()
         try:
@@ -122,6 +138,9 @@ def _engine_env(
 ) -> dict[str, str]:
     inherited = ("PATH", "JAVA_HOME", "LANG", "HOME", "LC_ALL", *_PROXY_ENVS, *LOCAL_ENGINE_OPERATOR_ENVS)
     env = {k: os.environ[k] for k in inherited if k in os.environ}
+    if os.name == "nt":
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA") if k in os.environ})
+        env.update(TEMP=str(scratch), TMP=str(scratch))
     env.update({k: credentials[k] for k in _REQUIRED})
     # The live token, not a one-off: the engine stores its hash as the cluster's root token row and rotates the row
     # when a boot presents another, so a random one would be left in the copy that is swapped in.
@@ -141,7 +160,7 @@ def _engine_env(
 
 
 def _require_major(data: Path, major: int) -> None:
-    if data.is_symlink() or (data / "PG_VERSION").read_text(encoding="ascii").strip() != str(major):
+    if data.is_symlink() or data.is_junction() or (data / "PG_VERSION").read_text(encoding="ascii").strip() != str(major):
         raise RuntimeError(f"expected a local PostgreSQL {major} data directory")
 
 
@@ -178,9 +197,9 @@ def smoke_private(
             scratch = Path(tmp)
             env = _engine_env(credentials, pgdata, pg.port, scratch, embedder)
             with tempfile.NamedTemporaryFile(prefix="engine-", suffix=".log", dir=workdir, delete=False) as log:
-                child = subprocess.Popen(
+                child, job = spawn_program(
                     argv_off_cwd(launch(jvm_properties=(f"-Djava.io.tmpdir={scratch}",))), cwd=scratch, env=env,
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                    stdout=log,
                 )
                 try:
                     if on_spawn is not None:
@@ -192,7 +211,7 @@ def smoke_private(
                         raise RuntimeError("private engine exited during the service check")
                     return result
                 finally:
-                    _stop(child)
+                    _stop(child, job)
 
 
 def smoke_live(major: int, *, config_dir: Path, expected_version: str) -> SmokeResult:

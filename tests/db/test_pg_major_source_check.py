@@ -3,16 +3,17 @@
 
 from __future__ import annotations
 
-import os
 import shlex
+import signal
 import stat
+import sys
 import subprocess
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
 
-from nexus.db import pg_bundle
+from nexus.db import pg_bundle, pg_provision
 from nexus.db.pg_upgrade import source_check
 from nexus.db.pg_upgrade.state import MigrationState, Phase
 
@@ -39,6 +40,9 @@ class PgProcesses:
     running: bool = False
     actions: list[str] = field(default_factory=list)
     socket: Path | None = None
+    windows: bool = sys.platform == "win32"
+    port: str = ""
+    interrupt_at: str = ""
 
     def __call__(
         self, argv: list[str], *, env: dict[str, str], **_kwargs: object,
@@ -46,6 +50,7 @@ class PgProcesses:
         exe = Path(argv[0])
         assert exe.parent == pg_bundle.bundle_bin_dir(self.record.tree_path)
 
+        assert exe.suffix == (".exe" if self.windows else "")
         if exe.stem == "pg_controldata":
             self.actions.append("control")
             assert env["LC_ALL"] == "C"
@@ -64,7 +69,8 @@ class PgProcesses:
             assert env["PGREQUIREAUTH"] == "scram-sha-256"
             assert "PGHOSTADDR" not in env
             assert "PGSERVICE" not in env
-            assert str(self.socket) in argv
+            assert argv[argv.index("-h") + 1] == ("127.0.0.1" if self.windows else str(self.socket))
+            assert argv[argv.index("-p") + 1] == self.port
             assert "nexus_admin" in argv
             assert "nexus" in argv
             assert any("SELECT" in part for part in argv)
@@ -72,19 +78,26 @@ class PgProcesses:
 
         assert exe.stem == "pg_ctl"
         action = argv[-1]
+        if action == self.interrupt_at:
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
         if action == "start":
             self.actions.append(action)
             self.running = True
             options = shlex.split(argv[argv.index("-o") + 1])
-            assert "listen_addresses=" in options
             assert "default_transaction_read_only=on" in options
-            socket_option = next(arg for arg in options if arg.startswith("unix_socket_directories="))
-            self.socket = Path(socket_option.split("=", 1)[1])
-            assert stat.S_IMODE(self.socket.stat().st_mode) == 0o700
+            self.port = options[options.index("-p") + 1]
             hba_option = next(arg for arg in options if arg.startswith("hba_file="))
             hba = Path(hba_option.split("=", 1)[1])
-            assert hba.parent == self.socket
-            assert "scram-sha-256" in hba.read_text()
+            self.socket = hba.parent
+            if self.windows:
+                assert self.port not in {"6432", "5432"}
+                assert "listen_addresses=127.0.0.1" in options and "unix_socket_directories=" in options
+                assert hba.read_text().strip() == "host nexus all 127.0.0.1/32 scram-sha-256"
+                assert "data_directory=" + self.record.data_path.as_posix() in options
+            else:
+                assert "listen_addresses=" in options and f"unix_socket_directories={self.socket}" in options
+                assert stat.S_IMODE(self.socket.stat().st_mode) == 0o700
+                assert hba.read_text().strip() == "local nexus all scram-sha-256"
             return subprocess.CompletedProcess(argv, int(self.start_fails), "", _PRIVATE)
         if action == "stop":
             mode = argv[argv.index("-m") + 1]
@@ -98,7 +111,7 @@ class PgProcesses:
 
 @pytest.fixture
 def processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PgProcesses:
-    data = tmp_path / "data"
+    data = tmp_path / "data dir"
     data.mkdir()
     (data / "PG_VERSION").write_text("17\n", encoding="ascii")
     tree = tmp_path / "bundle"
@@ -106,7 +119,7 @@ def processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PgProcesses:
     bin_dir.mkdir(parents=True)
     (tree / ".nx_bundle_extracted").write_text(f"sha256={_DIGEST}\n", encoding="ascii")
     for name in ("initdb", "createdb", "pg_ctl", "pg_controldata", "postgres", "psql"):
-        binary = bin_dir / name
+        binary = bin_dir / (name + (".exe" if sys.platform == "win32" else ""))
         binary.touch(mode=0o700)
     (tmp_path / "pg_credentials").write_text(
         f"NX_DB_ADMIN_USER=nexus_admin\nNX_DB_ADMIN_PASS={_PRIVATE}\nPG_PORT=6432\n",
@@ -117,13 +130,23 @@ def processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PgProcesses:
     )
     fake = PgProcesses(record)
     monkeypatch.setattr(source_check, "run_bounded", fake)
+    monkeypatch.setattr(source_check, "windows_start", fake)
     monkeypatch.setattr(source_check, "_bundle_major", lambda _bin_dir: 17)
     monkeypatch.setenv("PGHOSTADDR", "203.0.113.2")
     monkeypatch.setenv("PGSERVICE", "some-other-cluster")
     return fake
 
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="the PostgreSQL major migration is POSIX-only")
+def test_windows_probe_avoids_live_port_and_stops(tmp_path, processes, monkeypatch):
+    processes.windows = True
+    bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(processes.record.tree_path), platform="win32")
+    monkeypatch.setattr(source_check, "_verify_bundle", lambda _record: bins)
+    ports = iter([6432, 41441])
+    monkeypatch.setattr(pg_provision, "_find_free_port", lambda: next(ports))
+    source_check.verify_source(tmp_path, processes.record)
+    assert processes.actions == ["control", "start", "query", "fast"]
+    assert processes.port == "41441"
+    assert not processes.running and not processes.socket.exists()
 
 
 def test_verify_source_reconnects_over_private_socket_and_stops(tmp_path: Path, processes: PgProcesses) -> None:
@@ -243,3 +266,19 @@ def test_failed_shutdown_never_counts_as_verified(tmp_path: Path, processes: PgP
         source_check.verify_source(tmp_path, processes.record)
 
     assert processes.actions == ["control", "start", "query", "fast", "immediate"]
+
+
+@pytest.mark.parametrize("moment", ["start", "stop"])
+def test_windows_probe_defers_ctrl_c_until_stopped(tmp_path, processes, monkeypatch, moment):
+    processes.windows = True
+    processes.interrupt_at = moment
+    bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(processes.record.tree_path), platform="win32")
+    monkeypatch.setattr(source_check, "_verify_bundle", lambda _record: bins)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            source_check.verify_source(tmp_path, processes.record)
+        assert processes.actions == ["control", "start", *(["query"] if moment == "stop" else []), "fast"]
+        assert not processes.running and not processes.socket.exists()
+    finally:
+        signal.signal(signal.SIGINT, previous)

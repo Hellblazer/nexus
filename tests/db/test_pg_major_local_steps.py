@@ -2,14 +2,13 @@
 """The programs the 17 to 19 job runs, with their exact arguments and environment, and what
 :class:`nexus.db.pg_upgrade.local_steps.LocalSteps` refuses (nexus-3rc7t.15).
 
-The real ``run_program`` runs; only the process it spawns is replaced, by a recorder. No PostgreSQL is here.
+The real runner calls a recorder at the process boundary. No PostgreSQL is here.
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import os
-import stat
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -17,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nexus._winsec import owner_only_problem
 from nexus.daemon import binary_lifecycle, storage_service_daemon
 from nexus.daemon.service_registry import ServiceRegistry
 from nexus.db import pg_provision
@@ -25,7 +25,7 @@ from nexus.db.pg_upgrade.local_steps import LocalSteps, settings_not_carried
 from nexus.db.pg_upgrade.runner import ProgramFailed
 from tests._module_seam import setattr_in
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
+SUFFIX = ".exe" if sys.platform == "win32" else ""
 
 PASSWORD = "s3cret-superuser-pw"  # noqa: S105 - a test value
 PORT = 55432
@@ -43,16 +43,16 @@ class Programs:
         self.answer: Callable[[list[str]], tuple[int, str]] = lambda argv: (0, "")
 
     def named(self, name: str) -> list[SimpleNamespace]:
-        return [call for call in self.calls if Path(call.argv[0]).name == name]
+        return [call for call in self.calls if Path(call.argv[0]).stem == name]
 
     def spawn(self, argv: Sequence[str], *, env: dict[str, str], **_kwargs: object) -> "_Process":
         argv = list(argv)
-        call = SimpleNamespace(argv=argv, env=env, pwfile=None, pwfile_mode=None, recorded=None)
+        call = SimpleNamespace(argv=argv, env=env, pwfile=None, pwfile_problem=None, recorded=None)
         for arg in argv:
             if arg.startswith("--pwfile="):
                 pwfile = Path(arg.partition("=")[2])
                 call.pwfile = (pwfile, pwfile.read_text(encoding="utf-8"))
-                call.pwfile_mode = stat.S_IMODE(pwfile.stat().st_mode)
+                call.pwfile_problem = owner_only_problem(pwfile, pwfile.stat().st_mode)
         self.calls.append(call)
         code, output = self.answer(argv)
         return _Process(self, call, code, output)
@@ -78,7 +78,7 @@ def _tree(root: Path, digest: str) -> None:
     bin_dir = root / "bundle" / "bin"
     bin_dir.mkdir(parents=True)
     for name in ("initdb", "pg_ctl", "psql", "createdb", "pg_upgrade", "vacuumdb", "pg_controldata"):
-        (bin_dir / name).write_text("")
+        (bin_dir / (name + SUFFIX)).write_text("")
     (root / ".nx_bundle_extracted").write_text(f"sha256={digest}\n")
 
 
@@ -97,7 +97,9 @@ def root(tmp_path) -> Path:
 @pytest.fixture
 def programs(root, monkeypatch) -> Programs:
     recorder = Programs(root)
-    setattr_in(monkeypatch, runner, "subprocess.Popen", recorder.spawn)
+    ports = iter([PORT, 41111, 41111, 42222])
+    monkeypatch.setattr(pg_provision, "_find_free_port", lambda: next(ports))
+    monkeypatch.setattr(runner, "spawn_program", lambda argv, **kw: (recorder.spawn(argv, **kw), None))
     monkeypatch.delenv("PGPASSWORD", raising=False)
     monkeypatch.setenv("PGHOSTADDR", "10.0.0.1")
     return recorder
@@ -117,15 +119,21 @@ def new_bin(root: Path) -> Path:
 
 
 def upgrade_argv(root: Path, target: Path, *extra: str) -> list[str]:
+    if SUFFIX:
+        old_port = PORT if "-p" in extra else 41111
+        extra = ("-p", str(old_port), "-P", "42222", extra[-1])
     return [
-        str(new_bin(root) / "pg_upgrade"), "-b", str(old_bin(root)), "-B", str(new_bin(root)),
+        str(new_bin(root) / f"pg_upgrade{SUFFIX}"), "-b", str(old_bin(root)), "-B", str(new_bin(root)),
         "-d", str(root / "postgres"), "-D", str(target), "-U", USER, "-j", str(min(4, os.cpu_count() or 1)), *extra,
     ]
 
 
 def assert_password_only_in_the_child_env(call: SimpleNamespace) -> None:
     assert call.env["PGPASSWORD"] == PASSWORD
-    assert [key for key in call.env if key.startswith("PG")] == ["PGPASSWORD"]
+    expected = {"PGPASSWORD": PASSWORD}
+    if Path(call.argv[0]).name == "pg_upgrade.exe":
+        expected["PGHOSTADDR"] = "127.0.0.1"
+    assert {k: v for k, v in call.env.items() if k.startswith("PG")} == expected
     assert not any(PASSWORD in arg for arg in call.argv)
     assert "PGPASSWORD" not in os.environ
 
@@ -157,15 +165,17 @@ def test_the_live_check_only_checks_a_temporary_target(root, steps, programs, mo
         yield
 
     monkeypatch.setattr(local_steps, "unix_socket_to_tcp", bridge)
-    programs.answer = lambda argv: (0, CONTROL.format(checksums=1) if argv[0].endswith("pg_controldata") else "")
+    programs.answer = lambda argv: (0, CONTROL.format(checksums=1) if Path(argv[0]).stem == "pg_controldata" else "")
 
+    ports = iter([PORT, 42222])
+    monkeypatch.setattr(pg_provision, "_find_free_port", lambda: next(ports))
     steps.live_check()
 
     (call,) = programs.named("pg_upgrade")
     target = Path(call.argv[call.argv.index("-D") + 1])
     assert call.argv == upgrade_argv(root, target, "-p", str(PORT), "--check")
     assert target.parent.parent == steps.job_dir and not target.parent.exists()
-    assert sockets == [(f"/tmp/.s.PGSQL.{PORT}", "127.0.0.1", PORT)]
+    assert sockets == ([] if SUFFIX else [(f"/tmp/.s.PGSQL.{PORT}", "127.0.0.1", PORT)])
     assert_password_only_in_the_child_env(call)
 
 
@@ -177,15 +187,16 @@ def test_the_live_check_only_checks_a_temporary_target(root, steps, programs, mo
 ])
 def test_initdb_takes_the_sources_checksum_setting(root, steps, programs, source, flag, other):
     target = root / "postgres.next"
-    programs.answer = lambda argv: (0, CONTROL.format(checksums=source) if argv[0].endswith("pg_controldata") else "")
+    programs.answer = lambda argv: (0, CONTROL.format(checksums=source) if Path(argv[0]).stem == "pg_controldata" else "")
 
     steps.init_target(target)
 
     (call,) = programs.named("initdb")
     assert flag in call.argv and other not in call.argv and "--auth=scram-sha-256" in call.argv
-    assert call.argv[0] == str(new_bin(root) / "initdb") and str(target) in call.argv
+    assert call.argv[0] == str(new_bin(root) / f"initdb{SUFFIX}") and str(target) in call.argv
+    assert call.argv[call.argv.index("--username") + 1] == USER
     pwfile, content = call.pwfile
-    assert (pwfile.parent, content, call.pwfile_mode) == (steps.job_dir, f"{PASSWORD}\n", 0o600)
+    assert (pwfile.parent, content, call.pwfile_problem) == (steps.job_dir, f"{PASSWORD}\n", None)
     assert not pwfile.exists()
     assert "PGPASSWORD" not in call.env and not any(PASSWORD in arg for arg in call.argv)
     assert [row["pid"] for row in call.recorded] == [4242]
@@ -193,10 +204,10 @@ def test_initdb_takes_the_sources_checksum_setting(root, steps, programs, source
 
 def test_a_failed_initdb_leaves_no_password_file(root, steps, programs):
     programs.answer = lambda argv: (
-        (0, CONTROL.format(checksums=1)) if argv[0].endswith("pg_controldata") else (1, "initdb: broke")
+        (0, CONTROL.format(checksums=1)) if Path(argv[0]).stem == "pg_controldata" else (1, "initdb: broke")
     )
 
-    with pytest.raises(ProgramFailed, match="initdb exited 1"):
+    with pytest.raises(ProgramFailed, match=r"initdb(?:\.exe)? exited 1"):
         steps.init_target(root / "postgres.next")
 
     assert not list(steps.job_dir.glob(".pg_pwfile_*"))
@@ -260,10 +271,10 @@ def test_the_copy_gets_its_extension_updates_and_statistics(root, steps, program
     connect = ["-h", "127.0.0.1", "-p", "6000", "-U", USER]
     (script,) = programs.named("psql")
     assert script.argv == [
-        str(new_bin(root) / "psql"), "-X", "-w", "-v", "ON_ERROR_STOP=1", *connect, "-d", "postgres", "-f",
+        str(new_bin(root) / f"psql{SUFFIX}"), "-X", "-w", "-v", "ON_ERROR_STOP=1", *connect, "-d", "postgres", "-f",
         str(steps.job_dir / "update_extensions.sql"),
     ]
-    vacuumdb = [str(new_bin(root) / "vacuumdb"), "-w", *connect, "--all"]
+    vacuumdb = [str(new_bin(root) / f"vacuumdb{SUFFIX}"), "-w", *connect, "--all"]
     assert [call.argv for call in programs.named("vacuumdb")] == [
         [*vacuumdb, "--analyze-in-stages", "--missing-stats-only"], [*vacuumdb, "--analyze-only"],
     ]
@@ -344,7 +355,7 @@ def test_the_source_manifest_is_private_and_can_be_removed(root, steps, monkeypa
     steps.take_manifest()
 
     path = steps.job_dir / "source-manifest.json"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert owner_only_problem(path, path.stat().st_mode) is None
     steps.remove_source_manifest()
     assert not path.exists()
     steps.remove_source_manifest()  # already gone
@@ -373,7 +384,7 @@ def test_include_directives_and_host_rules_the_copy_lacks_are_listed(root, steps
     ]
     written = steps.job_dir / "settings-not-carried.txt"
     assert written.read_text() == "".join(f"{line}\n" for line in listed)
-    assert stat.S_IMODE(written.stat().st_mode) == 0o600
+    assert owner_only_problem(written, written.stat().st_mode) is None
 
     (source / "postgresql.conf").write_text("")
     (source / "pg_hba.conf").write_text("")
@@ -490,3 +501,42 @@ def test_a_named_engine_build_is_not_held_to_the_receipt(steps, engine, monkeypa
     monkeypatch.setenv("NEXUS_SERVICE_JAR", "/somewhere/engine.jar")
 
     assert steps.engine_version_refusal() is None
+
+
+def test_live_check_keeps_the_cluster_if_the_server_did_not_stop(steps, programs, monkeypatch):
+    programs.answer = lambda argv: (0, CONTROL.format(checksums=1))
+    monkeypatch.setattr(local_steps, "unix_socket_to_tcp", lambda *_args: contextlib.nullcontext())
+
+    def failed_stop(data, tree):
+        raise ProgramFailed("still running")
+
+    monkeypatch.setattr(steps, "stop_server", failed_stop)
+    with pytest.raises(ProgramFailed, match="still running"):
+        steps.live_check()
+    (target,) = steps.job_dir.glob("check-*/data")
+    assert target.is_dir()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_windows_upgrade_uses_the_bootstrap_role_and_separate_tcp_ports(root, steps, programs, monkeypatch, live):
+    setattr_in(monkeypatch, local_steps, "sys.platform", "win32")
+    monkeypatch.setattr(runner, "WINDOWS", True)
+    sid = "S-1-5-21-4321"
+    monkeypatch.setattr(pg_provision, "_on_windows", lambda platform=None: True)
+    monkeypatch.setattr("nexus.daemon.service_registry.service_identity", lambda **kw: sid)
+    monkeypatch.setattr(local_steps, "unix_socket_to_tcp", lambda *_: pytest.fail("attempted Unix socket"))
+    programs.answer = lambda argv: (0, CONTROL.format(checksums=1))
+    if live:
+        steps.live_check()
+    else:
+        steps.pg_upgrade(root / "postgres.next", check=False)
+    (call,) = programs.named("pg_upgrade")
+    assert_password_only_in_the_child_env(call)
+    assert call.argv[0] == str(new_bin(root) / "pg_upgrade.exe")
+    assert call.argv[call.argv.index("-U") + 1] == pg_provision.windows_superuser_name(sid)
+    assert call.argv[call.argv.index("-p") + 1] == str(PORT if live else 41111)
+    assert call.argv[call.argv.index("-P") + 1] == str(41111 if live else 42222)
+    if live:
+        (initdb,) = programs.named("initdb")
+        assert initdb.argv[initdb.argv.index("--username") + 1] == pg_provision.windows_superuser_name(sid)
+        assert programs.named("pg_controldata")[0].argv[0] == str(old_bin(root) / "pg_controldata.exe")

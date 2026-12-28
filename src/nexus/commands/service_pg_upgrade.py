@@ -50,9 +50,6 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
     from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415 — defer until invocation
     from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415 — defer until invocation
 
-    if sys.platform == "win32" and not status:
-        raise click.ClickException("This migration does not run on Windows yet. "
-                                   "Until Windows support arrives, keep using the PostgreSQL 17 cluster.")
     job = _job()
     try:
         if status:
@@ -242,7 +239,7 @@ def _name_apply_as_remedy(exc: BaseException, root: Path) -> None:
 @click.option("--config-dir", "config_dir_str", default=None, help="Config directory override.")
 def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_apply: bool, config_dir_str: str | None,
                    rollback: bool, discard: bool, finalize: bool, backup: Path | None) -> None:
-    """Upgrade PostgreSQL 17 to 19 on Linux or macOS. By default print a dry run.
+    """Upgrade PostgreSQL 17 to 19 on Linux, macOS or Windows x64. By default print a dry run.
 
     Below 17, supply --old-bin for the separate upgrade to 17. That path
     holds the storage service's spawn lock until service startup. It refuses

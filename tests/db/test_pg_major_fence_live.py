@@ -24,17 +24,15 @@ from nexus.daemon.pg_bundle_source import install_pg_bundle
 from nexus.daemon.service_registry import StartFencedError, wait_for_exit
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.admin_sql import resolve_admin_credentials
-from nexus.db.pg_upgrade import prechecks, source_check, start_fence
+from nexus.db.pg_upgrade import prechecks, runner, source_check, start_fence
 from nexus.db.pg_upgrade import state as st
 from nexus.db.pg_upgrade.state import Phase
+from nexus.util.process_group import release
 from tests._child_process import integration_pg_conf, pg_data_tempdir, stop_and_remove_cluster
 from tests.db._pg_major_fakes import job_lock
 from tests.db._service_fixture import substrate_cache_root
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major-version job is POSIX only"),
-]
+pytestmark = pytest.mark.integration
 
 #: The last engine release whose default bundle is PostgreSQL 17.
 _PG17_TAG = "engine-service-v0.1.217"
@@ -65,7 +63,11 @@ class Install:
         self.cfg, self.data = cfg, cfg / "postgres"
         self.tree = cfg / "pg-bundle"
         self.tree.mkdir()
-        (self.tree / "bundle").symlink_to(tree / "bundle")
+        if sys.platform == "win32":
+            # Creating a directory symlink on Windows can require elevated privileges.
+            shutil.copytree(tree / "bundle", self.tree / "bundle")
+        else:
+            (self.tree / "bundle").symlink_to(tree / "bundle")
         shutil.copy(tree / pg_bundle._EXTRACT_MARKER, self.tree / pg_bundle._EXTRACT_MARKER)  # noqa: SLF001
         self.digest = pg_bundle._recorded_identity(self.tree).strip().removeprefix("sha256=")  # noqa: SLF001
         # The cached tree's, not the one under cfg: a swapped case renames that away, and teardown needs pg_ctl.
@@ -85,7 +87,7 @@ class Install:
             assert self._run([str(self.bins.pg_ctl), "-D", str(self.data), "-m", "fast", "-w", "stop"]) == 0
 
     def control(self, field: str) -> str:
-        argv = [str(self.bins.bin_dir / "pg_controldata"), str(self.data)]
+        argv = [str(self.bins.bin_dir / f"pg_controldata{self.bins.pg_ctl.suffix}"), str(self.data)]
         out = subprocess.run(
             argv, capture_output=True, text=True, timeout=60, check=True,
             env={**pg_provision._bundle_lib_env(argv, dict(os.environ)), "LC_ALL": "C"},  # noqa: SLF001
@@ -147,15 +149,22 @@ def test_a_dead_job_is_abandoned_and_17_starts_again(install: Install) -> None:
     assert install.running()
     work = install.cfg / "job-work"
     work.mkdir()
-    left = subprocess.Popen(
-        [sys.executable, "-I", "-c", "import time; time.sleep(600)"], cwd=work, start_new_session=True,
+    left, handle = runner.spawn_program(
+        [sys.executable, "-I", "-c", "import time; time.sleep(600)"],
+        cwd=work, env=dict(os.environ), stdout=subprocess.DEVNULL,
     )
     try:
-        start_fence.record_job_process(install.cfg, left.pid, work)
+        try:
+            assert left.poll() is None
+            start_fence.record_job_process(install.cfg, left.pid, work)
+        finally:
+            # A dead Windows CLI loses its sole kill-on-close job handle. POSIX leaves a live group.
+            release(handle)
 
         replace_quiesce_ops.start_pg()
 
         assert wait_for_exit([left.pid], timeout_s=10) == [] or left.poll() is not None
+        assert not start_fence.job_processes_path(install.cfg).exists()
     finally:
         if left.poll() is None:
             left.kill()

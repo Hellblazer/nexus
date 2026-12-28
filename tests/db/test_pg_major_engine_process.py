@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Process boundaries and failure paths of the engine rehearsal."""
-import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from nexus.daemon.service_registry import ServiceRegistry, service_identity
+from nexus.daemon.service_registry import ServiceRegistry, pid_running, service_identity
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke as smoke
 from nexus.db.pg_upgrade.validate import DatabaseManifest, Failure, QueryCase, SourceManifest, ValidationVerdict
@@ -77,11 +77,7 @@ def test_isolated_child_stopped_on_success_and_failure(case, monkeypatch, fail):
             events.append("pg stopped")
 
     def alive():
-        try:
-            os.kill(int(pidfile.read_text()), 0)
-        except ProcessLookupError:
-            return False
-        return True
+        return pid_running(int(pidfile.read_text()))
 
     def probe(port, *, expected_version, token, sql_groups, populated):
         assert (port, expected_version, token) == (32101, "1.0.3", "stable")
@@ -97,18 +93,22 @@ def test_isolated_child_stopped_on_success_and_failure(case, monkeypatch, fail):
     monkeypatch.setenv("NX_SERVICE_URL", "live")
     engine = case["config_dir"].parent / "engine"
     pidfile = engine.parent / "child.pid"
-    engine.write_text(("""#!/bin/sh
-set -eu
-test "$NX_DB_ADMIN_URL" = "jdbc:postgresql://127.0.0.1:32100/nexus"
-test "$NX_DB_URL" = "$NX_DB_ADMIN_URL"
-test "$NX_SERVICE_BIND:$NX_SERVICE_PORT" = "127.0.0.1:0"
-test -z "${NX_SERVICE_URL-}${NX_VOYAGE_API_KEY-}${%s-}"
-test "$NX_ENGINE_LOCAL" = 1
-echo $$ > "$(dirname "$0")/child.pid"
-echo 32101 > "$NX_SERVICE_PORT_FILE"
-exec sleep 30
-""") % pp.SUPERUSER_PASS_KEY)
-    engine.chmod(0o700)
+    engine.write_text("""
+import os, sys, time
+from pathlib import Path
+env = os.environ
+assert env["NX_DB_ADMIN_URL"] == "jdbc:postgresql://127.0.0.1:32100/nexus"
+assert env["NX_DB_URL"] == env["NX_DB_ADMIN_URL"]
+assert (env["NX_SERVICE_BIND"], env["NX_SERVICE_PORT"]) == ("127.0.0.1", "0")
+assert not any(env.get(key) for key in ("NX_SERVICE_URL", "NX_VOYAGE_API_KEY", sys.argv[1]))
+assert env["NX_ENGINE_LOCAL"] == "1"
+Path(__file__).with_name("child.pid").write_text(str(os.getpid()))
+Path(env["NX_SERVICE_PORT_FILE"]).write_text("32101")
+time.sleep(60)
+""")
+    monkeypatch.setattr(smoke, "local_engine_launcher", lambda config: lambda **kw: [
+        sys.executable, "-I", str(engine), pp.SUPERUSER_PASS_KEY,
+    ])
     if fail:
         with pytest.raises(RuntimeError, match="catalog"):
             smoke.smoke_private(**case)

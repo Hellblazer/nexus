@@ -5,18 +5,21 @@ the same function against the real bundle."""
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from nexus.daemon.pg_bundle_probe import probe_bundle
 from nexus.db import pg_provision as pp
+from nexus.db.pg_upgrade import runner
+from nexus.util import process_group
 
 
 def _faked(monkeypatch, *, start=None, stop=None) -> list[list[str]]:
     """The PostgreSQL steps do nothing; returns the ``PG*`` names set at each start."""
     seen: list[list[str]] = []
 
-    def _start(bins, pgdata, port):
+    def _start(bins, pgdata, port, **kw):
         seen.append(sorted(n for n in os.environ if n.startswith("PG")))
         if start is not None:
             start(pgdata)
@@ -92,4 +95,41 @@ def test_nothing_is_left_when_the_superuser_name_cannot_be_resolved(tmp_path, wo
     with pytest.raises(OSError, match="no account name"):
         probe_bundle(_bins(tmp_path), work)
 
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize("outcome", ["pass", "stop-timeout", "start-failure"])
+def test_windows_trial_keeps_its_job_until_after_stop(tmp_path, work, monkeypatch, outcome):
+    """nexus-3rc7t.32. Only pg_ctl start needs the long-lived job. Its children outlive it."""
+    events = []
+    bins = _bins(tmp_path)
+
+    def spawn(cmd, *, cwd, env, stdout):
+        assert cmd[0] == str(bins.pg_ctl) and cmd[-2:] == ["start", "-w"]
+        assert not stdout.closed
+        events.append("spawn")
+        return SimpleNamespace(wait=lambda timeout: 0), 123
+
+    def start(bins, pgdata, port, *, popen):
+        pp._pg_ctl_start_detached(bins, pgdata, port, platform="win32", popen=popen)
+        if outcome == "start-failure":
+            raise RuntimeError("start failed")
+
+    def stop(cmd):
+        events.append("stop")
+        if outcome == "stop-timeout":
+            raise subprocess.TimeoutExpired(cmd, 60)
+
+    _faked(monkeypatch, stop=stop)
+    monkeypatch.setattr(pp, "_start_cluster", start)
+    monkeypatch.setattr(pp, "_psql", lambda *args: events.append("psql"))
+    monkeypatch.setattr(runner, "spawn_program", spawn)
+    monkeypatch.setattr(process_group, "release", events.append)
+    if outcome == "start-failure":
+        with pytest.raises(RuntimeError, match="start failed"):
+            probe_bundle(bins, work)
+        assert events == ["spawn", "stop", 123]
+    else:
+        probe_bundle(bins, work)
+        assert events == ["spawn", "psql", "stop", 123]
     assert list(work.iterdir()) == []

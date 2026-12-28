@@ -20,12 +20,13 @@ def job_lock(config_dir: Path) -> AbstractContextManager[SpawnLockHold]:
 @contextlib.contextmanager
 def child(cwd: Path) -> Iterator[subprocess.Popen]:
     """A process of this test's own, sleeping in *cwd*. Stopped here if nothing under test stopped it."""
+    python = sys._base_executable if sys.platform == "win32" else sys.executable
     proc = subprocess.Popen(
-        [sys.executable, "-I", "-c", "import time; print('up', flush=True); time.sleep(120)"],
+        [python, "-I", "-c", "import time; print('up', flush=True); time.sleep(120)"],
         cwd=cwd, stdout=subprocess.PIPE, start_new_session=True,
     )
     try:
-        assert proc.stdout is not None and proc.stdout.readline() == b"up\n"
+        assert proc.stdout is not None and proc.stdout.readline().splitlines() == [b"up"]
         yield proc
     finally:
         if proc.poll() is None:

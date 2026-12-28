@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from nexus.daemon.service_registry import pid_running
+from nexus.daemon.service_registry import pid_running, wait_for_exit
 from nexus.util.process_group import safe_killpg_group
 from nexus.db.pg_upgrade.source_check import target_identifier
 from tests._child_process import group_alive
@@ -27,10 +27,7 @@ from tests.daemon._major_cluster import cluster
 from tests.daemon._major_fault import crash_at
 from tests.daemon._major_seed import digest, seed
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major-version job is POSIX only"),
-]
+pytestmark = pytest.mark.integration
 _UPGRADE: tuple[str, ...] = ("service", "pg-upgrade")
 _IDENT: str = "SELECT system_identifier FROM pg_control_system()"
 
@@ -93,10 +90,15 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
         }
         assert _state(db)["phase"] == expected[point]
         if point in {"copy", "copy_alive"}:
-            # pg_upgrade leads its own group, so its pid names the group its workers are in too. For "copy" the
-            # leader is already dead and the job's record still names it.
+            # The recorded leader names a POSIX group or the Windows launcher.
             running.extend(_job_processes(db))
             assert len(running) == 1
+            if sys.platform == "win32":
+                workers = json.loads(marker.with_suffix(".worker").read_text(encoding="ascii"))
+                assert workers and all(pid != running[0] and pid_running(pid) for pid in workers)
+                assert pid_running(running[0]) == (point == "copy_alive")
+                running.extend(workers)
+                return
         if point == "copy":
             # A frozen worker is left for the recovery: without this the group check after it could pass idle.
             assert not pid_running(running[0]) and group_alive(running[0])
@@ -126,6 +128,10 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
         marker,
         checkpoint,
     )
+    if sys.platform == "win32" and running:
+        # Windows kills the job on CLI death, before recovery can run.
+        survivors = wait_for_exit(running, timeout_s=15)
+        assert not survivors, f"Windows job survived CLI death: {survivors}"
     return running
 
 
@@ -211,13 +217,13 @@ def test_real_major_upgrade(
             if point in {"swapped", "reverse"}:
                 _cli(db, *_UPGRADE, "--rollback")  # for "reverse", the interrupted one finished
             try:
-                if point == "copy_alive":
+                if point == "copy_alive" and sys.platform != "win32":
                     assert pid_running(orphans[0]), "pg_upgrade did not outlive the killed job"
                 _cli(db, "service", "start")
                 assert not any(group_alive(pid) for pid in orphans), "the recovery left pg_upgrade or a worker running"
             finally:
                 for pid in orphans:
-                    if group_alive(pid):
+                    if sys.platform != "win32" and group_alive(pid):
                         safe_killpg_group(pid)  # this test's own pg_upgrade group, left by a failed recovery
             assert _state(db)["phase"] == "rolled_back"
             if point in {"swapped", "admitted", "reverse"}:

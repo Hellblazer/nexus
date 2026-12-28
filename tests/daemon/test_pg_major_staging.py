@@ -21,6 +21,7 @@ from nexus.daemon import binary_install as b
 from nexus.daemon import pg_bundle_next, pg_bundle_probe
 from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, bundle_source
 from nexus.db import pg_bundle
+from tests._fence_home import _windows_link
 from tests._module_seam import setattr_in
 from tests.daemon._pg_bundle_world import _EXE, _pg_ctl_runs_its_script, _txz, world  # noqa: F401 - fixtures
 
@@ -140,6 +141,55 @@ def test_a_target_other_than_19_is_an_error(world, major):
 
 
 # ── staging ──────────────────────────────────────────────────────────────────
+
+
+def _alias(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        _windows_link(link, target)
+        assert link.is_junction()
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("slot", ["config", "service", "pending", "next", "replaced"])
+def test_staging_refuses_an_alias_before_any_download_or_cleanup(world, trials, slot, dead_pid):
+    """nexus-3rc7t.32. An alias can lead straight to the 17 marker or recovery pair."""
+    _install_17(world)
+    _release(world)
+    cfg = world.cfg
+    service = cfg / "service"
+    marker = world.root / pg_bundle._EXTRACT_MARKER
+    protected = (marker, service / _DEFAULT, service / "nexus-pg.meta.json")
+    before = [file.read_bytes() for file in protected]
+    if slot == "config":
+        cfg = world.work / "alias"
+        link, target = cfg, world.cfg
+    elif slot == "service":
+        link, target = service, service.rename(world.work / "actual-service")
+    elif slot == "pending":
+        link, target = _pending(world), service
+    else:
+        link, target = (_next(world) if slot == "next" else _replaced(world)), world.root
+    _alias(link, target)
+    stale = _left_download(world, f"nx_stage_pg19_{dead_pid}-leftover")
+
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="symlink|junction"):
+        pg_bundle_next.stage_next(cfg, tag=_TAG)
+
+    assert [file.read_bytes() for file in protected] == before
+    assert stale.is_dir() and link.is_dir()
+    assert world.fetched == [] and trials == []
+
+
+@pytest.mark.parametrize("cleanup", [pg_bundle_next.restore_replaced, pg_bundle_next.drop_replaced])
+def test_cleanup_cannot_discard_a_live_bundle_via_the_replaced_slot(world, cleanup):
+    _install_17(world)
+    marker = world.root / pg_bundle._EXTRACT_MARKER
+    original = marker.read_bytes()
+    _alias(_replaced(world), world.root)
+    with pytest.raises(pg_bundle.PgBundleSwapRefused, match="symlink|junction"):
+        cleanup(world.cfg)
+    assert marker.read_bytes() == original
 
 
 def test_staging_puts_a_19_tree_beside_the_17_one_and_changes_nothing_else(world, trials):

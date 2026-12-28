@@ -106,3 +106,17 @@ def test_a_pair_missing_from_the_substrate_cache_is_fetched(
     assert _major_assets.assets().source == service / _NAME
     assert asked == [(_SOURCE, "16\n")]
     assert not (cache / _SOURCE_SLOT / "postgres" / "PG_VERSION").exists()
+
+
+def test_windows_release_pairs(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_major_assets, "current_platform_tag", lambda: "windows-x64")
+    name = "nexus-pg-windows-x64.txz"
+    for slot in (_OLD, _SOURCE_SLOT, _TARGET):
+        service = cache / slot / "service"
+        (service / _NAME).rename(service / name)
+        receipt = service / "nexus-pg.meta.json"
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace("linux-amd64", "windows-x64"), encoding="utf-8")
+    result = _major_assets.assets()
+    assert (result.old, result.source, result.target) == tuple(
+        cache / slot / "service" / name for slot in (_OLD, _SOURCE_SLOT, _TARGET)
+    )

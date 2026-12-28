@@ -14,13 +14,15 @@ import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 import structlog
 
 from nexus.daemon.service_registry import service_identity
 from nexus.db import pg_provision
-from nexus.util.nx_argv import argv_off_cwd
-from nexus.util.process_group import safe_killpg_group
+from nexus.util.nx_argv import argv_off_cwd, console_python
+from nexus.util.process_group import contain, release, safe_killpg_group
+from nexus.util.win_job import CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, IS_WINDOWS as WINDOWS
 
 _log = structlog.get_logger(__name__)
 
@@ -37,7 +39,7 @@ def signals_blocked() -> Iterator[None]:
     """Block the fatal signals while handlers are swapped, so a second signal cannot land between two
     ``signal.signal`` calls (review r2). A pending one is delivered when the mask is restored."""
     mask = getattr(signal, "pthread_sigmask", None)
-    if mask is None:  # no POSIX signal masks (Windows, which the commands refuse anyway)
+    if mask is None:  # no POSIX signal masks (Windows)
         yield
         return
     previous = mask(signal.SIG_BLOCK, FATAL_SIGNALS)
@@ -116,6 +118,52 @@ class ProgramFailed(RuntimeError):
     """A program exited non-zero, timed out or could not start. The message carries the scrubbed tail."""
 
 
+# Only the CLI owns the kill-on-close Job Object. Block the launcher until assignment
+# succeeds, so even an immediate crash cannot leave an uncontained pg_upgrade or JVM.
+# Ignore the group's CTRL_BREAK in the launcher while its child shuts down.
+_WINDOWS_LAUNCHER: str = """
+import signal, subprocess, sys
+signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+if sys.stdin.buffer.read(1) != b'1':
+    sys.exit(1)
+sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))
+"""
+
+
+def spawn_program(
+    argv: Sequence[str], *, cwd: Path, env: dict[str, str], stdout: int | BinaryIO,
+) -> tuple[subprocess.Popen[bytes], int | None]:
+    """Spawn an isolated program. The caller owns the returned Windows job until release."""
+    if not WINDOWS:
+        return subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ), None
+    # A venv's python.exe may itself spawn a child before assignment. Use the real interpreter.
+    python = console_python(getattr(sys, "_base_executable", sys.executable))
+    proc = subprocess.Popen(
+        [python, "-I", "-S", "-c", _WINDOWS_LAUNCHER, *argv], cwd=cwd, env=env,
+        stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.STDOUT,
+        creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+    )
+    job = None
+    try:
+        assert proc.stdin is not None
+        with proc.stdin:
+            job = contain(proc)
+            if job is None:
+                raise ProgramFailed("could not contain the migration program in a Windows Job Object")
+            proc.stdin.write(b"1")
+        return proc, job
+    except BaseException:
+        if job is None:
+            proc.kill()
+        else:
+            release(job)
+        proc.wait(timeout=30)
+        raise
+
+
 def run_program(
     argv: Sequence[str],
     *,
@@ -134,6 +182,10 @@ def run_program(
     """
     name = Path(argv[0]).name
     env = pg_provision._bundle_lib_env(list(argv), pg_env(password))  # noqa: SLF001 - relocatable bundle libraries
+    if WINDOWS and name.lower() == "pg_upgrade.exe":
+        # Both managed clusters listen only on IPv4 loopback. Avoid a
+        # localhost lookup that also offers ::1 to libpq's parallel checks.
+        env["PGHOSTADDR"] = "127.0.0.1"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
 
@@ -141,10 +193,7 @@ def run_program(
         return text.replace(password, "***") if password else text
 
     try:
-        proc = subprocess.Popen(
-            argv_off_cwd(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        proc, job = spawn_program(argv_off_cwd(argv), cwd=cwd, env=env, stdout=subprocess.PIPE)
     except OSError as exc:
         raise ProgramFailed(f"{name} could not start: {exc}") from None
     try:
@@ -167,13 +216,17 @@ def run_program(
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill(proc)
             raise ProgramFailed(f"{name} did not finish within {timeout:.0f} s (log: {log_path})") from None
-        # A server the program left running may hold the pipe open, so the wait for the last lines is bounded.
-        reader.join(timeout=30)
     except BaseException:
-        _kill(proc)
+        if job is None:
+            _kill(proc)
         raise
+    finally:
+        if job is not None:
+            release(job)
+            proc.wait(timeout=30)
+    # A server the program left running may hold the pipe open, so the wait for the last lines is bounded.
+    reader.join(timeout=30)
     if code != 0:
         tail = "\n".join(lines[-25:])
         raise ProgramFailed(f"{name} exited {code} (log: {log_path}):\n{tail}")

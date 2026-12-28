@@ -7,7 +7,7 @@ The record, the locks, the quiesce and the cutover are the real ones; the progra
 """
 from __future__ import annotations
 
-import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +16,7 @@ from structlog.testing import capture_logs
 
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
 from nexus.db.pg_upgrade import engine_smoke, job, prechecks, start_fence, state, validate
+from nexus.db.pg_upgrade.local_steps import LocalSteps
 from tests.db._pg_major_job_fakes import FakeSteps, upgrade
 from tests.db.test_pg_major_job import (  # noqa: F401 - root and steps are fixtures
     archive,
@@ -25,8 +26,6 @@ from tests.db.test_pg_major_job import (  # noqa: F401 - root and steps are fixt
     root,
     steps,
 )
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 
 STAY = "answer n when `nx upgrade` offers the upgrade"
 
@@ -276,3 +275,38 @@ def test_check_only_leaves_the_earlier_check_failure(root, steps):
     assert upgrade(root, steps).run(check_only=True).ok
 
     assert "nexus.ix" in upgrade(root, steps).plan().last_check_failure
+
+
+def test_failed_check_stop_keeps_the_matching_tools_until_retry(root, steps, monkeypatch):
+    def start(target):
+        target.mkdir()
+        steps.running.add(target)
+
+    monkeypatch.setattr(steps, "live_check", lambda: LocalSteps.live_check(steps))
+    monkeypatch.setattr(steps, "_work_dir", lambda: steps.job_dir, raising=False)
+    monkeypatch.setattr(steps, "init_target", start)
+    monkeypatch.setattr(steps, "_pg_upgrade", lambda *a, **kw: "compatible", raising=False)
+    monkeypatch.setattr(steps, "port", lambda: 5432, raising=False)
+    monkeypatch.setattr("nexus.db.pg_upgrade.local_steps.unix_socket_to_tcp", lambda *a: nullcontext())
+    monkeypatch.setattr(steps, "sweep_leftovers", lambda: LocalSteps.sweep_leftovers(steps))
+    steps.job_dir.mkdir(parents=True, exist_ok=True)
+    with monkeypatch.context() as m:
+        def failed_stop(data, tree):
+            raise OSError("still running")
+
+        m.setattr(steps, "stop_server", failed_stop)
+        result = upgrade(root, steps).run(check_only=True)
+    target, = steps.job_dir.glob("check-*/data")
+    assert target in steps.running and (steps.next_tree() / "binary").is_file()
+    assert not result.ok and str(target) in result.message and str(steps.next_tree()) in result.message
+    monkeypatch.setattr(steps, "live_check", lambda: "compatible")
+    assert upgrade(root, steps).run(check_only=True).ok
+    assert target not in steps.running and not target.exists()
+
+
+@pytest.mark.parametrize("check_only", [True, False])
+def test_refused_stage_does_not_touch_unowned_tree(root, steps, check_only):
+    steps.hooks["stage"] = fail("unsafe staging path")
+    with pytest.raises(job.PgUpgradeRefused, match="unsafe staging path"):
+        upgrade(root, steps).run(check_only=check_only)
+    assert "discard_staged" not in steps.names()

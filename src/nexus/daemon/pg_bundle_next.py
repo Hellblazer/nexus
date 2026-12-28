@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +74,24 @@ def replaced_bundle_root(config_dir: Path) -> Path:
     return config_dir / _REPLACED_DIR
 
 
+def _check_staging_paths(config_dir: Path) -> None:
+    """Staging precedes the job's prechecks. Check each parent before looking through it.
+
+    An alias at pg19-pending can overwrite the 17 recovery pair. Either tree slot can send
+    _discard's marker unlink into the live bundle, including during a later recovery.
+    """
+    service = config_dir / "service"
+    for path in (config_dir, service, service / _PENDING_DIR, next_bundle_root(config_dir), replaced_bundle_root(config_dir)):
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(mode) or path.is_junction():
+            raise pg_bundle.PgBundleSwapRefused(
+                f"PostgreSQL staging requires a directory at {path} and cannot follow a symlink or junction."
+            )
+
+
 def staged_is_from(config_dir: Path, tag: str | None) -> bool:
     """True when :func:`stage_next` for *tag* would keep the tree at :func:`next_bundle_root`: its marker records the
     digest of the download held for that release. Reads only; ``False`` when *tag* or anything cannot be read."""
@@ -82,6 +101,7 @@ def staged_is_from(config_dir: Path, tag: str | None) -> bool:
     if tag is None:
         return False
     try:
+        _check_staging_paths(config_dir)
         source = bundle_source(config_dir, tag, target_major=TARGET_MAJOR)
         receipt = config_dir / "service" / _PENDING_DIR / binary_install._PG_SIDECAR_NAME  # noqa: SLF001
         meta = json.loads(receipt.read_text(encoding="utf-8"))
@@ -94,6 +114,7 @@ def staged_is_from(config_dir: Path, tag: str | None) -> bool:
 def restore_replaced(config_dir: Path) -> bool:
     """Put back the tree the last :func:`stage_next` moved aside, over the one it made. ``False`` when there is
     none: what a removal cut short left of one has lost its marker and is removed."""
+    _check_staging_paths(config_dir)
     aside = replaced_bundle_root(config_dir)
     if not (aside / pg_bundle._EXTRACT_MARKER).is_file():  # noqa: SLF001
         _discard(aside)
@@ -106,6 +127,7 @@ def restore_replaced(config_dir: Path) -> bool:
 
 def drop_replaced(config_dir: Path) -> None:
     """Remove the tree the last :func:`stage_next` moved aside."""
+    _check_staging_paths(config_dir)
     _discard(replaced_bundle_root(config_dir))
 
 
@@ -130,6 +152,7 @@ def stage_next(
     from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 - deferred, as above
 
     _refuse_overrides()
+    _check_staging_paths(config_dir)
     tag = tag or binary_install.resolve_service_tag()
     if tag is None:
         raise pg_bundle.PgBundleSwapRefused(

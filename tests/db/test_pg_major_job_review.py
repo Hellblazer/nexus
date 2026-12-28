@@ -35,8 +35,6 @@ from tests.db.test_pg_major_job import (  # noqa: F401 - root, steps and upgrade
     version,
 )
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
-
 
 def published(root: Path) -> dict:
     return read_status(root)
@@ -363,14 +361,26 @@ def test_a_dead_run_that_had_not_copied_keeps_the_copy(root, upgraded, kept):
 
 
 @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads any directory")
-def test_status_answers_when_the_kept_copy_cannot_be_measured(root, upgraded, kept):
+def test_status_answers_when_the_kept_copy_cannot_be_measured(root, upgraded, kept, monkeypatch):
     locked = kept.parent / "base"
     locked.mkdir()
-    locked.chmod(0)
-    try:
+    if sys.platform == "win32":
+        # Windows chmod only controls read-only. Model an ACL refusal at the tree read.
+        measure = job.prechecks.tree_bytes
+
+        def read(path):
+            if path == kept.parent:
+                raise PermissionError(13, "access denied", str(locked))
+            return measure(path)
+
+        monkeypatch.setattr(job.prechecks, "tree_bytes", read)
         found = upgrade(root, upgraded).status()
-    finally:
-        locked.chmod(0o700)
+    else:
+        locked.chmod(0)
+        try:
+            found = upgrade(root, upgraded).status()
+        finally:
+            locked.chmod(0o700)
 
     assert (found.phase, found.reclaimable_bytes) == ("rolled_back", 0)
     assert "cannot be read" in found.reason
@@ -472,7 +482,7 @@ def leftover_process(root) -> Iterator[subprocess.Popen]:
     cwd = root / "work"
     cwd.mkdir()
     proc = subprocess.Popen(  # noqa: S603 - this interpreter
-        [sys.executable, "-c", "import time; time.sleep(120)"], cwd=cwd, start_new_session=True,
+        [getattr(sys, "_base_executable", sys.executable), "-c", "import time; time.sleep(120)"], cwd=cwd, start_new_session=True,
     )
     try:
         start_fence.record_job_process(root, proc.pid, cwd)
@@ -483,7 +493,19 @@ def leftover_process(root) -> Iterator[subprocess.Popen]:
 
 
 @pytest.mark.parametrize("check_only", [False, True])
-def test_a_killed_commands_program_is_stopped_not_just_forgotten(root, steps, leftover_process, check_only):
+def test_a_killed_commands_program_is_stopped_not_just_forgotten(
+    root, steps, leftover_process, check_only, monkeypatch,
+):
+    if sys.platform == "win32":
+        # A live PID outside the dead command's job cannot safely be signalled.
+        monkeypatch.setattr(start_fence, "_STOP_GRACE_S", 0)
+        message = refused(lambda: upgrade(root, steps).run(check_only=check_only), "check" if check_only else "error")
+        assert str(leftover_process.pid) in message
+        assert leftover_process.poll() is None and start_fence.job_processes_path(root).exists()
+        assert steps.sweeps == 0
+        leftover_process.kill()
+        leftover_process.wait(30)
+
     assert upgrade(root, steps).run(check_only=check_only).ok
 
     deadline = time.monotonic() + 30
@@ -625,7 +647,7 @@ def test_finalize_refuses_while_a_server_runs_on_the_17_copy(root, upgraded):
     archive(upgraded, "after.dump", made=record(root).admitted_at + 60)
     retained = root / "postgres.pg17"
     proc = subprocess.Popen(  # noqa: S603 - this interpreter, standing for a server
-        [sys.executable, "-c", "import time; time.sleep(120)"], cwd=retained,
+        [getattr(sys, "_base_executable", sys.executable), "-c", "import time; time.sleep(120)"], cwd=retained,
     )
     try:
         (retained / "postmaster.pid").write_text(f"{proc.pid}\n")

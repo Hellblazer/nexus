@@ -24,7 +24,7 @@ from pathlib import Path
 
 import structlog
 
-from nexus._winsec import make_user_dir, open_private
+from nexus._winsec import grant_user_tree_access, make_user_dir, open_private, restrict_to_owner
 from nexus.backup import verify as backup_verify
 from nexus.backup.manifest import BACKUP_DIRNAME
 from nexus.backup.verify import VerifiedBackup
@@ -33,8 +33,8 @@ from nexus.daemon.pg_bundle_next import StagedBundle, drop_replaced, next_bundle
 from nexus.daemon.service_registry import ServiceRegistry, service_identity
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.pg_upgrade import engine_smoke, prechecks, source_check, start_fence, state, validate
-from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner
-from nexus.db.pg_upgrade.runner import ProgramFailed, run_program, unix_socket_to_tcp
+from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner, private_port
+from nexus.db.pg_upgrade.runner import ProgramFailed, interrupts_held, run_program, unix_socket_to_tcp
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
 
 _log = structlog.get_logger(__name__)
@@ -123,6 +123,10 @@ def settings_not_carried(source: Path, target: Path) -> list[str]:
     admitted = {rule for rule, _ in rules(target / "pg_hba.conf")}
     dropped += [f"pg_hba.conf: {line}" for rule, line in rules(source / "pg_hba.conf") if rule not in admitted]
     return dropped
+
+
+class CheckStopFailed(ProgramFailed):
+    """The temporary check cluster and its tools must stay together until a retry stops it."""
 
 
 class LocalSteps:
@@ -245,10 +249,11 @@ class LocalSteps:
         )
 
     def _control_data(self, data: Path) -> dict[str, str]:
-        tool = self._bins(self.tree()).bin_dir / "pg_controldata"
-        with tempfile.TemporaryDirectory(prefix="nxctl.", dir=_SHORT_TMP) as tmp:
-            out = run_program([str(tool), str(data)], cwd=Path(tmp), password=None, timeout=60,
-                              log_path=Path(tmp) / "controldata.log")
+        bins = self._bins(self.tree())
+        tool = bins.bin_dir / f"pg_controldata{bins.pg_ctl.suffix}"
+        with self._short_tmp() as tmp:
+            out = run_program([str(tool), str(data)], cwd=tmp, password=None, timeout=60,
+                              log_path=tmp / "controldata.log")
         fields = dict(line.split(":", 1) for line in out.splitlines() if ":" in line)
         return {key.strip(): value.strip() for key, value in fields.items()}
 
@@ -256,7 +261,7 @@ class LocalSteps:
         query = self._source_query()
         served = query("SELECT pg_catalog.current_setting('data_directory')")
         data = self.data()
-        if not served or os.path.realpath(served[0]) != os.path.realpath(data):
+        if not served or Path(served[0]).resolve() != data.resolve():
             raise ProgramFailed(f"the server on port {self.port()} serves {served}, not {data}")
         control = self._control_data(data)
         digest = pg_bundle._recorded_identity(self.tree())  # noqa: SLF001 - the extractor's marker reader
@@ -372,7 +377,8 @@ class LocalSteps:
         make_user_dir(target)
         descriptor, pwfile = tempfile.mkstemp(dir=self._work_dir(), prefix=".pg_pwfile_")
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+                restrict_to_owner(pwfile)
                 stream.write(self._password() + "\n")
             argv = pg_provision._initdb_argv(  # noqa: SLF001 - the one place an nx cluster's options live
                 bins, target, pg_provision.bootstrap_superuser(), auth="scram-sha-256", pwfile=pwfile,
@@ -384,14 +390,15 @@ class LocalSteps:
                     log_path=self._work_dir() / "initdb.log",
                 )
         finally:
-            with contextlib.suppress(OSError):
-                os.unlink(pwfile)
+            Path(pwfile).unlink(missing_ok=True)
         pg_provision._configure_cluster(target, self.port())  # noqa: SLF001 - 19 gets 256 locks
 
     @contextlib.contextmanager
     def _short_tmp(self) -> Iterator[Path]:
-        path = Path(tempfile.mkdtemp(prefix="nxpg.", dir=_SHORT_TMP if _SHORT_TMP.is_dir() else None))
+        base = _SHORT_TMP if sys.platform != "win32" and _SHORT_TMP.is_dir() else None
+        path = Path(tempfile.mkdtemp(prefix="nxpg.", dir=base))
         try:
+            grant_user_tree_access(path)
             yield path
         finally:
             shutil.rmtree(path, ignore_errors=True)
@@ -403,22 +410,42 @@ class LocalSteps:
     def live_check(self) -> str:
         """``pg_upgrade --check`` with the 17 cluster running, against a temporary 19 target that is removed."""
         self.sweep_leftovers()
-        with tempfile.TemporaryDirectory(prefix="check-", dir=self._work_dir()) as tmp:
-            target = Path(tmp) / "data"
+        scratch = Path(tempfile.mkdtemp(prefix="check-", dir=self._work_dir()))
+        target = scratch / "data"
+        try:
+            grant_user_tree_access(scratch)
             self.init_target(target)
-            try:
-                with unix_socket_to_tcp(_SHORT_TMP / f".s.PGSQL.{self.port()}", "127.0.0.1", self.port()):
-                    return self._pg_upgrade(target, check=True, live=True)
-            finally:
-                self.stop_server(target, self.next_tree())  # pg_upgrade's, when it was cut short
+            if sys.platform == "win32":
+                return self._pg_upgrade(target, check=True, live=True)
+            with unix_socket_to_tcp(_SHORT_TMP / f".s.PGSQL.{self.port()}", "127.0.0.1", self.port()):
+                return self._pg_upgrade(target, check=True, live=True)
+        finally:
+            # Leave the directory for sweep_leftovers if pg_upgrade's server cannot be stopped.
+            with interrupts_held():
+                try:
+                    self.stop_server(target, self.next_tree())
+                except Exception as exc:
+                    raise CheckStopFailed(
+                        f"Could not confirm shutdown of {target}. Kept its tools at {self.next_tree()}. "
+                        f"Retry --check-only to stop it. {exc}"
+                    ) from exc
+                shutil.rmtree(scratch)
 
     def _pg_upgrade(self, target: Path, *, check: bool, live: bool) -> str:
-        old, new = self._bins(self.tree()).bin_dir, self._bins(self.next_tree()).bin_dir
+        bins = self._bins(self.next_tree())
+        old, new = self._bins(self.tree()).bin_dir, bins.bin_dir
         argv = [
-            str(new / "pg_upgrade"), "-b", str(old), "-B", str(new), "-d", str(self.data()), "-D", str(target),
-            "-U", pg_provision.bootstrap_superuser(), "-j", str(min(_UPGRADE_JOBS, os.cpu_count() or 1)),
+            str(new / f"pg_upgrade{bins.pg_ctl.suffix}"), "-b", str(old), "-B", str(new),
+            "-d", str(self.data()), "-D", str(target), "-U", pg_provision.bootstrap_superuser(),
+            "-j", str(min(_UPGRADE_JOBS, os.cpu_count() or 1)),
         ]
-        if live:
+        if sys.platform == "win32":
+            # Native pg_upgrade connects over TCP. Keep its servers off the live port and one another.
+            reserved = self.port()
+            old_port = reserved if live else private_port({reserved})
+            new_port = private_port({reserved, old_port})
+            argv += ["-p", str(old_port), "-P", str(new_port)]
+        elif live:
             argv += ["-p", str(self.port())]  # the running server's port; a stopped one is started on a spare one
         argv.append("--check" if check else "--copy")
         work = self._work_dir()
@@ -496,7 +523,7 @@ class LocalSteps:
             self._analyze(bins, connect, password, work)
 
     def _analyze(self, bins: pg_provision.PgBinaries, connect: list[str], password: str, work: Path) -> None:
-        vacuumdb = str(bins.bin_dir / "vacuumdb")
+        vacuumdb = str(bins.bin_dir / f"vacuumdb{bins.pg_ctl.suffix}")
         base = [vacuumdb, "-w", *connect, "--all"]
         with self._short_tmp() as cwd:
             def run(extra: list[str]) -> None:

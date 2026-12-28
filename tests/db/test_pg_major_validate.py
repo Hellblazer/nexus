@@ -22,6 +22,7 @@ import pytest
 
 from nexus.db.pg_upgrade import private_server as ps
 from nexus.db.pg_upgrade import validate as v
+from tests._module_seam import setattr_in
 
 _TAG = re.compile(r"/\*nxv:([a-z0-9_]+)(?:\|(.*?))?\*/")
 
@@ -672,14 +673,15 @@ def test_the_private_server_listens_on_its_own_port_and_socket_and_stops_on_exit
         with _server(cluster_dir, tmp_path, control, avoid_ports=[5433], port_finder=lambda: next(ports)) as server:
             assert server.port == 41999
             socket_dir = server.socket_dir
-            assert socket_dir.is_dir()
+            assert socket_dir is None if sys.platform == "win32" else socket_dir.is_dir()
             raise KeyError("body failed")
     start = next(c for c in control.calls if "start" in c)
     options = start[start.index("-o") + 1]
-    assert "-p 41999" in options and "listen_addresses=127.0.0.1" in options and str(socket_dir) in options
+    assert "-p 41999" in options and "listen_addresses=127.0.0.1" in options
+    assert ("unix_socket_directories=" if socket_dir is None else str(socket_dir)) in options
     assert "autovacuum=off" in options
     assert any("stop" in c for c in control.calls) and not control.running
-    assert not socket_dir.exists()
+    assert socket_dir is None or not socket_dir.exists()
 
 
 def test_the_private_server_never_attaches_to_a_running_cluster(cluster_dir, tmp_path) -> None:
@@ -842,3 +844,33 @@ def test_the_source_is_searched_as_it_stands_so_a_passed_over_index_gets_no_base
 
     assert _failed(verdict) == {("hnsw_recall", PCI)}
     assert next(p for p in verdict.probes if p.index == PCI).baseline is None
+
+
+@pytest.mark.parametrize("moment", ["start", "stop"])
+def test_windows_ctrl_c_is_delivered_only_after_shutdown(cluster_dir, tmp_path, monkeypatch, moment):
+    setattr_in(monkeypatch, ps, "sys.platform", "win32")
+    seen = []
+
+    class Signalled(Control):
+        def __call__(self, argv, **kw):
+            if argv[-1] == moment:
+                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return super().__call__(argv, **kw)
+
+    control = Signalled()
+
+    def interrupt(_sig, _frame):
+        seen.append(control.running)
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGINT, interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            with _server(cluster_dir, tmp_path, control) as server:
+                assert moment == "stop"
+                assert server.socket_dir is None
+        assert seen == [False]
+        assert [call[-1] for call in control.calls if call[-1] != "status"] == ["start", "stop"]
+        assert not control.running
+    finally:
+        signal.signal(signal.SIGINT, previous)

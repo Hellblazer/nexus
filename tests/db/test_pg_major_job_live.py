@@ -23,7 +23,6 @@ import pytest
 
 from nexus._locking import lock_file, unlock_file
 from nexus.daemon import binary_install
-from nexus.daemon.binary_lifecycle import well_known_binary_path
 from nexus.daemon.pg_bundle_source import PG17_SOURCE_TAG, bundle_source
 from nexus.daemon.storage_service_daemon import stop_storage_service
 from nexus.db import pg_bundle, pg_provision
@@ -32,10 +31,7 @@ from tests._child_process import apply_reloadable_throwaway_conf, pg_data_tempdi
 from tests.db._service_fixture import _install_pg_bundle_with_tuf_retry, substrate_cache_root
 from tests.db.test_pg_major_validate_live import _pg17_bin_dir
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major-version job is POSIX only"),
-]
+pytestmark = pytest.mark.integration
 
 #: The release the job runs with: its native engine and its PostgreSQL 19 bundle.
 ENGINE_TAG = "engine-service-v1.0.4"
@@ -71,8 +67,9 @@ class Install:
         env = {k: v for k, v in os.environ.items() if k not in ("NX_SERVICE_URL", "NX_SERVICE_TOKEN")}
         # The write guard takes every write from a dev checkout for the operator's store; this one is a temp install.
         env["NX_ALLOW_PROD_WRITE"] = f"nexus-3rc7t.15 live test: a throwaway install under {self.cfg}"
+        env["PYTHONUTF8"] = "1"
         done = subprocess.run(
-            [sys.executable, "-m", "nexus.cli", *args], input=stdin, capture_output=True, text=True,
+            [sys.executable, "-m", "nexus.cli", *args], input=stdin, capture_output=True, encoding="utf-8",
             timeout=600, env=env, check=False,
         )
         assert done.returncode == 0, f"nx {' '.join(args)}: {done.stdout}\n{done.stderr}"
@@ -96,7 +93,7 @@ class Install:
 
     def system_identifier(self) -> str:
         bins = pg_provision.PgBinaries.from_dir(self.trees[self.major()] / "bundle" / "bin")
-        argv = [str(bins.bin_dir / "pg_controldata"), str(self.data)]
+        argv = [str(bins.bin_dir / f"pg_controldata{bins.pg_ctl.suffix}"), str(self.data)]
         out = subprocess.run(
             argv, capture_output=True, text=True, timeout=60, check=True,
             env={**pg_provision._bundle_lib_env(argv, dict(os.environ)), "LC_ALL": "C"},  # noqa: SLF001
@@ -110,7 +107,7 @@ class Install:
         """The ``pg_ctl`` of the major *data* was made by; 17's when it holds no cluster."""
         version = data / "PG_VERSION"
         major = version.read_text(encoding="ascii").strip() if version.is_file() else "17"
-        return self.trees[major] / "bundle" / "bin" / "pg_ctl"
+        return pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(self.trees[major])).pg_ctl
 
 
 def _recovery_pair(directory: Path, cache: Path, tag: str) -> str:
@@ -157,7 +154,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Iterator[Install]:
     _pg17_bin_dir()
     cache17 = substrate_cache_root() / f"{PG17_SOURCE_TAG}-pg17.12"
     released = _released()
-    cfg = Path(pg_data_tempdir("nx_pg19_live_"))
+    # Exercise the path quoting that a Windows profile with spaces needs.
+    cfg = Path(pg_data_tempdir("nx pg19 live " if sys.platform == "win32" else "nx_pg19_live_"))
     for name in ("NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NEXUS_SERVICE_BIN", "NEXUS_SERVICE_JAR", "NEXUS_PG_BIN",
                  "NX_VOYAGE_API_KEY", "VOYAGE_API_KEY", "NX_TEST_PG_MAJOR_FAIL_VALIDATION"):
         monkeypatch.delenv(name, raising=False)
@@ -169,9 +167,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Iterator[Install]:
     _recovery_pair(cfg / "service", cache17, PG17_SOURCE_TAG)
     # Where the run stages the 19 bundle from; it reuses a verified archive already here.
     _recovery_pair(cfg / "service" / "pg19-pending", released, ENGINE_TAG)
-    # The engine as ``install-binary`` leaves it: the binary and its receipt.
-    shutil.copy2(well_known_binary_path(released), well_known_binary_path(cfg))
-    shutil.copyfile(binary_install.binary_sidecar_path(released), binary_install.binary_sidecar_path(cfg))
+    # Import here because _major_assets reads this module's release pin and cache helper.
+    from tests.daemon._major_cluster import install_released_engine  # noqa: PLC0415
+
+    install_released_engine(cfg)
     made = Install(cfg, {"17": pg_bundle.bundle_extract_root(cache17),
                          "19": pg_bundle.bundle_extract_root(released)})
     bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(made.trees["17"]))

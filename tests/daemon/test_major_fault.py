@@ -14,7 +14,9 @@ from nexus.daemon.service_registry import pid_running
 from nexus.util.process_group import group_member_pids, safe_killpg_group
 from tests import _child_process
 from tests._child_process import group_alive
-from tests.daemon._major_fault import _freeze, _group_states, at_boundary, copy_started, crash_at
+from tests.daemon._major_fault import (
+    _copy_worker, _freeze, _group_states, _is_pg_upgrade_copy, at_boundary, copy_started, crash_at,
+)
 
 
 def test_copy_barrier_requires_a_large_relation_in_the_new_cluster(
@@ -33,7 +35,6 @@ def test_copy_barrier_requires_a_large_relation_in_the_new_cluster(
     assert copy_started(tmp_path)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fault cell")
 def test_barrier_holds_child_until_commit_then_crashes(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
     script = """
@@ -126,16 +127,19 @@ def test_the_live_copy_barrier_leaves_pg_upgrade_running_and_recorded(tmp_path: 
         stream.truncate(32 << 20)
     marker = tmp_path / "marker"
     script = """
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from nexus.db.pg_upgrade import start_fence
+from nexus.db.pg_upgrade import runner, start_fence
 from tests.daemon._major_fault import _hold_copy
 
 root, marker = Path(sys.argv[1]), Path(sys.argv[2])
 _hold_copy(root, marker)
-child = subprocess.Popen([str(root / "pg_upgrade"), "--copy"], cwd=root, start_new_session=True)
+child, _ = runner.spawn_program(
+    [str(root / "pg_upgrade"), "--copy"], cwd=root, env=dict(os.environ), stdout=subprocess.DEVNULL,
+)
 start_fence.record_job_process(root, child.pid, root)
 raise AssertionError("resumed past barrier")
 """
@@ -204,17 +208,18 @@ def test_the_interrupted_copy_barrier_leaves_the_group_named_and_a_worker_alive(
         stream.truncate(32 << 20)
     marker = tmp_path / "marker"
     script = """
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from nexus.db.pg_upgrade import start_fence
+from nexus.db.pg_upgrade import runner, start_fence
 from tests.daemon._major_fault import _interrupt_copy
 
 root, marker = Path(sys.argv[1]), Path(sys.argv[2])
 _interrupt_copy(root, marker)
-child = subprocess.Popen(
-    [str(root / "pg_upgrade"), "--copy"], cwd=root, stdout=subprocess.PIPE, start_new_session=True,
+child, _ = runner.spawn_program(
+    [str(root / "pg_upgrade"), "--copy"], cwd=root, env=dict(os.environ), stdout=subprocess.PIPE,
 )
 child.stdout.readline()  # the worker is forked
 start_fence.record_job_process(root, child.pid, root)
@@ -244,3 +249,27 @@ raise AssertionError("resumed past barrier")
     finally:
         if seen and group_alive(seen[0]):
             safe_killpg_group(seen[0])  # this test's own stand-in pg_upgrade group
+
+
+def test_copy_detection_includes_contained_windows_command() -> None:
+    command = ["python.exe", "-I", "-S", "-c", "launcher", "pg_upgrade.exe", "--copy"]
+    assert _is_pg_upgrade_copy(command)
+    assert not _is_pg_upgrade_copy([*command[:-1], "--check"])
+    assert not _is_pg_upgrade_copy(["pg_ctl.exe", "start"])
+
+
+def test_windows_worker_must_be_the_recorded_launchers_pg_upgrade(tmp_path: Path) -> None:
+    exe = tmp_path / "pg_upgrade.exe"
+    images = {1: exe, 2: tmp_path / "postgres.exe", 3: exe}
+    assert _copy_worker(10, exe, [(1, 9), (2, 10), (3, 10)], images.get) == 3
+    with pytest.raises(AssertionError, match="pg_upgrade"):
+        _copy_worker(10, exe, [(1, 9), (2, 10)], images.get)
+
+
+def test_windows_copy_tracks_the_restricted_postgres_child(tmp_path: Path) -> None:
+    exe = tmp_path / "pg_upgrade.exe"
+    images = {2: exe, 3: exe, 4: tmp_path / "postgres.exe", 5: exe}
+    snapshot = [(5, 1), (3, 2), (2, 10), (4, 3)]
+    assert _copy_worker(10, exe, snapshot, images.get) == 3
+    with pytest.raises(AssertionError, match="pg_upgrade"):
+        _copy_worker(10, exe, [*snapshot, (5, 2)], images.get)

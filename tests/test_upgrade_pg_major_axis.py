@@ -2,7 +2,6 @@
 """Consent for the local PG17 upgrade is separate from ladder consent."""
 import io
 import shutil
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -16,11 +15,9 @@ from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, state, validat
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import read_state, state_path
 from nexus.progress.step_report import StepReporter, no_ticker
-from nexus.upgrade_ladder import preconditions
 from tests._module_seam import setattr_in
 from tests.db._pg_major_job_fakes import FakeSteps, make_install, patch_controldata
 
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
 
 
 @pytest.fixture
@@ -45,7 +42,6 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(pg_bundle_refresh, "engine_busy_reason", lambda root: None)
     attended = pg._attended
     monkeypatch.setattr(pg, "_attended", lambda: True)
-    monkeypatch.setattr(preconditions, "sys", SimpleNamespace(platform="linux"))
     plan = SimpleNamespace(current_major=17, target_major=19, state=None, next_action="start",
                            last_check_failure=None,
                            prechecks=[("disk", True, "ready")],
@@ -89,7 +85,6 @@ def real_job(install, monkeypatch):
     return steps
 
 
-@posix_only
 @pytest.mark.parametrize("auto", [False, True])
 def test_a_finished_upgrade_is_not_called_pending(install, real_job, auto):
     assert invoke().exit_code == 0
@@ -107,7 +102,6 @@ def test_a_finished_upgrade_is_not_called_pending(install, real_job, auto):
         assert f"{pg_upgrade_command(17, install.root)} --finalize" in again.stdout
 
 
-@posix_only
 @pytest.mark.parametrize("phase", ["admitted", "swapping", "rolling_back"])
 def test_a_failure_past_the_swap_names_apply(install, real_job, monkeypatch, phase):
     """``nx upgrade`` does not resume a recorded upgrade, so "run it again" would be the wrong remedy."""
@@ -138,7 +132,6 @@ def test_a_failure_past_the_swap_names_apply(install, real_job, monkeypatch, pha
     assert wanted in result.output
 
 
-@posix_only
 def test_an_interrupted_finalize_names_finalize(install, real_job):
     assert invoke().exit_code == 0
     state.begin_finalize(install.root)
@@ -151,7 +144,6 @@ def test_an_interrupted_finalize_names_finalize(install, real_job):
     assert f"{pg_upgrade_command(17, install.root)} --finalize" in again.stdout
 
 
-@posix_only
 def test_a_kept_copy_that_is_not_complete_says_what_to_do(install, real_job):
     assert invoke().exit_code == 0
     record = read_state(install.root)
@@ -298,14 +290,12 @@ def test_busy_defers(install, monkeypatch):
     assert install.calls == ["ladder"] and "[y/N]" not in result.output
 
 
-@pytest.mark.parametrize("case", ["cloud", "19", "windows", "corrupt", "failed-check", "changed"])
+@pytest.mark.parametrize("case", ["cloud", "19", "corrupt", "failed-check", "changed"])
 def test_no_unsafe_offer(install, monkeypatch, case):
     if case == "cloud":
         monkeypatch.setenv("NX_LOCAL", "0")
     elif case == "19":
         (install.root / "postgres/PG_VERSION").write_text("19")
-    elif case == "windows":
-        monkeypatch.setattr(preconditions, "sys", SimpleNamespace(platform="win32"))
     elif case == "corrupt":
         path = state_path(install.root)
         path.parent.mkdir(parents=True, exist_ok=True)
