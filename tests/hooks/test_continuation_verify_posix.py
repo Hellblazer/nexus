@@ -16,7 +16,7 @@ from nexus.identity import continuation as c
 from nexus.identity.token_file import TokenFile, write_token_file
 from tests.hooks.test_continuation_verify import NONCE, REPO, _armed, _payload
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake claude is a symlink to bash, found by ps")
 
 
 @pytest.mark.parametrize("bound_after", [0.0, 1.5], ids=["already-bound", "bound-while-it-waits"])
