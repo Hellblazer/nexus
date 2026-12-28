@@ -77,10 +77,23 @@ _STANZA = """\
 REPO_TOP="$(git rev-parse --show-toplevel)"
 # The log's directory is made before anything redirects into it: a redirect into
 # a missing directory fails, and the indexer behind it then never runs. A log
-# that cannot be written at all costs the log, never the index.
-NX_INDEX_LOG="$HOME/.config/nexus/index.log"
-mkdir -p "$HOME/.config/nexus" 2>/dev/null || :
-( : >> "$NX_INDEX_LOG" ) 2>/dev/null || NX_INDEX_LOG=/dev/null
+# that cannot be written at all costs the log, never the index, and the hook
+# says so. The directory is NEXUS_CONFIG_DIR when set, which is where
+# `nx doctor` reads the log.
+_NX_CONFIG_DIR="${{NEXUS_CONFIG_DIR:-$HOME/.config/nexus}}"
+NX_INDEX_LOG="$_NX_CONFIG_DIR/index.log"
+mkdir -p "$_NX_CONFIG_DIR" 2>/dev/null || :
+# The log is the only sink of a detached run and once reached 44MB / 725k lines
+# unread, so it is bounded here: one generation, 4MiB. This is ahead of the
+# write test below because a rename needs only the directory: a big log that
+# cannot be written is moved aside and a new one takes its place.
+if [ -f "$NX_INDEX_LOG" ] && [ "$(wc -c 2>/dev/null < "$NX_INDEX_LOG" || echo 0)" -gt 4194304 ]; then
+  mv -f "$NX_INDEX_LOG" "$NX_INDEX_LOG.1" 2>/dev/null || :
+fi
+( : >> "$NX_INDEX_LOG" ) 2>/dev/null || {{
+  echo "nx: cannot write $NX_INDEX_LOG; this hook runs without a log" >&2
+  NX_INDEX_LOG=/dev/null
+}}
 # LINKED-WORKTREE GUARD. A linked worktree is a transient view of a repository,
 # not something worth indexing: it is created for a branch and deleted when the
 # branch is done, so an index of it describes a path that will not exist
@@ -113,15 +126,6 @@ fi
 # One stamped header per hook run — crash tracebacks (Python
 # default excepthook -> stderr -> this redirect) land RAW and undatable
 # without it; the header bounds every entry to a dated run window.
-# The dispatch below is DETACHED, so this redirect is the only sink its
-# stdout/stderr has -- it cannot be dropped. It also never rotated, and
-# reached 44MB / 725k lines over two months on a working box, which is how
-# 1528 aspect_source_path_uncanonical warnings and 49 manifest write
-# failures accumulated unread. Bound it here, at the only layer that sees
-# the whole process output: one generation, 4MiB.
-if [ -f "$NX_INDEX_LOG" ] && [ "$(wc -c < "$NX_INDEX_LOG" 2>/dev/null || echo 0)" -gt 4194304 ]; then
-  mv -f "$NX_INDEX_LOG" "$NX_INDEX_LOG.1" 2>/dev/null || :
-fi
 echo "=== nx index post-commit $REPO_TOP $(date '+%Y-%m-%dT%H:%M:%S%z') ===" \\
   >> "$NX_INDEX_LOG"
 # A background run never starts a 374 MB PDF-stack download.

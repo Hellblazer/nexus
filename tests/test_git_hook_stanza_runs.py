@@ -126,8 +126,32 @@ def test_the_hook_detaches_the_indexer_and_logs_on_an_account_with_no_config_dir
 @pytest.mark.parametrize("shell", SHELLS)
 def test_a_log_that_cannot_be_written_does_not_stop_the_indexer(hook: HookRun, shell: str) -> None:
     (hook.home / ".config").write_text("a file where the directory would go")
-    assert hook.run(shell) == (0, "", "")
+    assert hook.run(shell) == (0, "", f"nx: cannot write {hook.log}; this hook runs without a log\n")
     assert hook.finish_indexer().startswith("index repo ")
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_log_goes_to_nexus_config_dir_when_it_is_set(hook: HookRun, tmp_path: Path, shell: str) -> None:
+    config = tmp_path / "relocated config"
+    hook.env["NEXUS_CONFIG_DIR"] = str(config)
+    assert hook.run(shell) == (0, "", "")
+    hook.finish_indexer()
+    assert f"=== nx index post-commit {hook.repo.resolve()} " in (config / "index.log").read_text()
+    assert not (hook.home / ".config").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_big_log_is_rotated_even_when_it_cannot_be_written(hook: HookRun, shell: str) -> None:
+    """Renaming needs only the directory, so the rotation must come before the write test: a big read-only log is
+    moved aside and a new one takes its place."""
+    size = 4 * 1024 * 1024 + 1
+    hook.log.parent.mkdir(parents=True)
+    hook.log.write_bytes(b"x" * size)
+    hook.log.chmod(0o444)
+    assert hook.run(shell) == (0, "", "")
+    hook.finish_indexer()
+    assert hook.log.with_name("index.log.1").stat().st_size == size
+    assert hook.log.read_text().startswith("=== nx index post-commit ")
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -138,6 +162,7 @@ def test_a_linked_worktree_skip_is_recorded_on_an_account_with_no_config_dir(
     hook.git("worktree", "add", "-q", "-b", "side", str(linked))
     shutil.rmtree(hook.home / ".config", ignore_errors=True)   # `worktree add` itself may have run a hook
     assert hook.run(shell, cwd=linked) == (0, "", "")
-    assert "SKIPPED (linked worktree" in hook.log.read_text()
-    assert not hook.started.exists()
+    # The hook writes its header before it dispatches, so one header line, the skip's, means nx was never started.
+    headers = [ln for ln in hook.log.read_text().splitlines() if ln.startswith("=== nx index post-commit")]
+    assert len(headers) == 1 and "SKIPPED (linked worktree" in headers[0], headers
     hook.may_be_blocked = False   # the skip starts no stand-in

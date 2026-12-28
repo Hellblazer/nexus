@@ -74,6 +74,7 @@ def _run_guard(cwd: Path, log: Path) -> tuple[int, str]:
     # $HOME/.config/nexus/index.log.
     home = log.parent.parent.parent
     env = {**os.environ, "HOME": str(home)}
+    env.pop("NEXUS_CONFIG_DIR", None)   # set by the suite, and the stanza would log there instead
     log.parent.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(
         ["/bin/sh", str(script)], cwd=cwd, capture_output=True, text=True, env=env,

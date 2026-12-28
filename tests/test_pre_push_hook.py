@@ -129,6 +129,7 @@ class Rig:
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
         monkeypatch.setenv("HOME", str(self.home))
+        monkeypatch.setenv("USERPROFILE", str(self.home))   # what ``Path.home()`` reads on Windows
         monkeypatch.setenv("XDG_CONFIG_HOME", str(self.home / ".config"))
         monkeypatch.setenv("NEXUS_CONFIG_DIR", str(self.home_config))
         monkeypatch.setenv("PATH", f"{self.nx_dir}{os.pathsep}{os.environ['PATH']}")
