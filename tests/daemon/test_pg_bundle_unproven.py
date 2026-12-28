@@ -76,10 +76,10 @@ def _unpaired_install(world, monkeypatch) -> str:
     return tag
 
 
-def _newer_release(world) -> bytes:
-    """A second release of the PostgreSQL 17 asset; returns its bytes."""
+def _newer_release(world, variant: str = "newer") -> bytes:
+    """A later release of the PostgreSQL 17 asset; returns its bytes."""
     shutil.rmtree(world.release / f"_stage_{_VARIANT}")
-    world.ship_variant(_VARIANT, background=True, pg_version="17.12", vector="0.8.7", variant="newer")
+    world.ship_variant(_VARIANT, background=True, pg_version="17.12", vector="0.8.7", variant=variant)
     return world.variants[_VARIANT].read_bytes()
 
 
@@ -296,6 +296,62 @@ def test_the_archive_a_legacy_marker_cannot_name_is_kept_apart_before_it_is_writ
     assert "a copy of it is in service/pg-unverified" in said and "To go back to it" not in said, said
 
 
+def test_a_kept_unverified_archive_survives_swaps_that_cannot_write_pg_previous(world, monkeypatch):
+    """A legacy marker puts A in ``pg-unverified``. Two later swaps cannot write ``pg-previous``: B, still in
+    ``service/``, must not be written over A."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    first = _pair(world)[0]
+    dest = binary_install.pg_bundle_dest(world.cfg)
+    (world.root / pg_bundle._EXTRACT_MARKER).write_text(f"source={dest}\n", encoding="utf-8")
+    _servers(world, monkeypatch)
+    _leg(tag, world)
+    second = world.variants[_VARIANT].read_bytes()
+    assert _pair(world)[0] == second and _unverified_archive(world).read_bytes() == first
+
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        third = _newer_release(world)
+        _swap("install-seam", world, monkeypatch, tag)  # takes a newer archive of the source release
+        fourth = _newer_release(world, "newest")
+        _swap("install-seam", world, monkeypatch, tag)
+
+    assert _tree_variant(world) == "newest" and _pair(world)[0] == second
+    assert _unverified_archive(world).read_bytes() == first
+    assert _receipt_digest(_unverified_archive(world)) == _digest(first)
+
+    said = _swap("install-binary", world, monkeypatch, tag)  # the disk recovers: the oldest pair rotates out
+
+    assert _pair(world)[0] == fourth, said
+    assert _previous_archive(world).read_bytes() == third
+    assert _unverified_archive(world).read_bytes() == second
+
+
+def test_a_retried_save_then_a_newer_swap_leaves_one_generation_behind(world, monkeypatch):
+    """Intended one-generation rotation: A is saved, B is swapped in and cannot be saved, the retry saves B (A goes to
+    ``pg-previous``), then C is swapped in and ``pg-previous`` holds B. A is gone."""
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    first = _pair(world)[0]
+    second = world.variants[_VARIANT].read_bytes()
+    _servers(world, monkeypatch)
+    with monkeypatch.context() as full:
+        _disk_full_at(full, "pg-previous")
+        _swap("install-binary", world, monkeypatch, tag)
+    assert _pair(world)[0] == first and _tree_variant(world) == "pg17"
+    _swap("install-binary", world, monkeypatch, tag)
+    assert _pair(world)[0] == second and _previous_archive(world).read_bytes() == first
+    third = _newer_release(world)
+
+    said = _swap("install-seam", world, monkeypatch, tag)
+
+    assert _pair(world)[0] == third, said
+    assert _previous_archive(world).read_bytes() == second
+    assert first not in _downloads_under_service(world)
+
+
 @pytest.mark.parametrize("replaced", ["absent", "unreadable"])
 @pytest.mark.parametrize("route", ["converged", "engine-change", "install-seam", "install-binary"])
 def test_an_unsaved_pair_with_no_replaced_tree_to_ask_is_kept_as_previous(world, monkeypatch, route, replaced):
@@ -464,6 +520,24 @@ def test_a_swap_that_fails_still_says_the_pair_was_not_saved(world, monkeypatch)
     assert "was not refreshed" in said and "recovery files could not be saved" in said, said
 
 
+@pytest.mark.parametrize("recovered", [True, False], ids=["put-back", "not-put-back"])
+@pytest.mark.parametrize("route", ["converged", "engine-change"])
+def test_a_new_bundle_that_does_not_start_still_says_what_the_earlier_save_said(world, monkeypatch, route, recovered):
+    tag = _pin(monkeypatch, _PINNED)
+    _installed_pair(world)
+    _release(world)
+    _proven_but_unsaved_with_a_newer_download_waiting(world, monkeypatch, tag)
+    world.events.clear()  # the stop that fails below is the one after this run's own start
+    _servers(world, monkeypatch, refuses=("newer",), stop_fails_after_start=not recovered)
+    _disk_full_at(monkeypatch, "pg-previous")  # the save before the download
+
+    said = _swap(route, world, monkeypatch, tag)
+
+    assert ("NEEDS HUMAN" in said) is not recovered, said
+    assert ("The previous bundle was put back" in said) is recovered, said
+    assert said.count("recovery files could not be saved") == 1, said
+
+
 @pytest.mark.parametrize("error, lingers", [
     (OSError(errno.ENOSPC, "No space left on device"), True),
     (OSError(errno.EACCES, "Permission denied"), False),
@@ -492,15 +566,32 @@ def test_install_binary_saves_an_unsaved_pair_of_a_tree_it_keeps(world, monkeypa
     with monkeypatch.context() as full:
         _disk_full_at(full, "pg-previous")
         _leg(tag, world)
+    proven = world.variants[_VARIANT].read_bytes()
     held = world.release / "held.txz"
-    held.write_bytes(world.variants[_VARIANT].read_bytes())
+    held.write_bytes(proven)
     monkeypatch.setenv("NEXUS_PG_BUNDLE", str(held))  # an override holds the package: install-binary keeps the tree
     world.fetched.clear()
 
     said = _swap("install-binary", world, monkeypatch, tag)
 
     assert "Keeping PostgreSQL 17" in said and not world.fetched, said
-    assert _pair(world)[0] == held.read_bytes() and _previous_archive(world).read_bytes() == before, said
+    assert _pair(world)[0] == proven and _previous_archive(world).read_bytes() == before, said
+    assert "unset the variable first" in said and "a later `nx upgrade` replaces it" not in said, said
+
+
+@pytest.mark.parametrize("where, held", [("managed", False), ("elsewhere", True), ("", False)])
+def test_the_restore_note_asks_to_unset_a_bin_override_only_when_it_names_another_tree(
+    world, monkeypatch, tmp_path, where, held,
+):
+    """`nx init` sets ``NEXUS_PG_BIN`` to the tree it extracted: that holds nothing."""
+    named = {"managed": pg_bundle.bundle_bin_dir(world.root), "elsewhere": tmp_path / "bin", "": ""}[where]
+    monkeypatch.delenv("NEXUS_PG_BUNDLE", raising=False)
+    monkeypatch.setenv("NEXUS_PG_BIN", str(named))
+
+    said = pg_bundle_refresh._restore_previous_note(world.cfg)
+
+    assert ("unset the variable first" in said) is held, said
+    assert ("a later `nx upgrade` replaces it" in said) is not held, said
 
 
 def test_a_bundle_that_never_started_is_not_kept_as_the_previous_one(world, monkeypatch):

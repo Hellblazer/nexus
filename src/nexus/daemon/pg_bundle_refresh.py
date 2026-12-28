@@ -210,7 +210,7 @@ def _pair_not_saved(config_dir: Path, exc: Exception, notes: list[str] | None) -
     if isinstance(exc, OSError) and exc.errno in full and replaced.is_dir():
         held = (
             f". Free disk space first: the replaced bundle tree stays in {replaced.name}/ under the config directory "
-            "until they are saved, and takes space"
+            "until they are saved or a later swap puts the tree it replaced there, and takes space"
         )
     notes.append(
         f"{_NOT_SAVED} ({exc}); `nx daemon service install-binary {binary_install.PINNED_SERVICE_TAG or '<tag>'}` or "
@@ -245,10 +245,18 @@ _PREVIOUS_DIR = "pg-previous"
 #: as the previous one. The next such pair replaces it. Nothing reads it.
 _UNVERIFIED_DIR = "pg-unverified"
 UNPROVEN_TEXT = "a PostgreSQL bundle swap was interrupted before PostgreSQL had started on the new bundle"
-_RESTORE_PREVIOUS = (
+_PREVIOUS_KEPT = (
     "the previous PostgreSQL bundle archive is kept in service/pg-previous under the config directory until the next "
-    "swap. To go back to it: `nx daemon service stop --with-pg`, copy service/pg-previous/* over service/, remove "
-    "pg-bundle/, then `nx init`; a later `nx upgrade` replaces it again"
+    "swap. "
+)
+_RESTORE_STEPS = (
+    "`nx daemon service stop --with-pg`, copy service/pg-previous/* over service/, remove pg-bundle/, then `nx init`"
+)
+_RESTORE_PREVIOUS = f"{_PREVIOUS_KEPT}To go back to it: {_RESTORE_STEPS}; a later `nx upgrade` replaces it again"
+#: With an override set, `nx init` may not extract from ``service/`` and `nx upgrade` leaves the package as it is.
+_RESTORE_PREVIOUS_OVERRIDDEN = (
+    f"{_PREVIOUS_KEPT}NEXUS_PG_BUNDLE or NEXUS_PG_BIN is set and holds the PostgreSQL package here. To go back to "
+    f"that archive, unset the variable first, then: {_RESTORE_STEPS}"
 )
 _KEPT_UNVERIFIED = (
     "the PostgreSQL bundle archive that was in service/ under the config directory cannot be shown to be the one the "
@@ -266,7 +274,8 @@ def _keep_previous(dest: Path, incoming_sha: object, replaced: Path | None) -> l
     absent (released code removed the tree before it saved) or unreadable. A marker that names something else cannot
     show the pair was ever in use (it may be of a bundle that never started): the pair goes to ``pg-unverified``, and
     ``pg-previous`` gets the replaced tree's own download when one still waits in ``pg-pending`` (the save failed
-    across two swaps). Nothing is kept, and both places stay as they are, when there is no whole pair (a half missing,
+    across two swaps). That download is copied first: while ``pg-previous`` cannot be written, ``pg-unverified`` is
+    not written either, so a repeated save does not put a second copy of a pair over an older one. Nothing is kept, and both places stay as they are, when there is no whole pair (a half missing,
     disagreeing with itself, or the incoming one). Raises ``OSError`` when a copy fails, so the pair is not written
     over without it."""
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred, CLI startup cost
@@ -280,23 +289,41 @@ def _keep_previous(dest: Path, incoming_sha: object, replaced: Path | None) -> l
     except (FileNotFoundError, ValueError, AttributeError):
         return []
     previous = dest.parent / _PREVIOUS_DIR
+    restore = _restore_previous_note(dest.parent.parent)
     marker = pg_bundle._recorded_identity(replaced) if replaced is not None else None  # noqa: SLF001
     if marker is None or marker in (f"sha256={sha}\n", pg_bundle._legacy_archive_identity(dest)):  # noqa: SLF001
         _copy_pair(dest, receipt, previous, dest.name)
-        return [_RESTORE_PREVIOUS]
+        return [restore]
     _log.info("pg_bundle_previous_archive_unverified", archive=str(dest), replaced=str(replaced))
+    own = _own_download(replaced, dest, marker)
+    if own is not None:
+        _copy_pair(*own, previous, dest.name)
     _copy_pair(dest, receipt, dest.parent / _UNVERIFIED_DIR, dest.name)
+    return [_KEPT_UNVERIFIED] if own is None else [_KEPT_UNVERIFIED, restore]
+
+
+def _own_download(replaced: Path, dest: Path, marker: str) -> tuple[Path, Path] | None:
+    """The ``pg-pending`` download the tree at *replaced* was made from and its receipt, when the receipt names
+    *marker* too; else ``None``. Raises ``OSError``."""
     own = _waiting_download_of(replaced, dest)
     if own is None:
-        return [_KEPT_UNVERIFIED]
-    own_receipt = _receipt_of(own, dest)
+        return None
+    receipt = _receipt_of(own, dest)
     try:
-        if f"sha256={json.loads(own_receipt.read_text(encoding='utf-8')).get('sha256')}\n" != marker:
-            return [_KEPT_UNVERIFIED]
+        sha = json.loads(receipt.read_text(encoding="utf-8")).get("sha256")
     except (FileNotFoundError, ValueError, AttributeError):
-        return [_KEPT_UNVERIFIED]
-    _copy_pair(own, own_receipt, previous, dest.name)
-    return [_KEPT_UNVERIFIED, _RESTORE_PREVIOUS]
+        return None
+    return (own, receipt) if f"sha256={sha}\n" == marker else None
+
+
+def _restore_previous_note(config_dir: Path) -> str:
+    """How to go back to the pair in ``pg-previous``; with an override set, that it has to be unset first."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    managed = pg_bundle.bundle_bin_dir(pg_bundle.bundle_extract_root(config_dir))
+    bins = os.environ.get("NEXUS_PG_BIN", "").strip()  # `nx init` sets this to the managed tree itself
+    held = os.environ.get(pg_bundle.BUNDLE_ENV, "").strip() or (bins and Path(bins).resolve() != managed.resolve())
+    return _RESTORE_PREVIOUS_OVERRIDDEN if held else _RESTORE_PREVIOUS
 
 
 def _copy_pair(archive: Path, receipt: Path, into: Path, name: str) -> None:
@@ -381,8 +408,8 @@ def _promote_pending(archive: Path, config_dir: Path, notes: list[str] | None = 
     _discard_pending(archive, dest)
     if not pg_bundle.swap_is_unproven(root):  # the pair is saved: nothing asks about the replaced tree again
         shutil.rmtree(pg_bundle._replaced_dir(root), ignore_errors=True)  # noqa: SLF001
-    if _RESTORE_PREVIOUS in said:
-        _log.info("pg_bundle_previous_archive_kept", config_dir=str(config_dir), note=_RESTORE_PREVIOUS)
+    if (restore := _restore_previous_note(config_dir)) in said:
+        _log.info("pg_bundle_previous_archive_kept", config_dir=str(config_dir), note=restore)
     if notes is not None:
         _drop_not_saved(notes)
     _say_kept(said, notes)
@@ -410,9 +437,9 @@ class BundleRefresh:
     def lines(self) -> list[str]:
         from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
-        if self.needs_human:
-            return [f"NEEDS HUMAN: {self.needs_human}"]
         said = [f"NOTE: {note}." for note in self.notes]
+        if self.needs_human:
+            return [f"NEEDS HUMAN: {self.needs_human}", *said]
         if (self.refreshed or self.settled) and self.tree is not None and pg_bundle.swap_is_unproven(self.tree):
             return [
                 "NOTE: the new PostgreSQL bundle is in place but could not be marked as proven: the previous one is "
@@ -830,14 +857,16 @@ def apply_refresh(
     return BundleRefresh(refreshed=refreshed, notes=notes, tree=root)
 
 
-def _new_bundle_did_not_start(config_dir: Path, tag: str, exc: RestartAfterReplaceError) -> BundleRefresh:
-    """What to say when PostgreSQL did not start on the swapped-in bundle. Not tried again in this process: a second
-    attempt stops the stack again for the same bytes."""
+def _new_bundle_did_not_start(
+    config_dir: Path, tag: str, exc: RestartAfterReplaceError, notes: list[str],
+) -> BundleRefresh:
+    """What to say when PostgreSQL did not start on the swapped-in bundle, with the *notes* the run already has (a save
+    before the download). Not tried again in this process: a second attempt stops the stack again for the same bytes."""
     _REFRESH_FAILURES[(str(config_dir), tag)] = (str(exc), False)
     if exc.recovered or exc.slow_start:
         log = "" if exc.trial else "The PostgreSQL log is postgres/pg.log under the config directory."
-        return BundleRefresh(problem=str(exc), next_step=log)
-    return BundleRefresh(needs_human=str(exc))
+        return BundleRefresh(problem=str(exc), next_step=log, notes=notes)
+    return BundleRefresh(needs_human=str(exc), notes=notes)
 
 
 def refresh_bundle_alongside_engine(
@@ -863,6 +892,7 @@ def refresh_bundle_alongside_engine(
         prep = PreparedBundle(tag=tag, done=_pending(config_dir, tag, hold))
     else:
         prep = prepare_refresh(tag, config_dir)
+    result: BundleRefresh | None = None
     try:
         with SharedQuiesce(config_dir, restart_after=False) as shared:
             install_engine(shared.guard("engine"))
@@ -870,7 +900,8 @@ def refresh_bundle_alongside_engine(
     except RestartAfterReplaceError as exc:
         if not exc.bundle_not_started:
             raise
-        return _new_bundle_did_not_start(config_dir, tag, exc)  # the engine is in; the caller starts the service
+        notes = result.notes if result is not None else prep.notes
+        return _new_bundle_did_not_start(config_dir, tag, exc, notes)  # the engine is in; the caller starts the service
     finally:
         pg_bundle.discard_staging(pg_bundle.bundle_extract_root(config_dir))
     return result
@@ -1100,7 +1131,8 @@ def refresh_outdated_bundle(
             result = apply_refresh(prep, config_dir, shared.guard("pg_bundle"))
     except RestartAfterReplaceError as exc:
         if exc.bundle_not_started:
-            return _new_bundle_did_not_start(config_dir, tag, exc).lines()
+            notes = result.notes if result is not None else prep.notes
+            return _new_bundle_did_not_start(config_dir, tag, exc, notes).lines()
         done = result.lines() if result is not None else []
         swapped = "swapped in" if swap_unproven(config_dir) else "refreshed"
         if exc.slow_start:  # the supervisor is alive and the engine has not answered yet: it may be migrating
