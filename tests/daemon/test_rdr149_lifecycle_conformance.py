@@ -775,6 +775,15 @@ EXPECTATIONS: dict[str, dict[str, Any]] = {
         "storage_service": "pass",  # commands.daemon.ensure_storage_supervisor -> _supervisor_popen_kwargs
         "aspect_worker": "pass",  # ensure_aspect_worker_daemon -> _supervisor_popen_kwargs
     },
+    "fenced_start_refused": {
+        # nexus-3rc7t.9: a start of what a tier's files back is refused while a
+        # durable record forbids it, whether or not its writer still holds the
+        # spawn lock; a start that takes the lock itself may first abandon a
+        # dead writer's work. ServiceRegistry.fenced_start, used by every
+        # PostgreSQL starter.
+        "storage_service": "pass",
+        "aspect_worker": (SPEC, "holds no PostgreSQL files and takes no spawn lock"),
+    },
     "dead_owner_lease_reclaimed": {
         # nexus-cd1k0.17: a TTL-fresh lease held by a DEAD supervisor_pid
         # (hard crash) must be reclaimed, not honored as live, so a
@@ -1188,6 +1197,67 @@ class TestDetachedSpawnStableCwd:
         assert set(_SPAWN_PROBES) == set(TIERS), "a tier with no probe silently skips this property"
 
 
+class TestFencedStart:
+    """The ``fenced_start_refused`` property (nexus-3rc7t.9), on the shared primitive. The PostgreSQL starters that
+    use it are driven one by one in ``test_pg_major_fence.py``."""
+
+    def test_a_refused_start_raises_with_the_lock_free_and_with_it_held(self, tier: str, config_dir: Path) -> None:
+        _maybe_xfail("fenced_start_refused", tier)
+        registry = sr.ServiceRegistry(dir=config_dir, tier=tier)
+        ran: list[str] = []
+        with pytest.raises(sr.StartFencedError, match="stay down"), registry.fenced_start(lambda: "stay down"):
+            ran.append("lock free")
+        holder = threading.Thread(target=lambda: ran.append(registry.try_hold_spawn_lock()))
+        holder.start()
+        holder.join()
+        hold = ran.pop()
+        try:
+            with pytest.raises(sr.StartFencedError), registry.fenced_start(lambda: "stay down"):
+                ran.append("lock held")
+        finally:
+            hold.release()
+        assert ran == []
+
+    def test_recovery_runs_only_under_a_lock_the_start_took_and_before_the_refusal(
+        self, tier: str, config_dir: Path,
+    ) -> None:
+        _maybe_xfail("fenced_start_refused", tier)
+        registry = sr.ServiceRegistry(dir=config_dir, tier=tier)
+        fence = ["a dead job's"]
+        with registry.fenced_start(lambda: fence[0] if fence else None, recover=fence.clear):
+            assert sr.spawn_lock_held_here(registry.spawn_lock_path())
+            # nested in the holder: asks the refusal, recovers nothing
+            with registry.fenced_start(lambda: None, recover=lambda: pytest.fail("recovered inside a holder")):
+                pass
+        assert not sr.spawn_lock_held_here(registry.spawn_lock_path())
+        registry.try_hold_spawn_lock().release()
+
+    def test_a_fence_recorded_while_a_start_is_queued_refuses_it(self, tier: str, config_dir: Path) -> None:
+        _maybe_xfail("fenced_start_refused", tier)
+        registry = sr.ServiceRegistry(dir=config_dir, tier=tier)
+        fence: list[str] = []
+        said: list[BaseException | str] = []
+
+        def queued() -> None:
+            try:
+                with registry.fenced_start(lambda: fence[0] if fence else None):
+                    said.append("started")
+            except sr.StartFencedError as exc:
+                said.append(exc)
+
+        hold = registry.try_hold_spawn_lock()
+        try:
+            waiter = threading.Thread(target=queued, daemon=True)
+            waiter.start()
+            waiter.join(timeout=0.5)
+            assert waiter.is_alive() and said == []
+            fence.append("the job recorded its fence")
+            waiter.join(timeout=20)
+        finally:
+            hold.release()
+        assert [type(x) for x in said] == [sr.StartFencedError]
+
+
 class TestMatrixIsNotVacuous:
     # NO test_1114_t1_self_heal_fixed_structurally: #1114 (T1 chroma runs
     # with a lost addr file, no self-heal) was the red-first GAP cell
@@ -1258,6 +1328,7 @@ class TestMatrixIsNotVacuous:
             "restart_race_fencing",
             "fenced_owner_stops",  # nexus-cd1k0.2 ratchet
             "dead_owner_lease_reclaimed",  # nexus-cd1k0.17 ratchet
+            "fenced_start_refused",  # nexus-3rc7t.9 ratchet
         ):
             assert EXPECTATIONS[prop]["storage_service"] == "pass", (
                 f"storage_service lease property {prop!r} regressed to non-pass after P5.1"

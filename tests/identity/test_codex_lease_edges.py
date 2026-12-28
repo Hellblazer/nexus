@@ -123,6 +123,35 @@ def test_a_lapsed_thread_whose_identity_the_engine_has_no_index_entry_for_still_
     assert len(machine.engine.ids_called("create_ephemeral")) == 2
 
 
+def test_a_thread_whose_identity_is_removed_between_the_index_read_and_the_record_read_binds_on_the_next_attempt(
+        machine: Machine) -> None:
+    """Retention can tombstone a released identity (nexus-fban1) after ``session()`` named it and before ``show()`` reads
+    it. That attempt takes the 404 and binds nothing; the next one finds no index entry and binds a new identity."""
+    server = machine.process()
+    before = _who(server, THREAD_A)["identity"]
+    machine.exit()
+    record = machine.engine.records[before]
+    record["state"], record["holder"] = "unheld", None                       # released: nobody holds it
+    real, reads = machine.engine.show, []
+
+    def removed_as_it_is_read(identity: str) -> dict:
+        reads.append(identity)
+        if identity == before and identity in machine.engine.records:
+            machine.engine.remove(identity)
+        return real(identity)
+
+    machine.engine.show = removed_as_it_is_read  # type: ignore[method-assign]
+    server = machine.process()
+    assert _who(server, THREAD_A) == {"identity": None}, "the attempt that meets the removal binds nothing"
+    assert reads == [before] and before not in machine.engine.records
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    after = _who(server, THREAD_A)["identity"]
+    assert after not in (None, before)
+    assert machine.engine.sessions[thread_identity.thread_session_id(THREAD_A)][0] == after
+    assert reads == [before], "the removed identity is not asked about again"
+
+
 def test_a_session_started_in_one_process_presents_one_started_at_for_every_lease_it_makes() -> None:
     """The engine reads host, pid and ``started_at`` as one holder: a thread let go for the cap and let back in is this
     process again, and a thread's own started_at differs from another thread's."""

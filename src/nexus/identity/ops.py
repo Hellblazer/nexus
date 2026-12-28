@@ -16,6 +16,9 @@ guards live here so no caller can skip them:
   closes the caller's previous identity: ``end`` for an ephemeral, ``release`` for a seat.
 * ``release`` carries none of those guards and binds nothing: on the holder's host it runs the holder check and is
   refused while the holder runs; for a holder on another host it is refused while the lease is live.
+* ``renew`` binds nothing new: it gets the caller's own Claude process a fresh token for the identity its token file
+  names, by :func:`~nexus.identity.lapse_rebind.rebind_holder`, and is refused from a plain shell, from a delegated
+  child, and when the engine no longer holds that identity for that process.
 * ``purge --operator`` is refused for a live identity (and an unheld one, and a lapsed one with no recorded ``gone``); the
   engine enforces the same and audit-logs the rest.
 """
@@ -26,7 +29,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,7 +44,9 @@ from nexus.identity.holder import (
     GONE, INTERACTIVE_ENTRYPOINTS, OTHER_HOST, RUNNING, Processes, Verdict, check_holder, holder_process,
     normalise_instant, read_registry_entry,
 )
+from nexus.identity.lapse_rebind import HolderFacts, NotHolder, identity_label, rebind_holder
 from nexus.identity.hostname import bindings_here, describe_host, holder_is_local
+from nexus.identity.refusal import engine_said, lapsed_reason, with_renew_hint
 from nexus.identity.sweep import already_recorded_gone, clean_local_files, sweep_host
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
 
@@ -146,7 +151,7 @@ def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return fn(*args, **kwargs)
     except IdentityApiError as exc:
-        raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+        raise IdentityCommandError(engine_said(exc)) from exc
     except IdentityUnavailableError as exc:
         raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
 
@@ -189,7 +194,7 @@ def _seat_call(env: IdentityEnv, call: Callable[[], Any], identity: str | None, 
             return call()
         except IdentityApiError as exc:
             # bad_created_by is the one refusal a tenant credential's seat call earns for itself; the rest are _call's words
-            said = seat_refusal_message(exc, identity) if exc.code == "bad_created_by" else f"{exc.code or exc.status}: {exc.message}"
+            said = seat_refusal_message(exc, identity) if exc.code == "bad_created_by" else engine_said(exc)
             raise IdentityCommandError(said) from exc
         except IdentityUnavailableError as exc:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
@@ -221,8 +226,8 @@ def _seat_token(env: IdentityEnv, token_file: Path | None = None, *, required: b
     except IdentityConflictError as exc:
         raise IdentityCommandError(str(exc)) from exc
     if record is None and required:
-        raise IdentityCommandError("this process has no live identity token, and in cloud mode a seat is made only through "
-                                   "a live session's own identity token")
+        raise IdentityCommandError(f"{lapsed_reason() or 'this process has no live identity token'}, and in cloud mode a "
+                                   "seat is made only through a live session's own identity token")
     return record
 
 
@@ -300,15 +305,18 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
     view = find(env, ref)
     state = view.get("state")
     if state in ("live", "unheld"):
+        released = (". Retention removes a released ephemeral identity 30 days after its release, and never a seat."
+                    if state == "unheld" else "")
         raise IdentityCommandError(
             f"{view['id']} is {state}: purge removes the state of an ended identity, or of a lapsed one whose holder is "
-            f"recorded gone ('nx identity alive' records it)")
+            f"recorded gone ('nx identity alive' records it){released}")
     if state == "lapsed" and not view.get("gone_at"):
         raise IdentityCommandError(
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "
             f"'nx identity alive', run on the holder's host, records the verdict (in cloud mode from inside a live session "
-            f"there, once the holder's 10-minute reservation has passed). Purge itself needs the tenant credential; "
-            f"retention removes the identity 30 days after the gone.")
+            f"there, once the holder's 10-minute reservation has passed). Purge itself needs the tenant credential. "
+            f"Without one, retention removes an ephemeral or delegated identity 30 days after it lapsed (a gone recorded "
+            f"later starts an ephemeral's 30 days again) and never removes a seat.")
     answer = _call(env.client.purge, view["id"])
     return [f"purged {view['id']}: {answer}", *_leftover_notes(env, str(view["id"]), str(view.get("kind") or ""))]
 
@@ -595,7 +603,7 @@ def alive_lines(env: IdentityEnv, ref: str | None) -> list[str]:
                                          **gone_kwargs(token))
                 line += " (recorded)" if answer.get("recorded") else " (already recorded)"
             except IdentityApiError as exc:
-                line += f" (not recorded: {exc.code or exc.status})"
+                line += f" (not recorded: {with_renew_hint(str(exc.code or exc.status), exc.code)})"
             except IdentityUnavailableError as exc:
                 line += f" (not recorded: the engine is not answering: {exc})"
             except IdentityCommandError as exc:
@@ -693,6 +701,81 @@ def release(env: IdentityEnv, ref: str) -> list[str]:
     return [f"released {name} ({view['id']}): it is unheld and the next launch that names it binds it"]
 
 
+# ── renew ───────────────────────────────────────────────────────────────────
+
+
+def renew(env: IdentityEnv) -> list[str]:
+    """``renew``: a fresh identity token for the caller's own Claude process, written into its token file. It works
+    with the token expired, since the engine knows the holder by host, pid and ``startedAt``. The MCP server does the
+    same by itself on its next heartbeat; this is for a person who will not wait, or a session whose server is gone."""
+    if (env.environ.get(NX_IDENTITY_TOKEN_ENV) or "").strip():
+        raise IdentityCommandError(
+            "this process holds a delegated identity (NX_IDENTITY_TOKEN), which lasts only its dispatch: renew gets it no "
+            "new token, and the engine does not let a data credential restart a delegated identity. 'nx identity renew' in "
+            "the dispatching session renews that session, so the dispatches it makes afterwards get identities")
+    claude_pid = env.caller().claude_pid
+    facts = CallerFacts(claude_pid=claude_pid, ancestors=())
+    entry = _claude_ancestor(env, facts)
+    if entry is None:
+        raise IdentityCommandError(
+            "no Claude session ancestor: renew gets a token for the Claude process it runs under, so run it from inside "
+            "that Claude Code session (in the session, '! nx identity renew'); a plain shell has none")
+    path = token_path(env.identity_dir, claude_pid, entry.started_at)
+    record = read_token_file(path)
+    if record is None:
+        raise IdentityCommandError(
+            f"this Claude process has no identity token file ({path}), so it holds nothing to renew: restart the "
+            f"session, or /clear it, to bind one")
+    proc_start = record.proc_start or normalise_instant(env.procs.os_start(claude_pid))
+    try:
+        view = rebind_holder(env.client, record.identity, record.generation, HolderFacts(
+            host=record.host or env.host, pid=claude_pid, started_at=entry.started_at, proc_start=proc_start),
+            client_version=env.client_version)
+    except NotHolder as exc:
+        raise IdentityCommandError(
+            f"not renewed, and nothing was bound in its place: {_renew_refusal(exc, record.identity)}") from exc
+    except IdentityApiError as exc:
+        raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+    except IdentityUnavailableError as exc:
+        raise IdentityCommandError(f"the engine is not answering ({exc}); nothing was changed, try again when it does") from exc
+    if int(view["generation"]) != record.generation:   # an ephemeral released since the read is bound one generation on
+        raise IdentityCommandError(
+            f"the engine bound {record.identity} at generation {view['generation']}, not at {record.generation} where this "
+            f"session holds it (it changed while the call was out): nothing was written, run 'nx identity show'")
+    token, lifetime = token_contract.token_from_response(view)
+    if token is None:
+        raise IdentityCommandError("the engine issued no identity token, so there is none to write")
+    expires = token_contract.expires_at(lifetime, now=env.clock())
+
+    def swap(current: TokenFile | None) -> TokenFile | None:
+        read = (record.identity, record.generation, record.token)
+        if current is None or (current.identity, current.generation, current.token) != read:
+            return None   # a SessionStart bind or the MCP server wrote the file while the call was out: theirs stays
+        return replace(current, token=token, expires_at=expires, written_at=0.0)
+
+    written = update_token_file(path, swap)
+    if written is None or written.token != token:
+        raise IdentityCommandError(
+            f"{path} changed while renewing (it now names {written.identity if written else 'nothing'}); nothing was "
+            f"written, run 'nx identity show'")
+    name = f" ({view['name']})" if view.get("name") else ""
+    until = datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if expires else "unknown"
+    return [f"renewed {record.identity}{name} at generation {view['generation']}: the token expires {until}"]
+
+
+def _renew_refusal(exc: NotHolder, identity: str) -> str:
+    """Why ``renew`` bound nothing, and what gets this session an identity again."""
+    if exc.code == "binding_changed":   # this process still holds it, so it is the session index that moved
+        return (f"another Claude process resumed this session id, so the engine will not bind "
+                f"{identity_label(identity, exc.kind, exc.name)} for this session. Run '/clear' in this session to bind it again "
+                f"('/resume' of an earlier session of this process does too); resuming this same session id does not")
+    advice = ("'/clear' in this session binds it an identity again: the seat its launch names if that is free, else a "
+              "new ephemeral one")
+    if exc.kind == "seat" and exc.state in _UNHELD_STATES:
+        advice += f". Nobody holds the seat, so 'nx identity claim {exc.name} --take-over' takes it back"
+    return f"{exc}. {advice}"
+
+
 # ── claim ───────────────────────────────────────────────────────────────────
 
 
@@ -762,7 +845,7 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
             if exc.status == 409 and attempt == 1 and (exc.code == "generation_conflict"
                                                         or (event == "start" and exc.code == "held")):
                 continue  # the seat moved between the read and the bind: read it again, once (as the hook's bind does)
-            raise IdentityCommandError(f"{exc.code or exc.status}: {exc.message}") from exc
+            raise IdentityCommandError(engine_said(exc)) from exc
         except IdentityUnavailableError as exc:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
         break

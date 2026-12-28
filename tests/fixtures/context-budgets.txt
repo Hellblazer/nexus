@@ -71,6 +71,7 @@ conexus/skills/peer-messaging/SKILL.md 11460
 conexus/skills/phase-review-gate/SKILL.md 3075
 conexus/skills/plan-first/SKILL.md 2643
 conexus/skills/plan-validation/SKILL.md 1069
+conexus/skills/proactive-work/SKILL.md 7852
 conexus/skills/rdr-accept-checklist/SKILL.md 12142
 conexus/skills/rdr-audit-checklist/SKILL.md 25592
 conexus/skills/rdr-close/SKILL.md 25191

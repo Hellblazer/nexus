@@ -1,6 +1,8 @@
 # Upgrading nexus
 
-Upgrading takes two commands. `nx self install` installs the new `nx` program. `nx upgrade` then brings everything that program manages up to date: the engine, the local PostgreSQL bundle, your stored data, the plugins, and a service that still runs the old version. You need no maintenance window, though `nx upgrade` briefly restarts a local service that still runs the old version.
+Upgrading takes two commands. `nx self install` installs the new `nx` program. `nx upgrade` then brings everything that program manages up to date: the engine, the local PostgreSQL bundle, your stored data, the plugins, and a service that still runs the old version. Routine updates briefly restart a local service that still runs the old version.
+
+**Allow downtime for [the local PostgreSQL 17 to 19 migration](runbooks/local-pg17-to-19.md).** You can decline the offer in `nx upgrade` and schedule the copy and validation for later.
 
 One upgrade asks for a patient wait: from 8.5.5 or earlier to 8.5.6 or later (many hours on a large store, with search and indexing working throughout). The engine fills a new collection-id column in the background, and on a managed or self-run engine it needs one restart. See [Upgrading from 8.5.5 to 8.5.6](runbooks/upgrade-8-5-5-to-8-5-6.md).
 

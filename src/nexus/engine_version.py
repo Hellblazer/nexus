@@ -803,7 +803,10 @@ from __future__ import annotations
 #: 1.0.3 (conexus 8.11.0, paired cut with engine-service-v1.0.3, re-pinned before the client tag): the autovacuum
 #: fix (nexus-e2mid), no changeset. 1.0.2 is still the PostgreSQL 17 bundle source (``pg_bundle_source.PG17_SOURCE_TAG``),
 #: because 1.0.3 publishes only the PostgreSQL 19 default. Its bundle canary measured 3176 migration DDL statements.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (1, 0, 3)
+#: 1.0.4 (conexus 8.12.0, the PG17 to 19 local migration, RDR-272): PG19 shared lock-slot counting for the
+#: migration walk (nexus-3rc7t.33) and identity retention for released and lapsed ephemerals (nexus-fban1), no
+#: changeset. 1.0.2 stays the PostgreSQL 17 bundle source. Its bundle canary measured 3176 migration DDL statements.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (1, 0, 4)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

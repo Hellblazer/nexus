@@ -6,6 +6,10 @@ with ``PermissionError [WinError 5]`` for a moment (a scanner holding the file
 just written). Every such write retries a bounded number of times on Windows,
 then raises the original error; POSIX is one bare call. The platform is injected
 through ``replace_guard._is_windows``, so the Windows arm runs on any host.
+
+The retrying primitive lives in ``pg_managed_conf`` (nexus-3rc7t.3), so ``os``
+and ``time`` are faked there; every write site is still driven through
+``pg_provision``.
 """
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from nexus.daemon import replace_guard
+from nexus.db import pg_managed_conf as pgm
 from nexus.db import pg_provision as pgp
 from tests._module_seam import setattr_in
 
@@ -46,7 +51,7 @@ class _Flaky:
 @pytest.fixture
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     log: list[float] = []
-    setattr_in(monkeypatch, pgp, "time.sleep", log.append)
+    setattr_in(monkeypatch, pgm, "time.sleep", log.append)
     return log
 
 
@@ -70,7 +75,7 @@ def test_windows_two_winerror_5_then_success_writes_the_token(
 ) -> None:
     _as_windows(monkeypatch, True)
     flaky = _Flaky(2)
-    setattr_in(monkeypatch, pgp, "os.replace", flaky)
+    setattr_in(monkeypatch, pgm, "os.replace", flaky)
     creds_path = _creds(tmp_path)
 
     pgp._persist_service_token(creds_path, "tok-cafe")
@@ -88,7 +93,7 @@ def test_windows_gives_up_after_five_tries_with_the_original_error(
 ) -> None:
     _as_windows(monkeypatch, True)
     flaky = _Flaky(None)
-    setattr_in(monkeypatch, pgp, "os.replace", flaky)
+    setattr_in(monkeypatch, pgm, "os.replace", flaky)
     creds_path = _creds(tmp_path)
     before = creds_path.read_text()
 
@@ -108,7 +113,7 @@ def test_posix_is_one_bare_call_and_never_sleeps(
 ) -> None:
     _as_windows(monkeypatch, False)
     flaky = _Flaky(None)
-    setattr_in(monkeypatch, pgp, "os.replace", flaky)
+    setattr_in(monkeypatch, pgm, "os.replace", flaky)
     creds_path = _creds(tmp_path)
 
     with pytest.raises(PermissionError) as err:
@@ -128,7 +133,7 @@ def test_a_windows_error_that_is_not_a_lock_is_not_retried(
         calls.append(1)
         raise FileNotFoundError("gone")
 
-    setattr_in(monkeypatch, pgp, "os.replace", gone)
+    setattr_in(monkeypatch, pgm, "os.replace", gone)
     with pytest.raises(FileNotFoundError):
         pgp._persist_service_token(_creds(tmp_path), "tok-cafe")
     assert calls == [1] and sleeps == []
@@ -140,7 +145,7 @@ def test_every_atomic_write_in_the_module_retries(
 ) -> None:
     _as_windows(monkeypatch, True)
     flaky = _Flaky(2)
-    setattr_in(monkeypatch, pgp, "os.replace", flaky)
+    setattr_in(monkeypatch, pgm, "os.replace", flaky)
     if site == "write_credentials":
         target = tmp_path / "pg_credentials"
         pgp._write_credentials(target, tmp_path / "postgres", 15999, "a", "s", "t", "d")

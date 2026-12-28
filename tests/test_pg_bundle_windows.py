@@ -345,7 +345,7 @@ def stage_bundle(prefix: Path, *, runtime: bool = True, build_only: bool = False
         (prefix / "lib" / "libpgcommon.lib").write_bytes(b"lib")
         (prefix / "lib" / "postgresql" / "vector.lib").write_bytes(b"lib")
         (prefix / "lib" / "pkgconfig" / "libpq.pc").write_text("pc")
-    for b in bw.REQUIRED_BINARIES:
+    for b in (*bw.REQUIRED_BINARIES, "pg_upgrade", "vacuumdb", "pg_controldata"):
         (prefix / "bin" / f"{b}.exe").write_bytes(b"MZ")
     (prefix / "bin" / "libpq.dll").write_bytes(b"MZ")
     (prefix / "lib" / "postgresql" / "vector.dll").write_bytes(b"MZ")

@@ -3,29 +3,24 @@
 # guards: nexus-e7rm4; src/nexus/hooks/codex_git_guard.py, conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py
 """The contract between the Codex guard command in a client and the plugin scripts it runs (nexus-e7rm4).
 
-The scripts ship in the Codex package and the command ships in the client, so every plugin-only release puts new scripts in front of
-every client that has the command, however old. No release carries the command yet, so the oldest client that has it is this tree,
-and ``tests/fixtures/codex_hooks/git_guard_contract.json`` is what this tree's code sends and accepts, captured from it. Three
-tests hold that line:
+Plugin releases can update the rule scripts while clients still use the first sender, v8.10.11.
+The ordinary tests check the current command and plugin against the fixture. The lint job also
+loads the guard module from that release and checks what it sends and which replies it accepts.
+It requires the release tag. Both versions use this checkout's runtime helpers.
 
-* what the command sends the rule script (stdin text, argv shape, environment, working directory) is the fixture's;
-* the current plugin scripts, started exactly as the fixture says, exit 0 and answer in the shape the fixture says the command accepts
-  (and a deny the real Codex parser takes);
-* the command passes through every answer shape the fixture lists and answers a notice to anything else.
-
-A failure means a side changed. A change to what the command sends or accepts needs a client release and breaks every older client
-that is still installed, so change the plugin side to fit the fixture, or ship the client change first and refresh the fixture on
-purpose: ``uv run python -m tests.hooks.test_codex_git_guard_contract`` rewrites it from this tree. Once a client release carries the
-command, refresh the fixture from that tag's code (run the capture there) and keep it as the oldest sender; this tree is only
-standing in until then.
+Keep the plugin compatible with the oldest sender. The module's refresh command writes a candidate
+fixture from the current tree. Run both sets of tests before accepting any change to the contract.
 """
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -42,9 +37,7 @@ PACKAGE = ROOT / "codex/conexus"
 CAPTURED = json.loads((ROOT / "tests/fixtures/codex_hooks/pre_tool_use_child_bash.captured.json").read_text(encoding="utf-8"))
 INTERPRETER = "<the interpreter running the hook>"
 SCRIPT = "<PLUGIN_ROOT>/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py"
-BREAKS_OLDER_CLIENTS = ("A change here needs a client release and breaks every older client that has the command: those clients keep "
-                        "sending and accepting what the fixture says while the plugin scripts move on. Fit the plugin to the fixture, "
-                        "or ship the client first and refresh the fixture on purpose (see this module's docstring).")
+BREAKS_OLDER_CLIENTS = "Keep the plugin compatible with the v8.10.11 guard contract (nexus-kam03)."
 
 
 def request(command: str) -> dict[str, Any]:
@@ -104,13 +97,13 @@ def answered_by_the_scripts(command: str, tmp_path: Path, sent: dict[str, Any] |
 
 
 def capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
-    """Today's contract, from this tree's code. The fixture is this, written down."""
+    """Capture the selected guard's request and the current plugin's answers."""
     sends = sent_by_the_command("git branch -D topic", monkeypatch, tmp_path)
     sends["stdin"] = json.loads(sends["stdin"])
     deny, passed = (answered_by_the_scripts(c, tmp_path, sends) for c in ("git branch -D topic", "git commit -m x"))
     return {
         "about": "What nx-hook codex-git-guard in the oldest client that has it sends the plugin's rule script, and what it accepts back. "
-                 "Captured from this tree (no release carries the command yet); nexus-e7rm4.",
+                 "First released in v8.10.11 (nexus-kam03).",
         "the_command_sends": sends,
         "the_command_accepts": {
             "exit": 0,
@@ -150,40 +143,65 @@ def _fill(shape: Any) -> Any:
     return "word" if shape == "<str>" else shape
 
 
-def _accepted_shapes() -> list[str]:
-    """Every answer the fixture lists as accepted, as the text a script would print: its deny and its pass, and the deny's notice alone."""
-    answers = fixture()["the_command_accepts"]["answers"]
+def _accepted_shapes() -> list[tuple[int, str]]:
+    """Replay the recorded exit and output for deny and pass, plus a successful notice alone."""
+    contract = fixture()["the_command_accepts"]
+    answers = contract["answers"]
     deny = _fill(answers["deny"]["stdout"])
     assert answers["pass"]["stdout"] is None and "hookSpecificOutput" in deny and "systemMessage" in deny, "non-vacuity"
-    return [json.dumps(deny), json.dumps({"systemMessage": deny["systemMessage"]}), ""]
+    return [
+        (answers["deny"]["exit"], json.dumps(deny)),
+        (contract["exit"], json.dumps({"systemMessage": deny["systemMessage"]})),
+        (answers["pass"]["exit"], ""),
+    ]
 
 
-def _run_with_stdout(stdout: str, monkeypatch: pytest.MonkeyPatch) -> str | None:
+def _run_with_stdout(stdout: str, monkeypatch: pytest.MonkeyPatch, returncode: int = 0) -> str | None:
     for name in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"):
         monkeypatch.setenv(name, str(PACKAGE))
-    monkeypatch.setattr(bounded_subprocess, "run_bounded", lambda argv, **kw: subprocess.CompletedProcess(list(argv), 0, stdout, ""))
+    monkeypatch.setattr(bounded_subprocess, "run_bounded", lambda argv, **kw: subprocess.CompletedProcess(list(argv), returncode, stdout, ""))
     return guard.run(request("git branch -D topic")).stdout
 
 
+def _released_guard(tmp_path: Path) -> ModuleType:
+    """Load only the reviewed guard source from the first client with this verb."""
+    ref = "refs/tags/v8.10.11:src/nexus/hooks/codex_git_guard.py"
+    source = subprocess.run(["git", "show", ref], cwd=ROOT, capture_output=True, check=True).stdout
+    assert hashlib.sha256(source).hexdigest() == "928c720b55eea301593df4c56b08d0e56fef66e8e56ceab3969b62e525a0c15b", ref
+    path = tmp_path / "released_guard.py"
+    path.write_bytes(source)
+    spec = importlib.util.spec_from_file_location("released_guard", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(params=["current", pytest.param("v8.10.11", marks=pytest.mark.lint)])
+def client(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Select the guard for the duration of a single test."""
+    if request.param == "v8.10.11":
+        monkeypatch.setattr(sys.modules[__name__], "guard", _released_guard(tmp_path))
+
+
+@pytest.mark.usefixtures("client")
 def test_the_command_passes_through_every_answer_shape_the_fixture_lists(monkeypatch: pytest.MonkeyPatch) -> None:
-    for stdout in _accepted_shapes():
-        got = _run_with_stdout(stdout, monkeypatch)
+    for returncode, stdout in _accepted_shapes():
+        got = _run_with_stdout(stdout, monkeypatch, returncode)
         assert (got or "") == stdout.strip(), f"the command no longer passes through a shape it accepted. {BREAKS_OLDER_CLIENTS}"
 
 
+@pytest.mark.usefixtures("client")
 @pytest.mark.parametrize("stdout", ["plain words", "[1, 2]"])
 def test_the_command_answers_a_notice_for_what_is_not_one_json_object(stdout: str, monkeypatch: pytest.MonkeyPatch) -> None:
     got = _run_with_stdout(stdout, monkeypatch)
     assert got is not None and "did not run" in json.loads(got)["systemMessage"]
 
 
-def test_the_fixture_is_the_trees_own_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Nothing in the fixture is hand-written: capture() rebuilds all of it, and a difference names the section. The fixture is this
-    tree's capture until a client release carries the verb; only then does this equality hold a client to what older clients send
-    and accept (nexus-kam03 ties it to that release's tag)."""
-    now, then = capture(monkeypatch, tmp_path), fixture()
-    for section in ("the_command_sends", "the_command_accepts"):
-        assert now[section] == then[section], f"{section} differs from the fixture. {BREAKS_OLDER_CLIENTS}"
+@pytest.mark.usefixtures("client")
+def test_guard_matches_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Both senders must match the fixture even when the fixture is regenerated."""
+    assert capture(monkeypatch, tmp_path) == fixture(), BREAKS_OLDER_CLIENTS
 
 
 if __name__ == "__main__":  # refresh the fixture on purpose: uv run python -m tests.hooks.test_codex_git_guard_contract

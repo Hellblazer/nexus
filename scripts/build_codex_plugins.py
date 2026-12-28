@@ -667,6 +667,15 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]])
         start = body.index("3. `allow_rules.missing`")
         end = body.index("3b. The MarkupEditor check", start)
         body = body[:start] + "3. Use Codex permissions for temporary files. Skip the Claude permissions step.\n" + body[end:]
+    if name == "proactive-work":
+        body = _host_line(body, "Use the host's session scheduler",
+            "In Codex Desktop, use the available automation tool for a heartbeat in the current thread. "
+            "List or inspect existing schedules first. Reuse the matching heartbeat or update it by ID. "
+            "Keep the device and Desktop available. If thread scheduling is unavailable, report that and "
+            "offer pickup on the next ordinary turn. Never substitute a separate job or a background service. "
+            "The optional `nx codex wake --idle-only` watcher handles receipts separately. "
+            "For a pre-existing handoff, read only this thread's relevant mail turns with tool outputs "
+            "when available. Use the task records across compaction.")
     if name == "setup":
         # The Claude text assumes a running server; Codex also needs the CLI first and writes user-level servers.
         body = body.replace("# Set up Nexus\n", (ADAPTERS / "setup-prerequisite.md").read_text(encoding="utf-8") + "# Set up Nexus\n", 1)

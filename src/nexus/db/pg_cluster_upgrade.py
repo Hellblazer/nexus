@@ -28,17 +28,21 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
+from nexus.db.pg_upgrade.runner import Interrupted as _Interrupted
+from nexus.db.pg_upgrade.runner import child_env as _child_env
+from nexus.db.pg_upgrade.runner import interrupts_held as _interrupts_held
+from nexus.db.pg_upgrade.runner import interrupts_raise as _interrupts_raise
+from nexus.db.pg_upgrade.runner import signals_blocked as _signals_blocked
 from nexus.db.pg_upgrade.status import Observation
 
 if TYPE_CHECKING:
@@ -144,75 +148,6 @@ class _StepFailed(Exception):
     """One external step failed (internal; carries the scrubbed tail of its output)."""
 
 
-class _Interrupted(KeyboardInterrupt):
-    """A termination signal delivered during ``--apply``, raised so the run unwinds through the rollback."""
-
-
-_FATAL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
-
-
-@contextlib.contextmanager
-def _signals_blocked() -> Iterator[None]:
-    """Block the fatal signals while handlers are swapped, so a second signal cannot land between two
-    ``signal.signal`` calls (review r2). A pending one is delivered when the mask is restored."""
-    mask = getattr(signal, "pthread_sigmask", None)
-    if mask is None:  # no POSIX signal masks (Windows, which the command refuses anyway)
-        yield
-        return
-    previous = mask(signal.SIG_BLOCK, _FATAL_SIGNALS)
-    try:
-        yield
-    finally:
-        mask(signal.SIG_SETMASK, previous)
-
-
-@contextlib.contextmanager
-def _interrupts_raise() -> Iterator[None]:
-    """For the block: SIGINT, SIGTERM and SIGHUP raise :class:`_Interrupted` in the main thread.
-
-    A signal whose disposition is already "ignore" is left alone (``nohup`` asked for exactly that).
-    Off the main thread ``signal.signal`` refuses, and the block runs without handlers.
-    """
-    def handler(signum: int, _frame: object) -> None:
-        raise _Interrupted(signal.Signals(signum).name)
-
-    saved: dict[int, object] = {}
-    with _signals_blocked():
-        for sig in _FATAL_SIGNALS:
-            try:
-                if signal.getsignal(sig) == signal.SIG_IGN:
-                    continue
-                saved[sig] = signal.signal(sig, handler)
-            except (ValueError, OSError):
-                break
-    try:
-        yield
-    finally:
-        with _signals_blocked():
-            for sig, previous in saved.items():
-                with contextlib.suppress(ValueError, OSError):
-                    signal.signal(sig, previous if previous is not None else signal.SIG_DFL)  # type: ignore[arg-type]
-
-
-@contextlib.contextmanager
-def _interrupts_held() -> Iterator[None]:
-    """For the block: SIGINT, SIGTERM and SIGHUP are ignored, so a rollback cannot be cut in half."""
-    saved: dict[int, object] = {}
-    with _signals_blocked():
-        for sig in _FATAL_SIGNALS:
-            try:
-                saved[sig] = signal.signal(sig, signal.SIG_IGN)
-            except (ValueError, OSError):
-                break
-    try:
-        yield
-    finally:
-        with _signals_blocked():
-            for sig, previous in saved.items():
-                with contextlib.suppress(ValueError, OSError):
-                    signal.signal(sig, previous if previous is not None else signal.SIG_DFL)  # type: ignore[arg-type]
-
-
 @dataclass(frozen=True)
 class UpgradePlan:
     """What an upgrade would do, resolved and validated; building one changes nothing."""
@@ -235,14 +170,6 @@ class UpgradePlan:
     @property
     def vacuumdb(self) -> Path:
         return self.new_bins.bin_dir / "vacuumdb"
-
-
-def _child_env(password: str | None = None) -> dict[str, str]:
-    """A CHILD environment: the inherited one without any PGPASSWORD, plus *password* when given."""
-    env = {k: v for k, v in os.environ.items() if k != "PGPASSWORD"}
-    if password:
-        env["PGPASSWORD"] = password
-    return env
 
 
 def _major(text: str) -> int | None:
@@ -301,6 +228,11 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
     cluster_major = _major(version_text)
     if cluster_major is None:
         raise PgUpgradeRefused(f"{pgdata / 'PG_VERSION'} holds {version_text!r}, which is not a PostgreSQL version")
+    if cluster_major == 17:
+        raise PgUpgradeRefused(
+            "already PostgreSQL 17: nothing to upgrade with --old-bin. "
+            "Omit --old-bin to plan the PostgreSQL 19 migration."
+        )
     if cluster_major >= PG_VERSION_FLOOR:
         raise PgUpgradeRefused(
             f"the cluster at {pgdata} is already PostgreSQL {version_text} (the engine needs "
@@ -343,11 +275,20 @@ def build_plan(config_dir: Path, old_bin: Path, *, require_no_old_dir: bool = Tr
     if new_major != PG_VERSION_FLOOR:
         found = "reports no PostgreSQL version" if new_major is None else f"is PostgreSQL {new_major}"
         override = os.environ.get("NEXUS_PG_BIN", "").strip()
+        if override:
+            raise PgUpgradeRefused(
+                f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
+                f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
+            )
+        from nexus.daemon.binary_install import resolve_service_tag  # noqa: PLC0415 — deferred, heavy; this refusal only
+        from nexus.db.pg_bundle import bundle_extract_root  # noqa: PLC0415 — deferred; this refusal only
+
+        # With no override these are the extracted tree's binaries, and no bundle swap replaces a tree of another major.
         raise PgUpgradeRefused(
-            f"NEXUS_PG_BIN is set to {override}, whose pg_ctl {found}. Unset NEXUS_PG_BIN to use the bundled "
-            f"PostgreSQL {PG_VERSION_FLOOR}, then run this again."
-            if override else
-            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}"
+            f"{new_bins.pg_ctl} {found}: pg-upgrade needs the bundled PostgreSQL {PG_VERSION_FLOOR}.\n"
+            f"Move {shlex.quote(str(bundle_extract_root(config_dir)))} aside (rename it), download and extract the "
+            f"PostgreSQL {PG_VERSION_FLOOR} bundle with `nx daemon service install-binary {resolve_service_tag()} "
+            f"--config-dir {shlex.quote(str(config_dir))}`, then run this again."
         )
     for name in ("pg_upgrade", "vacuumdb"):
         if not (new_bins.bin_dir / name).is_file():

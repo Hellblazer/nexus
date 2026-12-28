@@ -92,7 +92,7 @@ class _Codex:
                                    started_at=identity_lease.started_at_for(thread_identity.thread_session_id(thread_id)))
             lease = IdentityLease(client_factory=lambda: self.client, config_dir=world.config_dir,
                                   process_session=facts, procs=world.procs, clock=lambda: world.now, client_version=VERSION,
-                                  sleep=lambda s: None)
+                                  sleep=lambda s: None, notify_scope=facts.session_id)  # as ``_build_lease`` scopes it
             self.leases.append(lease)
             return lease
 

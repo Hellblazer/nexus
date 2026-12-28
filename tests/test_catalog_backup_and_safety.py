@@ -127,7 +127,7 @@ def test_prune_stale_classifies_truly_missing_absolute_path_as_stale(
     owner = cat.register_owner("o", "repo", repo_hash="h")
     cat.register(
         owner, "gone.md", content_type="prose",
-        file_path="/var/folders/definitely-not-a-real-path-9d8f7a/file.md",
+        file_path=str(tmp_path / "definitely-not-a-real-file.md"),
     )
     runner = CliRunner()
     result = runner.invoke(main, ["catalog", "prune-stale"])

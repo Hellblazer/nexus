@@ -42,6 +42,10 @@ READ_ONLY_ROUTES = ("/v1/tuples/rd", "/v1/tuples/rdp")
 CLAIM_ID_ROUTES = ("/v1/tuples/ack", "/v1/tuples/nack", "/v1/tuples/renew", "/v1/tuples/release")
 #: The two identity routes ``AuthFilter`` lets through with an expired or unknown identity token (it is treated as absent there).
 IDENTITY_BIND_ROUTE = re.compile(r"/v1/identity/(i[0-9]+)/(bind|renew)")
+#: ``IdentityHandler``'s ``bind-ephemeral-thread`` (a Codex thread's ``start`` or ``resume`` of its indexed ephemeral identity:
+#: ``IdentityLease._recover_lapse`` and ``_resume_process`` since nexus-5movx) and ``release-thread`` (its ``release`` on
+#: eviction). Neither is on AuthFilter's expired-token list.
+THREAD_BIND_ROUTE = re.compile(r"/v1/identity/(i[0-9]+)/(bind-ephemeral-thread|release-thread)")
 SESSION_ROUTES = ("/v1/sessions/start", "/v1/sessions/close")
 #: ``SessionTokenHandler.DEFAULT_TTL_SECONDS``.
 SESSION_TTL_SECONDS = 86_400
@@ -174,7 +178,8 @@ class StubIdentityEngine:
     The real engine's token life is the constant ``IdentityTokenStore.TTL_SECONDS`` (3600 s) and the client takes the life
     from the engine's answer (``identity_token_expires_in_seconds``), so a stand-in that answers a few seconds makes the real
     ``nx-mcp-codex`` lapse its lease in real time. It answers the session lookup (404), the mint of an ephemeral identity (the
-    first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``renew``, ``tuples/out`` and
+    first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``bind-ephemeral-thread`` and
+    ``release-thread`` (the same, behind a thread's preconditions), the show of an identity it minted or a seat it knows, ``renew``, ``tuples/out`` and
     the mailbox read (:data:`READ_ROUTE`), the six consuming verbs, ``rd``/``rdp`` and the two session routes; anything else is a
     404 and is listed in :attr:`unrouted`. Like the engine it answers 401 ``unauthorized`` to a request that carries an expired or
     unknown identity token, except on the identity ``bind`` and ``renew`` routes, where ``AuthFilter`` ignores the token.
@@ -203,8 +208,12 @@ class StubIdentityEngine:
     """
 
     def __init__(self, *, life_s: float, clock: Callable[[], float] = time.monotonic, identity: str = "i101",
-                 hold_s: float = 30.0, slow_s: float = 2.5, peers: tuple[str, ...] = ("i999",)) -> None:
+                 hold_s: float = 30.0, slow_s: float = 2.5, peers: tuple[str, ...] = ("i999",),
+                 data_credential: bool = False) -> None:
         self.life_s = life_s
+        #: the caller holds a data credential, not the tenant one: a ``release`` then needs the identity's own live token
+        #: (``IdentityFence.requireCaller``). The harness's servers use the tenant credential.
+        self.data_credential = data_credential
         self.clock = clock
         self.identity = identity
         self.hold_s = hold_s
@@ -305,7 +314,9 @@ class StubIdentityEngine:
             if method == "POST" and bound:
                 if bound[2] != "bind":
                     return 200, {"ok": True}
-                return self._bind(now, bound[1], body or {})
+                return self._bind(now, bound[1], body or {}, owner=owner, token=token)
+            if method == "POST" and (thread_bound := THREAD_BIND_ROUTE.fullmatch(route)):
+                return self._bind_ephemeral_thread(now, thread_bound[1], body or {}, thread_bound[2], owner, token)
             if method == "POST" and route == "/v1/tuples/out":
                 return self._unknown_target(body) or (200, self._store(now, owner, body))
             if method == "POST" and READ_ROUTE.fullmatch(route):
@@ -321,45 +332,94 @@ class StubIdentityEngine:
             return 404, {"error": "unrouted"}
 
     def _index_session(self, identity: str, session: Any) -> None:
-        if isinstance(session, str) and session.strip():
-            self.session_index[session] = identity
-            self._session_gen[session] = self._holders.get(identity, {}).get("generation", 1)
+        """Index *session* to *identity* at its current generation, and record it as the holder's session (the engine's
+        ``holder_session_id``): every caller has just made the process that names it the holder."""
+        named = session if isinstance(session, str) and session.strip() else None
+        if identity in self._holders:
+            self._holders[identity]["session"] = named
+        if named is not None:
+            self.session_index[named] = identity
+            self._session_gen[named] = self._holders.get(identity, {}).get("generation", 1)
 
-    def _bind(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
-        """``IdentityRepository.bind`` for the events this stand-in serves. A bind needs an ``event`` the engine knows and an
-        ``expected_generation`` (400 otherwise); an identity it never minted is 404 (no creation here). A stale expected generation
-        is ``generation_superseded`` for a holder event that is behind the seat, else ``generation_conflict``. The holder is the
-        process named by the evidence (host, pid, started_at, proc_start; the session when there is none). ``start`` and ``resume``
-        by the holder process are no-ops; by another process while held are ``held``, unless the evidence carries a ``holder_gone``
-        verdict naming the holder, which takes the seat at a new generation. ``end`` and ``release`` free the holder."""
-        rec = self._holders.get(identity)
-        if rec is None:
-            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
+    def _bind_ephemeral_thread(self, now: float, identity: str, body: Mapping[str, Any],
+                               route: str = "bind-ephemeral-thread", owner: str | None = None,
+                               token: str | None = None) -> tuple[int, dict[str, Any]]:
+        """``POST /v1/identity/<id>/bind-ephemeral-thread`` (event ``start`` or ``resume``) and ``release-thread`` (event
+        ``release``, the lease's eviction): ``IdentityHandler`` refuses another event with 400 ``bad_event``, then both are
+        :meth:`_bind` with ``expectedKind`` ``ephemeral``."""
+        allowed = ("release",) if route == "release-thread" else ("start", "resume")
+        if body.get("event") not in allowed:
+            return 400, {"error": "bad_event", "message": "expected release" if route == "release-thread" else "expected start or resume"}
+        return self._bind(now, identity, body, expected_kind="ephemeral", owner=owner, token=token)
+
+    def _bind(self, now: float, identity: str, body: Mapping[str, Any], *, expected_kind: str | None = None,
+              owner: str | None = None, token: str | None = None) -> tuple[int, dict[str, Any]]:
+        """``IdentityRepository.bind`` for the events this stand-in serves, in the engine's order. An ``event`` the engine knows
+        and an ``expected_generation`` come first (400 ``bad_event``, ``missing_generation``); then the record (404
+        ``unknown_identity``; no creation here); then the generation (a stale one is ``generation_superseded`` for a holder event
+        that is behind, else ``generation_conflict``); then *expected_kind* and, for ``ephemeral``, the thread preconditions
+        (409 ``binding_changed`` unless the evidence names a session, the identity is unheld or live/lapsed and held by that
+        session, and the session index names this identity at this generation: ``requireIndex``); then each event's own
+        evidence (400 ``missing_evidence``). A seat the stand-in knows (:meth:`know`) is a record at generation 0 for a thread
+        bind; a plain bind of a seat is not modelled (404).
+
+        The holder is the process named by the evidence; the same process is ``sameProcess``'s (host, pid and started_at, no
+        proc_start), and a ``holder_gone`` verdict must name the holder with its proc_start too (``sameAs``).
+        ``start`` and ``resume`` by the holder process are no-ops; by another process while held are ``held``, unless the evidence
+        carries a ``holder_gone`` verdict naming the holder, which takes the seat at a new generation. ``clear`` and ``fork`` keep
+        the holder and move its session and the session index to the body's session (``keep``). ``end`` frees the holder, and
+        is a no-op on an identity already ended. ``release`` of an ephemeral identity is ``releaseEphemeral``: the process
+        evidence is required, an unheld one is a no-op, another host is 403 ``other_host``, another process 409 ``held``.
+        Under :attr:`data_credential` the handler first asks for the caller's own live token (``requireCaller``): none is
+        403 ``identity_token_required``, one behind its identity's generation 409 ``generation_superseded``, one whose
+        identity is not held 409 ``identity_not_held``, one naming another identity 403 ``not_owner``. An ``end`` or
+        ``release`` answers the view with no token (``TOKEN_EVENTS`` has neither), and records none in :attr:`issued`."""
         event = body.get("event")
         if event not in BIND_EVENTS:
             return 400, {"error": "bad_event", "message": f"event must be one of {sorted(BIND_EVENTS)}"}
+        if event == "release" and self.data_credential:  # the handler's releaser (requireCaller), before the bind
+            if owner is None:
+                return 403, {"error": "identity_token_required", "identity": identity,
+                             "message": "a data-credential release needs the identity token of the session that holds it"}
+            if fenced := self._token_fence(token, owner):
+                return fenced
+            if owner != identity:
+                return 403, {"error": "not_owner", "message": f"the identity token names {owner}, not {identity}",
+                             "identity": identity, "token_identity": owner}
         expected = body.get("expected_generation")
         if expected is None:
             return 400, {"error": "missing_generation", "message": "expected_generation is required"}
-        if event in ("start", "resume", "takeover"):
-            if missing := _missing_evidence(body, process=True):
-                return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
-        elif event in ("clear", "fork") and (missing := _missing_evidence(body, process=False)):
-            return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
+        rec = self._holders.get(identity)
+        kind = "ephemeral"
+        if rec is None and expected_kind is not None and identity in self._seats:
+            rec, kind = {"generation": 0, "state": "unheld", "holder": None, "session": None}, "seat"
+        if rec is None:
+            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
         if expected != rec["generation"]:
             if event in HOLDER_EVENTS and expected < rec["generation"]:
                 return 409, {"error": "generation_superseded", "message": f"{identity} is at generation {rec['generation']}"}
             return 409, {"error": "generation_conflict", "message": f"{identity} is at generation {rec['generation']}"}
+        held = rec.get("state", "live") in ("live", "lapsed") and rec["holder"] is not None
+        if expected_kind is not None and kind != expected_kind:
+            return 409, {"error": "binding_changed", "message": "the thread no longer holds this binding"}
+        if expected_kind == "ephemeral":
+            session = body.get("session_id")
+            if (not isinstance(session, str) or not session
+                    or (rec.get("state", "live") != "unheld" and (not held or rec.get("session") != session))
+                    or self.session_index.get(session) != identity or self._session_gen.get(session) != expected):
+                return 409, {"error": "binding_changed", "message": "the thread no longer holds this binding"}
         key = _process_key(body)
-        held = rec.get("state", "live") == "live" and rec["holder"] is not None
         if event in ("start", "resume", "takeover"):
+            if missing := _missing_evidence(body, process=True):
+                return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
             gone = body.get("holder_gone")
             if isinstance(gone, Mapping) and gone and held:
                 if _process_key(gone) != rec["holder"]:
                     return 409, {"error": "holder_mismatch", "message": f"{identity} is held by another process than the verdict names"}
                 rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
-            elif held and key == rec["holder"]:
-                rec["evidence"] = _process_evidence(body)  # the same process: a resume or a take-over of what it already holds, no new generation
+            elif held and self._same_process(rec, body):
+                # the same process (sameProcess): a resume or a take-over of what it already holds, no new generation
+                rec.update(holder=key, evidence=_process_evidence(body))
             elif held and event != "takeover":
                 return 409, {"error": "held", "message": f"{identity} is held by another process", "holder": rec.get("evidence")}
             else:
@@ -368,15 +428,49 @@ class StubIdentityEngine:
         elif event in ("clear", "fork", "refresh"):
             if not held:
                 return 409, {"error": "identity_not_held", "message": f"{identity} is not held: no process holds it"}
+            if event != "refresh" and (missing := _missing_evidence(body, process=False)):
+                return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
             if key != rec["holder"]:
                 return 409, {"error": "holder_mismatch", "message": f"the evidence does not name the holder of {identity}"}
+            if event != "refresh":
+                self._index_session(identity, _session_named(body))  # keep: holder_session_id and the index follow the body
         elif event == "end":
+            if rec.get("state") == "ended":
+                return 200, self._tokenless_view(identity, event, noop=True)
             if not held:
                 return 409, {"error": "identity_not_held", "message": f"{identity} is not held: nothing to end"}
             rec.update(state="ended", holder=None, evidence=None)
-        else:  # release
-            rec.update(state="unheld", holder=None, evidence=None)
+            return 200, self._tokenless_view(identity, event, noop=False)
+        else:  # release of an ephemeral identity (every identity this stand-in mints): releaseEphemeral
+            if missing := [k for k in ("host", "pid", "started_at") if body.get(k) is None]:
+                return 400, {"error": "missing_evidence", "message": f"release needs {', '.join(missing)}"}
+            if held:
+                holder_host = (rec.get("evidence") or {}).get("host")
+                if holder_host != body.get("host"):
+                    return 403, {"error": "other_host", "message": f"an ephemeral identity is released only from the host that holds it, {holder_host}"}
+                if not self._same_process(rec, body):
+                    return 409, {"error": "held", "message": f"{identity} is held by another process", "holder": rec.get("evidence")}
+                rec.update(state="unheld", holder=None, evidence=None)
+                return 200, self._tokenless_view(identity, event, noop=False)
+            return 200, self._tokenless_view(identity, event, noop=True)
         return 200, self._view(now, identity)
+
+    @staticmethod
+    def _same_process(rec: Mapping[str, Any], body: Mapping[str, Any]) -> bool:
+        """``IdentityRepository.sameProcess``: the holder's host, pid and started_at equal the evidence's; proc_start is not
+        compared. A holder another process took over (:meth:`supersede`) is nobody's same process."""
+        held = rec.get("evidence")
+        if not isinstance(held, Mapping) or rec.get("holder") != _process_key(held):
+            return False
+        if any(body.get(k) is None for k in ("host", "pid", "started_at")):
+            return False
+        return all(str(held.get(k)) == str(body.get(k)) for k in ("host", "pid", "started_at"))
+
+    def _tokenless_view(self, identity: str, event: str, *, noop: bool) -> dict[str, Any]:
+        """The answer to an ``end`` or ``release``: the identity's view, its ``event`` and ``noop``, and no token."""
+        rec = self._holders.get(identity, {"generation": 1, "state": "live"})
+        return {"id": identity, "generation": rec["generation"], "state": rec.get("state", "live"), "kind": "ephemeral",
+                "event": event, "noop": noop}
 
     def _session_lookup(self, method: str, route: str) -> tuple[int, dict[str, Any]]:
         """``GET /v1/identity/sessions/<id>``: the identity a mint or bind named that session for (``lookupSession``); 404 otherwise."""
@@ -411,7 +505,12 @@ class StubIdentityEngine:
         return 200, {"bindings": rows}
 
     def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/<id>``. The engine answers it and the mail fence (:meth:`_unknown_target`) from one record
+        table, so a seat the fence takes mail for is shown too: kind ``seat``, generation 0, ``unheld``, as
+        ``IdentityRepository.insertRecord`` writes one. The product's send check reads this route (nexus-6n1kh)."""
         if identity not in {i.identity for i in self.issued}:
+            if identity in self._seats and identity not in self._holders:
+                return 200, {"id": identity, "kind": "seat", "state": "unheld", "generation": 0, "holder": None}
             return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
         rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None, "evidence": None})
         return 200, {"id": identity, "kind": "ephemeral", "state": rec.get("state", "live"), "generation": rec["generation"],

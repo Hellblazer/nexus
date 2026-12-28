@@ -27,6 +27,7 @@ from nexus.mcp.core import (
 )
 from nexus.mcp_server import _inject_t3, _reset_singletons, _search_render, query, store_get
 from nexus.types import SearchResult
+from tests._module_seam import patch_in
 
 CANARY = f"CANARY-rfvyy-3-1-{uuid4()}"
 SECRET_TITLE = f"SECRET-TITLE-{uuid4()}"
@@ -385,8 +386,14 @@ def _scoped_world():
     return t3
 
 
-def _call_scoped(tool: str, **kw):
+def _call_scoped(tool: str, *, catalog: MagicMock | None = None, **kw):
+    """One scoped tool over the two rows. The text render looks up the DEVONthink route line through the catalog,
+    on darwin only (``nexus.dt_pages``), so the platform is pinned there and the catalog is a stub: every OS runs the
+    same branch, and no test reaches the real catalog without a tenant."""
     _scoped_world()
+    if catalog is None:
+        catalog = MagicMock()
+        catalog.resolve_many.return_value = {}
     args = {
         "search_metadata_scoped": dict(query="q", corpus=COLLECTION),
         "search_topic_scoped": dict(query="q", topic="t", corpus=COLLECTION),
@@ -398,7 +405,9 @@ def _call_scoped(tool: str, **kw):
     with patch("nexus.db.http_vector_client.is_service_backed", return_value=True), \
          patch("nexus.mcp.core._resolve_corpus_target", return_value=[COLLECTION]), \
          patch("nexus.mcp.core._grouped_combined_query", lambda target, call, t3=None: call(target)), \
-         patch("nexus.doc_sensitivity.flagged_owners_of_chashes", return_value={CHASH_S: ["1.2.7"]}):
+         patch("nexus.doc_sensitivity.flagged_owners_of_chashes", return_value={CHASH_S: ["1.2.7"]}), \
+         patch("nexus.mcp.core._get_catalog", return_value=catalog), \
+         patch_in("nexus.dt_pages", "sys.platform", "darwin"):
         return fn(**args, **kw)
 
 
@@ -407,7 +416,10 @@ SCOPED = ["search_metadata_scoped", "search_topic_scoped", "search_graph_hop", "
 
 @pytest.mark.parametrize("tool", SCOPED)
 def test_scoped_search_withhold_text(_world, tool):
-    out = _call_scoped(tool)
+    cat = MagicMock()
+    cat.resolve_many.return_value = {}
+    out = _call_scoped(tool, catalog=cat)
+    cat.resolve_many.assert_called_once_with(["1.3.1"])  # the clean row only: no route lookup beside a sensitive row
     assert _stub("1.2.7") in out.splitlines()
     assert "1 sensitive hit withheld" in out
     assert CANARY not in out
@@ -425,7 +437,10 @@ def test_scoped_search_withhold_structured(_world, tool):
 @pytest.mark.parametrize("tool", SCOPED)
 def test_scoped_search_flag_shows_content_and_badge(_world, tool):
     _set_mcp_output(_world, "flag")
-    out = _call_scoped(tool)
+    cat = MagicMock()
+    cat.resolve_many.return_value = {}
+    out = _call_scoped(tool, catalog=cat)
+    cat.resolve_many.assert_called_once_with(["1.3.1"])  # a flagged row gets no route line either
     assert CANARY in out and _has_badge(out)
     assert SENSITIVE_READER_CLAUSE in out
 

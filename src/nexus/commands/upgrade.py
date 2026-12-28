@@ -7,6 +7,7 @@ RDR-076 (nexus-jda).
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Callable
 
 import click
@@ -34,7 +35,7 @@ _log = structlog.get_logger()
 @click.option(
     "--yes", "assume_yes", is_flag=True,
     help="Pre-approve a billed re-embedding of your collections, for an unattended run (same as "
-    "NX_ASSUME_YES=1). Nothing in `nx upgrade` asks for this today, so the flag currently changes nothing.",
+    "NX_ASSUME_YES=1). Nothing in `nx upgrade` asks for this today. PostgreSQL migration stays pending.",
 )
 @click.option(
     "--no-beads-prime",
@@ -62,9 +63,9 @@ def upgrade(
     """Run pending database migrations and upgrade steps.
     \f
     ``--yes`` is NOT a general "say yes to everything" switch, and must not
-    become one: the only prompt the ladder can raise is the billed Voyage
-    re-embed (source-gone and
-    rollback DEFER rather than ask). It exists because `nx upgrade` is the one
+    become one. It answers the billed Voyage re-embed (source-gone and
+    rollback DEFER rather than ask). It does not answer the PostgreSQL 17 to 19
+    offer, which only a person at a terminal can accept. It exists because `nx upgrade` is the one
     verb and an ancient install must still converge UNATTENDED (SC-1) — without
     a consent channel, making the cost gate actually fire traded a
     silent bill for a silent hang on a `click.confirm` no hook can answer.
@@ -205,11 +206,18 @@ def _upgrade_steps(
         # nexus-75w5d: `--auto` is UNATTENDED, whatever the deadline says.
         from nexus.upgrade_ladder.unattended import unattended_run  # noqa: PLC0415 — deferred to avoid import cost on cold CLI start
 
+        from nexus.commands.service_pg_upgrade import offer_pg_major  # noqa: PLC0415 — after engine convergence
+
         if not dry_run and not auto_mode and not skip_t3:
             # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor until they finish and
             # a rung that meets it defers. Wait here, on the engine's own move progress, so the rungs run with the floor open.
             # Not under --skip-t3: it promises no engine work, so it neither waits for the engine nor restarts it.
             _wait_for_engine_data_moves()
+        # After the wait: the offer needs an idle engine, and the run that installed a new one has its boot work to do first.
+        offer_pg_major(
+            dry_run=dry_run, auto_mode=auto_mode, skip_t3=skip_t3,
+            assume_yes=assume_yes or os.environ.get("NX_ASSUME_YES") == "1",
+        )
         with _standing_consent(assume_yes), unattended_run(auto_mode):
             _run_ladder(dry_run=dry_run, auto_mode=auto_mode, deadline=deadline)
         if dry_run:

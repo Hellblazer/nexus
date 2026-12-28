@@ -446,8 +446,11 @@ cannot mark a binding that was rebound a moment earlier; the row sets the
 identity's state to `lapsed`, whatever its lease, and a recorded `gone` frees
 the seat. A second `gone` for the same holder appends no row and answers
 `recorded: false`. A route lists the bindings
-whose host is a given host. At every SessionStart, after its own bind or
-rebind, the hook lists the live, lapsed and `unleased` bindings on its host
+whose host is a given host. Its host-wide form, with no `pid`, leaves out a
+lapsed binding whose holder is recorded gone unless the request says
+`include_gone=1`; a lookup by `pid` returns it. At every SessionStart, after
+its own bind or rebind, the hook reads the host-wide form, which holds its
+host's live and `unleased` bindings and its lapsed ones not recorded gone
 (under each of this machine's names, `hostname.py:bindings_here`, each holder
 judged by the local-proof rule),
 skips its own process's binding and every delegated identity in this pass (a
@@ -480,12 +483,14 @@ cleanup of local token, pending and temp files (a start that defers its bind
 still cleans pending and temp files itself).
 Retention and `purge` read these recorded verdicts. The callers of `bind` are
 the SessionStart hook, the `nx identity` commands, the MCP server (renewal,
-refresh, `end`, the `/branch` fork row and the pending bind below) and the `nx` operator dispatcher (a delegated identity's
+refresh, `end`, the `/branch` fork row, the pending bind below, the bind in place of an identity the engine has
+removed, and the re-bind of a binding whose token ran out, sent with no token through `resume-thread` or
+`bind-ephemeral-thread`, which `nx identity renew` sends too) and the `nx` operator dispatcher (a delegated identity's
 `start`, renewal and `end`); the hook and the commands authenticate with the
 tenant credential the `nx` CLI already uses (in local mode; a cloud install's CLI holds the data credential, which the self-service rules above serve), the MCP server with the data
 credential it holds. The data credential may start, resume, fork, refresh and
 end a binding and create an ephemeral identity; it may not take over, release
-or clear. Seat create, promote, rename, `gone`, delegated create and purge take the tenant credential (the root token counts as one); the data credential's limited exceptions are the three self-service calls below, `gone` (Sam 2026-12-08, ask i256-gone-scope option 1, below) and rename of its own seat (Sam 2026-12-21, below). The data credential may make three of them for the identity its own identity token names, and for no other: it may promote the ephemeral identity the token names (the token must name that identity at its current generation, and the identity must be held and ephemeral); it may create a delegated identity whose parent is the identity the token names (same check, on the parent); and it may create a seat when it carries a live identity token, the new seat starting unheld and its `created_by` set by the engine to `identity:<the token's id>` whatever the request says. A data-credential call of any of the three with no token is 403 `identity_token_required`; with a token for another identity, 403 `not_owner`; with a superseded generation or a seat let go, the fence's 409s. Purge stays tenant-only. Rename is the tenant credential's, and the data credential's for the seat its own identity token names and no other (Sam 2026-12-21, below). `gone` is the tenant credential's, and the data credential may record it only for a holder that has been lapsed past its 10-minute reservation and only from the holder's own machine (Sam 2026-12-08, ask i256-gone-scope option 1): without it a cloud install, whose laptop holds only the data credential, could never record a crashed ephemeral gone, so the identity stayed held for good and retention, which counts its 30 days from `gone_at`, never removed it. The call must carry a live identity token that names an identity held at its current generation (no token is 403 `identity_token_required`; the fence's 409s `generation_superseded` and `identity_not_held` for a token that no longer holds its seat), the holder recorded on the target must be on the same host as the token's identity and as the verdict (403 `other_host`), and the target must be `lapsed` (409 `not_lapsed`) with its reservation passed (409 `still_reserved`, naming `reserved_until`); the engine's existing checks of the verdict (generation, held, verdict equals the holder) run unchanged. This adds no power the data credential lacks: it can already take a held identity with `start` or `resume` and a `holder_gone` verdict. Purge itself stays tenant-only: a cloud install's identity that has been recorded gone is removed by retention 30 days later, or by the tenant credential's `nx identity purge`. This is what lets a cloud install, whose laptop holds only the data credential, keep seats (Sam 2026-11-19, no tenant credential on the laptop): the restart script promotes a session's ephemeral by sending that session's own token, read from its token file, and the `nx` dispatcher delegates a `claude -p` child by sending its parent's token. A session holding no live identity cannot create a seat with the data credential; the restart script skips it with one line. `/version` carries `identity_self_seat_supported: true` on an engine that admits these; the edge does not forward it yet, so a client detects an older engine from the data-credential refusal's wording (`a 'data' credential may not call ...`) and says so once. Two limits narrow what the data credential can do with identities that are not its caller's (Sam 2026-11-19). First, seats it creates directly are capped per identity: an identity may be the creator (`created_by identity:<id>`) of at most 5 seats, counted in every state and for the life of the identity (no route deletes a seat: purge keeps it, and rename keeps its creator); the sixth is 409 `seat_limit`. The cap does not count a seat promoted from an ephemeral (its creator stays `session`), and each new ephemeral or delegated identity has its own five. The tenant credential has no such cap. Second, a `refresh` or `fork` the data credential sends must carry a live identity token that names that identity at its current generation (an expired token counts as none: the bind route ignores it) (the fence's check: no token is 403 `identity_token_required`, another identity's 403 `not_owner`, a superseded generation 409 `generation_superseded`). Before this, a refresh or fork that named no process passed, and any holder of the data credential could mint a token for any held identity that way, quietly; naming the process would not have stopped that, since the holder's process is readable by the same credential. This narrows that gap and does not close it: a data-credential `start` or `resume` can still take a held identity by sending a `holder_gone` verdict for the holder (which a read exposes), and `end` takes no token, so a holder of the data credential can still evict a session and bind its seat; that is loud (the real holder is superseded), where the refresh was covert. The MCP server refreshes a token once it has under 50 minutes of life left, so a sleep under about 50 minutes never lapses it; a sleep longer than about 50 minutes may. A process whose token expired cannot refresh with the data credential: the server stops refreshing until a SessionStart bind writes a fresh token into the file, and the hook's `fork` refused for want of a live token starts the identity the process holds again (a start needs no token), so the session stays bound to it; a new launch or restart binds as a new ephemeral in a cloud install (the restart script then promotes it back to its seat by name). The tenant credential is unchanged: it is the trust boundary for a request that names no process. Both ship in engine 0.1.198. The client that sends the session's own token on `refresh` and `fork` ships first, in conexus 8.5.1, and the sessions restart onto it; 0.1.198 deploys after that restart, so no session's refresh is refused before its client sends the token (Sam is the install's only cloud client, so that one restart is the whole rollout). Any holder of
+or clear. Seat create, promote, rename, `gone`, delegated create and purge take the tenant credential (the root token counts as one); the data credential's limited exceptions are the three self-service calls below, `gone` (Sam 2026-12-08, ask i256-gone-scope option 1, below) and rename of its own seat (Sam 2026-12-21, below). The data credential may make three of them for the identity its own identity token names, and for no other: it may promote the ephemeral identity the token names (the token must name that identity at its current generation, and the identity must be held and ephemeral); it may create a delegated identity whose parent is the identity the token names (same check, on the parent); and it may create a seat when it carries a live identity token, the new seat starting unheld and its `created_by` set by the engine to `identity:<the token's id>` whatever the request says. A data-credential call of any of the three with no token is 403 `identity_token_required`; with a token for another identity, 403 `not_owner`; with a superseded generation or a seat let go, the fence's 409s. Purge stays tenant-only. Rename is the tenant credential's, and the data credential's for the seat its own identity token names and no other (Sam 2026-12-21, below). `gone` is the tenant credential's, and the data credential may record it only for a holder that has been lapsed past its 10-minute reservation and only from the holder's own machine (Sam 2026-12-08, ask i256-gone-scope option 1): without it a cloud install, whose laptop holds only the data credential, could never record a crashed ephemeral gone, so the identity stayed held for good and retention, which then counted its 30 days from `gone_at` alone, never removed it (since 2026-12-24 a leased ephemeral's lapse with no verdict starts the same 30 days, so the verdict now matters for `purge` and for an `unleased` holder, which never lapses). The call must carry a live identity token that names an identity held at its current generation (no token is 403 `identity_token_required`; the fence's 409s `generation_superseded` and `identity_not_held` for a token that no longer holds its seat), the holder recorded on the target must be on the same host as the token's identity and as the verdict (403 `other_host`), and the target must be `lapsed` (409 `not_lapsed`) with its reservation passed (409 `still_reserved`, naming `reserved_until`); the engine's existing checks of the verdict (generation, held, verdict equals the holder) run unchanged. This adds no power the data credential lacks: it can already take a held identity with `start` or `resume` and a `holder_gone` verdict. Purge itself stays tenant-only: a cloud install's identity that has been recorded gone is removed by retention 30 days later, or by the tenant credential's `nx identity purge`. This is what lets a cloud install, whose laptop holds only the data credential, keep seats (Sam 2026-11-19, no tenant credential on the laptop): the restart script promotes a session's ephemeral by sending that session's own token, read from its token file, and the `nx` dispatcher delegates a `claude -p` child by sending its parent's token. A session holding no live identity cannot create a seat with the data credential; the restart script skips it with one line. `/version` carries `identity_self_seat_supported: true` on an engine that admits these; the edge does not forward it yet, so a client detects an older engine from the data-credential refusal's wording (`a 'data' credential may not call ...`) and says so once. Two limits narrow what the data credential can do with identities that are not its caller's (Sam 2026-11-19). First, seats it creates directly are capped per identity: an identity may be the creator (`created_by identity:<id>`) of at most 5 seats, counted in every state and for the life of the identity (no route deletes a seat: purge keeps it, and rename keeps its creator); the sixth is 409 `seat_limit`. The cap does not count a seat promoted from an ephemeral (its creator stays `session`), and each new ephemeral or delegated identity has its own five. The tenant credential has no such cap. Second, a `refresh` or `fork` the data credential sends must carry a live identity token that names that identity at its current generation (an expired token counts as none: the bind route ignores it) (the fence's check: no token is 403 `identity_token_required`, another identity's 403 `not_owner`, a superseded generation 409 `generation_superseded`). Before this, a refresh or fork that named no process passed, and any holder of the data credential could mint a token for any held identity that way, quietly; naming the process would not have stopped that, since the holder's process is readable by the same credential. This narrows that gap and does not close it: a data-credential `start` or `resume` can still take a held identity by sending a `holder_gone` verdict for the holder (which a read exposes), and `end` takes no token, so a holder of the data credential can still evict a session and bind its seat; that is loud (the real holder is superseded), where the refresh was covert. A `start` or `resume` that names the holder's own process is not loud (`resume-thread` and `bind-ephemeral-thread` included): the engine reads it as the same process, keeps the generation and mints a token, and supersedes nobody. The lapse recovery relies on that. The MCP server refreshes a token once it has under 50 minutes of life left, so a sleep under about 50 minutes never lapses it; a sleep longer than about 50 minutes may. A process whose token expired cannot refresh with the data credential. The server stops refreshing and binds the identity again from the same Claude process with no token, at the same generation, and writes the fresh token into the file (nexus-m1e8q; `nx identity renew` does it by hand). A SessionStart bind ends the lapse too: the hook's `fork` refused for want of a live token starts the identity the process holds again (a start needs no token), so the session stays bound to it; a new launch or restart binds as a new ephemeral in a cloud install (the restart script then promotes it back to its seat by name). The tenant credential is unchanged: it is the trust boundary for a request that names no process. Both ship in engine 0.1.198. The client that sends the session's own token on `refresh` and `fork` ships first, in conexus 8.5.1, and the sessions restart onto it; 0.1.198 deploys after that restart, so no session's refresh is refused before its client sends the token (Sam is the install's only cloud client, so that one restart is the whole rollout). Any holder of
 the data credential can still bind any seat with `start`, `resume` and `end` (not `refresh` or `fork`, above), as any can mint a session token today
 (`SessionTokenHandler.java:97-118`): the bind guards against a confused
 session, not a hostile one, as JDR-002 says. Some installs give the hook only
@@ -666,7 +671,13 @@ Claude Desktop session, and it is not known whether the registry already holds
 the resumed session id when the hook runs at an in-process `/resume` (confirmed
 for `/clear` only; Critical Assumption 1). If it does not, the hook's wait ends
 without a registry entry that matches, so it binds nothing at that `/resume`
-and writes a pending file.
+and writes a pending file. The hook writes the same file in a second case: it
+must create an identity while another binder of its process (the MCP server)
+has held the creation lock for 5 seconds. In either case, when the process's
+start time cannot be read or `NX_IDENTITY_LEASE=0`, the server cannot bind, so
+the hook writes nothing and says so. The server takes a file only while its
+session id is the one the registry has now, and drops any other. A server that
+is already bound deletes its process's pending file without binding from it.
 
 **Take-over.** `nx identity claim <seat> --take-over` supersedes a live
 holder. It runs only from an interactive Claude session: its nearest Claude
@@ -761,13 +772,32 @@ seat stays reserved for 10 minutes after the lapse is due (300 seconds after
 the last renewal, not when it is first read), then is free. So a laptop that sleeps lapses every seat, and on wake each
 process revives its own within a minute, with no generation change; a stray
 launch on the same laptop finds the holder running and gets an ephemeral
-identity, however long the sleep. The identity token, which lives one hour,
+identity, however long the sleep. The one limit is a leased ephemeral identity,
+which retention removes 30 days after its lapse (Retention, below). Its token
+has long expired and the engine answers 404 to it. A standalone MCP server binds
+a new identity on its first heartbeat after the wake, and so does a Codex one,
+except that a thread whose first use after the wake is the prompt-time mailbox
+look gets none until its next tool call. A closed Codex thread resumed after the
+removal gets a new one as well. A Claude session's server does the same: on the
+heartbeat refused `unknown_identity` it drops the identity and binds a new one
+with the data credential, by the row for a resume of a session no index has, as
+its pending bind does; while that bind fails it is retried on each heartbeat. A
+running Claude session that nothing renews (`NX_IDENTITY_LEASE=0`)
+lapses like any other, is removed the same way and binds a new one at its next
+binding SessionStart (a `compact` SessionStart binds nothing). A seat is never
+removed. The identity token, which lives one hour,
 is refreshed whenever it has under 50 minutes left, so it holds at least 50
 minutes when a sleep begins and a sleep under about 50 minutes never lapses it;
 a sleep longer than about 50 minutes may. The server refreshes a token that is
-still live on its first wake heartbeat. One that has expired cannot be refreshed
-with the data credential (engine 0.1.198): the server stops refreshing until a
-SessionStart bind writes a fresh token into the file, and the hook's `fork`
+still live on its first wake heartbeat. One that has expired, after a long sleep
+or an engine outage past its life, cannot be refreshed with the data credential
+(engine 0.1.198). The server binds the identity again instead, from the same
+Claude process and with no token: the engine reads the same host, pid and
+`startedAt` as the holder, keeps the generation and answers a fresh token, which
+goes into the token file. It does this on the heartbeat the refresh is refused
+and on each one after until it succeeds, and `nx identity renew` does it by hand.
+It renews only what the process still holds: for an identity released, ended or
+taken over it binds nothing, and the next SessionStart decides. The hook's `fork`
 refused for want of a live token starts the identity the process holds again. A Bash `nx` in that window does not send a token its file records as
 expired, since the engine would answer 401 to every request carrying it, reads
 included. A fenced write then gets the engine's 403 `identity_token_required`,
@@ -776,6 +806,23 @@ server cannot renew (Critical Assumption 4), so it never lapses and shows its
 liveness as unknown; it is freed when the holder check finds its process gone
 (Desktop writes registry files with `entrypoint: claude-desktop`), or by an
 explicit take-over.
+
+Two limits of that recovery (2026-12-27, nexus-m1e8q). First, `resume-thread`
+and `bind-ephemeral-thread` require the session index to name the identity. A
+second Claude process that resumes the same session id finds the identity held,
+gets an ephemeral identity and moves the index to it, so the holder's re-bind is
+refused 409 `binding_changed` although it still holds the identity. The holder
+stays lapsed, the seat stays held, nothing is bound in its place, and `nx
+identity renew` exits 1 saying that another process resumed the session id.
+`/clear` in the holder's session binds it again, and so does `/resume` of an
+earlier session of that process; resuming the same session id does not. Sam
+ruled on 2026-12-27 to ship with this limit documented; the engine change that
+would remove it is the follow-up bead nexus-l8qzv.
+Second, a delegated identity has no recovery. Its dispatcher stops refreshing
+for good once the child's token has expired, and the engine refuses a data
+credential's `start` or `resume` of a delegated identity
+(`delegated_not_restartable`), so a child's identity lasts only its dispatch.
+Renewing the parent session lets new dispatches get identities.
 
 **The resolver.** One function, `resolve_identity()`, replaces the four-tier
 session resolver and the `current_session` file. Its inputs, in order: an
@@ -931,7 +978,19 @@ they end, or after 30 days spent lapsed with their holder gone (a crashed
 session's identity; a seat that lapses in a sleep and revives is not
 counted), and an `unleased` ephemeral 30 days after the holder check finds
 its process gone. That clock starts at the engine time the `gone` row was
-recorded. A delegated identity has no registry file for a holder check to
+recorded. A leased ephemeral that lapsed with no `gone` recorded is tombstoned
+30 days after its `lapsed_at` (Sam 2026-12-24, nexus-fban1; before that it was
+kept for good, for a host that might wake), so a host asleep longer than that
+finds no identity and binds a new one. A `gone` recorded during those 30 days
+starts the window again at the verdict, as does one recorded after the 30 days
+but before a pass has removed the row. An ephemeral released to `unheld` (a Codex
+MCP server that lets a thread go at its cap releases that thread's identity) and
+taken up by nothing since is tombstoned 30 days after the release (Sam
+2026-12-25, nexus-fban1; before that it was never removed). The release time is
+that of its `release` binding row, so taking the identity up again and releasing
+it starts the 30 days again. `purge` still refuses an `unheld` identity (`409
+identity_unheld`). An `unleased` identity never lapses, so one whose session
+neither ended nor released it is removed only after a `gone` verdict. A delegated identity has no registry file for a holder check to
 find, so 30 days lapsed is enough for it; the `gone` row the sweep records for a
 dead dispatcher is not needed for that, and lets `purge` act on it sooner
 (purge needs a recorded `gone` for any lapsed identity). Their identity, binding, session-index, membership,
@@ -942,7 +1001,7 @@ exited, and the dispatcher its delegated ones. The sweep child deletes the token
 of a process whose holder check finds it gone, but only after this run's sweep
 has dealt with that holder: the engine recorded the `gone`, or no longer lists
 the process as the identity's holder (it ended, was released or was taken
-over). A run with no sweep, or a sweep that ended on a 403, deletes no token
+over, or was already recorded gone). A run with no sweep, or a sweep that ended on a 403, deletes no token
 file, because the file may be the only record of the registry directory a live
 binding uses; the same holds for the delegated directory, whose files go only
 when the dispatcher process is gone and not in such a run. A seat's binding rows are kept
@@ -1458,7 +1517,8 @@ weeks and no live session was a pre-Phase-1 client: every live Claude process on
 the laptop (registry files) had a binding whose `client_version` was the Step 5
 release or later (the MCP server reports its own version on every renewal, so a
 stale server under a newer plugin is seen), checked by `nx
-identity show --all`, which lists the bindings held on this host and the live
+identity show --all`, which lists the bindings held on this host, the lapsed
+ones recorded gone among them and marked so, and the live
 processes without one (not `claude -p` children, whose binding is their
 dispatcher's). The engine has no route that lists every identity, so an identity
 that no process on this host holds does not appear. The gate was coded as
@@ -1509,9 +1569,14 @@ close, see Scope Verification):
 1. Takeover by the data credential is narrowed, not closed. Engine 0.1.198 requires the identity's own live token
    on a data-credential `refresh` or `fork`, which closed the covert path. A data-credential `start` or `resume` can
    still take a held identity with a `holder_gone` verdict built from the holder's readable fields, and a
-   data-credential `end` needs no token. That eviction is loud (the real holder is superseded). Closing it needs the
-   caller's own live token on `start` and `resume` of a held identity and on `end`, and a design for a fresh launch
-   that has no token yet.
+   data-credential `end` needs no token. An eviction that moves the seat is loud (the real holder is superseded). A
+   `start` or `resume` that names the holder's own process is not: it mints a token at the same generation and
+   supersedes nobody. Closing this needs the caller's own live token on `start` and `resume` of a held identity and on
+   `end`, and a design for a fresh launch that has no token yet.
+   The lapse recovery (nexus-m1e8q: the lease's re-bind and `nx identity renew`) and the SessionStart hook's restart of
+   its own identity (`SessionBinder._restart_own`) depend on the engine accepting a tokenless same-process `start` or
+   `resume`. A proof-of-possession change must keep that recovery, or a session whose token ran out has no way back but a
+   new launch.
 2. The seat cap counts only seats the data credential creates directly. Creating ephemerals with the data
    credential (no token, no cap) and promoting each, and each delegated child's own five, bypass it. A cap per
    credential or per tenant would close that.
@@ -1606,7 +1671,9 @@ None.
   `i<digits>` refused as an alias.
 - Retention: an ephemeral or delegated identity tombstoned 30 days after it
   ends or after 30 days lapsed with its holder recorded gone (a `gone` row
-  included), its rows and board entry gone, its number never reused; token files
+  included), a leased ephemeral 30 days after a lapse with no verdict
+  (added 2026-12-24) and a released ephemeral 30 days after its release (added
+  2026-12-25), its rows and board entry gone, its number never reused; token files
   of dead processes, and of dead dispatchers in the delegated directory, removed
   by the hook; a seat's last binding row never pruned.
 - Seats from the restart script: a session relaunched (or restarted in place)
@@ -1614,8 +1681,9 @@ None.
   no seat has the name, and a name that already is a seat gets no second one; a
   derived name makes none and is not passed back as `-n`; a session holding a seat
   under another display name keeps it through `NX_SEAT`.
-- `nx identity show --all` lists a live process with no binding and leaves out a
-  `claude -p` child and a process whose pid was reused.
+- `nx identity show --all` lists a live process with no binding, and a lapsed
+  holder recorded gone marked so, and leaves out a `claude -p` child and a
+  process whose pid was reused.
 - A delegated child writes its own records, reads its parent's and is refused on
   them; its token file is gone and an `end` row present after every way its
   dispatch ends, a cancellation while its identity is being created included.
@@ -1713,7 +1781,9 @@ four families only. Release: one engine release, then client releases in the
 order of Phase 1. Migration: a mixed fleet kept both mailboxes and both board
 lines until Phase 2, which removed them. Data lifetime: seats permanent; ephemeral and delegated
 identities tombstoned 30 days after they end or stay lapsed with their holder
-gone; a seat's binding rows kept 180
+gone, a leased ephemeral 30 days after it lapses with no verdict (Sam
+2026-12-24) and a released ephemeral 30 days after its release (Sam
+2026-12-25); a seat's binding rows kept 180
 days, the last one always.
 
 ### Proportionality
@@ -1785,3 +1855,9 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-12-20: wording matched to the reviewed engine mail-target check (grant 3; bead nexus-7zu1h): `out` (plain and `mode=replace`) and an `ack` reply to `mailbox/i<digits>` are 404 `unknown_identity` when the tenant has no record of the identity, judged by absence only, never by state, so an ended or unbound identity still accepts mail; a refused reply is judged before the ack and leaves the claim ackable; the mailbox row of the fence table says so. No design change.
 - 2026-12-21: the data credential may rename the seat its own identity token names (Sam 2026-12-21, own seat only; bead nexus-gs54o): it works only with a live identity token for that seat, from the session holding it or `--token-file`; the same fence as promote (token names the seat at its current generation, seat held; no token 403 `identity_token_required`, another identity's 403 `not_owner`, a delegated identity's own token 409 `not_a_seat`); renaming any other or an unheld seat still needs the tenant credential; the fence guards against a confused session, not a hostile data-credential holder, and adds no power that holder lacks; a rename cannot be undone (the retired name is never reissued) and has no per-seat cap; a seat on the caller's own host is not reached (unlike `gone`); purge stays tenant-only and the tenant credential is unchanged. The 2026-11-19 and 2026-12-08 lines "rename and purge stay tenant-only" are amended to match. Design change, approved by Sam.
 - 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the SessionStart sweep runs in a detached child (`nexus.hooks.identity_sweep_child`), not in the hook; it has a 120 s verdict budget, a random starting row, no request for a row already recorded gone or still reserved, a stop at the first unanswered `gone`, and one child at a time (`sweep.lock`); a compaction start uses the session's own token file and a data credential without one starts none; `NX_IDENTITY_SWEEP_DISABLED=1` turns it off; SessionStart also deletes T1 handoff markers older than 24 h whose MCP server has exited.
+- 2026-12-24: Design change under nexus-fban1, made on Sam's 2026-12-24 instruction to fix the SessionStart failure at its root: the host-wide bindings listing (no `pid`) leaves out a lapsed binding recorded gone unless `include_gone=1`, and a lookup by `pid` is unchanged, so a sweep no longer reads holders already reported; `nx identity show --all` and the Phase 2 gate ask with `include_gone=1` and mark those rows "recorded gone". Status stays closed. No verdict, retention or fencing rule changes.
+- 2026-12-24: Design change under nexus-fban1, Sam's ruling of 2026-12-24 (board ask ephemeral-retention: "yes, at 30"; T2 `nexus/sam-ruling-ephemeral-retention-2026-12-24`): retention removes a leased ephemeral identity 30 days after its `lapsed_at` when no `gone` was recorded, the window a `gone` row already had (a `gone` recorded before the row is removed times it from the verdict). An `unleased` one that did not end is removed only after a `gone` verdict or a release (the next line). It supersedes keeping such rows for a host that might wake; a holder asleep longer binds a new identity. Gone, ended, delegated, seat, live and unleased rows are unchanged, and so is `purge`. Status stays closed.
+- 2026-12-24: the client half (nexus-fban1): a 404 unknown_identity on renew, refresh or release of an identity the client holds is final; the client drops it, stops renewing and offering it, and binds a new one itself on a renewal or refresh (a Codex thread only once a call asks; a session nothing renews, at its next binding SessionStart), a Claude session's server included (data credential, by the row for a resume of a session no index has; a seat is claimed only by NX_SEAT or the launch name, by the server's bind and the SessionStart hook alike; the SessionStart hook and the server create under one per-process lock). A parked nx tuple wait names the new identity and asks to be run again. A token file supplies mailbox_send's default sender until it has been expired 29 days. Design change.
+- 2026-12-25: Design change under nexus-fban1, Sam's ruling of 2026-12-25 (T2 `nexus/sam-ruling-unheld-retention-2026-12-25`: "yes on unheld retention, do it in this change"): retention removes an ephemeral released to `unheld` 30 days after its release, timed from its `release` binding row, so no column or data migration is added and rows released before the engine is deployed age from their actual release. Taking the identity up again keeps it, and a later release starts the 30 days again. Seats, held identities and `purge` (still `409 identity_unheld`) are unchanged. Status stays closed.
+- 2026-12-27: Design change (branch `feature/nexus-identity-lapse-self-heal`, a defect Sam asked for): a Claude-owned lease whose token ran out binds its identity again from the same process with no token, instead of waiting for a SessionStart bind; an engine outage past the token's hour had left every live session unable to write. `nx identity renew` does the same by hand. No engine change: the engine already kept the generation for a same-process bind.
+- 2026-12-27: Wording matched to the reviewed fix round of the same branch (nexus-m1e8q): the MCP server's bind calls list the lapse re-bind; two limits of the recovery are recorded (a second process resuming the holder's session id leaves the holder lapsed until `/clear`, and Sam ruled the same day to ship with that limit documented, the engine change being nexus-l8qzv; a delegated identity lasts only its dispatch); Phase 2 open item 1 records that the recovery depends on a tokenless same-process `start` or `resume`; the sentences calling the remaining takeover loud now except the same-process one. No design change.

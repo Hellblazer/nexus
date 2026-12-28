@@ -372,7 +372,7 @@ class TestColdStartAppliesTheManagedConf:
         self, upgrade_shaped_cluster, bins, path,
     ):
         from nexus.daemon import replace_quiesce  # noqa: PLC0415 — deferred import, test-local
-        from nexus.db.pg_provision import MANAGED_MAX_LOCKS_PER_TRANSACTION  # noqa: PLC0415
+        from nexus.db.pg_managed_conf import managed_max_locks  # noqa: PLC0415
 
         result, config_dir = upgrade_shaped_cluster
         os_user = _os_user()
@@ -386,8 +386,10 @@ class TestColdStartAppliesTheManagedConf:
         else:
             ops.start_pg()
 
-        assert _query(
-            bins, result.port, NEXUS_DB_NAME, os_user, "SHOW max_locks_per_transaction",
-        ) == str(MANAGED_MAX_LOCKS_PER_TRANSACTION), (
+        def _show(setting: str) -> str:
+            return _query(bins, result.port, NEXUS_DB_NAME, os_user, f"SHOW {setting}")
+
+        major = int(_show("server_version_num")) // 10000
+        assert _show("max_locks_per_transaction") == str(managed_max_locks(major)), (
             f"a {path} cold start did not rewrite the managed postgresql.conf block"
         )

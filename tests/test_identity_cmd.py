@@ -575,6 +575,7 @@ class _ListingEngine(FakeEngine):
     def __init__(self, filters: bool) -> None:
         super().__init__()
         self.filters = filters
+        self.lists_recorded_gone = True  # this double does the leaving out itself; the base fake must not
 
     def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         rows = super().bindings_by_host(host, pid)

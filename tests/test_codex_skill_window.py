@@ -403,7 +403,7 @@ def test_the_app_server_injects_each_stub_whole_and_the_parts_it_names_read_back
               "capprobe-eacute": "---\nname: capprobe-eacute\ndescription: probe\n---\n" + "\u00e9" * 5000 + "\nEND\n"}
     injected, reads, counts = _selected_skills(tmp_path, probes)
     assert len(SELECTED) >= _MIN_SKILLS and set(injected) == SELECTED.keys() | {f"conexus:{p}" for p in probes}
-    assert counts == {"conexus": 69 + len(probes), "conexus-prose-edit": 3, "sn": 1}, counts
+    assert counts == {"conexus": 70 + len(probes), "conexus-prose-edit": 3, "sn": 1}, counts
     for name, text in probes.items():
         shipped, got = text.encode(), injected[f"conexus:{name}"].rstrip("\n").encode()
         assert len(shipped) > CAP and len(got) <= CAP and shipped.startswith(got), (name, len(shipped), len(got))

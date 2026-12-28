@@ -43,6 +43,14 @@ NO_IDENTITY_MESSAGE = (
 )
 
 
+def no_identity_message() -> str:
+    """:data:`NO_IDENTITY_MESSAGE`, naming the identity whose token ran out when that is why there is none."""
+    from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+    lapsed = lapsed_reason()
+    return f"{NO_IDENTITY_MESSAGE}. Here {lapsed}" if lapsed else NO_IDENTITY_MESSAGE
+
+
 def own_identity() -> str:
     """The identity id this process's token record names, or "" when it holds none (no bound Claude ancestor, no usable
     token). Nothing else counts: a failure of the reader itself is raised, never read as "no identity"."""
@@ -108,7 +116,7 @@ def stamp_ack_from(subspace: str, dims: dict[str, str] | None) -> dict[str, str]
     assert dims is not None
     identity = counted_identity()
     if not identity:
-        raise ValueError(NO_IDENTITY_MESSAGE)
+        raise ValueError(no_identity_message())
     typed = dims.get("from")
     if typed == identity:
         return dims

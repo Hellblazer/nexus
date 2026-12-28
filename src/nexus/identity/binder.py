@@ -45,7 +45,9 @@ from nexus.identity.holder import (
     GONE, Processes, RegistryEntry, check_holder, holder_process, read_registry_entry,
 )
 from nexus.identity.hostname import bindings_here, describe_host, history_here, holder_is_local
-from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file
+from nexus.identity.token_file import (
+    CreateLockBusy, TokenFile, creating_locked, read_token_file, token_path, update_token_file,
+)
 
 REGISTRY_WAIT_S: float = 5.0
 REGISTRY_POLL_S: float = 0.1
@@ -69,11 +71,13 @@ class LaunchFacts:
     claude_pid: int
     proc_start: str | None
     started_at: int | None = None
-    name: str | None = None
+    name: str | None = None  # the -n launch name: with NX_SEAT, the only thing that claims a seat
     entrypoint: str | None = None
     pane: str | None = None
     client_version: str | None = None
     seat: str | None = None  # NX_SEAT
+    #: The registry's name, the current one, ``/rename`` included. It titles an ephemeral identity and claims no seat.
+    title: str | None = None
 
     @property
     def interactive(self) -> bool:
@@ -85,7 +89,7 @@ class LaunchFacts:
 
     def with_registry(self, entry: RegistryEntry) -> None:
         self.started_at = entry.started_at
-        self.name = self.name or entry.name
+        self.title = self.title or entry.name
         self.entrypoint = self.entrypoint or entry.entrypoint
         self.pane = self.pane or entry.tmux
 
@@ -132,6 +136,7 @@ class SessionBinder:
         self._privileged = allow_privileged
         self._clock = clock
         self._sleep = sleep
+        self._seen: str | None = None      # the identity the process's token file named when this bind decided
 
     # ── entry ───────────────────────────────────────────────────────────────
 
@@ -151,13 +156,20 @@ class SessionBinder:
         a crashed earlier owner of the pid) is waited past, as if absent. True when the file was found."""
         deadline = self._clock() + REGISTRY_WAIT_S
         while True:
-            entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
-            if entry is not None and entry.started_at is not None and self._is_this_process(facts, entry):
-                facts.with_registry(entry)
+            if self.read_registry(facts):
                 return True
             if self._clock() >= deadline:
                 return False
             self._sleep(REGISTRY_POLL_S)
+
+    def read_registry(self, facts: LaunchFacts) -> bool:
+        """Fill *facts* from the process's registry file as it stands, with no wait. False when there is none, or it is
+        not this process's."""
+        entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
+        if entry is None or entry.started_at is None or not self._is_this_process(facts, entry):
+            return False
+        facts.with_registry(entry)
+        return True
 
     def bind(self, facts: LaunchFacts, *, env: Mapping[str, str] | None = None) -> BindOutcome:
         """Apply the policy table for *facts*. Raises nothing for an engine that cannot be used: the outcome says
@@ -169,7 +181,12 @@ class SessionBinder:
         if facts.started_at is None:
             return BindOutcome("pending", "no_registry_file")
         try:
+            self._seen = self._file_identity(facts)
             return self._apply(facts)
+        except CreateLockBusy:
+            # no promise of a later bind here: the hook knows whether anything is left for one (identity_bind)
+            return BindOutcome("unbound", "create_locked", notices=[
+                "identity: not bound yet, another process of this session is still making its identity"])
         except IdentityUnavailableError as exc:
             return BindOutcome("unbound", "engine_unavailable", notices=[f"identity: not bound, the engine is not answering ({exc})"])
         except IdentityApiError as exc:
@@ -394,11 +411,11 @@ class SessionBinder:
             seat_id, notice = self._seat_named(named, from_env=bool(facts.seat))
             if seat_id is not None:
                 return self._take(facts, self._client.show(seat_id), "start", row_prefix="startup_seat")
-            eph = self._ephemeral(facts, display_name=None if facts.seat else named, row="startup_unnamed_seat")
+            eph = self._ephemeral(facts, display_name=None if facts.seat else (facts.title or named), row="startup_unnamed_seat")
             if notice:
                 eph.notices.append(notice)
             return eph
-        return self._ephemeral(facts, display_name=None, row="startup_no_seat")
+        return self._ephemeral(facts, display_name=facts.title, row="startup_no_seat")
 
     def _rebind(self, facts: LaunchFacts) -> BindOutcome | None:
         """Row 1: the most recent binding on this host with this process's pid and start time, whatever the
@@ -484,9 +501,10 @@ class SessionBinder:
         if (view.get("kind") == "ephemeral" and holder.get("session_id") and holder.get("session_id") == facts.session_id
                 and isinstance(shown, str) and shown.strip()):
             return shown.strip()
-        if view.get("kind") == "seat" and facts.name == view.get("name"):
+        name = facts.title or facts.name
+        if view.get("kind") == "seat" and view.get("name") in (facts.name, name):
             return None
-        return facts.name
+        return name
 
     def _held_notice(self, view: Mapping[str, Any], facts: LaunchFacts) -> str:
         name = view.get("name") or view.get("id")
@@ -497,10 +515,33 @@ class SessionBinder:
             text += f" To take it over, run: nx identity claim {view['name']} --take-over"
         return text
 
+    def _file_identity(self, facts: LaunchFacts) -> str | None:
+        """The identity this process's token file names now, or None."""
+        record = read_token_file(token_path(self._idir, facts.claude_pid, facts.started_at or 0))
+        return record.identity if record is not None else None
+
     def _ephemeral(self, facts: LaunchFacts, *, display_name: str | None, row: str) -> BindOutcome:
-        view = self._client.create_ephemeral(display_name=display_name, created_by="session", evidence=self._evidence(facts))
-        out = self._finish(facts, view, "start", row=row, action="ephemeral")
-        return out
+        """Create an ephemeral identity and write its token file as one step among the binders of this Claude process (its
+        SessionStart hook and its MCP server). One that finds the file naming another identity than when it decided does
+        not create: it applies the table again, and so keeps what the other one bound. When the process has moved on to
+        another session meanwhile, what this bind knows is stale and the other one's binding is left as it is."""
+        path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+        resolve = getattr(self._client, "credential", None)
+        if resolve is not None:
+            resolve()           # a data token mint can take a minute: not under the lock another binder waits on
+        with creating_locked(path):
+            record = read_token_file(path)
+            current = record.identity if record is not None else None
+            if current == self._seen:
+                view = self._client.create_ephemeral(display_name=display_name, created_by="session",
+                                                     evidence=self._evidence(facts))
+                return self._finish(facts, view, "start", row=row, action="ephemeral")
+        self._seen = current
+        entry = read_registry_entry(facts.claude_pid, self._procs.sessions_dir)
+        if record is not None and entry is not None and entry.session_id and entry.session_id != facts.session_id:
+            return BindOutcome("unchanged", "bound_by_another", identity=record.identity, generation=record.generation,
+                               token_file=path)
+        return self._apply(facts)
 
     # ── result ──────────────────────────────────────────────────────────────
 
@@ -522,8 +563,9 @@ class SessionBinder:
         update_token_file(path, record)
         outcome = BindOutcome(action, row, identity=view["id"], generation=int(view["generation"]), event=event,
                               kind=view.get("kind"), alias=view.get("name"), token_file=path)
-        if view.get("name") and facts.name and facts.name != view["name"]:
+        shown = facts.title or facts.name
+        if view.get("name") and shown and shown != view["name"]:
             outcome.notices.append(
-                f"identity: Claude Code's display name is '{facts.name}' but the seat is '{view['name']}'; "
+                f"identity: Claude Code's display name is '{shown}' but the seat is '{view['name']}'; "
                 f"/rename changes only the display name")
         return outcome

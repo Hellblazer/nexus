@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import contextlib
+import getpass
 import os
 import re
 import shlex
@@ -28,6 +29,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from collections.abc import Callable, Iterator
 
 import pytest
 from click.testing import CliRunner
@@ -38,6 +40,7 @@ from nexus.config import nexus_config_dir
 from nexus.db.pg_provision import PgBinaries
 from nexus import _winsec
 from nexus.backup import pg_backup
+from nexus.backup.manifest import manifest_path
 from nexus.backup.pg_backup import (
     LOCK_WAIT_TIMEOUT,
     ONLY_COPY_SENTENCE,
@@ -52,6 +55,7 @@ from nexus.backup.pg_backup import (
     run_dump,
     tool_path,
 )
+from tests import _engine_substrate as substrate
 from tests._module_seam import setattr_in
 from tests._changelog_entry import changelog_entry
 
@@ -77,6 +81,22 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_targets_have_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A :func:`_stub_target` has no server to take a snapshot of or count rows in; a real target still does both."""
+    real = pg_backup.dump_snapshot
+
+    def snapshot(target: BackupTarget):  # noqa: ANN202 - a context manager
+        if target.bin_dir.name != "stubbin":
+            return real(target)
+        return contextlib.nullcontext(pg_backup.DumpSnapshot(
+            snapshot_id="00000000-00000000-1", created_at="2026-12-25T00:00:00+00:00", system_identifier="1",
+            pg_major=17, roles=("u",), superusers=("u",), count_rows=lambda lock_timeout: {"public.t": 1},
+        ))
+
+    monkeypatch.setattr(pg_backup, "dump_snapshot", snapshot)
 
 
 #: A pg_dump stand-in that writes a dump, and records its argv and environment when NX_TEST_RECORD is set.
@@ -234,7 +254,7 @@ def test_without_hard_links_the_dump_is_still_published(tmp_path: Path, monkeypa
     dest = tmp_path / "out" / "x.dump"
     result = run_dump(_stub_target(tmp_path), dest, poll_s=0.01)
     assert dest.read_bytes() == b"PGDMP stand-in dump" and result.size == len(b"PGDMP stand-in dump")
-    _no_siblings(dest.parent, {"x.dump"})
+    _no_siblings(dest.parent, {"x.dump", "x.dump.manifest.json"})
 
 
 @posix_only
@@ -252,6 +272,7 @@ def test_the_dump_and_the_directory_it_creates_are_owner_only(
     finally:
         os.umask(previous)
     assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert stat.S_IMODE(manifest_path(dest).stat().st_mode) == 0o600
     assert stat.S_IMODE(dest.parent.stat().st_mode) == 0o700
 
 
@@ -382,6 +403,7 @@ def test_the_dump_is_uncompressed_custom_format_with_a_lock_timeout_and_the_pass
     argv = Path(f"{record}.argv").read_text().splitlines()
     env = Path(f"{record}.env").read_text()
     assert "-Fc" in argv and "--compress=0" in argv, argv
+    assert "--snapshot=00000000-00000000-1" in argv and argv[-1] == "d", "the dump must read the snapshot the counts read"
     assert f"--lock-wait-timeout={LOCK_WAIT_TIMEOUT}" in argv, argv
     assert "PGPASSWORD=s3cr3t-pw-9f2c" in env.splitlines()
     assert not any("s3cr3t-pw-9f2c" in a for a in argv), "the password is on the command line"
@@ -842,7 +864,7 @@ def test_a_backup_restores_into_a_fresh_database_through_the_runbooks_own_comman
         assert result.exit_code == 0, result.output
         assert dest.is_file() and dest.stat().st_size > 0
         assert dest.read_bytes()[:5] == b"PGDMP", "not a pg_dump custom-format archive"
-        _no_siblings(dest.parent, {"round.dump"})
+        _no_siblings(dest.parent, {"round.dump", "round.dump.manifest.json"})
         out = _flat(result.output)
         assert str(dest) in out and "on disk" in out and ONLY_COPY_SENTENCE in out
         printed = restore_sections(str(target.bin_dir), target.port, target.user, str(dest), platform="posix")
@@ -903,3 +925,53 @@ def test_a_backup_restores_into_a_fresh_database_through_the_runbooks_own_comman
         for db in (restored, live, old):
             _psql(target, "postgres", f"DROP DATABASE IF EXISTS {db} WITH (FORCE)")
         _psql(target, target.dbname, f"DROP TABLE IF EXISTS public.{probe}")
+
+
+# -- the source server's version ---------------------------------------------------
+
+
+@pytest.fixture
+def plain_server() -> Iterator[tuple[BackupTarget, Callable[[str], None]]]:
+    """A throwaway cluster whose database sessions start with ``transaction_timeout = 1h``, and a psql for it."""
+    with substrate.throwaway_pg_cluster(prefix="nx_bkver_") as pgdata:
+        target = BackupTarget.from_bin_dir(
+            substrate._pg_bin(), host=str(pgdata), port=5432,  # noqa: SLF001 - the cluster's own bundle
+            user=getpass.getuser(), dbname="postgres",
+        )
+
+        def sql(statement: str) -> None:
+            pg_backup._run_script(target, statement)  # noqa: SLF001
+
+        sql("ALTER DATABASE postgres SET transaction_timeout = '1h';")
+        yield target, sql
+
+
+def _timeout_after_the_snapshot_script(target: BackupTarget) -> str:
+    script = pg_backup._SNAPSHOT_SCRIPT + "SHOW transaction_timeout;\n"  # noqa: SLF001
+    return pg_backup._run_script(target, script).split()[-1]  # noqa: SLF001
+
+
+@posix_only
+def test_the_snapshot_session_turns_off_the_transaction_timeout_from_17(
+    plain_server: tuple[BackupTarget, Callable[[str], None]],
+) -> None:
+    target, _sql = plain_server
+    assert _timeout_after_the_snapshot_script(target) == "0"
+
+
+@posix_only
+def test_a_16_server_is_not_asked_to_set_the_transaction_timeout(
+    plain_server: tuple[BackupTarget, Callable[[str], None]],
+) -> None:
+    """``transaction_timeout`` exists only from 17, and setting it on 16 is an error that fails the backup. The
+    server here answers 16 to ``current_setting('server_version_num')``; the setting it has stays as it was."""
+    target, sql = plain_server
+    sql(
+        "CREATE SCHEMA as16;\n"
+        "CREATE FUNCTION as16.current_setting(text) RETURNS text LANGUAGE sql AS $$ SELECT CASE $1 "
+        "WHEN 'server_version_num' THEN '160009' ELSE pg_catalog.current_setting($1) END $$;\n"
+        "ALTER DATABASE postgres SET search_path = as16, pg_catalog;\n"
+    )
+    with pg_backup.dump_snapshot(target) as snapshot:
+        assert snapshot.pg_major == 16
+    assert _timeout_after_the_snapshot_script(target) == "1h"

@@ -35,6 +35,14 @@ def _cluster(tmp_path: Path, version: str | None) -> Path:
     return config
 
 
+def test_the_upgrade_command_names_this_config_directory(tmp_path: Path) -> None:
+    config = _cluster(tmp_path / "an nx home", "16")
+    [row] = _check_local_pg_version(config)
+    [fix] = row.fix_suggestions
+    command = shlex.split(fix.split("`")[1])
+    assert command[:4] == ["nx", "daemon", "service", "pg-upgrade"] and command[-2:] == ["--config-dir", str(config)], fix
+
+
 def test_a_cluster_below_the_floor_fails_naming_the_version_the_floor_and_the_upgrade(tmp_path: Path) -> None:
     [row] = _check_local_pg_version(_cluster(tmp_path, "16"))
     assert row.ok is False
@@ -121,8 +129,8 @@ def test_the_runbook_s_initdb_options_are_the_ones_nx_provisions_with(tmp_path: 
     assert [w for w in words[1:] if w not in ("-D", "$DATA", "--username", "$USER")] == expected, line
     (new_bin,) = [ln for ln in runbook.splitlines() if ln.startswith("NEW_BIN=")]
     config = tmp_path / "config"
-    assert shlex.split(new_bin, comments=True)[0].split("=", 1)[1].replace("$CFG", str(config)) == str(
-        bundle_bin_dir(bundle_extract_root(config))), new_bin
+    named = shlex.split(new_bin, comments=True)[0].split("=", 1)[1].replace("$CFG", str(config))
+    assert Path(named) == bundle_bin_dir(bundle_extract_root(config)), new_bin  # paths: the runbook writes "/"
 
 
 def test_the_floor_is_the_engine_s() -> None:

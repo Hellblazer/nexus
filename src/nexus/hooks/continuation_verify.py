@@ -43,10 +43,11 @@ _sleep = time.sleep
 
 def _launch_args() -> str | None:
     """This session's Claude process command line, or None when it cannot be read."""
-    from nexus.hooks.identity_bind import _claude_args  # noqa: PLC0415 -- deferred: hook import cost
+    from nexus.identity.holder import Processes  # noqa: PLC0415 -- deferred: hook import cost
     from nexus.session import find_immediate_claude_pid  # noqa: PLC0415
 
-    return _claude_args(find_immediate_claude_pid()) or None
+    line = Processes().command_line(find_immediate_claude_pid())
+    return (" ".join(line.argv) if line is not None else "") or None
 
 
 def _held_identity() -> tuple[str | None, int | None]:

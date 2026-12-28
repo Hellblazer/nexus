@@ -198,7 +198,7 @@ def test_a_rewrite_that_fails_part_way_leaves_the_previous_conf_whole(tmp_path: 
 
     from tests._module_seam import setattr_in
 
-    setattr_in(monkeypatch, "nexus.db.pg_provision", "os.fsync", _disk_full)
+    setattr_in(monkeypatch, "nexus.db.pg_managed_conf", "os.fsync", _disk_full)
     with pytest.raises(OSError):
         _configure_cluster(tmp_path, 55432)
     monkeypatch.undo()
@@ -220,7 +220,7 @@ def test_two_rewrites_stage_to_different_files(tmp_path: Path, monkeypatch) -> N
 
     from tests._module_seam import setattr_in
 
-    setattr_in(monkeypatch, "nexus.db.pg_provision", "os.replace", _record)
+    setattr_in(monkeypatch, "nexus.db.pg_managed_conf", "os.replace", _record)
     _configure_cluster(tmp_path, 55432)
     _configure_cluster(tmp_path, 55433)
     assert len(staged) == 2 and staged[0] != staged[1]

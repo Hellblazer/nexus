@@ -5,6 +5,10 @@
 # ///
 """Tell the user, at the first prompt of a session, when a conexus settings file has a problem (RDR-259 Decision 4 item 1, nexus-sby49.12).
 
+It also tells them, at whichever prompt comes next, that a session start of this Claude process did not finish (nexus-fban1,
+``_lost_start.py``): a ``/clear`` or a compaction can be lost in mid-session, so that check runs on every prompt. It lists one
+directory and says nothing when no marker of this process is there.
+
 Two files feed the hooks: a project's tracked ``.nexus/project.json`` and the user's ``conexus.json``. A broken one is not
 an error the hooks can show on every call, and a misspelled key (``subagent-git``) changes nothing visible, so this hook is the
 one place a session says so. It says nothing when there is no problem.
@@ -182,16 +186,52 @@ def _output(problems: list, has_nx: bool) -> dict:
     }
 
 
+def _lost_start_notice() -> "tuple[str, str] | None":
+    """``_lost_start.notice`` (nexus-fban1), or None when the module cannot be used."""
+    try:
+        import _lost_start  # noqa: PLC0415 -- beside this file
+
+        return _lost_start.notice()
+    except BaseException:  # noqa: BLE001
+        return None
+
+
+def _settings_output(payload: dict) -> "dict | None":
+    """The settings part, on the first prompt of a session only: a later one stops at the mark, before any settings read."""
+    if _claim(MARK_KIND, payload) is not True:
+        return None
+    problems = _problems(payload)
+    if not problems:
+        return None
+    _note(payload, problems)
+    return _output(problems, _nx_has_settings())
+
+
+def _with_lost_start(out: "dict | None", lost: "tuple[str, str]") -> dict:
+    """*out* with the lost start's message and model line first."""
+    user, model = lost
+    if out is None:
+        return {"systemMessage": user, "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": model}}
+    out["systemMessage"] = user + "\n" + out["systemMessage"]
+    out["hookSpecificOutput"]["additionalContext"] = model + "\n" + out["hookSpecificOutput"]["additionalContext"]
+    return out
+
+
 def main() -> int:
     try:
         payload = _read_payload()
-        if sys.stdout is None or _claim(MARK_KIND, payload) is not True:  # a later prompt exits here, before any settings read
+        if sys.stdout is None:
             return 0
-        problems = _problems(payload)
-        if not problems:
+        lost = _lost_start_notice()  # it claims what it returns, so nothing below may keep it from being printed
+        try:
+            out = _settings_output(payload)
+        except BaseException:  # noqa: BLE001
+            out = None
+        if lost is not None:
+            out = _with_lost_start(out, lost)
+        if out is None:
             return 0
-        _note(payload, problems)
-        sys.stdout.write(json.dumps(_output(problems, _nx_has_settings())) + "\n")
+        sys.stdout.write(json.dumps(out) + "\n")
         sys.stdout.flush()
     except OSError:
         # The reader went away. Point fd 1 at the null device so the interpreter's own flush at exit does not report the dead pipe.

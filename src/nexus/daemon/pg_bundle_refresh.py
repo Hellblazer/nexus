@@ -394,23 +394,28 @@ def kept_text(config_dir: Path, bins: Path) -> str:
 
     kept = f"Keeping PostgreSQL 17 at {bins} and its recovery files."
     major = pg_bundle.cluster_major(config_dir)
-    return f"{kept}\nNOTE: {pg_upgrade_text(major)}." if major is not None and major < 17 else kept
+    return f"{kept}\nNOTE: {pg_upgrade_text(major, config_dir)}." if major is not None and major < 17 else kept
 
 
 def _awaits_pg_upgrade(config_dir: Path) -> BundleRefresh | None:
     """The result for a 17 tree kept beside an older data directory, else ``None``: nothing a later run does by itself
-    moves that data, and the engine does not run on it. An unreadable data directory is ``None`` too:
+    moves that data, and the engine does not run on it. An unproven tree is ``None``: it is settled first, and that
+    restarts the stack, so it is held like any swap. An unreadable data directory is ``None`` too:
     :func:`prepare_refresh` reports it, and the engine change goes on."""
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     try:
-        if not refresh_applicable(config_dir) or pg_bundle.upgrade_source_pg17(config_dir) is None:
+        if not refresh_applicable(config_dir) or swap_unproven(config_dir):
+            return None
+        if pg_bundle.upgrade_source_pg17(config_dir) is None:
             return None
         major = pg_bundle.cluster_major(config_dir)
     except pg_bundle.PgBundleSwapRefused:
         return None
     assert major is not None  # upgrade_source_pg17 answers for a data directory only
-    return BundleRefresh(needs_human=f"{pg_upgrade_text(major)}. The PostgreSQL bundle was left as it is for that.")
+    return BundleRefresh(
+        needs_human=f"{pg_upgrade_text(major, config_dir)}. The PostgreSQL bundle was left as it is for that."
+    )
 
 
 def bundle_outdated(config_dir: Path, tag: str) -> bool:
@@ -465,7 +470,35 @@ def place_verified_archive(config_dir: Path, archive: Path, dest: Path, provenan
 
     Keep at most one refused download beside the active archive, outside the
     installer's search path. A later refresh must run the guard again.
+
+    Refused while a major-version upgrade is unfinished: admission moves this pair by its recorded digests. One that
+    is admitted and not finalized takes only the archive it admitted.
     """
+    with _start_fence(config_dir, archive):
+        return _place_archive(config_dir, archive, dest, provenance)
+
+
+def _start_fence(config_dir: Path, archive: Path) -> AbstractContextManager[None]:
+    """The upgrade fence around placing *archive* (nexus-3rc7t.9), deferred for CLI startup cost."""
+    from nexus.db.pg_upgrade.start_fence import pg_bundle_change  # noqa: PLC0415 - deferred import
+
+    return pg_bundle_change(config_dir, archive=archive)
+
+
+def _refuse_if_fenced(config_dir: Path) -> None:
+    from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 - deferred import
+
+    refuse_if_fenced(config_dir)
+
+
+def _frozen_reason(config_dir: Path) -> str | None:
+    """Why an admitted upgrade that is not finalized keeps the bundle as it is, or ``None``."""
+    from nexus.db.pg_upgrade.state import bundle_change_refusal  # noqa: PLC0415 - deferred import
+
+    return bundle_change_refusal(Path(config_dir).absolute())
+
+
+def _place_archive(config_dir: Path, archive: Path, dest: Path, provenance: dict) -> Path:
     from nexus.daemon import binary_install  # noqa: PLC0415 - deferred import
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred import
 
@@ -546,12 +579,17 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
     The return carries what :func:`apply_refresh` still has to do, or ``done`` when nothing is
     left. A bundle that lacks pg_background and was already made from this tag is not downloaded
     again: the release's own bundle is what is missing it."""
+    from nexus.daemon.service_registry import StartFencedError  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
     prep = PreparedBundle(tag=tag)
     try:
         if not refresh_applicable(config_dir):
             prep.done = BundleRefresh()
+            return prep
+        _refuse_if_fenced(config_dir)  # before anything is downloaded or staged; caught below, never raises
+        if frozen := _frozen_reason(config_dir):  # said only when the tag has another bundle than the one in place
+            prep.done = BundleRefresh() if _pinned_bundle_in_place(config_dir, tag) else BundleRefresh(problem=frozen)
             return prep
         key = (str(config_dir), tag)
         if key in _REFRESH_FAILURES:
@@ -573,7 +611,7 @@ def prepare_refresh(tag: str, config_dir: Path) -> PreparedBundle:
             lacks = bundle_lacks_pg_background(config_dir)
             prep.done = BundleRefresh(problem=replacement_outlook(config_dir, tag)[1]) if lacks else BundleRefresh()
             return prep
-    except pg_bundle.PgBundleSwapRefused as exc:
+    except (pg_bundle.PgBundleSwapRefused, StartFencedError) as exc:
         prep.done = BundleRefresh(problem=str(exc))
         return prep
     root = pg_bundle.bundle_extract_root(config_dir)
@@ -675,6 +713,7 @@ def refresh_bundle_alongside_engine(
     from nexus.daemon.replace_quiesce import RestartAfterReplaceError, SharedQuiesce  # noqa: PLC0415 - deferred, CLI startup cost
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
+    _refuse_if_fenced(config_dir)  # nexus-3rc7t.9: neither the engine nor the bundle is replaced
     pg_bundle.check_pg17_override(config_dir)
     hold = None if _awaits_pg_upgrade(config_dir) else _hold_reason(config_dir, unattended)  # nothing to hold back
     if hold is not None:
@@ -712,12 +751,34 @@ def _pending(config_dir: Path, tag: str, why: str) -> BundleRefresh:
     swaps, words = _outlook(config_dir, tag)
     if not swaps:
         return BundleRefresh(problem=words)  # no later run would swap it either
+    if below := _below_17(config_dir):  # only an unproven tree can still be swapped there, and nothing runs on it
+        return BundleRefresh(needs_human=_unsettled_below_17(config_dir, below, why))
     return BundleRefresh(
         problem=f"held back: {why}",
         next_step=(
             "Run `nx upgrade` when the engine is idle (or "
             f"`nx daemon service install-binary {tag}` to do it now); `nx doctor` has a PostgreSQL bundle row until then."
         ),
+    )
+
+
+def _below_17(config_dir: Path) -> int | None:
+    """The data directory's major when it is below 17, else ``None``; an unreadable one is ``None``."""
+    from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
+
+    try:
+        major = pg_bundle.cluster_major(config_dir)
+    except pg_bundle.PgBundleSwapRefused:
+        return None
+    return major if major is not None and major < 17 else None
+
+
+def _unsettled_below_17(config_dir: Path, major: int, why: str) -> str:
+    """What to say of an unproven tree beside a data directory of PostgreSQL *major*, below 17, held back for *why*."""
+    return (
+        f"the swapped-in PostgreSQL bundle is not proven yet, and settling it was held back: {why}. Only an "
+        f"attended `nx upgrade` on an idle engine settles it; the data move comes after: "
+        f"{pg_upgrade_text(major, config_dir)}."
     )
 
 
@@ -878,6 +939,8 @@ def refresh_outdated_bundle(
     if busy:
         if not swaps:
             return [blocked]
+        if below := _below_17(config_dir):  # an unproven tree: install-binary would not settle it
+            return [f"NEEDS HUMAN: {_unsettled_below_17(config_dir, below, busy)}"]
         return [
             f"NOTE: {behind}; replacing it is deferred: {busy}. Replacing it "
             f"restarts PostgreSQL, which stops that work. Run `nx upgrade` again when the engine is idle, or "

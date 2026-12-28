@@ -33,6 +33,9 @@ VERSION = 2
 HANDOVER_LEGS = ("file-size", "changelog", "context-budget", "ruff", "wire-ledger")
 #: Files older than this are removed from the directory on a write: one file per pushed tree would otherwise pile up.
 KEEP_SECONDS = 3 * 24 * 3600
+#: The class-A owed file is kept longer: its entries expire at three days, and the next class-A job of that repository, which may come later,
+#: tells each expired push that no report will be made (``scripts/class_a_bg.py``).
+KEEP_OWED_SECONDS = 30 * 24 * 3600
 #: A temp file older than this is a leftover of a writer that died; a younger one may still be in a live writer's hands.
 KEEP_TMP_SECONDS = 3600
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -134,7 +137,8 @@ def _prune(directory: Path, keep: Path) -> None:
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode) or Path(entry.path) == keep:
                     continue
-                stale_file = _OWN_FILE.fullmatch(entry.name) is not None and st.st_mtime < now - KEEP_SECONDS
+                keep_s = KEEP_OWED_SECONDS if entry.name.endswith(".class-a.owed.json") else KEEP_SECONDS
+                stale_file = _OWN_FILE.fullmatch(entry.name) is not None and st.st_mtime < now - keep_s
                 stale_tmp = _OWN_TMP.fullmatch(entry.name) is not None and st.st_mtime < now - KEEP_TMP_SECONDS
                 if stale_file or stale_tmp:
                     os.unlink(entry.path)

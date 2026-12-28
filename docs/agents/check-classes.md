@@ -201,7 +201,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-394 modules: 137 class U, 257 class A.
+399 modules: 138 class U, 261 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -327,7 +327,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load; the byte budget keeps its 1024 as the alarm line and reports a move below it (Sam 2026-12-04) |
 | `tests/test_beads_prime_md_lint_report_mode.py` | A | docs | tests of the PRIME.md byte budget's report mode and its 1024 alarm line |
 | `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
-| `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper; report mode (batch 4, Sam 2026-12-19) |
+| `tests/test_bounded_subprocess_lint.py` | U | client | routes capture+timeout subprocess calls through one helper: a timed-out call on the stock path hangs a Windows user's session and leaves orphans on POSIX; reclassed from A to U and blocking again (Sam 2026-12-27, RDR-258 Phase 1 review 2, T2 `nexus/sam-ruling-rdr258-review-2-2026-12-27`) |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
 | `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
 | `tests/test_catalog_ttl_check_no_trigger.py` | U | engine | the catalog TTL CHECK routes have no automatic trigger: a hook, rung, doctor row or daemon that reached them would refuse a pre-cut client's note write or validate on a user's database |
@@ -461,8 +461,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_native_libs_mac_abi_floor_pin.py` | U | engine | the mac native build must carry its ABI floor, or the binary fails on an older macOS user machine |
 | `tests/test_native_smoke_scratch_dir_lint.py` | A | ci | the native smoke script writes no fixed /tmp path, so shared CI boxes do not collide |
 | `tests/test_native_truststore.py` | U | engine | the native engine's trust store omits roots we do not trust |
-| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir; the by-value import total fails only above 88 and the setattr exemptions above 5 (Sam 2026-12-04); a module-level import or an unexempted site still fails; class_a report mode (batch 3, Sam 2026-12-12) |
-| `tests/test_nexus_config_dir_setattr_lint_report_mode.py` | A | test-harness | tests of the nexus_config_dir lint's report mode and its 88 and 5 alarm lines |
+| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir; the setattr exemptions fail only above 5 (Sam 2026-12-04); a module-level import or an unexempted site still fails; function-local imports are not counted (Sam 2026-12-27, T2 `nexus/sam-ruling-rdr258-review-2-2026-12-27`); class_a report mode (batch 3, Sam 2026-12-12) |
+| `tests/test_nexus_config_dir_setattr_lint_report_mode.py` | A | test-harness | tests of the nexus_config_dir lint's report mode and its alarm line of 5 |
 | `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
 | `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
 | `tests/test_no_git_config_global_writes_lint.py` | A | test-harness | a rehearsal script wrote git config --global on a dev box |

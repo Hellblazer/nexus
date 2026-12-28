@@ -192,7 +192,7 @@
 # step of --allowed-paths-from-range) reuses a green leg. Develop only.
 # Class-A report (nexus-zzbtl): after PUSH_OK, after the push lock is released and after the push record is written, this script also starts scripts/class_a_bg.py launch, a detached job
 # with the meta-tests job's lifetime handling (own session, log, kernel-released flock, own worktree of the tip, nice; a 600 s bound and a watchdog over
-# every phase; lab-remote on a laptop; one at a time per checkout). It runs the class_a test files the pushed range reaches through
+# every phase; lab-remote on a laptop; one at a time per repository). It runs the class_a test files the pushed range reaches through
 # scripts/class_a_report.py and mails the pusher's identity (nx tuple out mailbox/<identity>, read before the lock) the CLASS_A_ITEM lines it found,
 # marked [in a file you changed] or [in a file you did not change], or a note after a timeout or a crash. The launch is bounded (20 s) and its failure is
 # one note; PUSH_CLASS_A_DEFERRED prints only when a job really starts; a refused or print-only push starts none; the job refuses nothing and writes no
@@ -1083,7 +1083,8 @@ fi
 # --red-fix '<reason>' (env NX_PUSH_RED_FIX) pushes past it, on the record: the command prints one
 # PUSH_RED_FIX_APPLIED line (PUSH_RED_FIX_UNNEEDED when nothing held the push), and this script passes the
 # reason to `nx ci record-push`, which writes it into the push record body. After a refusal, _red_superseded_check asks this
-# checkout's nexus.ci_red_superseded whether the red's failed jobs have since rerun green on a later push; if so the push goes on
+# checkout's nexus.ci_red_superseded whether the red's failed jobs have since passed (on a later push, or on a commit before the
+# red's tip on the red's own line of develop, for a failure carried into it); if so the push goes on
 # (PUSH_RED_SUPERSEDED, no --red-fix), and the lift goes into the push record as a red-superseded skip. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
 # command or crashes, or one past NX_PUSH_GATE_TIMEOUT_S, default 20 s) is one PUSH_GATE_UNCHECKED line on
 # stderr and the push goes on: the gate holds a push for a red it can name, not for its own fault.
@@ -1110,7 +1111,8 @@ _bounded() {
 }
 
 # _red_superseded_check: after a refusal, ask this checkout's own nexus.ci_red_superseded (the installed nx keeps the identity
-# checks and the override) whether the red's failed jobs have since rerun green on a later develop push (directive: T2
+# checks and the override) whether the red's failed jobs have since rerun green on a later develop commit, up to the one this
+# push goes onto (--onto; a commit before the red's tip counts for a failure carried into it) or on a push after the red's tip (directive: T2
 # nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16). Sets _superseded_line to its one PUSH_RED_SUPERSEDED line and
 # _superseded_tip to the red's tip; anything else (no Python or source, a crash, a timeout, no marker, a bad line) leaves them
 # empty and the refusal stands. Its reasons go to stderr.
@@ -1135,7 +1137,8 @@ _red_superseded_check() {
   # PYTHONPATH puts this checkout's src ahead of any editable install, and PYTHONSAFEPATH keeps the working directory off
   # sys.path, so the code that runs is the code beside this script, whatever the caller's PYTHONPATH or directory holds.
   _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" PYTHONSAFEPATH=1 "$py" -m nexus.ci_red_superseded \
-    --base "nexus-$branch" --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
+    --base "nexus-$branch" --onto "$(git rev-parse -q --verify "refs/remotes/$remote/$branch^{commit}")" \
+    --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
   if (( rc == 124 )); then
     echo "PUSH_GATE_UNCHECKED the superseded-red check ran past ${_gate_limit}s and was stopped; the refusal stands" >&2
   else
@@ -1219,7 +1222,7 @@ if [[ "$branch" == "develop" ]]; then
       _record_tmp=""
       if [[ -n "$_superseded_line" ]]; then
         echo "$_superseded_line"
-        echo "  the hold is lifted: the red's failed jobs reran green on a later push. The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
+        echo "  the hold is lifted: the red's failed jobs have since passed on the red's own line of develop (the pass may be on a commit before the red's tip). The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
       fi
       if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" && -z "$_superseded_line" ]]; then exit 13; fi
     fi
@@ -1310,7 +1313,7 @@ if [[ "$branch" == "develop" && -f "$_script_dir/class_a_bg.py" ]] && git cat-fi
   _ca_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [[ -n "$_ca_py" && -n "$_ca_root" ]]; then
     _ca_nx="$(installed_nx_resolve || true)"
-    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null | head -n 1 || true)"
+    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null || true)"; _ca_to="${_ca_to%%$'\n'*}"
   else
     _ca_py=""; _ca_root=""
   fi

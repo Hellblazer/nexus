@@ -21,7 +21,13 @@ from nexus.backup.pg_backup import run_dump
 from nexus.cli import main
 from nexus.commands import backup_cmd
 from tests._module_seam import setattr_in
-from tests.test_nx_backup import _no_siblings, _stub_target, _verb, posix_only
+from tests.test_nx_backup import (
+    _no_siblings,
+    _stand_in_targets_have_no_server,  # noqa: F401 - autouse here too: these stand-ins have no server
+    _stub_target,
+    _verb,
+    posix_only,
+)
 
 _SLEEPS_AFTER_PARTIAL_OUTPUT = """#!/bin/sh
 while [ $# -gt 0 ]; do if [ "$1" = "-f" ]; then out="$2"; fi; shift; done

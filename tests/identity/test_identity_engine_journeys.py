@@ -38,6 +38,7 @@ from tests.identity import (
     test_identity_step4,
     test_hook_leg,
     test_identity_token_engine,
+    test_lapse_recovery_engine,
     test_lease_wiring,
     test_mailbox_peek_engine,
     test_mcp_identity_lease,
@@ -88,12 +89,17 @@ JOURNEYS = (
     # RDR-268 Step 8 (nexus-c6t9v.2.16): replies, the subscription and the prompt-time read use the active address after a rebind
     # or after a thread binds a new identity.
     _journey(test_codex_address_recheck_engine, "car", cleanup=token_header.reset_for_tests),
+    # A Claude session's token that ran out while the engine was away: the lease and `nx identity renew` bind it again with
+    # the data credential. The rows send identity tokens and reset the same caches.
+    _journey(test_lapse_recovery_engine, "lrc", cleanup=token_header.reset_for_tests),
 )
 
 
 @pytest.mark.t2_tenant
-def test_the_engine_backed_identity_journeys(world: World, record_property: Callable[[str, object], None]) -> None:
+def test_the_engine_backed_identity_journeys(world: World, record_property: Callable[[str, object], None],
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
     """Every module's rows against one engine tenant; a failure names its module and row, and the rest still run."""
+    monkeypatch.delenv("NX_SEAT", raising=False)     # a SessionStart bind and a rebind read it: the rows' own only
     try:
         report = run_journeys(world, JOURNEYS)
     finally:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""``nx identity`` (RDR-253 Step 4, nexus-hczdo.1.5): seats, take-over, release, rename, promote, purge, liveness.
+"""``nx identity`` (RDR-253 Step 4, nexus-hczdo.1.5): seats, take-over, release, rename, promote, purge, liveness, renew.
 
 A thin Click layer over :mod:`nexus.identity.ops`, which holds the guards. The calls use the tenant credential ``nx``
 already resolves; an engine that cannot be reached, or a refusal, is one line and exit status 1.
@@ -47,7 +47,7 @@ class _OwnedExit(click.ClickException):
 
 @click.group("identity")
 def identity_group() -> None:
-    """Session identity: seats, take-over, release, rename, promote, purge, liveness."""
+    """Session identity: seats, take-over, release, rename, promote, purge, liveness, renew."""
 
 
 @identity_group.command("create")
@@ -124,6 +124,25 @@ def claim_cmd(ctx: click.Context, seat: str, take_over: bool) -> None:
     from nexus.identity import ops  # noqa: PLC0415
 
     _run(ctx, lambda env: ops.claim(env, seat))
+
+
+@identity_group.command("renew")
+@click.pass_context
+def renew_cmd(ctx: click.Context) -> None:
+    """Get this Claude session a fresh identity token, one that has expired included.
+
+    Run it inside the session (from its Bash tool, or as '! nx identity renew'). It binds the identity the session
+    already holds again, at the same generation, and writes the new token into the session's token file; it prints the
+    identity, generation and expiry, never the token. It is refused from a plain shell, from a delegated claude -p
+    child, when the identity was released, ended or taken over, and when another Claude process resumed this session id
+    (run /clear then); nothing is bound in its place.
+
+    The session's MCP server does this by itself within a minute of the engine answering again, so it is for when you
+    will not wait or the server is not running.
+    """
+    from nexus.identity import ops  # noqa: PLC0415
+
+    _run(ctx, ops.renew)
 
 
 @identity_group.command("release")

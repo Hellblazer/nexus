@@ -22,7 +22,16 @@ from nexus._log_safe_url import log_endpoint
 from nexus.bounded_subprocess import run_bounded
 from nexus.config import default_db_path
 from nexus.db.t2.bearer_transport import probe_httpx_kwargs  # nexus-ec37o: a trusted probe reads no proxy or CA from the environment
+from nexus.db.pg_upgrade.floor import (  # moved out at the size ceiling; re-exported, run_health_checks calls it
+    PG_VERSION_FLOOR as PG_VERSION_FLOOR,
+    check_local_pg_version as _check_local_pg_version,
+)
 from nexus.db.t2.shared_ssl import get_shared_ssl_context
+from nexus.doctor_session_starts import check_unfinished_session_starts as _check_unfinished_session_starts
+from nexus.doctor_tuple_sweep import (  # noqa: F401 — moved out at the size ceiling; re-exported, run_health_checks calls it
+    _TUPLE_SWEEP_LABEL,
+    _check_tuple_sweep_freshness,
+)
 from nexus.doctor_tuple_unclaimed import (  # noqa: F401 — moved out at the size ceiling; re-exported, run_health_checks calls it
     _TUPLE_UNCLAIMED_LABEL,
     _check_tuple_unclaimed_age,
@@ -32,6 +41,7 @@ from nexus.install_holders_row import (  # noqa: F401 — moved out at the size 
     _tree_bytes,
     check_generation_holders as _check_generation_holders,
 )
+from nexus.pg_major_health import check_pg_major as _check_pg_major
 from nexus.redact import redact_credentials  # noqa: F401 — re-exported; callers import it from here
 from nexus.tuple_templates import resolve_tuple_template
 from nexus.util.nx_argv import which_off_cwd
@@ -6260,73 +6270,6 @@ def _check_local_pg_auth(config_dir: Path | None = None) -> list[HealthResult]:
     )]
 
 
-#: The lowest PostgreSQL major the engine boots on: service PgVersionFloor.MIN_SERVER_VERSION_NUM is this
-#: times 10000 (pinned equal by tests/test_doctor_local_pg_version.py).
-PG_VERSION_FLOOR: int = 17
-
-
-def _check_local_pg_version(config_dir: Path | None = None) -> list[HealthResult]:
-    """nexus-90flw: was the nx-managed local cluster created by a PostgreSQL the engine boots on?
-
-    The engine refuses PostgreSQL below 17 (``event=pg_version_below_floor`` when an older server is already
-    running), and an established cluster keeps whatever PostgreSQL created it; started cold from the bundle,
-    ``nx`` refuses such a data directory before ``pg_ctl start`` (``pg_provision.refuse_cluster_below_floor``).
-    This row reads the data directory's ``PG_VERSION`` marker (no connection), names the version and the
-    floor, and points at the upgrade.
-
-    Not applicable (no row) where there is no bundled cluster: a virgin box, a managed Postgres (no
-    ``PG_DATA``), or a data directory initdb has not filled. A marker that cannot be read gets a failing row,
-    since "could not look" must not read as "fine".
-    """
-    try:
-        if config_dir is None:
-            import nexus.config as _config  # noqa: PLC0415 — deferred to avoid circular import
-
-            config_dir = _config.nexus_config_dir()
-        from nexus.db.pg_provision import CREDENTIALS_FILENAME, _read_credentials  # noqa: PLC0415 — deferred, heavy module
-
-        creds_path = config_dir / CREDENTIALS_FILENAME
-        if not creds_path.is_file():
-            return []
-        pg_data = _read_credentials(creds_path).get("PG_DATA", "").strip()
-        if not pg_data:
-            return []
-        marker = Path(pg_data) / "PG_VERSION"
-    except Exception as exc:  # noqa: BLE001 — best-effort: failure logged, must not crash `nx doctor`
-        _log.debug("doctor_local_pg_version_check_failed", error=str(exc))
-        return []
-    label = "Local PostgreSQL version"
-    try:
-        # exists() too: a data directory that cannot be searched raises here, and that is "could not look".
-        if not marker.exists():
-            return []
-        text = marker.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        return [HealthResult(label=label, ok=False, detail=f"the cluster's PG_VERSION marker could not be read ({exc})")]
-    head = text.split(".", 1)[0]
-    if not head.isdigit():
-        return [HealthResult(
-            label=label, ok=False,
-            detail=f"the cluster's PG_VERSION marker could not be read ({text[:40]!r}) at {marker}",
-        )]
-    if int(head) >= PG_VERSION_FLOOR:
-        return [HealthResult(label=label, ok=True, detail=f"PostgreSQL {text} (the engine needs {PG_VERSION_FLOOR} or newer)")]
-    return [HealthResult(
-        label=label, ok=False,
-        detail=(
-            f"the bundled cluster at {pg_data} was created by PostgreSQL {text}, and a cluster keeps the version "
-            f"that created it; the engine refuses below PostgreSQL {PG_VERSION_FLOOR} "
-            "(event=pg_version_below_floor in the service log, or, started cold, a refusal before pg_ctl runs)"
-        ),
-        fix_suggestions=[
-            f"upgrade the cluster to the bundle's PostgreSQL {PG_VERSION_FLOOR} (Linux and macOS): "
-            "`nx daemon service pg-upgrade --old-bin <bin dir of the PostgreSQL that made it>` (a dry run; "
-            "--apply upgrades), or by hand: "
-            "https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/local-cluster-older-than-pg17.md",
-        ],
-    )]
-
-
 #: Microsoft's VC++ redistributable, the manual remedy (nexus-lqjll).
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
@@ -8608,176 +8551,6 @@ def vacuum_tuple_tables(
         else:
             lines.append(f"Vacuumed nexus.{relname} (dead-tuple ratio {ratio:.2%}).")
     return lines
-
-
-_TUPLE_SWEEP_LABEL = "tuples.sweep_freshness"
-
-
-def _check_tuple_sweep_freshness(
-    creds_path: Path | None = None,
-    psql_bin: Path | None = None,
-    psql_runner=None,  # injectable for unit tests
-) -> list[HealthResult]:
-    """RDR-205 doctor row 3 (nexus-em75s.10): age of the last tuple sweep.
-
-    Reads ``nexus.tuple_tenants.last_swept_at`` via the same local-only
-    admin-psql path as row 2. The sweep's per-run "was the budget
-    exhausted" cause (``TupleSweepIncompleteCause``,
-    ``NexusService.java``) is a STRUCTURED LOG LINE
-    (``event=tuple_sweep_run ... incomplete_cause=...``), not a persisted
-    row this or any client can read back — ``nx doctor`` cannot see it,
-    and this row says so rather than fabricating a verdict. What IS
-    persisted and checked here is sweep RECENCY: the failure this row
-    detects (RDR-205 §Phase 1 Step 5: "a run that scanned nothing at all,
-    or a run that did not happen") shows up as a stale ``last_swept_at``
-    regardless of which cause produced it.
-    """
-    label = _TUPLE_SWEEP_LABEL
-    route_predates_floor = _tuple_route_predates_floor()
-
-    if creds_path is None:
-        from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred to avoid circular import
-        from nexus.db.pg_provision import CREDENTIALS_FILENAME  # noqa: PLC0415 — deferred to avoid circular import
-        creds_path = nexus_config_dir() / CREDENTIALS_FILENAME
-
-    if not creds_path.exists():
-        from nexus.config import is_local_mode  # noqa: PLC0415 — deferred to avoid circular import
-        if not is_local_mode():
-            return [_managed_not_probeable(label)]
-        return [HealthResult(label=label, ok=False, warn=True, detail=_LOCAL_MODE_NOT_CONFIGURED_DETAIL)]
-
-    from nexus.db.pg_provision import (  # noqa: PLC0415 — deferred to avoid circular import
-        _read_credentials,
-        discover_pg_binaries,
-        PgBinaryNotFoundError,
-    )
-
-    creds = _read_credentials(creds_path)
-    host = "127.0.0.1"
-    try:
-        port = int(creds.get("PG_PORT", 0))
-    except ValueError:
-        port = 0
-    if port <= 0:
-        return [HealthResult(label=label, ok=False, warn=True, detail="pg_credentials missing PG_PORT; cannot connect")]
-
-    db_url = creds.get("NX_DB_ADMIN_URL", "")
-    dbname = "nexus"
-    if "/" in db_url:
-        dbname = db_url.rstrip("/").rsplit("/", 1)[-1] or "nexus"
-    user = creds.get("NX_DB_ADMIN_USER", "nexus_admin")
-    password = creds.get("NX_DB_ADMIN_PASS", "")
-
-    if psql_bin is None:
-        try:
-            psql_bin = discover_pg_binaries().psql
-        except PgBinaryNotFoundError as exc:
-            return [HealthResult(label=label, ok=False, warn=True, detail=f"psql binary not found: {exc}")]
-
-    exists_sql = "SELECT (to_regclass('nexus.tuple_tenants') IS NOT NULL);"
-    proc = _run_psql(psql_bin, host, port, dbname, user, password, exists_sql, psql_runner=psql_runner)
-    if proc.returncode != 0:
-        stderr_snip = (proc.stderr or "").strip()[:300]
-        return [HealthResult(
-            label=label, ok=False, warn=True,
-            detail=f"engine unreachable (psql exit {proc.returncode}): {stderr_snip}",
-        )]
-    table_exists = proc.stdout.strip() == "t"
-    if not table_exists:
-        if route_predates_floor:
-            return [HealthResult(
-                label=label, ok=True,
-                detail=(
-                    "informational — this engine predates nexus.tuple_tenants "
-                    f"(REQUIRED_ENGINE_VERSION pins a floor at or below "
-                    f"{_TUPLE_ROUTE_FIRST_ENGINE_VERSION}). This is "
-                    "EXPECTED, not a defect."
-                ),
-            )]
-        return [HealthResult(
-            label=label, ok=False, warn=True,
-            detail=(
-                "UNKNOWN — the engine floor should carry nexus.tuple_tenants "
-                "but it does not exist. Investigate the engine install; "
-                "this is no longer the expected pre-route-floor gap."
-            ),
-        )]
-
-    # nexus-xapt8: judged by MIN(last_swept_at) -- the LAGGARD tenant, not
-    # MAX (the freshest). A per-tenant sweep age check that reports only the
-    # most-recently-swept tenant's age can never surface a genuinely stale
-    # tenant sitting behind a fresh one: in a multi-tenant deployment, MAX
-    # reports OK for the whole row as long as ANY tenant was swept recently,
-    # even if every other tenant has been stuck for days. MIN is the tenant
-    # the sweep is failing FOR. The stale-tenant count is computed
-    # server-side in the same query, against the same threshold this row
-    # already applies to the laggard's own age, so "how many tenants are
-    # stale" and "is the row itself a warning" can never disagree.
-    sweep_sql = (
-        "SELECT COUNT(*), "
-        "COUNT(*) FILTER (WHERE last_swept_at IS NULL), "
-        "MIN(last_swept_at), "
-        "COUNT(*) FILTER (WHERE last_swept_at IS NOT NULL AND last_swept_at < "
-        f"now() - interval '{_TUPLE_SWEEP_STALE_AGE_S} seconds') "
-        "FROM nexus.tuple_tenants;"
-    )
-    proc = _run_psql(psql_bin, host, port, dbname, user, password, sweep_sql, psql_runner=psql_runner)
-    if proc.returncode != 0:
-        stderr_snip = (proc.stderr or "").strip()[:300]
-        return [HealthResult(
-            label=label, ok=False, warn=True,
-            detail=f"engine unreachable (psql exit {proc.returncode}): {stderr_snip}",
-        )]
-    parts = proc.stdout.strip().split("|")
-    if len(parts) != 4:
-        return [HealthResult(
-            label=label, ok=False, warn=True,
-            detail=f"unexpected sweep-freshness query output: {proc.stdout!r}",
-        )]
-    total_s, never_s, oldest_s, stale_s = parts
-    try:
-        total = int(total_s) if total_s else 0
-        never_swept = int(never_s) if never_s else 0
-        stale_count = int(stale_s) if stale_s else 0
-    except ValueError:
-        return [HealthResult(
-            label=label, ok=False, warn=True,
-            detail=f"unparseable sweep-freshness counts: {proc.stdout!r}",
-        )]
-
-    if total == 0:
-        return [HealthResult(label=label, ok=True, detail="no tuple tenants recorded yet")]
-
-    oldest = _parse_tuple_timestamp(oldest_s or None)
-    if oldest is None:
-        return [HealthResult(
-            label=label, ok=True,
-            detail=(
-                f"{total} tenant(s), none swept yet (normal for about a "
-                "minute after engine startup, when the first pass runs, "
-                "or before a new tenant's first visit). Budget-exhaustion state is not persisted by "
-                "the engine (only logged); this row measures sweep "
-                "recency only."
-            ),
-        )]
-
-    age_s = (datetime.now(UTC) - oldest).total_seconds()
-    detail = (
-        f"{total} tenant(s), {never_swept} never swept, {stale_count} stale, "
-        f"laggard sweep {_fmt_age(age_s)} ago. Budget-exhaustion state is "
-        "not persisted by the engine (only logged); this row measures "
-        "sweep recency only."
-    )
-    if age_s > _TUPLE_SWEEP_STALE_AGE_S:
-        return [HealthResult(
-            label=label, ok=False,
-            detail=(
-                f"the laggard tuple sweep was {_fmt_age(age_s)} ago, over the "
-                f"{_fmt_age(_TUPLE_SWEEP_STALE_AGE_S)} slack budget: {detail}"
-            ),
-            fix_suggestions=["Check the engine process is up and its sweep scheduler is running."],
-        )]
-    return [HealthResult(label=label, ok=True, detail=detail)]
 
 
 _TUPLE_PARK_SLOTS_LABEL = "tuples.park_slots"
@@ -13200,6 +12973,7 @@ def run_health_checks(
     results.extend(_step("_check_index_log", lambda: _check_index_log()))
     results.extend(_step("_check_orphan_t1_lease", lambda: _check_orphan_t1_lease()))
     results.extend(_step("_check_orphan_t1_handoff", lambda: _check_orphan_t1_handoff()))
+    results.extend(_step("_check_unfinished_session_starts", lambda: _check_unfinished_session_starts()))
     results.extend(_step("_check_garbage", lambda: _check_garbage()))
     results.extend(_step("_check_orphan_checkpoints", lambda: _check_orphan_checkpoints()))
     results.extend(_step("_check_orphan_pipelines", lambda: _check_orphan_pipelines()))
@@ -13232,12 +13006,12 @@ def run_health_checks(
         _log.warning("doctor_catalog_reader_unavailable", error=str(exc))
         _cat = None
     results.extend(_step("_check_catalog", lambda: _check_catalog(_cat, _cat_path)))
-
     # RDR-152 / bead nexus-gmiaf.33: storage-service checks, each gated on pg_credentials (one soft-warn skip without service/PG mode), so always safe to run.
     results.extend(_step("_check_storage_service_health", lambda: _check_storage_service_health()))
     results.extend(_step("_check_engine_convergence", lambda: _check_engine_convergence()))
     results.extend(_step("_check_ownerless_writes", lambda: _check_ownerless_writes(engine_status)))  # nexus-20onx
     results.extend(_step("_check_data_moves", lambda: _check_data_moves(engine_status)))  # nexus-f3yqd.2.17 (RDR-246)
+    results.extend(_step("_check_pg_major", _check_pg_major) if _local else [])
     results.extend(_step("_check_pg_bundle", _check_pg_bundle))  # nexus-f3yqd.2.23: a bundle without pg_background
     results.extend(_step("_check_rdr229_completion", lambda: _check_rdr229_completion(engine_status)))  # nexus-p2m1x.17 (RDR-229 P3.1)
     results.extend(_step("_check_collection_ids", lambda: _check_collection_ids(engine_status)))  # nexus-p2m1x.32 (RDR-229 P3.12)

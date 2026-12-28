@@ -3,6 +3,7 @@
 package dev.nexus.service.db;
 
 import dev.nexus.service.jooq.nexus.tables.records.IdentityRecordsRecord;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
@@ -743,7 +744,8 @@ public final class IdentityRepository {
      * the process that holds the identity lets it go while it keeps running (a Codex MCP server that evicts a thread for its
      * cap), so another process serving the thread binds the same identity at once instead of waiting for this one to exit. The
      * identity is left {@code unheld} at the same generation, with its mailbox and its session index as they were; a later
-     * {@code resume} finds nothing held and needs no verdict.
+     * {@code resume} finds nothing held and needs no verdict. That lasts 30 days: retention then removes an identity
+     * nothing has taken up, its mailbox and session index with it ({@link IdentityRetention}; Sam 2026-12-25, nexus-fban1).
      *
      * <p>The request must name the holder's own process, for either credential: {@code 400 missing_evidence} when it names
      * none, {@code 403 other_host} when its host is not the one that holds the identity, {@code 409 held} when it names another
@@ -1120,24 +1122,53 @@ public final class IdentityRepository {
         return out;
     }
 
-    /** The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. */
-    public List<Map<String, Object>> bindingsByHost(String tenant, String host, Integer pid) {
+    /**
+     * The live and lapsed holders on {@code host} (optionally one pid), unleased ones included. The host-wide listing
+     * ({@code pid} null) leaves out a lapsed holder recorded gone ({@code gone_at} set) unless {@code includeGone}
+     * (nexus-fban1): its row stays until retention removes it, so the listing grew with every process that ever died
+     * on the host. A lookup by {@code pid} asks what one process holds and always returns it: a running process
+     * wrongly recorded gone still holds its identity.
+     *
+     * <p>One select reads the records with their live aliases. Only a row whose lapse is due takes further
+     * statements: it is read again under its row lock, lapsed, and judged again as it then stands; one removed since
+     * the select is left out.
+     */
+    public List<Map<String, Object>> bindingsByHost(String tenant, String host, Integer pid, boolean includeGone) {
         if (host == null || host.isBlank()) {
             throw new IdentityException(400, "missing_host", "host is required");
         }
         return scope.withTenant(tenant, ctx -> {
             OffsetDateTime now = now();
-            var q = ctx.select(IDENTITY_RECORDS.ID).from(IDENTITY_RECORDS)
-                .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant)).and(IDENTITY_RECORDS.HOLDER_HOST.eq(host))
+            Condition listed = IDENTITY_RECORDS.TENANT_ID.eq(tenant).and(IDENTITY_RECORDS.HOLDER_HOST.eq(host))
                 .and(IDENTITY_RECORDS.STATE.in("live", "lapsed"));
-            List<String> ids = (pid == null ? q : q.and(IDENTITY_RECORDS.HOLDER_PID.eq(pid)))
-                .orderBy(IDENTITY_RECORDS.ID).fetch(IDENTITY_RECORDS.ID);
-            List<Map<String, Object>> out = new ArrayList<>();
-            for (String id : ids) {
-                IdentityRecordsRecord rec = refreshed(ctx, tenant, id, now);
-                if (rec != null && isHeld(rec)) {
-                    out.add(IdentityRows.view(rec, IdentityRows.liveAlias(ctx, tenant, id)));
+            if (pid != null) {
+                listed = listed.and(IDENTITY_RECORDS.HOLDER_PID.eq(pid));
+            }
+            boolean leaveOutGone = pid == null && !includeGone;
+            if (leaveOutGone) {
+                listed = listed.and(IDENTITY_RECORDS.STATE.ne("lapsed").or(IDENTITY_RECORDS.GONE_AT.isNull()));
+            }
+            var rows = ctx.select(IDENTITY_RECORDS.fields()).select(IDENTITY_ALIASES.NAME)
+                .from(IDENTITY_RECORDS)
+                .leftJoin(IDENTITY_ALIASES).on(IDENTITY_ALIASES.TENANT_ID.eq(IDENTITY_RECORDS.TENANT_ID)
+                    .and(IDENTITY_ALIASES.IDENTITY_ID.eq(IDENTITY_RECORDS.ID))
+                    .and(IDENTITY_ALIASES.STATE.eq("live")))
+                .where(listed).orderBy(IDENTITY_RECORDS.ID).fetch();
+            List<Map<String, Object>> out = new ArrayList<>(rows.size());
+            for (var row : rows) {
+                IdentityRecordsRecord rec = row.into(IDENTITY_RECORDS);
+                if (IdentityRows.lapseDue(rec, now)) {
+                    rec = IdentityRows.lockIfPresent(ctx, tenant, rec.getId());
+                    if (rec == null) {
+                        continue;   // purged or pruned since the select
+                    }
+                    IdentityRows.lapseIfDue(ctx, rec, now);
+                    // The locked row may have moved since the select: let go, or recorded gone.
+                    if (!isHeld(rec) || (leaveOutGone && "lapsed".equals(rec.getState()) && rec.getGoneAt() != null)) {
+                        continue;
+                    }
                 }
+                out.add(IdentityRows.view(rec, row.get(IDENTITY_ALIASES.NAME)));
             }
             return out;
         });
@@ -1277,5 +1308,10 @@ public final class IdentityRepository {
     /** One retention pass over a tenant with a statement timeout on every statement, as the sweep's other arms have. */
     public Map<String, Integer> runRetention(String tenant, java.time.Duration statementTimeout) {
         return retention.run(tenant, statementTimeout);
+    }
+
+    /** The tenant reset route's evictor for the positions retention keeps for a tenant; see {@link IdentityRetention#evictTenant}. */
+    public int evictRetentionTenant(String tenant) {
+        return retention.evictTenant(tenant);
     }
 }

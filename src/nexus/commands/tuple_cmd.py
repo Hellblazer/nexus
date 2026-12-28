@@ -35,6 +35,7 @@ Every subcommand calls through ``nexus.db.t2.http_tuple_store.HttpTupleStore``
 from __future__ import annotations
 
 import json
+import shlex
 from typing import Any
 
 import click
@@ -64,6 +65,14 @@ def _store():
 
 
 def _print_tuple_error(e: Exception) -> None:
+    import httpx  # noqa: PLC0415 — deferred: only the error path pays
+
+    if isinstance(e, httpx.HTTPStatusError):   # the identity fence (a mailbox claim): no typed tuple error names it
+        from nexus.identity.refusal import identity_refusal  # noqa: PLC0415 — deferred, as above
+
+        if (refusal := identity_refusal(e)) is not None:
+            click.echo(f"Error: {refusal}", err=True)
+            return
     click.echo(f"Error: {type(e).__name__}: {e}", err=True)
 
 
@@ -327,11 +336,15 @@ STOPPED_HINT: str = (
     "next prompt through the drain hook."
 )
 
-#: Printed after delivered rows: the wake is one-shot, so the session re-arms.
-REARM_HINT: str = (
-    "Act on these, then run `nx tuple wait` again with run_in_background to keep "
-    "receiving mail and board posts."
-)
+def _wait_command(session: str | None) -> str:
+    """The command that starts this wait again: with ``--session`` when the waiter was started with one, since without it
+    the session it watched may not be found."""
+    return f"nx tuple wait --session {shlex.quote(session)}" if session else "nx tuple wait"
+
+
+def rearm_hint(session: str | None) -> str:
+    """Printed after delivered rows: the wake is one-shot, so the session re-arms."""
+    return f"Act on these, then run `{_wait_command(session)}` again with run_in_background to keep receiving mail and board posts."
 
 
 def _resolve_wait_target(explicit: str | None, claude_pid: int) -> tuple[str, str] | None:
@@ -398,7 +411,7 @@ def _board_entries_reader(session_id: str):
 @click.option("--force", is_flag=True, default=False,
               help="Run even when the claude process carries the channel launch flag.")
 @click.option("--json", "json_out", is_flag=True, default=False,
-              help="Print {reason, notices, rerun, hint} as JSON; rerun is true only on a delivery.")
+              help="Print {reason, notices, rerun, hint} as JSON; rerun is true on a delivery and on an identity change.")
 def tuple_wait_cmd(
     session: str | None, timeout_s: int, max_parks: int | None, force: bool, json_out: bool,
 ) -> None:
@@ -414,7 +427,8 @@ def tuple_wait_cmd(
     tuple body.
 
     Exits 0 on delivery, when replaced by a newer `nx tuple wait` for the same
-    session, when the session changes (/clear), or when claude exits; 4 when the
+    session, when the session changes (/clear), when the session is bound to
+    another identity (run it again), or when claude exits; 4 when the
     conexus channel flag is on the claude command line (the channel already
     pushes; --force overrides); 5 on an engine without per-subscriber announce.
     """
@@ -451,6 +465,7 @@ def tuple_wait_cmd(
     from nexus.mcp.channel import _mint_waiter_token  # noqa: PLC0415,SLF001 — deferred: loads the MCP package; the engine's token format has one minter
     from nexus.tuple_wait import (  # noqa: PLC0415 — deferred: CLI startup cost
         DELIVERED,
+        IDENTITY_CHANGED,
         SESSION_CHANGED,
         SUPERSEDED,
         EngineTooOldError,
@@ -458,6 +473,16 @@ def tuple_wait_cmd(
     )
 
     from nexus.identity.work import Label  # noqa: PLC0415 — deferred: CLI startup cost
+
+    def binding() -> tuple[str, str] | None:
+        if session:
+            from nexus import config as _nx_config  # noqa: PLC0415 — deferred: CLI startup cost
+            from nexus.identity.board import identity_to_watch  # noqa: PLC0415 — deferred: CLI startup cost
+
+            now = (session, identity_to_watch(session, identity, _nx_config.nexus_config_dir(), alive=pid_alive))
+        else:
+            now = _resolve_wait_target(session, claude_pid)
+        return now if now and now[1] else None     # no file binds the session right now: cannot tell
 
     store = None
     # RDR-253 Step 6: the wait is background work the session owns, so a checkpoint and the restart report list it by
@@ -472,7 +497,7 @@ def tuple_wait_cmd(
             store, session_id, identity=identity,
             board_entries=_board_entries_reader(session_id),
             alive=lambda: claude_pid <= 1 or pid_alive(claude_pid),
-            current_binding=lambda: None if session else _resolve_wait_target(None, claude_pid),
+            current_binding=binding,
             waiter_token=_mint_waiter_token(),
             park_s=timeout_s, max_parks=max_parks,
         )
@@ -503,11 +528,17 @@ def tuple_wait_cmd(
             "it again here, the new session's SessionStart says whether to."
         ),
     }
-    # Only a delivery asks for a re-run (RDR-233 Risks, wake loops); --json
-    # carries the same instruction as text mode, never a bare reason.
-    rerun = outcome.reason == DELIVERED
-    if rerun:
-        hint = REARM_HINT
+    # Only a delivery and a new identity of this session ask for a re-run (RDR-233
+    # Risks, wake loops: neither recurs on its own); --json carries the same
+    # instruction as text mode, never a bare reason.
+    rerun = outcome.reason in (DELIVERED, IDENTITY_CHANGED)
+    if outcome.reason == DELIVERED:
+        hint = rearm_hint(session)
+    elif outcome.reason == IDENTITY_CHANGED:
+        hint = (
+            f"nx tuple wait: this session's identity is now {outcome.identity}; run `{_wait_command(session)}` again "
+            "with run_in_background to keep receiving mail and board posts."
+        )
     elif outcome.reason in notes:
         hint = notes[outcome.reason]
     else:

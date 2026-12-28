@@ -14,7 +14,7 @@ import io
 import json
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -297,7 +297,8 @@ def test_a_failed_job_of_another_workflow_holds_as_not_a_full_run_job() -> None:
 
 
 def test_the_full_run_jobs_are_keyed_by_workflow_and_the_gate_names_its_companion() -> None:
-    assert sup.FULL_RUN_JOBS == {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers")}
+    assert sup.FULL_RUN_JOBS == {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers"),
+                                 "Service CI": ("Java tests + jOOQ codegen drift guard",)}
     assert sup.GATE_NEEDS == {("CI", "pytest-gate"): "pytest (Python"}
 
 
@@ -415,6 +416,154 @@ def test_the_whole_read_is_one_call_per_run_not_per_job() -> None:
     assert gh.calls == 2, "the red tip's run and the later push's run, once each"
 
 
+# ── a failure carried from an older commit ────────────────────────────────────────────────────────
+
+#: Develop in commit order: PRE, X (its Service CI failed), PASSED (a later Service CI run), T (the red tip), BASE (what the
+#: push goes onto), AFTER (not yet under the base). SIDE is on none of it.
+PRE, X, PASSED, BASE, AFTER, SIDE = "01" * 20, "1f" * 20, "2e" * 20, "3d" * 20, "4c" * 20, "5b" * 20
+HISTORY = (PRE, X, PASSED, T, BASE, AFTER)
+OLD_RED_RUN, PASS_RUN, LATER_RUN = 501, 502, 503
+JAVA, DETECT = "Java tests + jOOQ codegen drift guard", "service change detection"
+JAVA_FAILED = {DETECT: "success", JAVA: "failure"}
+JAVA_PASSED = {DETECT: "success", JAVA: "success"}
+
+
+def _ancestry(a: str, b: str) -> bool:
+    return a in HISTORY and b in HISTORY and HISTORY.index(a) <= HISTORY.index(b)
+
+
+def _carried_red(sha: str, run_id: int = PASS_RUN, *, at: str = "2026-12-25T21:30:00Z") -> dict[str, list[Any]]:
+    """2026-12-27: T is green itself and carries Service CI's old failure from X. *sha*'s Service CI run is on the board only
+    as an entry another push's row carries (its own done row has expired), and nothing has been pushed after T."""
+    return {"owner": [owner(T)], "push": [],
+            "done": [done(T, [[RED_RUN, 1, CI, "success"]], "2026-12-27T10:27:00Z", outcome="success",
+                          carried=[[SVC, OLD_RED_RUN, "failure", X]]),
+                     done("e5" * 20, [[104, 1, CI, "success"]], at, carried=[[SVC, run_id, "success", sha]])]}
+
+
+def _service(*runs: tuple[int, str, Mapping[str, str | None]]) -> dict[int, Any]:
+    return {OLD_RED_RUN: jobs(OLD_RED_RUN, X, SVC, JAVA_FAILED), **{run: jobs(run, sha, SVC, c) for run, sha, c in runs}}
+
+
+def _no_newer_runs(workflow: str, after: int) -> list[sup.RunRef]:
+    return []
+
+
+def _carried_verdict(rows: Mapping[str, list[Any]], table: Mapping[int, Any], onto: str = BASE,
+                     runs_of: sup.RunsOf = _no_newer_runs) -> sup.Verdict:
+    return sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(table), onto=onto, is_ancestor=_ancestry, runs_of=runs_of)
+
+
+def test_a_carried_failure_is_superseded_by_the_job_passing_on_a_later_commit_under_the_base() -> None:
+    v = _carried_verdict(_carried_red(PASSED), _service((PASS_RUN, PASSED, JAVA_PASSED)))
+    assert v.superseded and (v.tip, v.by) == (T, PASSED), v
+    assert v.line() == f"PUSH_RED_SUPERSEDED {T} by {PASSED} jobs={SVC}: {JAVA}"
+
+
+def test_the_passing_run_may_be_a_done_rows_own_run() -> None:
+    rows = _carried_red(PASSED)
+    rows["done"][1] = done(PASSED, [[PASS_RUN, 1, SVC, "success"]], "2026-12-25T21:30:00Z")
+    v = _carried_verdict(rows, _service((PASS_RUN, PASSED, JAVA_PASSED)))
+    assert v.superseded and v.by == PASSED, v
+
+
+def _control_supersedes() -> None:
+    """The same rows with a real pass under the base lift: what each case below changes is the only thing holding."""
+    assert _carried_verdict(_carried_red(PASSED), _service((PASS_RUN, PASSED, JAVA_PASSED))).superseded
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "cancelled", "neutral", "failure", None])
+def test_a_carried_failure_stands_when_the_job_did_not_succeed_on_the_later_commit(conclusion: str | None) -> None:
+    _control_supersedes()
+    v = _carried_verdict(_carried_red(PASSED), _service((PASS_RUN, PASSED, {DETECT: "success", JAVA: conclusion})))
+    assert v.state == "holds" and "no run on the board passed it" in v.reason, v
+
+
+def test_a_different_job_passing_does_not_supersede_the_failed_one() -> None:
+    _control_supersedes()
+    v = _carried_verdict(_carried_red(PASSED), _service((PASS_RUN, PASSED, {DETECT: "success"})))
+    assert v.state == "holds" and JAVA in v.reason and "no run on the board passed it" in v.reason, v
+
+
+@pytest.mark.parametrize("sha", [PRE, SIDE, AFTER], ids=["before-the-failure", "not-its-descendant", "not-under-the-base"])
+def test_a_pass_outside_the_range_from_the_failure_to_the_base_does_not_supersede(sha: str) -> None:
+    _control_supersedes()
+    v = _carried_verdict(_carried_red(sha), _service((PASS_RUN, sha, JAVA_PASSED)))
+    assert v.state == "holds" and "no run on the board passed it" in v.reason, v
+
+
+def test_a_newer_failure_of_the_job_under_the_base_revokes_the_pass() -> None:
+    _control_supersedes()
+    rows = _carried_red(PASSED)
+    rows["done"].append(done(BASE, [[LATER_RUN, 1, SVC, "failure"]], "2026-12-27T11:00:00Z", outcome="failure"))
+    v = _carried_verdict(rows, _service((PASS_RUN, PASSED, JAVA_PASSED), (LATER_RUN, BASE, JAVA_FAILED)))
+    assert v.state == "holds" and "failed on a newer run" in v.reason, v
+
+
+@pytest.mark.parametrize(("conclusion", "lifts"), [("success", True), ("skipped", False)])
+def test_the_java_job_failing_on_the_tip_itself_lifts_only_on_a_later_push_that_ran_it(conclusion: str, lifts: bool) -> None:
+    rows = _red()
+    rows["done"] = [done(T, [[RED_RUN, 1, SVC, "failure"]], "2026-12-16T10:30:00Z", outcome="failure"),
+                    done(L1, [[GREEN_RUN, 1, SVC, "success"]], "2026-12-16T11:00:00Z")]
+    v = _verdict(rows, {RED_RUN: jobs(RED_RUN, T, SVC, JAVA_FAILED),
+                        GREEN_RUN: jobs(GREEN_RUN, L1, SVC, {DETECT: "success", JAVA: conclusion})})
+    assert v.superseded is lifts, v
+    assert v.by == (L1 if lifts else ""), v
+
+
+def test_without_a_base_the_range_ends_at_the_red_tip() -> None:
+    table = _service((PASS_RUN, PASSED, JAVA_PASSED))
+    assert _carried_verdict(_carried_red(PASSED), table, onto="").superseded
+    beyond = _service((PASS_RUN, BASE, JAVA_PASSED))
+    assert _carried_verdict(_carried_red(BASE), beyond).superseded, "under the base given"
+    assert _carried_verdict(_carried_red(BASE), beyond, onto="").state == "holds", "past the tip, and no base was given"
+
+
+def test_a_carried_failure_whose_passing_run_cannot_be_read_holds_and_says_so() -> None:
+    _control_supersedes()
+    table = _service()
+    table[PASS_RUN] = sup.Unreadable("gh api failed: HTTP 502")
+    v = _carried_verdict(_carried_red(PASSED), table)
+    assert v.state == "holds" and "HTTP 502" in v.reason, v
+
+
+def test_an_ancestry_that_cannot_be_answered_holds() -> None:
+    _control_supersedes()
+    rows = _carried_red(PASSED)
+
+    def unknown(a: str, b: str) -> bool:
+        raise sup.Unreadable(f"git does not know {a[:7]}")
+
+    v = sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(_service((PASS_RUN, PASSED, JAVA_PASSED))),
+                     onto=BASE, is_ancestor=unknown, runs_of=_no_newer_runs)
+    assert v.state == "holds" and "git does not know" in v.reason, v
+
+
+def test_git_ancestry_reads_the_repository_it_is_run_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+                              cwd=tmp_path, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "a")
+    a = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "b")
+    b = git("rev-parse", "HEAD")
+    monkeypatch.chdir(tmp_path)
+    assert sup.git_is_ancestor(a, b) and sup.git_is_ancestor(a, a)
+    assert not sup.git_is_ancestor(b, a)
+    with pytest.raises(sup.Unreadable):
+        sup.git_is_ancestor("f" * 40, b)
+
+
+def test_main_takes_the_base_commit_the_push_goes_onto() -> None:
+    table = _service((PASS_RUN, BASE, JAVA_PASSED))
+    out = io.StringIO()
+    code = sup.main(["--base", "nexus-develop", "--onto", BASE], store=Store(_carried_red(BASE)), gh=_gh_text(table, [(PASS_RUN, BASE, "success")]), out=out,
+                    is_ancestor=_ancestry)
+    assert code == 0 and out.getvalue() == f"PUSH_RED_SUPERSEDED {T} by {BASE} jobs={SVC}: {JAVA}\n", out.getvalue()
+
+
 # ── gh as the seam ───────────────────────────────────────────────────────────────────────────────
 
 def _page(listed: list[dict[str, Any]], total: int) -> str:
@@ -484,8 +633,13 @@ class Store:
         return list(reversed(self.rows[kind]))
 
 
-def _gh_text(table: Mapping[int, Any]):
+def _gh_text(table: Mapping[int, Any], listed: Sequence[tuple[int, str, str | None]] = ()):
+    """``gh api`` over *table*; *listed* is the workflow's develop push runs, newest first."""
     def gh(args: list[str], timeout: float) -> str:
+        if "/actions/workflows/" in args[1]:
+            return json.dumps({"total_count": len(listed), "workflow_runs": [
+                {"id": run_id, "run_attempt": 1, "status": "completed" if c else "in_progress", "conclusion": c, "head_sha": sha}
+                for run_id, sha, c in listed]})
         run_id = int(args[1].split("/runs/")[1].split("/")[0])
         return _page(table[run_id], len(table[run_id]))
     return gh

@@ -114,6 +114,9 @@ final class TenantKeyedStateTables {
         keyed.put("AckDeadlineTimer.armed", "AckDeadlineTimer");
         keyed.put("AckDeadlineTimer.failures", "AckDeadlineTimer");
         keyed.put("NexusService.dataSweepFailuresByTenant", DATA_SWEEP);
+        // nexus-fban1: the identity a retention step last gave up on, for each tenant.
+        keyed.put("IdentityRetention.lapseResumeAfter", "IdentityRetention");
+        keyed.put("IdentityRetention.removalResumeAfter", "IdentityRetention");
         TenantKeyedStateCoverageEntries.fill(keyed, notKeyed);   // nexus-7fku2.1.2: TaxonomyCoverage and its invalidation helper
         keyed.put("TupleWaitRegistry.WaitKey.tenant", TUPLE_WAITS);   // the key of groups
         keyed.put("TokenCache.Entry.tenantId", TOKEN_CACHE);   // the value of map
@@ -137,6 +140,9 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
         notKeyed.put("ExecuteListenerSeam.factory", TEST_HOOK);   // RDR-264 notice tests count statements through it
         notKeyed.put("TupleWaitRegistry.boardReadRefused", COUNTER);   // RDR-264: board-read park-cap refusals since boot
+        for (String f : List.of("IdentityRetention.RowFailures.tenant", "IdentityRetention.RowFailures.resumeAfter")) {
+            notKeyed.put(f, "one step of one retention pass, built for it and dropped with it; the map it writes to is evicted under IdentityRetention");
+        }
         notKeyed.put("IdentityRetention.Removed.counts", RESULT);   // RDR-264: one removal's row counts
         notKeyed.put("IdentityRetention.Removed.notices", RESULT);   // RDR-264: one removal's notices to post
         notKeyed.put("IdentityBoard.Retitled.subspaces", RESULT);   // RDR-264: one retitle's notice subspaces

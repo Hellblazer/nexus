@@ -33,6 +33,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests import _bounded_ps
+from tests import conftest as cf
+from tests._module_seam import setattr_in
 from tests._start_reap import drain_stale_roots_at_start
 from tests.conftest import reap_leaked_aspect_workers
 
@@ -327,6 +330,74 @@ class TestStaleRootDiscovery:
         monkeypatch.delenv("NX_TEST_TMP_ORIG")
         drain_stale_roots_at_start(tmp_path, **kwargs)
         assert seen == [[tmp_path / "orig"], []]
+
+    def test_on_windows_the_session_drain_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """Windows has no POSIX ``ps``, so an empty listing says nothing about the stale roots' daemons: the
+        notice must not claim they are running, and no listing or reap is attempted. No stale root, no notice."""
+        notices: list[str] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        setattr_in(monkeypatch, "tests._start_reap", "sys.platform", "win32")
+
+        # Recorded, not raised: the drain swallows whatever its listing raises.
+        probed: list[str] = []
+
+        def drain(roots: list[Path]) -> list[tuple[str, int]]:
+            return drain_stale_roots_at_start(
+                tmp_path, stale_roots_of=lambda *a, **k: roots,
+                list_procs=lambda: probed.append("list") or [], reap=lambda **k: probed.append("reap") or [],
+            )
+
+        assert drain([]) == [] and notices == []
+        assert drain([tmp_path / "pytest-0", tmp_path / "pytest-1"]) == []
+        assert probed == [], probed
+        assert len(notices) == 1, notices
+        assert "START reap was skipped for 2 stale pytest root(s)" in notices[0]
+        assert "unchecked" in notices[0]
+        assert "stay running" not in notices[0]
+
+    def test_on_windows_the_tmp_run_drain_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """``_drain_stale_tmp_run`` of tests/conftest.py (a crashed run's private tree) follows the START pass
+        on Windows: no listing, no signal, and one notice that names the tree as unchecked."""
+        notices: list[str] = []
+        probed: list[str] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        setattr_in(monkeypatch, "tests._start_reap", "sys.platform", "win32")
+        monkeypatch.setattr(cf, "_ps_all", lambda: probed.append("list") or [])
+        monkeypatch.setattr(cf, "reap_leaked_test_daemons", lambda **k: probed.append("reap") or [])
+
+        cf._drain_stale_tmp_run(tmp_path / "p")
+
+        assert probed == [], probed
+        assert len(notices) == 1, notices
+        assert "stale tmp-run drain was skipped" in notices[0] and str(tmp_path / "p") in notices[0]
+        assert "unchecked" in notices[0]
+
+    def test_on_windows_the_session_end_reap_says_liveness_is_unchecked_and_probes_nothing(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """The END half of the session reaper fixture in tests/conftest.py, driven through the fixture itself:
+        elsewhere it reaps under the run's own basetemp, on Windows it only says the reap was skipped."""
+        notices: list[str] = []
+        reaped_under: list[Path] = []
+        monkeypatch.setattr(_bounded_ps, "NOTICES", notices)
+        monkeypatch.setattr(cf, "_drain_stale_roots_at_start", lambda basetemp: [])
+        monkeypatch.setattr(cf, "reap_leaked_test_daemons", lambda **k: reaped_under.append(k["tmp_root"]) or [])
+        factory = type("Factory", (), {"getbasetemp": lambda self: tmp_path})()
+
+        def run_fixture(platform: str) -> None:
+            setattr_in(monkeypatch, "tests._start_reap", "sys.platform", platform)
+            assert list(cf._reap_leaked_test_daemons.__wrapped__(factory)) == [None]
+
+        run_fixture("linux")
+        assert reaped_under == [tmp_path] and notices == []
+        run_fixture("win32")
+        assert reaped_under == [tmp_path], "the win32 END pass must not reap"
+        assert len(notices) == 1, notices
+        assert "END reap was skipped" in notices[0] and "unchecked" in notices[0]
 
     def test_a_garbage_lock_skips_one_root_not_the_whole_scan(self, tmp_path: Path) -> None:
         """A lock naming a pid too large for kill() raises OverflowError, which

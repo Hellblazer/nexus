@@ -14,6 +14,7 @@ recovery check reads, and ``source_url`` names the release asset the bytes came 
 from __future__ import annotations
 
 import re
+import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,15 +49,28 @@ class BundleSource:
     vector: str | None = None
 
 
-def bundle_source(config_dir: Path, tag: str, platform_tag: str | None = None) -> BundleSource:
+def bundle_source(
+    config_dir: Path, tag: str, platform_tag: str | None = None, *, target_major: int | None = None,
+) -> BundleSource:
     """What the install under *config_dir* takes when *tag*'s bundle is asked for. Reads ``PG_VERSION`` only for a
-    tag whose default is PostgreSQL 19; raises ``PgBundleSwapRefused`` when that file cannot be read."""
+    tag whose default is PostgreSQL 19; raises ``PgBundleSwapRefused`` when that file cannot be read.
+
+    *target_major* 19 is the major-version migration's question: *tag*'s default asset whatever the data directory is,
+    so nothing is read from it. A tag with no PostgreSQL 19 default raises ``PgBundleSwapRefused``. The answer is for
+    :mod:`nexus.daemon.pg_bundle_next` to stage beside the live tree, never for a bundle swap."""
     from nexus.daemon.binary_install import pg_bundle_asset_name  # noqa: PLC0415 - binary_install re-exports from here
     from nexus.db import pg_bundle  # noqa: PLC0415 - deferred, CLI startup cost
 
+    if target_major not in (None, 19):
+        raise ValueError(f"the only migration target is PostgreSQL 19, not {target_major}")
     default = pg_bundle_asset_name(platform_tag)
     match = _TAG_RE.fullmatch(tag)
-    if match is None or tuple(int(p) for p in match.groups()) < _FIRST_PG19_DEFAULT:
+    pg19_default = match is not None and tuple(int(p) for p in match.groups()) >= _FIRST_PG19_DEFAULT
+    if target_major == 19:
+        if not pg19_default:
+            raise pg_bundle.PgBundleSwapRefused(f"{tag} publishes no PostgreSQL 19 bundle")
+        return BundleSource(tag, default, 19)
+    if not pg19_default:
         return BundleSource(tag, default, 17)
     cluster = pg_bundle.cluster_major(config_dir)
     if cluster is None or cluster > 17:
@@ -80,12 +94,22 @@ def _release_identity(tag: str) -> str:
     return workflow + re.escape(tag)
 
 
-def pg_upgrade_text(major: int) -> str:
-    """What moves a data directory of PostgreSQL *major*, below 17, off it."""
+def pg_upgrade_command(major: int | str, config_dir: Path | None) -> str:
+    """The dry-run command for the data directory under *config_dir*, of PostgreSQL *major*. ``None`` names no
+    directory, so the command takes its default."""
+    named = "" if config_dir is None else f" --config-dir {shlex.quote(str(config_dir))}"
+    if str(major) == "17":
+        return f"nx daemon service pg-upgrade{named}"
+    return f"nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}>{named}"
+
+
+def pg_upgrade_text(major: int, config_dir: Path) -> str:
+    """Describe the supported next upgrade for this cluster."""
+    if major == 17:
+        return f"PostgreSQL 17 to 19: run `{pg_upgrade_command(major, config_dir)}` for a dry run, then add --apply."
     return (
         f"the data directory is PostgreSQL {major}, which the engine does not run on: "
-        f"`nx daemon service pg-upgrade --old-bin <bin dir of PostgreSQL {major}>` (a dry run; --apply upgrades) "
-        "moves it to PostgreSQL 17"
+        f"`{pg_upgrade_command(major, config_dir)}` (a dry run; --apply upgrades) moves it to PostgreSQL 17"
     )
 
 
@@ -105,7 +129,7 @@ def replacement_outlook(config_dir: Path, tag: str) -> tuple[bool, str]:
     if held is not None:
         return False, f"NEXUS_PG_BIN or NEXUS_PG_BUNDLE holds the PostgreSQL 17 package at {held}; unset it first"
     if major is not None and major < 17:
-        return False, f"{pg_upgrade_text(major)}, and a bundle swap moves no data"
+        return False, f"{pg_upgrade_text(major, config_dir)}, and a bundle swap moves no data"
     if major is not None and major != source.pg_major:
         return False, (
             f"the data directory is PostgreSQL {major} and the bundle of {source.tag} is PostgreSQL "

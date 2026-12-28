@@ -189,6 +189,13 @@ REQUIRED_BINARIES: tuple[str, ...] = (
     "initdb", "pg_ctl", "postgres", "psql", "createdb", "pg_config",
 )
 
+#: Binaries the PG 17 -> 19 migration job runs, checked in REPORT MODE: a missing one is named in a
+#: warning and the bundle still builds and packages (the job refuses before its fence, so no user is
+#: exposed). Owner: the nexus-3rc7t epic's assignee, who moves them into ``REQUIRED_BINARIES`` at the
+#: next engine tag. Incident: neither builder's verify list required them (bead nexus-3rc7t.6, design
+#: of record section 1). Mirrors verify_and_mark in the shell script.
+REPORT_ONLY_BINARIES: tuple[str, ...] = ("pg_upgrade", "vacuumdb", "pg_controldata")
+
 PG_SOURCE_URL = "https://ftp.postgresql.org/pub/source/v{v}/postgresql-{v}.tar.bz2"
 PGVECTOR_REPO = "https://github.com/pgvector/pgvector.git"
 PG_BACKGROUND_REPO = "https://github.com/vibhorkum/pg_background.git"
@@ -739,7 +746,15 @@ def copy_license(src_dir: Path, names: Sequence[str], dest: Path, label: str) ->
 
 def verify_layout(bundle: Path, *, runtime: bool = True) -> list[str]:
     """Problems with the bundle tree (empty list = complete). Filesystem only,
-    so it runs on any OS against a staged tree."""
+    so it runs on any OS against a staged tree. A missing ``REPORT_ONLY_BINARIES``
+    entry is warned about on stderr and is not a problem."""
+    for b in REPORT_ONLY_BINARIES:
+        if not (bundle / "bin" / f"{b}.exe").is_file():
+            sys.stderr.write(
+                f"::warning::pg-bundle-upgrade-binaries: missing bin/{b}.exe in {bundle} "
+                "(report mode, nexus-3rc7t.6: does not fail the build)\n"
+            )
+            sys.stderr.flush()
     problems: list[str] = []
     for d in ("bin", "lib", "share"):
         if not (bundle / d).is_dir():

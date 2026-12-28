@@ -47,6 +47,21 @@ _CLEAR_LINE = "\r\x1b[K"
 _URL_USERINFO = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
 
 
+#: Above zero while a prompt waits for the user (:func:`heartbeat_paused`).
+_paused: int = 0
+
+
+@contextlib.contextmanager
+def heartbeat_paused() -> Generator[None]:
+    """No step heartbeat while the block runs. For a prompt: a redraw or a new line would write over it."""
+    global _paused
+    _paused += 1
+    try:
+        yield
+    finally:
+        _paused -= 1
+
+
 def format_duration(seconds: float) -> str:
     """``0.4 s``, ``12.0 s``, ``1 m 05 s``, ``1 h 02 m``."""
     if seconds < 60:
@@ -137,7 +152,9 @@ class Step:
 
     def tick(self) -> None:
         """Emit a heartbeat when one is due (a lazy step first announces
-        itself once it has run :data:`LAZY_ANNOUNCE_S`)."""
+        itself once it has run :data:`LAZY_ANNOUNCE_S`). Nothing while paused."""
+        if _paused:
+            return
         if not self.announced:
             if self.elapsed() < LAZY_ANNOUNCE_S:
                 return
@@ -302,7 +319,7 @@ class StepReporter:
         """Run one step: announce it, heartbeat while it runs, report its end.
 
         An exception propagates after the failure line; *remedy*, when given,
-        is printed under it. A step that *prints* its own lines is never
+        is printed under it, or the exception's own ``remedy`` attribute. A step that *prints* its own lines is never
         redrawn in place. A *lazy* step announces itself only once it has
         run :data:`LAZY_ANNOUNCE_S` or finished: a refusal it raises before
         that (a ``click`` usage error or exit) propagates with no line, so a
@@ -335,7 +352,8 @@ class StepReporter:
             seconds = step.elapsed()
             self.records.append(StepRecord(number, what, seconds, False))
             self.line(f"  failed after {format_duration(seconds)}{self._reason(exc)}")
-            if remedy:
+            # An error that knows better than the step what to run says so (``remedy``).
+            if remedy := getattr(exc, "remedy", None) or remedy:
                 self.line(f"  {remedy}")
             raise
         finally:

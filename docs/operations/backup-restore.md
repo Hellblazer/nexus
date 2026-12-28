@@ -23,6 +23,9 @@ nx backup --to /Volumes/Big/nexus-before-upgrade.dump
 - An existing destination is refused and never overwritten. The dump goes to a `.partial` file next to the destination and is moved into place only when it succeeded and verified; a failure, Ctrl-C, a kill (SIGTERM) or a closed terminal (SIGHUP) removes it. An unwritable or too-long destination is a one-line refusal.
 - The default directory is outside the engine's data directory on purpose: a backup inside `~/.config/nexus` goes with the install when it is removed. The file is created readable by you only (on Windows through the same owner-only ACL helper the credentials files use, applied before the first byte is written); a directory it creates is owner-only on macOS and Linux, and on Windows has whatever the parent folder's ACL gives, so choose the folder with that in mind. The file holds all your data; treat it that way.
 - At the end it prints the path, the size, the exact restore commands with this machine's bundle path filled in, and where the full runbook is.
+- Beside the dump it writes a **manifest**, `<file>.manifest.json`, readable by you only: the dump's SHA-256 and size, the time, the cluster's system identifier and PostgreSQL major, the engine version (when one can be read), the role names, and the row count of every table. The counts are taken in the same snapshot `pg_dump` dumps (`pg_dump --snapshot`), so writes made while the dump runs are in neither. Keep the two files together. A backup whose manifest cannot be made fails, and neither file is left.
+
+`nexus.backup.verify.verify_backup(Path)` is the check a later operation (such as removing an old PostgreSQL copy after a major upgrade) runs on such a pair: it restores the dump into a throwaway cluster of its own and compares the SHA-256, the major and every table's row count with the manifest. It is a Python call, not a command.
 
 ## Restoring
 

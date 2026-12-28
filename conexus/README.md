@@ -1,6 +1,6 @@
 # Nexus Claude Code Plugin
 
-10 agents, 41 skills, session hooks, slash commands, and two bundled MCP servers for software engineering workflows — backed by the [Nexus CLI](https://github.com/Hellblazer/nexus/blob/main/README.md) for semantic search, plan-centric retrieval via `nx_answer`, and knowledge management.
+10 agents, 42 skills, session hooks, slash commands, and two bundled MCP servers for software engineering workflows — backed by the [Nexus CLI](https://github.com/Hellblazer/nexus/blob/main/README.md) for semantic search, plan-centric retrieval via `nx_answer`, and knowledge management.
 
 New to Nexus? The [install guide](https://hellblazer.github.io/nexus/) covers setup end to end, and [Getting started](https://hellblazer.github.io/nexus/getting-started.html) walks the first search, memory, scratch, and knowledge lessons; [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) covers the RDR lifecycle. This file is reference — what the plugin ships, not how to use it.
 
@@ -24,7 +24,7 @@ claude --plugin-dir ./conexus
 The defaults suit most users. To turn on telemetry, to block an advice row, or to add your own text to what the plugin tells dispatched agents, write one of two JSON files:
 
 - `.nexus/project.json`, tracked in a repository. It can tighten the plugin or add text, and it cannot loosen a rule or turn telemetry on.
-- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
+- `~/.config/nexus/conexus.json`, yours. It holds the keys only you may set (`telemetry`, `session_state_post`, `t1_nudge`, `board_reminder`, `restart_continuation_check`, `ask_notify_url`) and can also set `advice_block` and `brief_questions` for every repository; `preflight`, `ci_wait`, `credential_helper`, `integration_branch`, `subagent_rules` and `subagent_rules_agents` are project-only.
 
 ```json
 { "version": 1, "advice_block": ["whole_disk_scan"], "telemetry": true }
@@ -63,7 +63,7 @@ story.
 ## What You Get
 
 - **10 agents** matched to task complexity: opus for reasoning, sonnet for implementation, haiku for utility. The three MCP-tool redirect stubs (`knowledge-tidier`, `plan-auditor`, `plan-enricher`) were deleted (nexus-cnzei.4) — call `nx_tidy` / `nx_plan_audit` / `nx_enrich_beads` directly
-- **41 skills** — infrastructure standalone, RDR-078 verb skills, MCP-tool pointer skills (RDR-080), agent-dispatcher skills, and RDR workflow skills
+- **42 skills** — infrastructure standalone, RDR-078 verb skills, MCP-tool pointer skills (RDR-080), agent-dispatcher skills, and RDR workflow skills
 - **5 standard pipelines** — feature, bug, research, onboarding, architecture (`plan-auditor` / `plan-enricher` / `knowledge-tidier` steps now direct MCP tool invocations per RDR-080)
 - **Session hooks** — print the T1 contract, due threads and one `nx brief me` index line at session start (T2 notes and ready beads are read with `memory_search` and `bd ready`), prime beads where the beads plugin is off, warn when T2 is unreachable, health-check dependencies
 - **Permission auto-approval** — the nexus and nexus-catalog MCP tools (and `sequentialthinking`) skip the confirmation prompt, except `daemon_uninstall`, `setup` and `setup_status`; the plugin never auto-approves a Bash command
@@ -123,7 +123,8 @@ conexus/
 │       │                              # hook dispatches
 │       ├── routing/                   # PreToolUse(Bash) guards + their shared _lib.py
 │       ├── nx_setup_notice.py         # SessionStart: report the first-of-eight setup state (RDR-228)
-│       ├── settings_notice.py         # UserPromptSubmit (first prompt of a session): tell the user about a settings file problem (RDR-259)
+│       ├── settings_notice.py         # UserPromptSubmit: a settings file problem on the first prompt (RDR-259), a lost session start on any prompt
+│       ├── _lost_start.py             # Shared helper: the session-start runs of this Claude process that did not finish
 │       ├── _interpreter.py            # Shared helper: re-exec under an interpreter that
 │       │                              # can serve the hook (3.12 floor, and the
 │       │                              # generation python that can import nexus)
@@ -150,6 +151,7 @@ conexus/
     ├── writing-nx-skills/   # Standalone: plugin authorship guide
     ├── orchestration/       # Standalone: routing reference
     ├── mailbox/             # Standalone: RDR-205 mailbox/<address> tuple-space convention
+    ├── proactive-work/      # Standalone: opt-in team assignments and recovery after acknowledgement
     ├── peer-messaging/      # Standalone: messaging other sessions and agents, sharing one machine
     ├── composition-probe/   # Standalone: runtime composition smoke test for coordinator beads
     ├── finishing-branch/    # Standalone: guide branch completion
@@ -233,6 +235,7 @@ This includes RDR-078 verb skills, RDR-080 MCP-tool pointers, and infrastructure
 | git-worktrees | Isolated workspace setup via git worktrees with safety verification |
 | mailbox | RDR-205 mailbox/<address> tuple-space convention — send with `mailbox_send`, drain by tuple_in before hand-back |
 | nexus | Nexus CLI reference for all tiers (T1/T2/T3) |
+| proactive-work | Ask `/conexus:proactive-work` to pick up assignments from named peers. Specify the project, allowed tasks, interval and stop condition. On hosts without a session scheduler, pickup runs on the next ordinary turn. |
 | peer-messaging | Messaging other sessions and dispatched agents: channel choice, acknowledgement, trust boundary, sharing one machine |
 | orchestration | Agent routing reference — routing tables, pipeline templates, the review gate, skill routing, working rules |
 | phase-review-gate | Phase-boundary checklist — cross-walk RDR §Approach against closing beads to catch silent scope reduction |
@@ -355,11 +358,11 @@ names each handler by its program and verb.
 | Event | Handler | Purpose |
 |-------|--------|---------|
 | `SessionStart` | `hooks/scripts/nx_setup_notice.py` | First in the list. Reports the first of eight states (RDR-228): a setup run is live; the CLI is found and cannot start; the CLI resolves and a service is usable (nothing); a run was interrupted; the last run failed; no CLI (puts the one question with its table of choices: Local, Cloud, CLI only, Not now); a provisioned local service is down; no service is set up. The user's choice is honoured: after "not now" the no-CLI, down, no-service and stale failed or interrupted states are one quiet line naming `/conexus:setup` that asks nothing, and a recorded CLI-only choice makes the last two the same line. Says nothing in a cloud session (`CLAUDE_CODE_REMOTE`), where the servers are not. Starts no process, opens no socket, writes nothing |
-| `UserPromptSubmit` (first prompt of a session) | `hooks/scripts/settings_notice.py` | When a settings file has a problem (`.nexus/project.json` or `conexus.json`: an unknown or misspelled key, a bad value, a file that cannot be read, no account home), prints one user-visible `systemMessage` naming each file, the problem and the value used, with a "did you mean" for a misspelled key, and one line for the model with the count and the pointer. It is a prompt hook, not a session-start hook, because Claude Desktop shows a prompt hook's message and hides a session-start hook's; the CLI shows both. It speaks on the session's first prompt only (one mark file per session id, so a later prompt exits before reading any settings) and is silent when nothing is wrong. File text in the message is cleaned, quoted and cut to 60 bytes and never reaches the model's line. The pointer is `nx settings show` when the installed `nx` has the `settings` command, else the plugin's own `_audience.py show`; logs each problem once per session; standard library only |
+| `UserPromptSubmit` (every prompt for a lost session start; settings: first prompt of a session) | `hooks/scripts/settings_notice.py` | When a session start of this Claude process did not finish (cancelled at its limit, or crashed), tells the user at the next prompt what was lost and to run `nx brief me` (or `/clear`, where the session the user is in began with a startup or a clear), once (it moves the marker to `hook-runs/unfinished/`; `_lost_start.py`; one directory listing when there is nothing). When a settings file has a problem (`.nexus/project.json` or `conexus.json`: an unknown or misspelled key, a bad value, a file that cannot be read, no account home), prints one user-visible `systemMessage` naming each file, the problem and the value used, with a "did you mean" for a misspelled key, and one line for the model with the count and the pointer. It is a prompt hook, not a session-start hook, because Claude Desktop shows a prompt hook's message and hides a session-start hook's; the CLI shows both. It speaks on the session's first prompt only (one mark file per session id, so a later prompt exits before reading any settings) and is silent when nothing is wrong. File text in the message is cleaned, quoted and cut to 60 bytes and never reaches the model's line. The pointer is `nx settings show` when the installed `nx` has the `settings` command, else the plugin's own `_audience.py show`; logs each problem once per session; standard library only |
 | `SessionStart` | `nx-hook upgrade-auto` | Auto-converge the CLI to the plugin's minimum required version. Spawns `nx upgrade --auto`; the shell form's `2>/dev/null` and its version-skew `|| echo` guidance live in the verb (`nexus.hooks.upgrade_auto`) |
 | `SessionStart` | `nx-hook self-gc` | Reap superseded install generations no live process is holding. Spawns `nx self gc` and prints nothing; gc's own record goes to `<config>/logs/install-gc.log` (1 MB, one previous file kept; it names this sweep as the caller and keeps parent commands redacted) (`nexus.hooks.self_gc`) |
 | `SessionStart` | `nx-hook preflight` | Silent health check of skill-routed tool reachability; emits a `## nx Preflight: FAILED` marker on gaps (nexus-hwbj) |
-| `SessionStart` | `nx-hook session-start` | Resolve/propagate session id; bind the session to its identity, spawn a detached work-row reap that closes rows whose work ended unrecorded (`NX_WORK_REAP_DISABLED` turns it off) and a detached host sweep that records exited holders gone (`NX_IDENTITY_SWEEP_DISABLED` turns it off); emit the routing guidance imperative (nexus-h33x8.4 — moved here from a pinned `cat` of a skill file so guidance edits ship at PyPI-release/reinstall cadence instead of plugin-release cadence; see `nexus.session_start_guidance`) |
+| `SessionStart` | `nx-hook session-start` | Resolve/propagate session id; bind the session to its identity, spawn a detached work-row reap that closes rows whose work ended unrecorded (`NX_WORK_REAP_DISABLED` turns it off) and a detached host sweep that records exited holders gone (`NX_IDENTITY_SWEEP_DISABLED` turns it off); emit the routing guidance imperative (nexus-h33x8.4 — moved here from a pinned `cat` of a skill file so guidance edits ship at PyPI-release/reinstall cadence instead of plugin-release cadence; see `nexus.session_start_guidance`). Each run writes a marker under `<config>/hook-runs/` first, naming its own process, and removes it last; a marker whose process is gone, or that is tagged crashed, is a start that did not finish. The affected session's user is told at its next prompt (`settings_notice.py`, below); a later start says it to the model in one line only once that Claude process is gone, or when no prompt will tell it; a lost start of an unattended run is told to no session; `nx doctor` counts them |
 | `SessionStart` | `nx-hook session-context` | Print the T1 contract, the threads due, the identity-notes line and one index line naming `nx brief me` (the T2 memory scan, ready beads, the capabilities block and the Knowledge Map are not printed at start) |
 | `SessionStart` | `nx-hook rdr` | Read-only RDR report: the document count, the T2 status breakdown and whether the tree is indexed. It reconciles nothing (the reconcile was deleted, nexus-e19sa) |
 | `SessionStart` (matcher `startup`) | `hooks/scripts/version_lockstep_hook.py` | Detect plugin↔CLI version skew (RDR-143); nudge and dispatch a detached, extras-preserving upgrade that takes effect next session |

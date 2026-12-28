@@ -222,6 +222,36 @@ def test_an_incomplete_replacement_archive_also_leaves_the_bundle_intact(
     assert PgBinaries.from_dir(bin_dir).initdb.read_text() == "THE-WORKING-BUNDLE\n"
 
 
+def test_a_lost_tree_restore_refused_at_the_lock_leaves_no_staged_tree(
+    tmp_path, make_pg_bundle_txz, monkeypatch
+) -> None:
+    """nexus-3rc7t.15: the fence can refuse after the tree is staged; the swap path removes ``.incoming`` then,
+    and so must the restore of a tree the cache lost."""
+    from nexus.daemon.binary_install import pg_bundle_dest
+
+    archive = pg_bundle_dest(tmp_path)  # the recovery copy a lost tree is restored from
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(make_pg_bundle_txz(tmp_path / "archives").read_bytes())
+    extract_root = tmp_path / "pg-bundle"
+    (tmp_path / "postgres").mkdir()
+    (tmp_path / "postgres/PG_VERSION").write_text("17\n")
+    incoming = extract_root.with_name("pg-bundle.incoming")
+    staged = []
+
+    def refuse(*_args, **_kwargs):
+        staged.append(incoming.is_dir())
+        raise pg_bundle.PgBundleFrozenError("an upgrade started")
+
+    monkeypatch.setattr(pg_bundle, "_start_fence", refuse)
+    monkeypatch.setattr(pg_bundle, "bundle_major", lambda _bin_dir: 17)  # the stub programs report no version
+
+    with pytest.raises(pg_bundle.PgBundleFrozenError):
+        pg_bundle.extract_bundle(archive, extract_root)
+
+    assert staged == [True], "the refusal must come after the tree was staged"
+    assert not incoming.exists() and not extract_root.exists()
+
+
 def test_a_pre_xzop6_marker_upgrades_in_place_without_losing_the_bundle(
     tmp_path, make_pg_bundle_txz
 ) -> None:

@@ -2051,7 +2051,7 @@ jobs:
             --require tests/test_collection_name_parse_census=19 \
             --require tests/test_host_harness_scratch_scope_lint=11 \
             --require tests/test_mode_string_site_census=2 \
-            --require tests/test_nexus_config_dir_setattr_lint=24 \
+            --require tests/test_nexus_config_dir_setattr_lint=23 \
             --require tests/test_vw594_fence_coverage_gate=58 \
             --require "tests/test_upgrade_rehearsal_seed_format_pin::test_the_live_seeder_is_reported_against_its_pin=1" \
             --require "tests/catalog/test_rdr_dependency_edges::TestRealRepoNonVacuityFloor::test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor=1" \
@@ -2066,7 +2066,6 @@ jobs:
             --require "tests/catalog/test_fake_catalog_handler_route_census::test_every_catalog_handler_route_is_faked_or_excluded=1" \
             --require "tests/catalog/test_http_catalog_client::TestFactorySeam::test_no_production_bypass_of_factory=1" \
             --require tests/test_stale_dim_table_reference_lint=6 \
-            --require tests/test_bounded_subprocess_lint=9 \
             --require tests/test_child_pytest_lease_isolation_lint=1 \
             --require tests/scripts/test_ci_pyc_shm_lint=28 \
             --require tests/test_java_counter_tests_assume_lint=2 \

@@ -220,7 +220,10 @@ class TenantResetLeakCanaryTest {
         "TenantImportSessions", "an import session and the export session the canary opens for the same tenant cannot "
             + "coexist (one session per tenant), so the canary's workload holds the tenant's place with its export and "
             + "cannot also open an import. TenantImportRoutesTest.aTenantResetEndsTheImportSessionAndFreesItsPlace drives "
-            + "the evictor through the service's own evictor list"));
+            + "the evictor through the service's own evictor list",
+        "IdentityRetention", "it holds a position only after a retention step gave up on a tenant (three failing rows "
+            + "in a row or a statement timeout), and this canary's workload runs no retention pass. "
+            + "IdentityRetentionTest.evictingATenant... covers the evictor"));
 
     /** The structures the workload feeds, named as {@code kindOf} names them: the positive control. */
     private static final List<String> EXPECTED_KINDS = List.copyOf(FED.values());

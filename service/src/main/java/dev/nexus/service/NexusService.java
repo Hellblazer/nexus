@@ -1120,6 +1120,7 @@ public final class NexusService {
             dev.nexus.service.db.TenantKeyedState.of("TenantImportSessions", importWiring::evictTenant),
             dev.nexus.service.db.TenantKeyedState.of("EngineJobs.reconcile", reconcileJobs::evictTenant),
             dev.nexus.service.db.TenantKeyedState.of("EngineJobs.manifestFill", manifestFillJobs::evictTenant), dev.nexus.service.db.TenantKeyedState.of("TaxonomyCoverage", t -> taxonomyCoverage().evictTenant(t)),
+            dev.nexus.service.db.TenantKeyedState.of("IdentityRetention", identityRepo::evictRetentionTenant),
             dev.nexus.service.db.TenantKeyedState.of("AckDeadlineTimer", t -> boardOwner == null ? 0 : boardOwner.timer().evictTenant(t)),
             dev.nexus.service.db.TenantKeyedState.of("ValidateConstraintsJobs", t -> dev.nexus.service.http.ValidateConstraintsJobs.forgetTenant(validateConstraintsJobs, t)));
     }
@@ -2048,9 +2049,17 @@ public final class NexusService {
             }
 
             // Arm 4 (RDR-253 Step 1, nexus-hczdo.1.1): identity retention, tombstones and binding-row pruning. One bounded
-            // pass per visit (IdentityRetention.PASS_LIMIT); failure is contained like the arms above.
+            // pass per visit (IdentityRetention.PASS_LIMIT); failure is contained like the arms above. The pass itself goes
+            // on past an identity it cannot lapse or remove and counts it, so that count fails the arm too: the tenant keeps
+            // its old stamp. When the pass gave a step up (three in a row, or a statement timeout) it throws instead.
             try {
-                identityRepo.runRetention(tenant, statementTimeout);
+                int failed = identityRepo.runRetention(tenant, statementTimeout).get("failed");
+                if (failed > 0) {
+                    complete = false;
+                    tenantCause = worseTupleSweepCause(tenantCause, TupleSweepIncompleteCause.TENANT_ERROR);
+                    log.warn("event=tuple_sweep_arm_failed arm=identity_retention tenant={} failed_identities={}",
+                            tenant, failed);
+                }
             } catch (Exception ex) {
                 complete = false;
                 tenantCause = worseTupleSweepCause(tenantCause, TupleSweepIncompleteCause.TENANT_ERROR);

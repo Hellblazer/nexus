@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.build.PgContainerRecipe;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.db.SchemaMigrator;
 import dev.nexus.service.db.WalkLockPreflight;
@@ -26,7 +27,10 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 import java.sql.Connection;
 import java.util.List;
@@ -58,6 +62,75 @@ class WalkLockPreflightIntegrationTest {
 
     private static long estimate(long leaves) {
         return 100 + 80 * 4 + 19 * leaves;
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {32, 64})
+    void pg19ReadsTheServerVersionAndBoundsSharedEntriesDuringTheWalk(int locksPerTransaction) throws Exception {
+        var image = DockerImageName.parse(PgContainerRecipe.imageFor("1.0.0-pg19"));
+        try (var pg = PgContainerHelper.newContainer(image)) {
+            var command = new java.util.ArrayList<>(List.of(pg.getCommandParts()));
+            command.addAll(List.of("-c", "max_connections=20", "-c", "autovacuum_worker_slots=16",
+                "-c", "max_worker_processes=8", "-c", "max_wal_senders=10",
+                "-c", "max_prepared_transactions=0", "-c", "max_locks_per_transaction=" + locksPerTransaction));
+            pg.setCommand(command.toArray(new String[0]));
+            pg.start();
+            Hygiene001NotNullMigrationRlsTest.bootstrapAdminRole(pg, ADMIN, ADMIN_PASS);
+            try (HikariDataSource ds = pool(pg)) {
+                migrateUpTo(ds, WALK);
+                seedTokenTenants(pg, 9);
+                long expected = estimate(leaves(9));
+                long capacity = lockTableCapacity(pg);
+                assertThat(capacity).as("PG19 counts two special workers").isEqualTo(56L * locksPerTransaction);
+                if (locksPerTransaction == 32) {
+                    assertThat(capacity).isLessThan(expected);
+                    assertThatThrownBy(() -> SchemaMigrator.migrate(ds))
+                        .isInstanceOf(MigrationException.class)
+                        .hasMessageContaining("about " + expected + " relation locks")
+                        .hasMessageContaining("1792 (max_locks_per_transaction 32 x 56 backend and prepared-transaction slots)");
+                    assertThat(walkApplied(pg)).isFalse();
+                } else {
+                    // The shared table must let the walk exceed its estimate for the bound to be falsifiable.
+                    assertThat(capacity).isGreaterThan(expected);
+                    measureSharedEntriesBeforeCommit(ds, expected);
+                }
+            }
+        }
+    }
+
+    /** Execute the pending walk's unchanged forward SQL in one transaction. Liquibase normally commits
+     * before returning, which would release the very locks we want to count. */
+    private static void measureSharedEntriesBeforeCommit(HikariDataSource ds, long expected) throws Exception {
+        try (Connection conn = ds.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                PgContainerHelper.replayChangeset(conn,
+                    "db/changelog/vectors-030-model-tenant-partition-functions.xml", WALK);
+                DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
+                // A lock tag can have several modes. Count it once, including object and transaction
+                // locks but excluding fast-path rows, on the connection that still holds the locks.
+                var type = DSL.field(DSL.name("locktype"), String.class);
+                var tags = ctx.selectDistinct(type, DSL.field(DSL.name("database")), DSL.field(DSL.name("relation")),
+                        DSL.field(DSL.name("page")), DSL.field(DSL.name("tuple")), DSL.field(DSL.name("virtualxid")),
+                        DSL.field(DSL.name("transactionid")), DSL.field(DSL.name("classid")),
+                        DSL.field(DSL.name("objid")), DSL.field(DSL.name("objsubid")))
+                    .from(DSL.table(DSL.name("pg_catalog", "pg_locks")))
+                    .where(DSL.field(DSL.name("pid"), Integer.class).eq(DSL.function("pg_backend_pid", Integer.class)))
+                    .and(DSL.field(DSL.name("granted"), Boolean.class).isTrue())
+                    .and(DSL.field(DSL.name("fastpath"), Boolean.class).isFalse())
+                    .asTable("tags");
+                var counts = ctx.select(DSL.count(), DSL.count().filterWhere(type.eq("relation")),
+                        DSL.count().filterWhere(type.eq("object")))
+                    .from(tags).fetchSingle();
+                assertThat(counts.value2().longValue()).as("walk relation entries").isGreaterThan(leaves(9));
+                assertThat(counts.value3()).as("walk object entries").isPositive();
+                PartitionScratch.evidence("PG19_WALK entries=" + counts.value1() + " relations=" + counts.value2()
+                    + " objects=" + counts.value3() + " estimate=" + expected);
+                assertThat(counts.value1().longValue()).isLessThanOrEqualTo(expected);
+            } finally {
+                conn.rollback();
+            }
+        }
     }
 
     @Test
@@ -309,7 +382,7 @@ class WalkLockPreflightIntegrationTest {
     /**
      * The table Postgres guarantees, written out by hand: max_locks_per_transaction x (MaxBackends +
      * max_prepared_transactions), MaxBackends = max_connections + autovacuum workers (autovacuum_worker_slots where
-     * the server has it) + 1 + max_worker_processes + max_wal_senders.
+     * the server has it) + special workers + max_worker_processes + max_wal_senders.
      */
     private static long lockTableCapacity(PostgreSQLContainer<?> pg) throws Exception {
         try (Connection su = pg.createConnection("")) {
@@ -318,7 +391,9 @@ class WalkLockPreflightIntegrationTest {
             if (autovacuum == 0) {
                 autovacuum = setting(ctx, "autovacuum_max_workers");
             }
-            long backends = setting(ctx, "max_connections") + autovacuum + 1
+            long version = setting(ctx, "server_version_num");
+            long special = version >= 190000 && version < 200000 ? 2 : 1;
+            long backends = setting(ctx, "max_connections") + autovacuum + special
                 + setting(ctx, "max_worker_processes") + setting(ctx, "max_wal_senders");
             return setting(ctx, "max_locks_per_transaction") * (backends + setting(ctx, "max_prepared_transactions"));
         }

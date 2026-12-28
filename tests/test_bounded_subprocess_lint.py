@@ -2,9 +2,12 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 # owner: client
 # guards: nexus-t10nc, RDR-109; src/nexus,conexus/hooks/scripts/_audience.py
-# class: A
+# class: U
 
 """Ratchet: capture+timeout ``subprocess`` calls route through ``run_bounded``.
+
+Blocking (class U): a new site fails CI's blocking lint job. RDR-258 batch 4 had moved it to report mode as a class-A
+check; at Phase 1 review 2 (Sam, 2026-12-27, nexus-2jomg.2) it was reclassed from A to U and blocks again.
 
 THE SHAPE THIS WATCHES::
 
@@ -124,7 +127,7 @@ import pathlib
 
 import pytest
 
-pytestmark = [pytest.mark.lint, pytest.mark.class_a]
+pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "nexus"
@@ -363,6 +366,16 @@ def test_unconverted_subprocess_calls_match_the_ratchet() -> None:
         "_UNCONVERTED to match, or delete the entry if it reached zero, so the "
         "ratchet cannot drift back up."
     )
+
+
+def test_a_planted_call_fails_the_ratchet(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate itself on a tree with one new site: the walk, the detector and the ratchet's assert together."""
+    planted = tmp_path / "src" / "nexus" / "planted.py"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("import subprocess\nsubprocess.run(['x'], capture_output=True, timeout=5)\n", encoding="utf-8")
+    monkeypatch.setattr(_census, "__defaults__", (planted.parent, tmp_path, _capture_with_timeout_calls))
+    with pytest.raises(AssertionError, match="src/nexus/planted.py"):
+        test_unconverted_subprocess_calls_match_the_ratchet()
 
 
 #: Sources the detector must flag, as (label, source, expected line count).

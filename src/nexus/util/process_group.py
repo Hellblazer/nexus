@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import os
 import signal as _signal
+import subprocess
 import threading
 import time
 from typing import Any
@@ -170,6 +171,18 @@ def safe_killpg(
     return _signal_group(pgid, sig)
 
 
+def leads_own_group(pid: int) -> bool:
+    """True when *pid* is alive and leads a process group that is not the caller's, so signalling that group
+    reaches it and what it started and nothing of ours. False where there are no process groups (Windows)."""
+    getpgid = getattr(os, "getpgid", None)
+    if getpgid is None or pid <= 1:
+        return False
+    try:
+        return getpgid(pid) == pid and getpgid(0) != pid
+    except OSError:
+        return False
+
+
 def safe_killpg_group(pgid: Any, sig: int = KILL_SIGNAL) -> bool:
     """Signal process group *pgid* directly, safely (nexus-5ny9r).
 
@@ -246,7 +259,7 @@ def _group_member_rows(pgid: int) -> list[tuple[int, str]] | None:
 
     try:
         table = all_process_rows()
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
         return None
     rows: list[tuple[int, str]] = []
     for pid, _age, command in table:
@@ -260,6 +273,12 @@ def _group_member_rows(pgid: int) -> list[tuple[int, str]] | None:
         except OSError:  # exited between the table read and here, or not ours to query
             continue
     return rows
+
+
+def group_member_pids(pgid: int) -> list[int] | None:
+    """The pids in process group *pgid*, or ``None`` when the process table cannot be read. POSIX only."""
+    rows = _group_member_rows(pgid)
+    return None if rows is None else [pid for pid, _command in rows]
 
 
 def _plain_killpg(pgid: int, sig: int) -> bool:
@@ -485,6 +504,7 @@ __all__ = [
     "KILL_SIGNAL",
     "RESOURCE_TRACKER_MARKER",
     "contain",
+    "group_member_pids",
     "isolation_popen_kwargs",
     "kill_tree",
     "release",

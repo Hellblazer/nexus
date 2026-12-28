@@ -386,3 +386,116 @@ class TestCatalogPruneStale:
         result = runner.invoke(main, ["catalog", "prune-stale"])
         assert result.exit_code == 0, result.output
         assert "0 stale" in result.output
+
+
+# ── prune-stale: a tree that is not on this machine proves nothing ──────────
+
+_ELSEWHERE = "/nx-pruneguard-no-such-top/home"  # no directory of it exists on any machine
+
+
+def _repo_owner(cat: ActiveCatalog, name: str, root: Path | str) -> Tumbler:
+    return cat.register_owner(name, "repo", repo_hash=name, repo_root=str(root))
+
+
+@pytest.mark.t2_tenant
+class TestPruneStaleAbsentTree:
+    @staticmethod
+    def _confirm() -> str:
+        result = CliRunner().invoke(main, ["catalog", "prune-stale", "--no-dry-run", "--confirm"])
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def test_absent_repo_root_skips_relative_and_absolute_entries(
+        self, initialized_catalog: ActiveCatalog, tmp_path: Path,
+    ) -> None:
+        root = tmp_path / "cloned-elsewhere"  # never created
+        owner = _repo_owner(initialized_catalog, "absent", root)
+        rel = initialized_catalog.register(owner, "rel", content_type="rdr", file_path="docs/a.md")
+        # Absolute under an absent root, though its first two directories exist here.
+        absolute = initialized_catalog.register(owner, "abs", content_type="rdr", file_path=str(root / "b.md"))
+
+        out = self._confirm()
+
+        assert "0 stale" in out
+        assert "skipped 2 entries whose repo_root or base directory is not on this machine" in out
+        cat2 = ActiveCatalog()
+        assert cat2.resolve(rel) is not None
+        assert cat2.resolve(absolute) is not None
+
+    def test_present_root_missing_file_is_still_stale(
+        self, initialized_catalog: ActiveCatalog, tmp_path: Path,
+    ) -> None:
+        root = tmp_path / "repo"
+        root.mkdir()
+        owner = _repo_owner(initialized_catalog, "present", root)
+        gone = initialized_catalog.register(owner, "gone", content_type="rdr", file_path="docs/gone.md")
+
+        out = self._confirm()
+
+        assert "1 stale entr" in out
+        assert "not on this machine" not in out
+        assert ActiveCatalog().resolve(gone) is None
+
+    def test_mixed_catalog_deletes_only_what_this_machine_can_judge(
+        self, initialized_catalog: ActiveCatalog, tmp_path: Path,
+    ) -> None:
+        root = tmp_path / "repo"
+        root.mkdir()
+        (root / "docs").mkdir()
+        (root / "docs" / "live.md").write_text("# live")
+        present = _repo_owner(initialized_catalog, "present", root)
+        absent = _repo_owner(initialized_catalog, "absent", tmp_path / "no-such-repo")
+        live = initialized_catalog.register(present, "live", content_type="rdr", file_path="docs/live.md")
+        gone = initialized_catalog.register(present, "gone", content_type="rdr", file_path="docs/gone.md")
+        kept = initialized_catalog.register(absent, "kept", content_type="rdr", file_path="docs/gone.md")
+
+        out = self._confirm()
+
+        assert "1 stale entr" in out
+        assert "skipped 1 entries" in out
+        cat2 = ActiveCatalog()
+        assert cat2.resolve(gone) is None
+        assert cat2.resolve(live) is not None
+        assert cat2.resolve(kept) is not None
+
+    def test_rootless_owner_absolute_path_from_another_machine_is_skipped(
+        self, initialized_catalog: ActiveCatalog,
+    ) -> None:
+        paper = _register(
+            initialized_catalog, title="paper", owner_name="test-papers",
+            file_path=f"{_ELSEWHERE}/papers/a.pdf",
+        )
+
+        out = self._confirm()
+
+        assert "0 stale" in out
+        assert "skipped 1 entries" in out
+        assert ActiveCatalog().resolve(paper) is not None
+
+    def test_rootless_owner_missing_file_in_a_present_folder_is_stale(
+        self, initialized_catalog: ActiveCatalog, tmp_path: Path,
+    ) -> None:
+        paper = _register(
+            initialized_catalog, title="paper", owner_name="test-papers",
+            file_path=str(tmp_path / "a.pdf"),
+        )
+
+        out = self._confirm()
+
+        assert "1 stale entr" in out
+        assert ActiveCatalog().resolve(paper) is None
+
+    def test_rootless_owner_absent_folder_under_present_directories_is_skipped(
+        self, initialized_catalog: ActiveCatalog, tmp_path: Path,
+    ) -> None:
+        # /home/<user> exists in another container without the project under it; only the parent proves presence.
+        paper = _register(
+            initialized_catalog, title="paper", owner_name="test-papers",
+            file_path=str(tmp_path / "proj" / "a.pdf"),
+        )
+
+        out = self._confirm()
+
+        assert "0 stale" in out
+        assert "skipped 1 entries" in out
+        assert ActiveCatalog().resolve(paper) is not None

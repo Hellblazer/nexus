@@ -99,11 +99,19 @@ The first builds the current version and the second converges the data. From a C
 
 ## Step 2: act on the answer
 
-- **Nothing is missing.** Say so and stop. Do not call `setup`.
+- **Nothing is missing.** Say so. Do not call `setup`. Mention the optional team workflow below and stop.
 - **A setup run is in progress.** Report its stage and when to ask again. Do not call `setup`. Follow it with `setup_status`, no sooner than the interval the answer names.
 - **The local service is installed and not running.** Say so, in the answer's words. Ask whether to start it and whether it should start when the user logs in; do not show the table, because starting it downloads nothing. If the user agrees, call `setup` with `mode` `local` and `autostart` as they answered.
 - **Something is missing.** Say what, in the answer's words, and put the one question below. Do not call `setup` before the user has answered.
 - **The last run failed or was interrupted.** Show the failure line and the log path from the answer, and read the log for the cause before suggesting a retry. Ask the user first; if they agree, call `setup` again with the same choice the answer names, and it resumes from the failed step.
+
+## Optional team workflow
+
+Once the service is ready, mention once that the user can ask this session to pick up team
+work automatically. Keep this separate from the installation question. Setup never enables
+a schedule. If the user requests it, finish setup and use `$conexus:proactive-work` in the
+intended working session. Explain any host limits and confirm the saved schedule before
+calling it active. Skip this offer during a repair or progress check.
 
 ## The one question
 

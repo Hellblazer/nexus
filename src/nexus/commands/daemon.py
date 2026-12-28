@@ -652,7 +652,7 @@ def _refuse_cluster_below_floor_before_start(config_dir: Path) -> None:
     if port.isdigit() and _ssd._port_accepting(_ssd._SERVICE_HOST, int(port)):
         return  # a running cluster is the engine's to refuse, as in the supervisor (nexus-hck2c)
     try:
-        refuse_cluster_below_floor(Path(pg_data))
+        refuse_cluster_below_floor(Path(pg_data), config_dir)
     except PgClusterBelowFloorError as exc:
         raise _ssd.StorageServiceStartError(str(exc)) from exc
 
@@ -1312,6 +1312,15 @@ def service_install_binary_cmd(
 
     config_dir = Path(config_dir_str) if config_dir_str else _config.nexus_config_dir()
     installed_by = f"conexus {_nx_version}"
+
+    from nexus.daemon.service_registry import StartFencedError  # noqa: PLC0415 — deferred, as above
+    from nexus.db.pg_upgrade.start_fence import refuse_if_fenced  # noqa: PLC0415 — deferred, as above
+
+    try:
+        refuse_if_fenced(config_dir)  # nexus-3rc7t.9: before anything is downloaded, stopped or replaced
+    except StartFencedError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
 
     # nexus-pnwu0 / GH #1414 upgrade gate: refuse to install a new engine onto a
     # store whose pgvector target holds width-non-conformant chash rows. The

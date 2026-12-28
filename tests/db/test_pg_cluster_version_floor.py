@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from collections.abc import Callable
 import threading
@@ -13,6 +14,7 @@ from click.testing import CliRunner
 
 import nexus.daemon.service_registry as sr
 import nexus.daemon.storage_service_daemon as ssd
+import nexus.db.pg_bundle as pg_bundle
 import nexus.db.pg_provision as pp
 from nexus.commands import daemon as daemon_mod
 from nexus.daemon import replace_quiesce
@@ -64,6 +66,35 @@ def test_a_stopped_cluster_below_the_floor_is_refused_before_pg_ctl_start(tmp_pa
     assert "A local cluster older than PostgreSQL 17" in text
     assert str(pgdata) in text
     assert text.index("A local cluster older than PostgreSQL 17") < text.index(str(pgdata))  # survives a 600-char cut
+
+
+@pytest.mark.parametrize("route", ["binaries-for-start", "cli-start"])
+def test_the_refusals_command_names_the_config_directory_and_survives_the_reason_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str,
+) -> None:
+    # The supervisor's reason reaches the user as one "Error: ..." line cut at 600 characters.
+    monkeypatch.setattr(ssd, "_port_accepting", lambda host, port: False)
+    config_dir = tmp_path / "an nx config" / ("d" * 60)
+    pgdata = config_dir / "postgres"
+    pgdata.mkdir(parents=True)
+    (pgdata / "PG_VERSION").write_text("16\n")
+    (config_dir / pp.CREDENTIALS_FILENAME).write_text(f"PG_DATA={pgdata}\nPG_PORT=5433\n")
+
+    with pytest.raises((PgClusterBelowFloorError, StorageServiceStartError)) as err:
+        if route == "cli-start":
+            daemon_mod._refuse_cluster_below_floor_before_start(config_dir)
+        else:
+            pg_bundle.binaries_for_start(config_dir, pgdata)
+
+    log = tmp_path / "crash.log"
+    log.write_text(f"Error: {err.value}\n", encoding="utf-8")
+    reason = ssd.last_supervisor_error_line(log, 0)
+    assert len(reason) < len(str(err.value)), "the message no longer reaches the cut"
+    command = reason.split("`")[1]  # both backticks survived, so the command is whole
+    assert shlex.split(command) == [
+        "nx", "daemon", "service", "pg-upgrade", "--old-bin", "<bin", "dir", "of", "PostgreSQL", "16>",
+        "--config-dir", str(config_dir),
+    ], command
 
 
 def test_a_cluster_at_the_floor_starts(tmp_path: Path, ran) -> None:

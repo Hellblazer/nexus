@@ -106,9 +106,10 @@ def own_identity_id() -> str:
     """The identity this process holds: the one its token file names (a Bash child reads its Claude ancestor's)."""
     record = token_header.current()
     if record is None:
-        raise NoIdentityError(
-            "this process holds no identity token (no bound Claude session ancestor, or its token has expired): "
-            "a group write needs the identity of its leader")
+        from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+        why = lapsed_reason() or "this process holds no identity token (no bound Claude session ancestor, or its token has expired)"
+        raise NoIdentityError(f"{why}: a group write needs the identity of its leader")
     return record.identity
 
 

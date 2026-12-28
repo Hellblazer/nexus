@@ -77,6 +77,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from http.client import BadStatusLine
 from pathlib import Path
 from typing import Protocol
 
@@ -241,6 +242,25 @@ def fetch_url(url: str, dest: Path) -> None:
         shutil.copyfileobj(resp, out, 1 << 20)
 
 
+#: Waits between tries of a rename Windows refused (WinError 5), most likely because a real-time scanner still
+#: holds the new file. About 10 s in all: how long a scan of the model takes has not been measured.
+REPLACE_BACKOFFS_S = (0.2, 0.4, 0.8, 1.6, 3.2, 4.0)
+
+
+def _replace(src: Path, dest: Path, *, emit: Callable[[str], None], sleep: Callable[[float], None]) -> None:
+    """``os.replace``, tried again on ``PermissionError``; the last one is re-raised."""
+    attempts = len(REPLACE_BACKOFFS_S) + 1
+    for attempt, backoff in enumerate(REPLACE_BACKOFFS_S, start=1):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError as exc:
+            emit(f"SMOKE model: rename of {dest.name} refused (attempt {attempt}/{attempts}, "
+                 f"winerror {getattr(exc, 'winerror', None)}); retrying in {backoff}s")
+            sleep(backoff)
+    os.replace(src, dest)
+
+
 def ensure_model(
     model_root: Path,
     *,
@@ -275,7 +295,7 @@ def ensure_model(
         if got != want:
             part.unlink(missing_ok=True)
             raise SmokeError(f"{name} downloaded from {url} has sha256 {got}, expected {want}")
-        os.replace(part, dest)
+        _replace(part, dest, emit=emit, sleep=sleep)
     return target_dir / "model.onnx"
 
 
@@ -544,19 +564,30 @@ def extract_engine(archive: Path, dest: Path) -> Path:
 
 
 def wait_healthy(
-    http: Http, base: str, proc: Proc, log: Path, *, timeout_s: int, sleep: Callable[[float], None]
+    http: Http, base: str, proc: Proc, log: Path, *, timeout_s: int, sleep: Callable[[float], None],
+    emit: Callable[[str], None] = print,
 ) -> None:
     waited = 0
+    last = ""
     while waited < timeout_s:
         rc = proc.poll()
         if rc is not None:
             raise SmokeError(f"the engine exited with code {rc} during startup; log tail:\n{_tail(log)}")
-        status, _ = http.get(f"{base}/health", {})
+        try:
+            status, _ = http.get(f"{base}/health", {})
+            last = ""
+        except BadStatusLine as exc:
+            # Our own request read back: the engine is not listening yet, and since its port is in the dynamic
+            # range the connect took it as its own source port and reached itself (run 51884436118).
+            if not exc.line.startswith("GET /health "):
+                raise
+            emit(f"SMOKE health: read our own request back ({exc.line.strip()!r}); not listening yet, retrying")
+            status, last = 0, f" (last answer: {exc!r})"
         if status == 200:
             return
         sleep(1)
         waited += 1
-    raise SmokeError(f"the engine never became healthy in {timeout_s}s; log tail:\n{_tail(log)}")
+    raise SmokeError(f"the engine never became healthy in {timeout_s}s{last}; log tail:\n{_tail(log)}")
 
 
 def _tail(log: Path, chars: int = 3000) -> str:
@@ -766,7 +797,7 @@ def run(
         base = f"http://127.0.0.1:{svc_port}"
         auth = {"Authorization": f"Bearer {TOKEN}"}
         t0 = time.monotonic()
-        wait_healthy(http, base, proc, log, timeout_s=health_timeout_s, sleep=sleep)
+        wait_healthy(http, base, proc, log, timeout_s=health_timeout_s, sleep=sleep, emit=emit)
         emit(f"SMOKE health: ok (migration included) after {time.monotonic() - t0:.1f}s")
 
         def read_applied() -> set[str]:
@@ -816,7 +847,7 @@ def run(
             log2 = work / "engine-reboot.log"
             proc = launcher.start([str(engine_exe), "-Duser.timezone=UTC"], env, log2)
             t0 = time.monotonic()
-            wait_healthy(http, base, proc, log2, timeout_s=health_timeout_s, sleep=sleep)
+            wait_healthy(http, base, proc, log2, timeout_s=health_timeout_s, sleep=sleep, emit=emit)
             status, text = http.get(f"{base}/version", auth)
             if status != 200:
                 raise SmokeError(f"/version returned {status} after the reboot: {text[:200]!r}")

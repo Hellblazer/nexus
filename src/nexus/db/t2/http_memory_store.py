@@ -73,6 +73,20 @@ def _check_identity_notes_write(project: str) -> None:
         check_write(project)
 
 
+def _announce_board_write(project: str, title: str, content: str) -> None:
+    """A landed threads-board write may carry a blocking ask the user asked to be told about
+    (:mod:`nexus.hooks.ask_notify`; off unless ``ask_notify_url`` is set). Costs nothing for any other project. Called by
+    ``put``, ``put_replacing``, ``put_or_merge`` and ``merge_memories``; imports and restores are not announced."""
+    if project != "threads":
+        return
+    try:
+        from nexus.hooks.ask_notify import board_written  # noqa: PLC0415 — deferred: only a board write pays
+
+        board_written(project, title, content)
+    except Exception as exc:  # noqa: BLE001 — the write already landed; a notifier never turns it into a failure
+        _log.warning("ask_notify_hook_failed", entry=title, error=f"{type(exc).__name__}: {exc}")
+
+
 #: Stopwords shared with MemoryStore for Jaccard overlap computation.
 _STOPWORDS: frozenset[str] = frozenset({
     "the", "a", "an", "in", "of", "for", "to", "and", "or", "is", "are", "was",
@@ -293,7 +307,9 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["session"] = session
 
         resp = self._post("/v1/memory/put", payload)
-        return int(resp["id"])
+        row_id = int(resp["id"])
+        _announce_board_write(project, title, content)
+        return row_id
 
     def put_replacing(
         self,
@@ -356,6 +372,7 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         echo_content = resp.get("replaced_content")
         if echo_id is None or echo_title is None or echo_content is None:
             raise ReplacesEchoMissingError(project, title, replaces)
+        _announce_board_write(project, title, sent)
         return ReplacePutResult(
             id=int(resp["id"]),
             sent_content=sent,
@@ -1152,6 +1169,22 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
                     f"keep_id {keep_id} not found — aborted merge to prevent data loss"
                 ) from exc
             raise
+        self._announce_row_write(keep_id, merged_content)
+
+    def _announce_row_write(self, row_id: int, content: str) -> None:
+        """For a merge, which names a row and not a title: read which entry it is, then announce *content*. Reads nothing
+        when ``ask_notify_url`` is unset or *content* has no ``ask:`` line."""
+        try:
+            from nexus.hooks.ask_notify import may_announce  # noqa: PLC0415 — deferred: only a merge pays
+
+            if not may_announce(content):
+                return
+            row = self.get(id=row_id)
+        except Exception as exc:  # noqa: BLE001 — the merge already landed
+            _log.warning("ask_notify_hook_failed", row_id=row_id, error=f"{type(exc).__name__}: {exc}")
+            return
+        if row:
+            _announce_board_write(str(row.get("project", "")), str(row.get("title", "")), content)
 
     def put_or_merge(
         self,
@@ -1191,7 +1224,13 @@ class HttpMemoryStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         # (MemoryRepository.putOrMerge) — a lost-response retry appends the
         # same content TWICE. Single attempt; callers see the raise.
         resp = self._post("/v1/memory/put_or_merge", payload, idempotent=False)
-        return int(resp["id"]), str(resp["action"])
+        row_id, action = int(resp["id"]), str(resp["action"])
+        if project == "threads":
+            if action == "merged":  # the row merged into may have another title
+                self._announce_row_write(row_id, content)
+            else:
+                _announce_board_write(project, title, content)
+        return row_id, action
 
     def flag_stale_memories(
         self,

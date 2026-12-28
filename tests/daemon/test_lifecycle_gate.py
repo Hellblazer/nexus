@@ -191,6 +191,11 @@ _FLOCK_ALLOWED_MODULES = frozenset({
     # one unattended upgrade, not nineteen. The loser exits 0. The kernel drops
     # it with the holder; no lease, no heartbeat, no daemon-scope election.
     "util/upgrade_auto_lock.py",
+    # The PostgreSQL 17 to 19 job's one-command-at-a-time lock (nexus-3rc7t.15): a non-blocking try-lock on
+    # <config>/service/pg19-job.lock held for one command, which --status probes to say whether a job is alive.
+    # The storage service's starts are excluded by the registry's spawn lock, not by this. No lease, no
+    # heartbeat, no daemon-scope election.
+    "db/pg_upgrade/job.py",
 })
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus.identity.bind_client import IdentityApiError
+from nexus.identity.holder import CommandLine
 
 HOST = "testhost"
 
@@ -32,13 +33,16 @@ class FakeProcesses:
         self.platform = platform
         self.procs: dict[int, str] = {}
         self.os_start_unreadable: set[int] = set()   # pids that run but whose start time the probe cannot read
+        self.launched: dict[int, tuple[str, ...]] = {}   # pid -> argv
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
     def start(self, pid: int, os_start: str, *, started_at: int | None = None, session_id: str = "s-0",
               name: str = "", entrypoint: str = "cli", registry: bool = True, kind: str = "interactive",
               tmux: str | None = None) -> None:
-        """A running process. *os_start* is the UTC instant ``2026-11-17T08:00:00Z``."""
+        """A running process, launched with ``-n`` *name* when it has one. *os_start* is the UTC instant
+        ``2026-11-17T08:00:00Z``. A later :meth:`write_registry` renames the session and leaves the command line."""
         self.procs[pid] = os_start
+        self.launched[pid] = ("claude", "-n", name) if name else ("claude",)
         if registry:
             self.write_registry(pid, started_at if started_at is not None else pid * 1000, os_start,
                                 session_id=session_id, name=name, entrypoint=entrypoint, kind=kind, tmux=tmux)
@@ -71,15 +75,21 @@ class FakeProcesses:
     def alive(self, pid: int) -> bool:
         return pid in self.procs
 
+    def command_line(self, pid: int) -> CommandLine | None:
+        argv = self.launched.get(pid) if pid in self.procs else None
+        return None if argv is None else CommandLine(argv, exact=True)
+
     def os_start(self, pid: int) -> str | None:
         return None if pid in self.os_start_unreadable else self.procs.get(pid)
 
 
 class FakeClient:
-    """An identity client with fixed answers: sessions maps a session id to its index row."""
+    """An identity client with fixed answers: sessions maps a session id to its index row. ``lists_recorded_gone``
+    models an engine older than nexus-fban1, as :class:`~tests.identity.fake_engine.FakeEngine`'s does."""
 
     def __init__(self, sessions: dict[str, dict[str, Any]] | None = None,
-                 bindings: list[dict[str, Any]] | None = None) -> None:
+                 bindings: list[dict[str, Any]] | None = None, *, lists_recorded_gone: bool = False) -> None:
+        self.lists_recorded_gone = lists_recorded_gone
         self.sessions = sessions or {}
         self.bindings = bindings or []
         self.calls: list[tuple[str, Any]] = []
@@ -90,7 +100,9 @@ class FakeClient:
             raise IdentityApiError(404, "unknown_session", f"no identity has held session {session_id}", {})
         return self.sessions[session_id]
 
-    def bindings_by_host(self, host: str, pid: int | None = None) -> list[dict[str, Any]]:
+    def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
+        leave_out_gone = pid is None and not include_gone and not self.lists_recorded_gone
         return [b for b in self.bindings if b.get("holder", {}).get("host") == host
-                and (pid is None or b["holder"].get("pid") == pid)]
+                and (pid is None or b["holder"].get("pid") == pid)
+                and not (leave_out_gone and b.get("state") == "lapsed" and b.get("gone_at"))]

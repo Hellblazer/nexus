@@ -193,7 +193,7 @@ filling in a form per ask.
 | RDR-253 session identity | Since its Step 5 (2026-11-18), an entry's `identity: i<n>` line routes answers: `nx ask answer` sends to `mailbox/<identity>` with `address_kind=identity` and keys the record `<identity>/<ask>/<version>`, falling back to the `session:` line when there is no identity line; the identity outlives `/clear`, the session id does not (`ask.py:880-892,991-997`, `threads.py` `answer_title`). |
 | RDR-211 board/queue/lock templates | Not used in phase 1. An `ask/<id>` tuple template is named as phase 2. |
 | RDR-212 ORB cockpit (draft) | No dependency. RDR-212 drafts cockpit panels over tuple-space claims and hook events, some rendered by palinex (a separate repository that renders structured A2UI surfaces, per RDR-127). Nothing here reads claim events, hook projections or palinex. |
-| RDR-213, RDR-233 push paths | Used as they are. No new push. |
+| RDR-213, RDR-233 push paths | Used as they are. No new push. Amendment 2026-12-25: an opt-in phone push for blocking asks was added after close (see Phase 2). |
 | RDR-239 tuple-space dictionary | Untouched (RDR-239 publishes each tuple template's meaning): the answer uses the mailbox template's existing `kind: reply` and `correlation_id`. |
 
 ## Context
@@ -814,6 +814,10 @@ runs `need`. Phone push is named for phase 2 (Claude Code's `inputNeededNotifEna
 an ntfy-style webhook; Phase 2, not tracked by a bead; a separate RDR or
 amendment); the Augur analysis argues it be reserved for interrupt-class asks.
 
+Amendment 2026-12-25 (nexus-0bcjx): phone push for blocking asks is built. It lives in
+`src/nexus/hooks/ask_notify.py`, is opt-in through the user's `ask_notify_url`
+setting (`docs/settings.md`), and sends `blocking: yes` asks with no `after:` line.
+
 ### Composition with A (Ask budget) and B (tmux turn state)
 
 C depends on neither and changes nothing either of them owns. Under A, an ask
@@ -1018,6 +1022,9 @@ An `ask/<id>` tuple template with dictionary entry; machine-checked `after:`
 forms; `kind: answer`; phone push for interrupt-class asks; a hard answer
 boundary.
 
+Amendment 2026-12-25 (nexus-0bcjx): the phone push in this list is built, in
+`src/nexus/hooks/ask_notify.py`, opt-in through `ask_notify_url`. The rest of the list is not.
+
 ### Follow-ups, not dependencies
 
 - Mine session logs for how long asks actually waited for Sam's answers, as a
@@ -1171,6 +1178,9 @@ tuple template, engine changes, a standing mediator session, browser
 answering, phone push, a hard answer boundary, the nonce fence for all mail,
 RDR-212 anything.
 
+Amendment 2026-12-25 (nexus-0bcjx): phone push has since been built as an opt-in
+(`src/nexus/hooks/ask_notify.py`); the scope above is what shipped at close.
+
 ### Cross-Cutting Concerns
 
 - **Windows and Desktop** (Decision 7): the hook branch uses the standard
@@ -1236,6 +1246,7 @@ dependency, no new surface, no second parser.
 
 ## Revision History
 
+- 2026-12-25: amendment (`nexus-0bcjx`). Phone push for blocking asks, named for phase 2, is built in `src/nexus/hooks/ask_notify.py` and is opt-in through the user's `ask_notify_url`.
 - 2026-11-05: drafted.
 - 2026-11-05: revised after Sam's answers to the five open questions. Answer
   surface moved from the console to the terminal (`nx ask` CLI, tmux popup

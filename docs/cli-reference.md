@@ -1788,7 +1788,7 @@ Drop catalog entries whose `file_path` is missing on disk. This is the supported
 
 A whitespace-only `--collection` is a usage error (exit 2, `--collection is blank; name a physical collection.`).
 
-Never deleted: entries with empty `file_path` (MCP-stored), basename-only paths (remediable, not stale), paths that exist, relative-path entries whose owner has no `repo_root` (presence cannot be verified; repair the owner first), and, when `--source-dir` is set with `--rdr-prefix-skip` (the default; `--no-rdr-prefix-skip` disables it), RDR entries whose `rdr-NNN-` prefix matches a file under the source dir (a plausible rename; prefer remediation over destructive prune). Relative paths are resolved against the owner's `repo_root`, not the cwd (nexus-6ims).
+Never deleted: entries with empty `file_path` (MCP-stored), basename-only paths (remediable, not stale), paths that exist, relative-path entries whose owner has no `repo_root` (presence cannot be verified; repair the owner first), entries whose owner's `repo_root` is not a directory on this machine (a cloud clone, another machine, or a deleted checkout; reported as a separate skip count), absolute paths under an owner with no `repo_root` whose parent directory is not on this machine, and, when `--source-dir` is set with `--rdr-prefix-skip` (the default; `--no-rdr-prefix-skip` disables it), RDR entries whose `rdr-NNN-` prefix matches a file under the source dir (a plausible rename; prefer remediation over destructive prune). Relative paths are resolved against the owner's `repo_root`, not the cwd (nexus-6ims).
 
 ### nx catalog link-density
 
@@ -4266,6 +4266,33 @@ supervisor process, not the Java engine it runs. Memory reads on Linux and
 macOS; on Windows only CPU and threads. With no supervised daemon running the
 row passes and says so. The console's health panel shows the same row.
 
+**Unfinished session starts row (nexus-fban1).** Claude Code cancels the
+`session-start` hook at the timeout its `hooks.json` entry states, and a hook
+that is cancelled or crashes prints nothing: the session then starts without
+the guidance, the resume line or the T1 handoff. The row counts such starts of
+the last 7 days and names the latest (source, session, local time); with none
+it says when the last session start was recorded, or "no session start
+recorded" when the detector has never run. It warns when there are any, when
+the last start could not write its marker, and when the markers cannot be read;
+it never fails the sweep. The user of the affected session is also told at its
+next prompt, with `/clear` advised only where the session the user is then in
+began with a startup or a clear (after a resume, compaction or fork it would
+drop the conversation). On Windows, where the cancel can miss the hook process,
+the limit is counted from when Claude Code started the hook's first process,
+and a run that ends in the last half second of it is still counted: its output
+may not have been read, and writing it succeeds either way. Another session's
+start adds one line about it for the model only once the affected Claude Code
+process is gone, or when no prompt there will tell it (a plugin without the
+notice, or no `CLAUDE_PID` in the hook's environment). A lost start of an
+unattended run (`claude -p`) is told to no session; the row counts it. The
+markers are under `<config>/hook-runs/`, and the 20 newest reported ones are
+kept in `hook-runs/unfinished/`, so a count past that reads "at least". A start
+that is stopped or crashes before the hook's Python verb has written its marker
+(a slow `uv` or interpreter start, an install that cannot be imported) leaves
+nothing and is not counted. The Codex session start
+(`nx-hook codex-session-start`, 10 s limit) is not covered: it writes no
+marker, so a Codex start that is cancelled goes unnoticed.
+
 **Config directory access row (Windows only, nexus-f9bgu.50).** "Config
 directory access (non-elevated)" fails when the config directory's access list has
 no entry for the current user (the shape an elevated first run leaves, which
@@ -4592,6 +4619,8 @@ It is opt-in on purpose and is never part of the default sweep or `--json`: it s
 ### Doctor rows
 
 The rows below are written up at length because their remedies are not obvious from the row text.
+
+**PostgreSQL major upgrade.** On a local Linux or macOS install, `nx doctor` warns while the cluster still uses PostgreSQL 17 and names `nx upgrade` or a `nx daemon service pg-upgrade` preview; while a retained PostgreSQL 17 copy holds disk after the upgrade, with the `--finalize` step that removes it once `nx backup` has run on PostgreSQL 19; and while an upgrade is recorded part way. On Windows it warns that the PostgreSQL 19 migration is not available there yet.
 
 **Ownerless writes (nexus-20onx).** `nx doctor`'s "Ownerless writes" row reads the
 engine's `GET /v1/status` counters `ownerless_writes_refused_total` and
@@ -5273,6 +5302,81 @@ still running.
 
 ### nx daemon service pg-upgrade
 
+#### From PostgreSQL 17 to 19
+
+On Linux and macOS, use the managed binaries. Omit `--old-bin`. Pass the
+same `--config-dir DIR` on every invocation if you use a custom directory.
+
+```
+nx daemon service pg-upgrade
+nx daemon service pg-upgrade --check-only
+nx daemon service pg-upgrade --apply
+nx daemon service pg-upgrade --status
+nx daemon service pg-upgrade --rollback
+nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
+nx daemon service pg-upgrade --finalize [--backup PATH]
+```
+
+The default dry run reports prechecks, data size, free space, peak space
+(the copy, and the 19 bundle while it is not yet unpacked), the space a kept
+PostgreSQL 19 copy would give back (`reclaimable`) and an approximate copy
+time, a lab speed scaled by your data size. Allow additional time for
+validation and startup. `--check-only` stages the PostgreSQL 19 bundle, runs
+the prechecks and `pg_upgrade --check` against a temporary cluster, and
+stops nothing. `--apply` starts or resumes the migration; on a cluster that
+is already PostgreSQL 19 with no upgrade recorded, `--apply` and
+`--check-only` say so and start nothing. `--apply`,
+`--check-only`, `--rollback` and `--finalize` print a line for each step.
+
+`--status` prints JSON without starting the service. The `job` object has the
+phase, timestamps, liveness, readiness to finalize, the reason and
+`reclaimable_bytes`. Its `retained_until` is always null: the retained
+PostgreSQL 17 copy has no expiry. The top-level fields describe the last
+command and can be stale. Their `phase` is one of these while a command runs:
+`staging`, `prechecks`, `stopping`, `manifest`, `initdb`, `check`, `copy`,
+`extensions`, `analyze`, `validating`, `smoke`, `swapping`,
+`starting_service`, `rollback`, `finalizing`. It is one of these after the
+command ends: `refused`, `checked`, `complete`, `restored`, `finalized`,
+`followup_failed`, `rollback_incomplete`, `interrupted`.
+
+A rollback of an upgrade that had reached the swap keeps the PostgreSQL 19
+data directory beside the restored one, as `<data>.next`, with everything
+written on 19. It costs about as much disk as a second data directory. The
+exception is the run that fails: when its swap fails before a rename is
+logged, it removes the copy it made, unless the reversal itself fails. A
+resumed run removes nothing. The next `--apply` removes a kept copy, just before it
+copies, after the storage service and PostgreSQL 17 have stopped. A refused
+`--apply` or `--check-only` keeps it, and the disk precheck counts its space
+as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
+report its size. The unpacked 19 binaries at `pg-bundle.next` and the
+downloaded archive in `service/pg19-pending` take disk as well; the next run
+uses them again when they are of the pinned release.
+
+When validation or the engine check of the copy fails, the run is rolled back
+and the message says what to do. `nx upgrade` keeps that message and prints
+it above its offers until a later attempt gets past the prechecks. See
+[When a check fails](runbooks/local-pg17-to-19.md#when-a-check-fails).
+
+From admission until `--finalize`, the PostgreSQL bundle is not replaced:
+`--rollback` and `--finalize` work from the 19 binaries and the recovery
+archive.
+
+Before admission use `--rollback` to restore PostgreSQL 17. After admission,
+rollback requires `--discard-writes-since-upgrade` and **loses subsequent
+writes to PostgreSQL 19**. To keep PostgreSQL 19, run `nx backup` after
+admission. Finalization verifies the specified archive or the newest
+eligible backup of this cluster before removing the retained PostgreSQL 17
+copy. That removal ends the rollback option. The restore runs in a scratch
+cluster under the config directory: `--finalize` refuses before it creates
+it when less than 1.1 times the data directory plus 1 GiB is free there, and
+the dry run names that figure while a finalize is still ahead.
+
+Exit code 0 means the requested operation completed, 1 indicates a refusal
+or failure, and 2 indicates invalid command usage. A successful status read
+can report an unknown or failed job.
+
+#### From a version below PostgreSQL 17
+
 ```
 nx daemon service pg-upgrade --old-bin <bin dir>                 # dry run: prints the plan
 nx daemon service pg-upgrade --old-bin <bin dir> --check-only
@@ -5864,7 +5968,25 @@ Silent and exit 0 on a box with no generation layout.
 
 The single trigger for the upgrade ladder ([RDR-185](rdr/rdr-185-single-ladder-convergent-upgrade.md)).
 
-Upgrading nexus is two commands: install the new program ([`nx self install`](#nx-self-install)), then run `nx upgrade`. `nx upgrade` installs the engine the new version pins (and, on a local install, the extracted PostgreSQL bundle when it predates pg_background), carries PDF support forward, restarts a running storage service on the new version (an interactive run does; `--auto` does not), and checks the process and plugin state. It then walks one ordered ladder that applies whichever data migrations your install needs. The ladder holds five rungs: `rdr192-manifest-backfill`, `note-tags-array`, `manifest-section-labels`, `manifest-span-fill` and `retire-keys-sweep`, each described in the [migration runbook](migration-runbook.md#the-normal-path). A pre-Postgres install is not on the ladder: a current release detects it and redirects it to the last release that carries the migration. Each rung detects, converges, and verifies before it records completion, and each is resumable and idempotent. There is nothing to sequence by hand and no era to know: `nx doctor` reports pending rungs read-only, `nx upgrade` walks them, and an install that has been dormant for a year converges the same way a current one does nothing. A step that would bill you for re-embedding asks first, with a cost preview before anything charges. No step in the current release bills, so `nx upgrade` asks nothing.
+Upgrading nexus is two commands: install the new program ([`nx self install`](#nx-self-install)), then run `nx upgrade`. `nx upgrade` installs the engine the new version pins (and, on a local install, the extracted PostgreSQL bundle when it predates pg_background), carries PDF support forward, restarts a running storage service on the new version (an interactive run does; `--auto` does not), and checks the process and plugin state. It then walks one ordered ladder that applies whichever data migrations your install needs. The ladder holds five rungs: `rdr192-manifest-backfill`, `note-tags-array`, `manifest-section-labels`, `manifest-span-fill` and `retire-keys-sweep`, each described in the [migration runbook](migration-runbook.md#the-normal-path). A pre-Postgres install is not on the ladder: a current release detects it and redirects it to the last release that carries the migration. Each rung detects, converges, and verifies before it records completion, and each is resumable and idempotent. There is nothing to sequence by hand and no era to know: `nx doctor` reports pending rungs read-only, `nx upgrade` walks them, and an install that has been dormant for a year converges the same way a current one does nothing. A step that would bill you for re-embedding asks first, with a cost preview before anything charges. No step in the current release bills.
+
+On a local PostgreSQL 17 installation on Linux or macOS, an attended
+`nx upgrade` shows the migration plan when the engine is idle and the
+prechecks permit it. Answer **y** to migrate to PostgreSQL 19. Press Enter
+or answer **n** to leave the cluster on 17 and continue the other steps.
+Search, indexing, memory, scratch and tuples stop during the migration. The
+copy estimate excludes validation and startup. The offer comes after the
+run's wait for the engine's data moves. After the migration, an attended run
+says the upgrade is done and that `--finalize` removes the kept 17 copy (or
+finishes an interrupted removal). If part of the kept copy is missing, it
+says that `--finalize` refuses it and names the paths it belongs at.
+Automatic runs say nothing about a finished upgrade.
+
+A busy engine, redirected input or output, `--dry-run`, `--auto`, `--skip-t3`,
+`--yes`, `NX_ASSUME_YES=1` and `NX_UPGRADE_UNATTENDED=1` leave the migration
+pending. Automatic runs log the pending command. To schedule the migration
+explicitly, preview it with `nx daemon service pg-upgrade`, then run
+[`nx daemon service pg-upgrade --apply`](#nx-daemon-service-pg-upgrade).
 
 ```
 nx upgrade                        # Converge: preconditions, then every pending rung
@@ -5879,7 +6001,7 @@ nx upgrade --client-steps         # Only this machine's local client steps; neve
 | `--dry-run` | Report pending ladder rungs without executing — each rung's read-only `detect()`. Nothing is written; a rung's `detect()` may READ the completion ledger (`rdr192-manifest-backfill` does, and takes no census), so an unreachable engine reports the rung pending with the reason. (`--force` no longer exists: there is no version gate left to reset) |
 | `--auto` | Quiet mode for the SessionStart hook. The engine install and the PostgreSQL bundle replacement are skipped (hook timeout budget; a bundle without pg_background is only reported); exit 0 always. Stops starting new work at safe points (between census calls, backfill collections and ladder rungs) after `NX_UPGRADE_AUTO_DEADLINE_SECONDS` seconds (default `900`, minimum `60`); the next session resumes. It does not bound a census call in flight (up to its HTTP timeout), one collection's whole backfill once started (it can run well past the limit on a large collection), the finish pass before the upgrade, or the service restart after the ladder (see [configuration](configuration.md)). On a local engine it can write unattended: the `retire-keys-sweep` rung runs at every session start until the install is swept, and defers, writing nothing, when a precondition stands in its way. It also regenerates the generated agents when they lag the installed plugins, under the unattended rules below |
 | `--skip-t3` | Skips the precondition stage's engine install and process cycle (verdicts are still reported), the storage-service restart, the PDF stack carry-forward, the installer rebuild and the collection-name check. The old service keeps running until you run a plain `nx upgrade`. The data steps still run |
-| `--yes` | Pre-approve a billed re-embedding of your collections, for an unattended run (same as `NX_ASSUME_YES=1`). Not a blanket "say yes to everything": a vanished source still defers rather than guessing, and rollback is never automatic. Nothing in `nx upgrade` asks for this today, so the flag currently changes nothing |
+| `--yes` | Pre-approve a billed re-embedding of your collections, for an unattended run (same as `NX_ASSUME_YES=1`). Not a blanket "say yes to everything": a vanished source still defers rather than guessing, and rollback is never automatic. This flag does not authorize the PostgreSQL migration |
 | `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run — see [`nx init`](#nx-init). For a standing opt-out use `nx config set beads_prime.manage false` instead |
 | `--client-steps` | Run only the local client steps of an interactive upgrade, in this order, and nothing that restarts or stops a service: refresh the nexus git hooks in registered repos, check for retired plugin installs, refresh the generated agents, install the beads PRIME file. No client migration, engine, PostgreSQL-bundle or PDF-stack convergence, no ladder rung, no plugin marketplace fetch, no storage-service, aspect-worker or MinerU restart; the version-transition pass that runs before every command only reports a stale aspect-worker or MinerU in this mode and restarts neither. It is the step a coordinated rollout (`scripts/claude-restart-sessions`, which reinstalls nx, updates the plugins and restarts the sessions itself) runs after its plugin update. Refuses `--auto`, `--dry-run` and `--skip-t3`. `--no-beads-prime` and `beads_prime.manage: false` are honoured; the PRIME step is left out when `NX_UPGRADE_UNATTENDED` is set (a file under the user's home is a person's step), and the agent refresh leaves an agent file that lacks the generated marker alone. It writes under the caller's own home (`~/.claude/agents`, `~/.config/beads`) and in the repositories registered with nexus, so run it as yourself |
 
@@ -6011,7 +6133,8 @@ It dumps with the bundled Postgres binaries the engine runs (`NEXUS_PG_BIN`, the
 
 - `--to PATH`: where to write the dump. The default is `~/nexus-backups/nexus-<UTC yyyymmddThhmmssZ>.dump`, outside the engine's data directory on purpose. The file is created owner-only (on Windows with an owner-only ACL, through the helper the credentials files use); a parent directory it creates is owner-only on macOS and Linux, and on Windows takes the parent folder's ACL. **An existing file is refused, never overwritten**, and the bytes there stay as they were. The dump goes to a `.partial` file beside the destination and is checked with the bundled `pg_restore -l`, then moved into place; a failure, a file that does not verify, Ctrl-C, SIGTERM or SIGHUP removes it. An unwritable or too-long destination is a one-line refusal.
 - Output: first the database's size on disk (tables, indexes and bloat; indexes are not dumped, so the file can be smaller or larger), then the bytes written and the rate through the shared step reporter (redrawn on a terminal, plain lines every 30 s otherwise). It warns, and carries on, if the destination disk has less free space than the database occupies. `pg_dump` waits at most 60 s for a table lock; when it gives up, the verb fails saying something holds locks, most likely a schema migration, and to run it again afterwards. At the end it prints the path, the size, the exact restore commands for this machine, and the runbook's path in the repository.
-- Refusals (exit 1, nothing written): no `pg_credentials` (run `nx init`); Postgres not accepting connections (start it with `nx daemon service start`); a bundle without `pg_dump` or `pg_restore`; an existing destination.
+- Manifest: beside the dump, `<file>.manifest.json` (owner-only): the dump's SHA-256 and size, the snapshot time, the cluster's system identifier and PostgreSQL major, the engine version (when one can be read), the role names and every table's row count, counted in the snapshot `pg_dump` dumps. Keep it beside the dump. A manifest that cannot be made fails the backup, and neither file is left. [The runbook](operations/backup-restore.md#taking-a-backup) says what checks a dump against it.
+- Refusals (exit 1, nothing written): no `pg_credentials` (run `nx init`); Postgres not accepting connections (start it with `nx daemon service start`); a bundle without `pg_dump`, `pg_restore` or `psql`; an existing destination or manifest.
 
 There is no `nx restore` of a whole local database: a restore over a live database is destructive. (`nx backup restore FILE` is the cloud-tenant verb; see below.) [docs/operations/backup-restore.md](operations/backup-restore.md) is the runbook: back the live database up first, stop the engine, `pg_restore` into a fresh database with the bundled binaries (macOS, Linux and Windows commands), check for connections, swap names in one transaction, start the engine, and how to undo. It says what each step overwrites (only the last, the optional drop of the replaced database, deletes anything), and that the restore rebuilds every index without progress and that the first boot after restoring an older backup runs migrations; neither should be interrupted.
 
@@ -6507,7 +6630,7 @@ nx identity show --all
 
 Show an identity: its alias, kind, state, liveness, current generation, holder (pid and host), the holder's client version and the five most recent binding rows. `SEAT` is a seat name or an id (`i7`); with neither argument it is the identity of the Claude session the command runs under.
 
-`--all` lists every binding held on this host, each with its client version, and then the live Claude processes here that have no binding (read from the registry files and checked against the process table; a `claude -p` child, entrypoint `sdk-cli`, is left out because its binding is its dispatcher's, and so is a registry file whose pid now belongs to another process). RDR-253's Phase 2 gate reads this list. The engine has no route that lists unheld seats, so an identity with no holder on this host does not appear.
+`--all` lists every binding held on this host, each with its client version, and then the live Claude processes here that have no binding (read from the registry files and checked against the process table; a `claude -p` child, entrypoint `sdk-cli`, is left out because its binding is its dispatcher's, and so is a registry file whose pid now belongs to another process). RDR-253's Phase 2 gate reads this list. The engine has no route that lists unheld seats, so an identity with no holder on this host does not appear. A lapsed holder already recorded gone is listed too, marked "recorded gone".
 
 | Flag | Description |
 |------|-------------|
@@ -6536,6 +6659,18 @@ A seat nobody holds (`unheld` or `ended`) is bound with the `start` event and pr
 | Flag | Description |
 |------|-------------|
 | `--take-over` | Required. Confirms superseding the holder |
+
+### nx identity renew
+
+```
+nx identity renew
+```
+
+Get the Claude session this command runs under a fresh identity token, one that has expired included. The token lives an hour and the session's MCP server refreshes it; after the engine was unreachable past its life, or a long sleep, the server cannot refresh it and instead binds the identity again from the same Claude process, within a minute of the engine answering. `renew` does the same at once, for a person who will not wait or a session whose server is not running. Run it inside the session, from its Bash tool or as `! nx identity renew`. The `nx` commands and MCP tools name this command when they refuse for a lapsed token: a write the engine refuses for want of a token, a mailbox claim included, and a command that would otherwise only say the process holds no identity, which says whose token expired. The hook that drains mail into a prompt does not. A refusal in a shell with no Claude process, a delegated child or a Codex server does not name it, since `renew` cannot help there.
+
+It keeps the identity and its generation, writes the new token into the session's token file, and prints the identity, generation and expiry (never the token). Exit 1, with nothing bound in its place, from a plain shell; from a delegated `claude -p` child (`NX_IDENTITY_TOKEN` is set; its identity lasts only its dispatch, so renew the dispatching session and dispatch again); when this Claude process has no token file; when the identity was released, ended or taken over; when another Claude process resumed this session id; and when the engine does not answer.
+
+The resumed-session case is a limit the server's own re-bind has too: the second process moves the engine's session index, and the engine then refuses the holder's re-bind although it still holds the identity. `/clear` in the session binds it again, and so does `/resume` of an earlier session of the same process. Resuming the same session id does not.
 
 ### nx identity release
 
@@ -8030,6 +8165,8 @@ Structured asks on the threads board (RDR-245, nexus-wc4jj.7): the mediator's to
 | `show <ref> [--json]` | Every field of one ask: numbered options with the recommendation marked, the version, the asker identity, the entry age, the raw ask lines, the repeated and bad-valued fields, and the answer record for this version, if any |
 | `answer <ref> <n\|text> --expect VERSION [--note TEXT] [--via cli\|mediator] [--user-words TEXT] [--batch-words TEXT] [--replace]` | Answer one ask. A number picks that option; any other text is a note-only answer that authorizes no option |
 | `digest` | Every answer of the last seven days, newest first: time, `via`, the user's words, the batch reply they came from, and the tuple id (or the `sending` / `failed` status) |
+
+A blocking ask can also be pushed to a phone: set `ask_notify_url` (see [settings](settings.md)). Nothing is sent while it is unset.
 
 ### nx ask answer
 

@@ -87,7 +87,9 @@ def _member_groups() -> Any:
         except Exception as exc:  # noqa: BLE001 -- an unreadable token is no identity
             raise GroupUnreadable(f"this process's identity cannot be read: {exc}") from exc
         if record is None:
-            raise GroupUnreadable("this process holds no identity (nx identity show says whether the session has one)")
+            from nexus.identity.refusal import lapsed_reason  # noqa: PLC0415 — deferred: only the refusal pays
+
+            raise GroupUnreadable(lapsed_reason() or "this process holds no identity (nx identity show says whether the session has one)")
         return read_memberships(record.identity)
 
     return read

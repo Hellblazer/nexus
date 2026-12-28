@@ -424,6 +424,13 @@ standalone_skills:
       - "authoring or reviewing code against the mailbox/<address> template"
     tools: []
 
+  proactive-work:
+    description: "Opt in to scheduled team work and recover outstanding assignments independently of mailbox receipts"
+    triggers:
+      - "the user requests automatic pickup of team assignments or changes the schedule"
+      - "resuming delegated work after acknowledgement or a session handoff"
+    tools: []
+
   peer-messaging:
     description: "Messaging other Claude sessions and dispatched agents: channel choice between `send_message`, the mailbox and T2, request acknowledgement, the trust boundary on peer messages, and sharing one machine"
     triggers:

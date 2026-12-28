@@ -638,7 +638,20 @@ class TestSessionIndex:
         engine, _, _ = _two()
         code, body = engine.handle("GET", "/v1/identity/sessions/never-bound", None, None)
         assert code == 404 and body["error"] == "unknown_session"
-        assert engine.handle("GET", "/v1/identity/i999", None, None)[0] == 404
+        assert engine.handle("GET", "/v1/identity/i998", None, None)[0] == 404
+
+    def test_a_seat_the_fence_takes_mail_for_is_shown_and_an_identity_with_no_record_is_not(self) -> None:
+        """One record table answers both routes, as in the engine: the send check (``identity_is_unknown``) reads the show
+        route, so a seat shown as 404 while its mailbox takes mail made every send to it a refusal (nexus-fban1)."""
+        engine = _engine()
+        engine.know("i500")
+        for seat in ("i999", "i500"):
+            code, shown = engine.handle("GET", f"/v1/identity/{seat}", None, None)
+            assert (code, shown["kind"], shown["state"], shown["generation"]) == (200, "seat", "unheld", 0)
+            assert engine._unknown_target({"subspace": f"mailbox/{seat}"}) is None
+        assert engine.handle("GET", "/v1/identity/i998", None, None) == (
+            404, {"error": "unknown_identity", "message": "no identity i998", "identity": "i998"})
+        assert engine._unknown_target({"subspace": "mailbox/i998"})[0] == 404
 
     def test_a_create_names_its_session_under_bind(self) -> None:
         engine = _engine()
@@ -652,7 +665,7 @@ class TestGenerationFence:
     process at the current generation reissues a token at that generation; a start from another holder, or at a stale generation,
     is refused (409 ``held`` / ``generation_conflict``). A supersede is another holder taking the identity over."""
 
-    def _minted(self) -> tuple[StubIdentityEngine, dict[str, Any]]:
+    def _minted(self) -> tuple[engine_mod.StubIdentityEngine, dict[str, Any]]:
         engine = _engine()
         code, view = engine.handle("POST", "/v1/identity", None, {"thread": "T-fence", **EVIDENCE_A})
         assert code == 200 and view["generation"] == 1
@@ -720,9 +733,9 @@ class TestBindRules:
         engine = _engine()
         view = _held_by(engine, PROC_A)
         assert engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "nap", "expected_generation": 1})[0] == 400
-        code, body = engine.handle("POST", "/v1/identity/i999/bind", None, {"event": "resume", "expected_generation": 1, **PROC_A})
+        code, body = engine.handle("POST", "/v1/identity/i998/bind", None, {"event": "resume", "expected_generation": 1, **PROC_A})
         assert code == 404 and body["error"] == "unknown_identity"
-        assert engine.handle("GET", "/v1/identity/i999", None, None)[0] == 404  # not created by the bind
+        assert engine.handle("GET", "/v1/identity/i998", None, None)[0] == 404  # not created by the bind
 
     def test_the_holder_process_resuming_is_a_no_op_at_the_same_generation(self) -> None:
         engine = _engine()
@@ -886,7 +899,8 @@ class TestMissingEvidence:
     def test_an_end_on_an_unheld_identity_is_409_identity_not_held(self) -> None:
         engine = _engine()
         view = _held_by(engine, PROC_A)
-        engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "release", "expected_generation": 1})
+        released = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "release", "expected_generation": 1, **PROC_A})
+        assert released[0] == 200 and released[1]["state"] == "unheld"  # releaseEphemeral names the holder's process
         code, out = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "end", "expected_generation": 1})
         assert (code, out["error"]) == (409, "identity_not_held")
 
@@ -898,3 +912,4 @@ def test_a_child_started_without_home_or_config_dir_gets_the_sandbox_values(tmp_
     server = mcp_mod.McpStdio([sys.executable, "-c", script], {"PATH": os.environ.get("PATH", "")}, tmp_path)
     assert server.proc.wait(timeout=30) == 0
     assert out.read_text() == f"{tmp_path / 'home'}|{tmp_path / 'nexus-config'}"
+

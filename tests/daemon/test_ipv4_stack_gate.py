@@ -27,6 +27,7 @@ only on the opt-out: the baked default exists only in the native image, so a
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 import pytest
 
@@ -105,36 +106,31 @@ def test_the_refusal_type_is_the_one_the_cli_catches() -> None:
         raise AssertionError("expected a refusal")
 
 
-def test_the_env_var_name_is_the_one_the_supervisor_reads() -> None:
+def test_the_env_var_name_is_the_one_the_supervisor_reads(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Non-vacuity: the tests above are worthless if they exercise a constant
     the argv construction does not use."""
-    source = inspect.getsource(mod.StorageServiceSupervisor._spawn_service)
-    assert "_ipv4_only_disabled" in source, (
-        "the spawn path no longer calls _ipv4_only_disabled; this file tests a "
-        "helper nothing uses"
-    )
-    assert "-Djava.net.preferIPv4Stack=" in source, (
-        "the spawn path no longer passes the flag; the gate is inert"
+    monkeypatch.setenv(IPV4_ONLY_ENV, "0")
+    argv = mod.engine_launch_argv(tmp_path / "nexus-service", "native", config_dir=tmp_path)
+    assert "-Djava.net.preferIPv4Stack=false" in argv
+    assert "engine_launch_argv(" in inspect.getsource(mod.StorageServiceSupervisor._spawn_service), (
+        "the spawn path no longer builds its command line here; this file tests a helper nothing uses"
     )
 
 
-def test_both_launch_kinds_get_an_explicit_value() -> None:
+@pytest.mark.parametrize("kind", ["native", "jar"])
+@pytest.mark.parametrize(("value", "stated"), [("", "true"), ("0", "false")])
+def test_both_launch_kinds_get_an_explicit_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str, value: str, stated: str,
+) -> None:
     """The JVM path has no baked default, so the flag must be explicit.
 
     The Feature bakes the property into the NATIVE image only. A
     NEXUS_SERVICE_JAR launch is a plain JVM with no Feature, so relying on the
     baked default gave the two launch kinds different socket families. The
-    supervisor therefore states the value for both, and the argv says what the
-    process will actually do.
+    value is therefore stated for both, and the argv says what the process
+    will actually do.
     """
-    source = inspect.getsource(mod.StorageServiceSupervisor._spawn_service)
-    # The append must NOT sit inside the jar/native branch.
-    assert 'argv.append(f"-Djava.net.preferIPv4Stack={_ipv4}")' in source, (
-        "the flag is no longer appended unconditionally for both launch kinds"
-    )
-    branch = source.index('if self._launch_kind == "jar":')
-    flag = source.index("-Djava.net.preferIPv4Stack")
-    assert flag > branch, (
-        "the flag is appended before the launch-kind branch; it must come "
-        "after so it applies to both argv shapes"
-    )
+    monkeypatch.setattr(mod, "_resolve_java_executable", lambda: "java")
+    monkeypatch.setenv(IPV4_ONLY_ENV, value)
+    argv = mod.engine_launch_argv(tmp_path / "artifact", kind, config_dir=tmp_path)
+    assert [a for a in argv if "preferIPv4Stack" in a] == [f"-Djava.net.preferIPv4Stack={stated}"]

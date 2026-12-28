@@ -6,6 +6,12 @@ effort: low
 
 # Peer Messaging
 
+A receipt confirms delivery only. For team work with proactive pickup enabled, follow
+`/conexus:proactive-work` before sending an assignment. Save the task reference before
+notification and reuse its key on retry. In an ordinary turn, check unfinished work even
+when the mailbox is empty. If you acknowledge before finishing, say what remains.
+A receipt-only wake follows its normal restrictions and cannot schedule or execute work.
+
 Rules for talking to other Claude sessions (peers in other terminals or tmux panes, Remote Control and cloud sessions) and to agents you dispatched, and for sharing one machine with them.
 
 **REQUIRED SUB-SKILL:** Use /conexus:mailbox for the tuple-space protocol itself: claim, renew, ack with reply, size limits, dead letter.

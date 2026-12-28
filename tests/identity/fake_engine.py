@@ -24,10 +24,12 @@ def _refuse(status: int, code: str, message: str, **body: Any) -> IdentityApiErr
 
 
 class FakeEngine:
-    """One tenant. ``now`` is a callable returning epoch seconds, used for ``reserved_until``."""
+    """One tenant. ``now`` is a callable returning epoch seconds, used for ``reserved_until``. ``lists_recorded_gone``
+    models an engine older than nexus-fban1, whose host-wide listing carries the lapsed holders recorded gone."""
 
-    def __init__(self, *, now: Any = lambda: 1_000.0) -> None:
+    def __init__(self, *, now: Any = lambda: 1_000.0, lists_recorded_gone: bool = False) -> None:
         self.now = now
+        self.lists_recorded_gone = lists_recorded_gone
         self.records: dict[str, dict[str, Any]] = {}
         self.aliases: dict[str, dict[str, Any]] = {}
         self.logs: dict[str, list[dict[str, Any]]] = {}
@@ -78,6 +80,11 @@ class FakeEngine:
 
     def bound(self, identity: str) -> dict[str, Any]:
         return self.records[identity]
+
+    def remove(self, identity: str) -> None:
+        """Retention tombstones *identity*: its record, its log and its session-index rows are gone."""
+        del self.records[identity], self.logs[identity]
+        self.sessions = {sid: row for sid, row in self.sessions.items() if row[0] != identity}
 
     def ids_called(self, route: str) -> list[tuple[Any, ...]]:
         return [args for name, args in self.calls if name == route]
@@ -142,9 +149,11 @@ class FakeEngine:
 
     def bindings_by_host(self, host: str, pid: int | None = None, include_gone: bool = False) -> list[dict[str, Any]]:
         self.calls.append(("bindings_by_host", (host, pid)))
+        leave_out_gone = pid is None and not include_gone and not self.lists_recorded_gone
         return [self._view(r) for r in self.records.values()
                 if r["state"] in ("live", "lapsed") and r["holder"] and r["holder"].get("host") == host
-                and (pid is None or r["holder"].get("pid") == pid)]
+                and (pid is None or r["holder"].get("pid") == pid)
+                and not (leave_out_gone and r["state"] == "lapsed" and r.get("gone_at"))]
 
     def log(self, identity: str) -> list[dict[str, Any]]:
         self.calls.append(("log", (identity,)))
@@ -164,6 +173,7 @@ class FakeEngine:
 
     def create_ephemeral(self, *, display_name: str | None, created_by: str, evidence: Mapping[str, Any]) -> dict[str, Any]:
         self.calls.append(("create_ephemeral", (display_name, created_by, dict(evidence))))
+        self._maybe_refuse("create_ephemeral")
         holder = {k: evidence.get(k) for k in ("host", "pid", "started_at", "proc_start", "session_id", "pane")}
         identity = self.stage(kind="ephemeral", state="live", generation=1, holder=holder, display_name=display_name)
         out = self._view(self.records[identity])
@@ -349,12 +359,17 @@ class FakeEngine:
                 rec["state"], rec["holder"], rec["gone_at"] = "unheld", None, None
         elif event == "refresh":
             pass
+        elif event == "fork":          # the holder adds a session id to the identity it holds; same generation
+            if not held or not cur or any(cur.get(k) != ev.get(k) for k in ("host", "pid", "started_at")):
+                raise _refuse(409, "identity_not_held", "the process does not hold the identity")
+            rec["holder"] = {**cur, "session_id": ev["session_id"]}
+            self.sessions[ev["session_id"]] = (identity, rec["generation"])
         else:
             raise _refuse(400, "bad_event", event)
         self.logs[identity].append({"seq": len(self.logs[identity]) + 1, "event": event, "generation": rec["generation"],
                                     **{k: ev.get(k) for k in ("host", "pid", "started_at", "session_id", "client_version")}})
         out = {**self._view(rec), "event": event, "noop": noop}
-        if event in ("start", "resume", "takeover", "refresh"):
+        if event in ("start", "resume", "takeover", "refresh", "fork"):
             out["identity_token"] = self._token(identity, rec["generation"])
             out["identity_token_expires_in_seconds"] = 3600
         return out

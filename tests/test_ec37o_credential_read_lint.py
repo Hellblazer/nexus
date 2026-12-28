@@ -312,6 +312,7 @@ _allow(ALLOWED, "src/nexus/db/http_vector_client.py", "_discover_lease", "the ve
 _allow(ALLOWED, "src/nexus/db/http_vector_client.py", "_cached_lease", "caches the pair above; its only consumer is select_service_token(lease=...)", "reference to _discover_lease")
 _allow(ALLOWED, "src/nexus/db/http_vector_client.py", "_wait_for_lease_republication", "waits for the supervisor to republish; the pair it stores goes back through the same primitive", "reference to discover_lease_with_wait")
 _allow(ALLOWED, "src/nexus/db/t2/_refreshable_client.py", "_resolve_token_only", "hands the lease reader to select_service_token for the explicit-base_url stores", "reference to discover_lease_with_wait")
+_allow(ALLOWED, "src/nexus/db/pg_upgrade/engine_smoke.py", "smoke_live", "hands the reader of one install's lease (--config-dir) to select_service_token(lease=...), which binds it", "reference to discover_lease")
 _allow(ALLOWED, "src/nexus/hooks/mailbox_drain.py", "_resolve_endpoint._lease", "the drain's lease source, handed to select_service_token(lease=...)", "reference to _read_local_supervisor_token")
 _allow(ALLOWED, "src/nexus/hooks/mailbox_drain.py", "_read_local_supervisor_token", "owner-only-audited read of the supervisor token; its one consumer is the select_service_token(lease=...) source above", 'lease.get("token")')
 _allow(ALLOWED, _ROUTING, "_read_service_lease", "thin wrapper over the shared lease reader; its record feeds the bound resolver", "reference to read_storage_service_lease", 'lease.get("token")')

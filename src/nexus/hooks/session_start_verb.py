@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from nexus import hooks
 from nexus._hook_runtime._io import HookResult, configure_hook_logging
+from nexus.hooks.session_start_runs import StartWatch
 
 
 def run(payload: dict | None) -> HookResult:
@@ -67,8 +68,17 @@ def run(payload: dict | None) -> HookResult:
         session_id = sid if isinstance(sid, str) and sid else None
         src = payload.get("source")
         source = src if isinstance(src, str) and src else None
-    output = hooks.session_start(claude_session_id=session_id, source=source)
-    return HookResult(stdout=with_resume(with_curation(output, payload), payload))
+    # nexus-fban1: before the slow parts, write this run's marker and look for starts that did not finish.
+    watch = StartWatch.begin(session_id=session_id, source=source)
+    try:
+        output = hooks.session_start(claude_session_id=session_id, source=source)
+        output = watch.with_report(with_resume(with_curation(output, payload), payload))
+    except Exception:
+        watch.crashed()  # it printed nothing: the marker stays, tagged
+        raise
+    # An interrupt or exit (how a signal can surface) reaches neither line: the marker stays too.
+    watch.finish()
+    return HookResult(stdout=output)
 
 
 def with_curation(output: str | None, payload: dict | None) -> str | None:

@@ -54,6 +54,7 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, replace
@@ -73,6 +74,10 @@ from nexus.bounded_subprocess import run_bounded
 from nexus.daemon.footprint import FootprintGauge
 from nexus.util import win_console
 from nexus.util.process_group import KILL_SIGNAL
+from nexus.util.procargs import (  # parse_procargs2_environment is re-exported: the macOS block parse moved out (nexus-fban1)
+    darwin_procargs_environment as _darwin_procargs_environment,
+    parse_procargs2_environment,  # noqa: F401
+)
 from nexus.util.stable_cwd import (  # noqa: F401 — re-exported: the detached-daemon cwd rule (nexus-x3m8e); stdlib-only so the hooks can share it, re-exported here as its home
     REPO_ROOT_ENV,
     current_project_root,
@@ -283,12 +288,50 @@ def spawn_lock_filename(tier: str) -> str:
     return f"{tier}_spawn.lock"
 
 
+class StartFencedError(ServiceRegistryError):
+    """A start refused because an unfinished job still holds what the tier's files back (nexus-3rc7t.9). The
+    message says what to run."""
+
+
+#: The spawn locks this process holds, ``{real path: owning thread}``. A second ``flock`` of the same file from the
+#: same process waits on itself, so a start nested in a holder (``provision()`` inside a supervisor's ``start()``,
+#: a step of the job that holds the lock) is told apart from one that must wait.
+_SPAWN_LOCK_OWNERS: dict[str, int] = {}
+
+#: Pause between attempts while a start waits for the spawn lock.
+_SPAWN_LOCK_WAIT_POLL_S: float = 0.2
+
+
+def spawn_lock_held_here(path: Path) -> bool:
+    """True when the calling thread holds the spawn lock at *path*."""
+    return _SPAWN_LOCK_OWNERS.get(os.path.realpath(path)) == threading.get_ident()
+
+
+def _raise_if_refused(refusal: Callable[[], str | None]) -> None:
+    if why := refusal():
+        raise StartFencedError(why)
+
+
+def _wait_for_spawn_lock(fd: int, refusal: Callable[[], str | None]) -> None:
+    """Take the lock on *fd*, giving up as soon as *refusal* has a reason: a job that records its fence while a
+    start is queued behind it refuses that start."""
+    while True:
+        try:
+            _locking.lock_fd(fd, blocking=False)
+            return
+        except BlockingIOError:
+            _raise_if_refused(refusal)
+            time.sleep(_SPAWN_LOCK_WAIT_POLL_S)
+
+
 class SpawnLockHold:
     """A held spawn lock. :meth:`release` is idempotent; the kernel frees it too when the holder dies."""
 
     def __init__(self, fd: int, path: Path) -> None:
         self._fd: int | None = fd
         self.path = path
+        self._key = os.path.realpath(path)
+        _SPAWN_LOCK_OWNERS[self._key] = threading.get_ident()
 
     @property
     def held(self) -> bool:
@@ -298,6 +341,7 @@ class SpawnLockHold:
         fd, self._fd = self._fd, None
         if fd is None:
             return
+        _SPAWN_LOCK_OWNERS.pop(self._key, None)
         try:
             _locking.unlock_fd(fd)
         except OSError:
@@ -766,13 +810,8 @@ class ServiceRegistry:
         Raises :class:`SpawnLockBusyError` when someone else holds it, and :class:`ServiceRegistryError` for a tier
         outside :data:`SPAWN_LOCK_TIERS` (its supervisor takes no spawn lock, so a hold would exclude nothing).
         """
-        if self._tier not in SPAWN_LOCK_TIERS:
-            raise ServiceRegistryError(
-                f"the {self._tier} tier has no spawn lock to hold (only {', '.join(sorted(SPAWN_LOCK_TIERS))} do)"
-            )
-        self._ensure_dir()
         path = self.spawn_lock_path()
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT, 0o600)
+        fd = self._open_spawn_lock()
         try:
             _locking.lock_fd(fd, blocking=False)
         except BlockingIOError:
@@ -785,6 +824,63 @@ class ServiceRegistry:
             os.close(fd)
             raise
         return SpawnLockHold(fd, path)
+
+    def _open_spawn_lock(self) -> int:
+        if self._tier not in SPAWN_LOCK_TIERS:
+            raise ServiceRegistryError(
+                f"the {self._tier} tier has no spawn lock to hold (only {', '.join(sorted(SPAWN_LOCK_TIERS))} do)"
+            )
+        self._ensure_dir()
+        return os.open(str(self.spawn_lock_path()), os.O_WRONLY | os.O_CREAT, 0o600)
+
+    @contextlib.contextmanager
+    def fenced_start(
+        self,
+        refusal: Callable[[], str | None],
+        *,
+        recover: Callable[[], None] | None = None,
+        wait: bool = True,
+        lock: Callable[[int], None] | None = None,
+    ) -> Iterator[None]:
+        """Run one start of what the tier's files back, under the tier's spawn lock (nexus-3rc7t.9).
+
+        *refusal* says why nothing may start now; it is read from disk, so it outlives the process that wrote it.
+        A start that takes the lock itself knows no live job holds anything back: *recover* may then abandon a
+        dead one's unfinished work before *refusal* is asked. While another process holds the lock a refused start
+        raises :class:`StartFencedError` at once, and an unrefused one waits (with *lock*, the caller's own
+        blocking acquire of the descriptor) or, under ``wait=False``, raises :class:`SpawnLockBusyError`. A start
+        nested in a holder of the lock only asks *refusal*.
+        """
+        if spawn_lock_held_here(self.spawn_lock_path()):
+            _raise_if_refused(refusal)
+            yield
+            return
+        with self._hold_for_start(refusal, wait, lock):
+            if recover is not None:
+                recover()
+            _raise_if_refused(refusal)
+            yield
+
+    def _hold_for_start(
+        self, refusal: Callable[[], str | None], wait: bool, lock: Callable[[int], None] | None,
+    ) -> SpawnLockHold:
+        try:
+            return self.try_hold_spawn_lock()
+        except SpawnLockBusyError:
+            _raise_if_refused(refusal)
+            if not wait:
+                raise
+        _log.info("spawn_lock_waiting", tier=self._tier, path=str(self.spawn_lock_path()))
+        fd = self._open_spawn_lock()
+        try:
+            if lock is not None:
+                lock(fd)
+            else:
+                _wait_for_spawn_lock(fd, refusal)
+        except BaseException:
+            os.close(fd)
+            raise
+        return SpawnLockHold(fd, self.spawn_lock_path())
 
     def election(self, scope_key: str) -> contextlib.AbstractContextManager[None]:
         """PUBLIC spawn-guard election for *scope_key* (nexus-1qdb9).
@@ -1857,8 +1953,13 @@ def pid_alive(
     *,
     platform: str | None = None,
     win_api: WinProcessApi | None = None,
+    own_user_only: bool = False,
 ) -> bool:
     """True when *pid* names a process that has not exited.
+
+    *own_user_only* (POSIX) answers False for a process this user may not
+    signal: it is another user's, so nothing this user started is that
+    process (a recorded pid recycled after a reboot, nexus-3rc7t.9).
 
     THE single implementation (nexus-oyo2g review finding 3): this used to
     be duplicated in ``storage_service_daemon._pid_is_alive`` with a
@@ -1872,10 +1973,10 @@ def pid_alive(
     fixes (declaring something stopped when it might still be running).
 
     POSIX signals 0. Windows must not: CPython maps ``os.kill(pid, 0)`` to
-    ``CTRL_C_EVENT`` there, so it asks kernel32 instead
-    (:func:`_windows_pid_alive`; RDR-224, nexus-f9bgu.25). ctypes rather
-    than psutil because psutil is only a transitive dependency and three
-    kernel32 calls do not justify a direct one. *platform* (default
+    ``CTRL_C_EVENT`` there, so it asks kernel32 through ``ctypes`` instead:
+    ``OpenProcess``, a zero-timeout ``WaitForSingleObject``, ``CloseHandle``
+    (:func:`_windows_pid_alive`; RDR-224, nexus-f9bgu.25). psutil is not a
+    dependency of this package. *platform* (default
     ``sys.platform``) and *win_api* are injection seams so both arms run
     under test on every host. ``tests/test_pid_alive_single_probe_lint.py``
     keeps this the only ``os.kill(pid, 0)`` in ``src/nexus``.
@@ -1891,7 +1992,7 @@ def pid_alive(
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return not own_user_only
     except OSError as exc:
         return exc.errno != errno.ESRCH
     return True
@@ -2797,94 +2898,6 @@ def process_environment_values(
         if sep and key in wanted:
             out[wanted[key]] = value.decode("utf-8", "replace")
     return out
-
-
-def parse_procargs2_environment(data: bytes) -> list[bytes] | None:
-    """The environment entries of a macOS ``KERN_PROCARGS2`` block, or
-    ``None`` when the block is not internally consistent (nexus-oacd3).
-
-    Layout: ``int32 argc`` (host order), the exec path and its NUL, NUL
-    padding, ``argc`` NUL-terminated argv strings, then the environment
-    strings, each NUL-terminated. A pure function over bytes so every
-    platform's tests exercise it.
-
-    nexus-wnbba: the padding rounds the exec path and its NUL up to a multiple
-    of 8 bytes, so argv[0] starts at ``4 + roundup(len(path) + 1, 8)``
-    (measured on Darwin 27 arm64, 2026-10-21: exec paths of 14 to 30 bytes,
-    argv[0] empty and not). Skipping NULs instead swallows an empty argv[0],
-    which is itself one NUL, and reads every later string one place off. When
-    the bytes up to that offset are not all NUL (a block that does not follow
-    the rule), the parse falls back to skipping the NUL run.
-
-    Every length is checked before it is used. ``None`` (never ``[]`` and
-    never a slice of the wrong region) for: fewer than 4 bytes, a negative
-    ``argc``, an exec path with no terminator, fewer than ``argc`` argv
-    strings in the block (``argc`` too big, or a block truncated inside
-    argv), and an environment region whose last entry is unterminated (a
-    truncated read). A block with an empty environment is a clean ``[]``.
-    """
-    if len(data) < 4:
-        return None
-    try:
-        (argc,) = struct.unpack_from("i", data, 0)
-    except struct.error:
-        return None
-    if argc < 0:
-        return None
-    pos = data.find(b"\x00", 4)
-    if pos < 0:
-        return None  # no exec-path terminator
-    path_with_nul = pos + 1 - 4
-    argv_start = 4 + -(-path_with_nul // 8) * 8
-    if argv_start <= len(data) and not data[pos:argv_start].strip(b"\x00"):
-        pos = argv_start  # the kernel's padding rule: an empty argv[0] stays an argv string
-    else:
-        while pos < len(data) and data[pos] == 0:
-            pos += 1  # a block off the rule: skip the NUL run after the exec path
-    for _ in range(argc):
-        end = data.find(b"\x00", pos)
-        if end < 0:
-            return None  # fewer argv strings than argc claims
-        pos = end + 1
-    rest = data[pos:]
-    if rest and not rest.endswith(b"\x00"):
-        return None  # last environment entry cut off
-    return [part for part in rest.split(b"\x00") if part]
-
-
-def _load_libc() -> Any:
-    """The process's libc through ctypes; a seam so a test can stand in a libc
-    that lacks ``sysctl`` without patching ``ctypes`` process-wide."""
-    import ctypes  # noqa: PLC0415 — deferred: only the macOS branch needs it
-
-    return ctypes.CDLL(None, use_errno=True)
-
-
-def _darwin_procargs_environment(pid: int) -> list[bytes] | None:
-    """The environment entries from macOS ``KERN_PROCARGS2`` for *pid*.
-
-    ``None`` when the sysctl refuses (a process of another user, or gone),
-    reports an implausible size, or returns a block
-    :func:`parse_procargs2_environment` rejects.
-    """
-    import ctypes  # noqa: PLC0415 — deferred: only the macOS branch needs it
-
-    libc = _load_libc()
-    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2, pid
-    size = ctypes.c_size_t(0)
-    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
-        return None
-    if size.value < 4 or size.value > _MAX_PROCARGS2_BYTES:
-        return None
-    buf = ctypes.create_string_buffer(size.value)
-    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-        return None
-    return parse_procargs2_environment(buf.raw[: min(size.value, len(buf))])
-
-
-#: Upper bound on a KERN_PROCARGS2 block we will allocate for (macOS ARG_MAX is
-#: 1 MiB; anything far past that is not a real exec block).
-_MAX_PROCARGS2_BYTES: int = 8 * 1024 * 1024
 
 
 def process_config_dir(
