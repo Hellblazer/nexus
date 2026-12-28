@@ -509,7 +509,7 @@ def test_a_swap_that_drops_pg_background_is_refused(world):
 
 
 def test_install_binary_lets_a_download_stage_oserror_propagate(world, monkeypatch):
-    def _disk_full(tag, config_dir, *, installed_by=""):
+    def _disk_full(tag, config_dir, *, installed_by="", **_kw):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(b, "install_pg_bundle", _disk_full)

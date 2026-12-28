@@ -164,7 +164,7 @@ def test_cli_acquires_pg_bundle_by_default(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(b, "install_binary", _stub_binary)
 
-    def _stub_pg(tag, config_dir, *, installed_by=""):
+    def _stub_pg(tag, config_dir, *, installed_by="", **_kw):
         calls.append(tag)
         return config_dir / "service" / "nexus-pg.txz", {
             "asset": "nexus-pg-x", "version": "0.1.3", "sha256": "b" * 64, "source_url": "u",
@@ -211,7 +211,7 @@ def test_cli_extracts_the_installed_bundle_so_the_daemon_finds_it(tmp_path, monk
     monkeypatch.setattr(b, "install_binary", _stub_binary)
     built = make_pg_bundle_txz(tmp_path / "release", b.pg_bundle_asset_name())
 
-    def _place(tag, config_dir, *, installed_by=""):
+    def _place(tag, config_dir, *, installed_by="", **_kw):
         dest = b.pg_bundle_dest(config_dir)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(built.read_bytes())
@@ -240,7 +240,7 @@ def test_cli_extraction_failure_exits_2_and_keeps_the_archive(tmp_path, monkeypa
     from nexus.commands.daemon import service_install_binary_cmd
 
     monkeypatch.setattr(b, "install_binary", _stub_binary)
-    monkeypatch.setattr(b, "install_pg_bundle", lambda tag, config_dir, *, installed_by="": (
+    monkeypatch.setattr(b, "install_pg_bundle", lambda tag, config_dir, *, installed_by="", **_kw: (
         config_dir / "service" / "nexus-pg.txz",
         {"asset": "nexus-pg-x", "version": "0.1.3", "sha256": "b" * 64, "source_url": "u"},
     ))
@@ -283,7 +283,7 @@ def test_cli_binary_ok_pg_bundle_fail_exits_2_with_clear_message(tmp_path, monke
 
     monkeypatch.setattr(b, "install_binary", _stub_binary)
 
-    def _pg_fail(tag, config_dir, *, installed_by=""):
+    def _pg_fail(tag, config_dir, *, installed_by="", **_kw):
         raise b.BinaryVerificationError("bundle sha256 mismatch")
 
     monkeypatch.setattr(b, "install_pg_bundle", _pg_fail)

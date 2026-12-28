@@ -75,6 +75,25 @@ _HOOK_NAMES = INDEX_HOOK_NAMES
 _STANZA = """\
 {begin}
 REPO_TOP="$(git rev-parse --show-toplevel)"
+# The log's directory is made before anything redirects into it: a redirect into
+# a missing directory fails, and the indexer behind it then never runs. A log
+# that cannot be written at all costs the log, never the index, and the hook
+# says so. The directory is NEXUS_CONFIG_DIR when set, which is where
+# `nx doctor` reads the log.
+_NX_CONFIG_DIR="${{NEXUS_CONFIG_DIR:-$HOME/.config/nexus}}"
+NX_INDEX_LOG="$_NX_CONFIG_DIR/index.log"
+mkdir -p "$_NX_CONFIG_DIR" 2>/dev/null || :
+# The log is the only sink of a detached run and once reached 44MB / 725k lines
+# unread, so it is bounded here: one generation, 4MiB. This is ahead of the
+# write test below because a rename needs only the directory: a big log that
+# cannot be written is moved aside and a new one takes its place.
+if [ -f "$NX_INDEX_LOG" ] && [ "$(wc -c 2>/dev/null < "$NX_INDEX_LOG" || echo 0)" -gt 4194304 ]; then
+  mv -f "$NX_INDEX_LOG" "$NX_INDEX_LOG.1" 2>/dev/null || :
+fi
+( : >> "$NX_INDEX_LOG" ) 2>/dev/null || {{
+  echo "nx: cannot write $NX_INDEX_LOG; this hook runs without a log" >&2
+  NX_INDEX_LOG=/dev/null
+}}
 # LINKED-WORKTREE GUARD. A linked worktree is a transient view of a repository,
 # not something worth indexing: it is created for a branch and deleted when the
 # branch is done, so an index of it describes a path that will not exist
@@ -90,7 +109,7 @@ _NX_GIT_DIR="$(cd "$(git rev-parse --git-dir 2>/dev/null)" 2>/dev/null && pwd -P
 _NX_GIT_COMMON="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
 if [ -n "$_NX_GIT_DIR" ] && [ -n "$_NX_GIT_COMMON" ] && [ "$_NX_GIT_DIR" != "$_NX_GIT_COMMON" ]; then
   echo "=== nx index post-commit SKIPPED (linked worktree) $REPO_TOP $(date '+%Y-%m-%dT%H:%M:%S%z') ===" \\
-    >> "$HOME/.config/nexus/index.log"
+    >> "$NX_INDEX_LOG"
   exit 0
 fi
 # pgrep guard: skip if an indexer for THIS
@@ -107,24 +126,16 @@ fi
 # One stamped header per hook run — crash tracebacks (Python
 # default excepthook -> stderr -> this redirect) land RAW and undatable
 # without it; the header bounds every entry to a dated run window.
-# The dispatch below is DETACHED, so this redirect is the only sink its
-# stdout/stderr has -- it cannot be dropped. It also never rotated, and
-# reached 44MB / 725k lines over two months on a working box, which is how
-# 1528 aspect_source_path_uncanonical warnings and 49 manifest write
-# failures accumulated unread. Bound it here, at the only layer that sees
-# the whole process output: one generation, 4MiB.
-NX_INDEX_LOG="$HOME/.config/nexus/index.log"
-if [ -f "$NX_INDEX_LOG" ] && [ "$(wc -c < "$NX_INDEX_LOG" 2>/dev/null || echo 0)" -gt 4194304 ]; then
-  mv -f "$NX_INDEX_LOG" "$NX_INDEX_LOG.1" 2>/dev/null || :
-fi
 echo "=== nx index post-commit $REPO_TOP $(date '+%Y-%m-%dT%H:%M:%S%z') ===" \\
   >> "$NX_INDEX_LOG"
 # A background run never starts a 374 MB PDF-stack download.
 # With the stack missing it indexes code and prose, logs each PDF it left, and
 # exits 69; `nx doctor` counts them and names the command.
+# A plain `&` with both outputs redirected is the whole detach. The hook is
+# `#!/bin/sh`, which is dash on Debian and Ubuntu: nothing here may be a bash
+# builtin.
 NX_PDF_STACK=refuse nx index repo "$REPO_TOP" --since-head --on-locked=skip \\
   >> "$NX_INDEX_LOG" 2>&1 &
-disown
 {end}""".format(begin=SENTINEL_BEGIN, end=SENTINEL_END)
 
 
