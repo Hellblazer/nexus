@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from nexus.commands import continuation_context
+
 
 # ---------------------------------------------------------------------------
 # GH #1689: a bd with no database
@@ -48,7 +50,7 @@ _NO_DB_STDERR = "Error: no beads database found\nHint: run 'bd init' to create a
     "call",
     [
         lambda cc, root: cc.beads_block(root, args=["--status=in_progress"], heading="### Beads"),
-        lambda cc, root: cc._ready_beads_block(root),
+        lambda cc, root: continuation_context._ready_beads_block(root),
     ],
     ids=["beads_block", "ready_beads_block"],
 )
@@ -66,7 +68,7 @@ def test_a_bd_with_no_database_is_reported_as_such_not_as_unavailable(monkeypatc
     "call",
     [
         lambda cc, root: cc.beads_block(root, args=[], heading=None),
-        lambda cc, root: cc._ready_beads_block(root),
+        lambda cc, root: continuation_context._ready_beads_block(root),
     ],
     ids=["beads_block", "ready_beads_block"],
 )
@@ -83,7 +85,7 @@ def test_a_bd_that_fails_for_another_reason_says_what_it_said(monkeypatch, tmp_p
     "call",
     [
         lambda cc, root: cc.beads_block(root, args=[], heading=None),
-        lambda cc, root: cc._ready_beads_block(root),
+        lambda cc, root: continuation_context._ready_beads_block(root),
     ],
     ids=["beads_block", "ready_beads_block"],
 )
@@ -103,7 +105,7 @@ def test_bd_with_a_database_and_no_rows_still_says_none(monkeypatch, tmp_path: P
 
     _fake_bounded(monkeypatch, cc, returncode=0, stdout="\n")
     assert cc.beads_block(tmp_path, args=[], heading=None) == ["- (no beads found)"]
-    assert cc._ready_beads_block(tmp_path) == ["### Ready beads (top 10)", "- (none)"]
+    assert continuation_context._ready_beads_block(tmp_path) == ["### Ready beads (top 10)", "- (none)"]
 
 
 # The measured bd v1.0.4 behaviour with no database (reporter's Windows run, GH #1689): exit 1, EMPTY stdout, text on
@@ -139,7 +141,7 @@ _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="the fake bd is a shell
 def test_real_bd_with_no_database_through_the_preamble_blocks(bd_without_database: Path) -> None:
     from nexus.commands import command_context as cc
 
-    for lines in (cc.beads_block(bd_without_database, args=[], heading=None), cc._ready_beads_block(bd_without_database)):
+    for lines in (cc.beads_block(bd_without_database, args=[], heading=None), continuation_context._ready_beads_block(bd_without_database)):
         text = "\n".join(lines)
         assert "no beads database" in text, text
         assert "unavailable" not in text and "no results" not in text, text
