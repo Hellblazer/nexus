@@ -322,12 +322,41 @@ def test_a_failed_child_keeps_its_exit_code(world: World) -> None:
 def test_a_spent_budget_says_so_and_claims_nothing_else(world: World) -> None:
     done, _ = world.run(NX_CONTINUATION_BUDGET_S="0")
     assert done.returncode == 0, done.stderr
-    for heading in ("## Working state", "### Uncommitted", "### Recent commits", "### Open PRs", "### In-progress beads",
-                    "### Ready beads", "### nx memory"):
+    for heading in ("### Open PRs", "### In-progress beads", "### Ready beads", "### nx memory"):
         assert SKIPPED in _section(done.stdout, heading), heading
-    for false_claim in ("(not a git repo)", "(gh not installed)", "(clean)", "(none)", "(no beads found)", "(no active-project memory)"):
+    for false_claim in ("(not a git repo)", "(gh not installed)", "(none)", "(no beads found)", "(no active-project memory)"):
         assert false_claim not in done.stdout, false_claim
     assert world.asked("bd") == [] and world.asked("gh") == [] and world.asked("nx") == []
+
+
+def test_a_start_that_ate_the_whole_budget_still_delivers_the_git_reads(world: World) -> None:
+    """A command that began 23 s into a 23 s budget. The git reads take milliseconds and are the working state itself, so
+    they have a small bound of their own that the deadline does not take away."""
+    done, _ = world.run(NX_CONTINUATION_BUDGET_S="23", NX_CONTINUATION_DEADLINE=f"{time.time():.3f}",
+                        NX_CONTINUATION_FOR="checkpoint")
+    assert done.returncode == 0, done.stderr
+    assert "- **branch:** `feature/x`" in done.stdout, done.stdout
+    assert "?? loose.txt" in _section(done.stdout, "### Uncommitted")
+    assert "first commit" in _section(done.stdout, "### Recent commits")
+    assert SKIPPED in _section(done.stdout, "### In-progress beads") and world.asked("bd") == []
+
+
+def test_what_the_git_reads_may_take_past_the_budget_is_bounded(world: World) -> None:
+    startup = world.startup()
+    world.hang("git")
+    done, elapsed = world.run(NX_CONTINUATION_BUDGET_S="0")
+    assert done.returncode == 0, done.stderr
+    assert 1 <= len(world.asked("git")) <= 2, world.asked("git")  # two hung reads spend the whole allowance
+    assert elapsed <= startup + 3 + 3, (elapsed, startup)
+    assert "timed out" in _section(done.stdout, "## Working state")
+
+
+def test_a_bd_that_ran_out_of_time_is_recorded_as_a_timeout(world: World) -> None:
+    world.hang("bd")
+    done, _ = world.run(NX_CONTINUATION_BUDGET_S="5")
+    rows = [json.loads(ln.removeprefix("continuation-child ")) for ln in done.stderr.splitlines()
+            if ln.startswith("continuation-child ")]
+    assert [r["rc"] for r in rows if r["cmd"] == "bd list" and "rc" in r] == ["timeout"], done.stderr
 
 
 def test_a_budgeted_run_first_says_when_its_body_began(world: World) -> None:

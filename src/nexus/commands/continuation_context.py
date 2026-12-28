@@ -51,6 +51,10 @@ FOR_ENV: str = "NX_CONTINUATION_FOR"
 _MARGIN_S: float = 1.0
 #: With less than this to spend, a child is not started.
 _FLOOR_S: float = 0.2
+#: A git read gets this much whatever the budget says: the reads take milliseconds and are the working state itself, so a
+#: command that began late still delivers them. Together they take no more than the total past the budget.
+_GIT_MIN_S: float = 1.5
+_GIT_MIN_TOTAL_S: float = 3.0
 _SKIPPED: str = "- (skipped: the time budget ran out)"
 
 
@@ -88,6 +92,7 @@ class _Run:
         self.started = time.monotonic()
         self.timings: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._git_spare = _GIT_MIN_TOTAL_S
         if budget_s is not None:
             # Wall clock, for the caller: it knows when it spawned the command, so the difference is the startup.
             click.echo(f'continuation-started {{"at":{time.time():.3f}}}', err=True)
@@ -95,13 +100,18 @@ class _Run:
     def _elapsed(self) -> float:
         return time.monotonic() - self.started
 
-    def timeout(self, cap: float | None = None) -> float | None:
-        """Seconds the next child may take, at most *cap* (the preambles' own bound by default); ``None`` without a
-        budget. Raises :class:`_OutOfTime` when the budget cannot pay for a child."""
+    def _left(self) -> float:
+        """What the budget has for a child, the margin kept back."""
+        assert self.budget_s is not None
+        return self.budget_s - _MARGIN_S - self._elapsed()
+
+    def timeout(self, cap: float | None = None, floor: float = 0.0) -> float | None:
+        """Seconds the next child may take, at most *cap* (the preambles' own bound by default) and at least *floor*;
+        ``None`` without a budget. Raises :class:`_OutOfTime` when there is not enough for a child."""
         if self.budget_s is None:
             return None
         cap = command_context._PREAMBLE_TIMEOUT if cap is None else cap
-        left = min(cap, self.budget_s - _MARGIN_S - self._elapsed())
+        left = max(floor, min(cap, self._left()))
         if left < _FLOOR_S:
             raise _OutOfTime(_SKIPPED)
         return round(left, 1)
@@ -115,9 +125,11 @@ class _Run:
 
     def __call__(self, label: str, cmd: list[str], **kwargs: object) -> str:
         """``command_context._check_output(cmd)`` inside the budget. *label* names the child in the timing lines."""
-        timeout = self.timeout()
+        floor = min(_GIT_MIN_S, self._git_spare) if label.startswith("git ") else 0.0
+        timeout = self.timeout(floor=floor)
         if timeout is None:
             return command_context._check_output(cmd, **kwargs)
+        on_the_floor = self._left() < floor
         start = self._elapsed()
         self._report(label, start)
         rc: int | str = "error"
@@ -134,6 +146,8 @@ class _Run:
             rc = exc.returncode
             raise
         finally:
+            if on_the_floor:  # git reads run one after another, so nothing else is taking from it
+                self._git_spare -= self._elapsed() - start
             self._report(label, start, finish=round(self._elapsed(), 3), rc=rc)
 
     def bd(self, label: str, heading: str, block: Callable[[float | None, Callable[[int | str], None]], list[str]]) -> list[str]:

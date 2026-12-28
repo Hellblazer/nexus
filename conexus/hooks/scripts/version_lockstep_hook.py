@@ -110,6 +110,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _cli_lookup  # noqa: E402 -- must follow the sys.path insert
 import _exec_path  # noqa: E402 -- must follow the sys.path insert
 import _interpreter  # noqa: E402 -- must follow the sys.path insert
+import _run_tree  # noqa: E402 -- must follow the sys.path insert
 
 _interpreter.reexec_if_needed()
 
@@ -396,10 +397,9 @@ def read_cli_version() -> str | None:
     if exe is None:
         return None
     try:
-        proc = subprocess.run(
+        proc = _run_tree.run(
             [exe, "--version"],
-            # nx writes UTF-8 to its pipes on Windows (nexus.cli reconfigures at import).
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            # nx writes UTF-8 to its pipes on Windows (nexus.cli reconfigures at import); run() reads UTF-8.
             timeout=_CLI_VERSION_TIMEOUT_S,
             # A hook inherits Claude Code's stdin: never let the child read it.
             stdin=subprocess.DEVNULL,

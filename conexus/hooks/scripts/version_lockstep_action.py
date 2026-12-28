@@ -110,6 +110,7 @@ import _append_atomic  # noqa: E402 -- must follow the sys.path insert
 import _cli_lookup  # noqa: E402 -- must follow the sys.path insert
 import _endpoint_resolve  # noqa: E402 -- must follow the sys.path insert
 import _exec_path  # noqa: E402 -- must follow the sys.path insert
+import _run_tree  # noqa: E402 -- must follow the sys.path insert
 
 which_off_cwd = _exec_path.which_off_cwd
 
@@ -368,6 +369,10 @@ def uv_receipt_present() -> bool:
     return receipt.is_file()
 
 
+#: Seconds ``nx --version`` may take.
+_NX_VERSION_TIMEOUT_S = 15
+
+
 def installed_nx_version() -> str | None:
     """Return the installed CLI version parsed from ``nx --version``.
 
@@ -378,13 +383,12 @@ def installed_nx_version() -> str | None:
     if nx is None:
         return None
     try:
-        out = subprocess.run(
-            [nx, "--version"],
-            # nx writes UTF-8 to its pipes on Windows (nexus.cli reconfigures at import).
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=True,
-        )
+        out = _run_tree.run([nx, "--version"], timeout=_NX_VERSION_TIMEOUT_S)
     except (subprocess.SubprocessError, OSError) as exc:
         debug(f"`nx --version` failed: {exc}")
+        return None
+    if out.returncode != 0:
+        debug(f"`nx --version` exited {out.returncode}")
         return None
     m = _VERSION_RE.search(out.stdout)
     return m.group(1) if m else None

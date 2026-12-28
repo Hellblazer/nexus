@@ -1200,7 +1200,7 @@ class TestVersionParsing:
                 returncode = 0
             return R()
 
-        setattr_in(monkeypatch, mod, "subprocess.run", fake_run)
+        setattr_in(monkeypatch, mod, "_run_tree.run", fake_run)
         monkeypatch.setattr(mod, "resolve_nx", lambda: "/usr/bin/nx")
         assert mod.installed_nx_version() == "5.7.0"
 

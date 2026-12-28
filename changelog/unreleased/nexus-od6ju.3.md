@@ -10,3 +10,6 @@
 - **On Windows the compaction hook gets control back when its time limit on `nx` expires** (nexus-od6ju.3). Ending an
   installed `nx` there ended its launcher only, and the hook then waited for the `python.exe` behind it, which still held
   the output pipes. The hook now ends the whole process tree and bounds the read that follows.
+- **The other hook probes of `nx` end at their time limit on Windows too** (nexus-od6ju.3): the settings-command check,
+  and the version checks of the version-lockstep hook and its action. Ending the tree now happens inside the limit the
+  hook asked for, and what a command had written is kept when something still holds its output.
