@@ -50,6 +50,12 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/hooks.json` — nexus-tkk8s.3, `continuation-check` runs on a resume as well as a startup, in its own group.
 - `conexus/commands/continuation.md` — nexus-tkk8s.3, says resuming the writing session checks the file.
 - `conexus/README.md` — nexus-tkk8s.3, the hook table row for the resume check.
+- `conexus/hooks/scripts/compact_checkpoint.py` — nexus-od6ju.3, the PreCompact checkpoint keeps the sections that arrived, names the missing ones, passes the continuation command a budget and deadline, and logs per-child timings.
+- `conexus/hooks/scripts/_continuation_state.py` — nexus-od6ju.3, new: reads the continuation command's partial output, timings and present/missing sections for the checkpoint.
+- `conexus/hooks/scripts/_run_tree.py` — nexus-od6ju.3, new: runs nx and ends its whole process tree at the limit (taskkill /T on Windows), keeping output that arrived.
+- `conexus/hooks/scripts/settings_notice.py` — nexus-od6ju.3, its `nx settings --help` probe runs through _run_tree so it ends at its limit on Windows.
+- `conexus/hooks/scripts/version_lockstep_hook.py` — nexus-od6ju.3, its `nx --version` probe runs through _run_tree.
+- `conexus/hooks/scripts/version_lockstep_action.py` — nexus-od6ju.3, its `nx --version` probe runs through _run_tree.
 
 ## Deferred to the next client release
 
