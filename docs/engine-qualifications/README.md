@@ -99,6 +99,7 @@ start, and each tag's run has its own 30 days.
 | `engine-service-v1.0.0` | Failed qualification on engine bugs (T2 `nexus` memory 64692 and 64670; negative manifest 64696). Draft 495265374 stays unpublished. Superseded by `engine-service-v1.0.1`. |
 | `engine-service-v1.0.1` | Failed qualification: the session-token mint replayed an upsert after a lost commit acknowledgement (nexus-lyfv5). Draft 495715358 stays unpublished. Superseded by `engine-service-v1.0.2`. |
 | `engine-service-v1.0.2` | Held, in qualification. Draft 496200722. |
+| `engine-service-v1.0.4` | Published 2026-12-26 without a held draft, so the promotion gate never read it. Qualified afterwards on linux-arm64 only; Sam accepted known findings K1 to K20 on 2026-12-28 (nexus-bif8p). Record: `engine-service-v1.0.4/`. |
 
 When the successor changes, also move `PG17_SOURCE_TAG` in
 `src/nexus/daemon/pg_bundle_source.py` and the test that pins its signing
