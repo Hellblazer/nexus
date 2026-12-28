@@ -10,10 +10,12 @@ read from the two processes and not from a clock.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -61,6 +63,8 @@ class HookRun:
         self.hooks_dir.mkdir(exist_ok=True)
         _install_hook(self.hooks_dir, "post-commit")
         self.log = self.home / ".config" / "nexus" / "index.log"
+        #: A hook ran and its stand-in may still be blocked on the gate.
+        self.may_be_blocked = False
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True)
@@ -72,11 +76,13 @@ class HookRun:
         except OSError:
             return False
         os.close(fd)
+        self.may_be_blocked = False
         return True
 
     def run(self, shell: str, cwd: Path | None = None) -> tuple[int, str, str]:
         """Run the installed hook as git would, capturing its output: a child still holding the pipes, or a hook that
         waits for ``nx``, does not return."""
+        self.may_be_blocked = True
         proc = subprocess.Popen(
             [shell, str(self.hooks_dir / "post-commit")], cwd=cwd or self.repo, env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -97,9 +103,18 @@ class HookRun:
         return self.started.read_text().strip()
 
 
+@pytest.fixture()
+def hook(tmp_path: Path) -> Iterator[HookRun]:
+    """A :class:`HookRun` that leaves no stand-in blocked behind it, however the test ended."""
+    run = HookRun(tmp_path)
+    yield run
+    if run.may_be_blocked:
+        with contextlib.suppress(pytest.fail.Exception):   # no stand-in ever started: nothing to release
+            settle(lambda: not run.release(), 5.0)
+
+
 @pytest.mark.parametrize("shell", SHELLS)
-def test_the_hook_detaches_the_indexer_and_logs_on_an_account_with_no_config_dir(tmp_path: Path, shell: str) -> None:
-    hook = HookRun(tmp_path)
+def test_the_hook_detaches_the_indexer_and_logs_on_an_account_with_no_config_dir(hook: HookRun, shell: str) -> None:
     rc, out, err = hook.run(shell)
     assert (rc, out, err) == (0, "", "")
     assert "stand-in finished" not in hook.log.read_text(), "the hook returned before nx did"
@@ -109,19 +124,20 @@ def test_the_hook_detaches_the_indexer_and_logs_on_an_account_with_no_config_dir
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_a_log_that_cannot_be_written_does_not_stop_the_indexer(tmp_path: Path, shell: str) -> None:
-    hook = HookRun(tmp_path)
+def test_a_log_that_cannot_be_written_does_not_stop_the_indexer(hook: HookRun, shell: str) -> None:
     (hook.home / ".config").write_text("a file where the directory would go")
     assert hook.run(shell) == (0, "", "")
     assert hook.finish_indexer().startswith("index repo ")
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_a_linked_worktree_skip_is_recorded_on_an_account_with_no_config_dir(tmp_path: Path, shell: str) -> None:
-    hook = HookRun(tmp_path)
+def test_a_linked_worktree_skip_is_recorded_on_an_account_with_no_config_dir(
+    hook: HookRun, tmp_path: Path, shell: str,
+) -> None:
     linked = tmp_path / "linked"
     hook.git("worktree", "add", "-q", "-b", "side", str(linked))
     shutil.rmtree(hook.home / ".config", ignore_errors=True)   # `worktree add` itself may have run a hook
     assert hook.run(shell, cwd=linked) == (0, "", "")
     assert "SKIPPED (linked worktree" in hook.log.read_text()
     assert not hook.started.exists()
+    hook.may_be_blocked = False   # the skip starts no stand-in
