@@ -8,7 +8,8 @@ to are actually reachable. When everything works, emits NOTHING
 (silent on healthy hosts). When something is missing or broken,
 emits a "## nx Preflight: FAILED" marker that names the gap and
 tells the model the conexus routing guidance is unsafe in this
-session.
+session. When nx is there and does not answer in time, emits a "## nx
+Preflight: SLOW" note instead: a slow start is not a missing tool.
 
 Why a marker rather than gating the SKILL itself: skills are
 loaded by Claude Code's plugin manager from the marketplace, not
@@ -61,7 +62,7 @@ pins ``source.ref`` to a release tag -- see ``conexus/PENDING_RELEASE.md``.
 No caller branches on this verb's exit code; ``entry.main`` forces 0 for
 every verb.
 
-**Windows skips the nx spawn when it would prove nothing (nexus-3cydr).** On
+**No nx spawn when it would prove nothing (nexus-3cydr).** On
 Windows :func:`nexus.util.nx_argv.nx_argv` runs this venv's own interpreter
 with ``-m nexus.cli``, not the ``nx`` on PATH, so the probe re-imports the
 whole CLI in the install that is already running this verb and cannot see a
@@ -71,12 +72,24 @@ cancelled in a new user's first session (and past 3 s the probe would have
 reported nx unreachable when it was not). So on Windows the check is what the
 skills actually need: ``nx`` resolves on PATH. When it resolves beside the
 ``nx-hook`` running this verb it is the same install, and nothing is spawned;
-when it resolves elsewhere, that ``nx`` is probed. POSIX is unchanged.
+when it resolves elsewhere, that ``nx`` is probed.
+
+macOS and Linux do this only in a cloud session (``CLAUDE_CODE_REMOTE``), where a
+cold container ran past the 3 s probe at session start while nx worked, and the
+session was told not to use Nexus at all. A local session probes its ``nx``, so
+an install that no longer runs is still reported. "The same install" follows the
+links: ``~/.local/bin`` may hold links into the tool's own ``bin``, and an
+unrelated ``nx`` may share the link directory, so only two programs that end up
+in one ``bin`` are one install. So are the shim nexus writes to ``~/.local/bin``
+(:func:`nexus._install.layout_core.render_shim`) when its ``current`` pointer
+leads to the running verb's ``bin``, and a wrapper script that names the ``nx``
+in that ``bin`` outside a comment.
 """
 from __future__ import annotations
 
 import ntpath
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -111,6 +124,44 @@ def _same_dir(a: str, b: str) -> bool:
     return bool(a and b) and ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
 
 
+#: The two lines of the generated ``nx`` shim (``layout_core.render_shim``) that say what it runs.
+_SHIM_POINTER = re.compile(rb'^NX_GEN="\$\(readlink "([^"\n]+)"\)"', re.MULTILINE)
+_SHIM_EXEC = re.compile(rb'^exec "\$NX_GEN/bin/nx" "\$@"$', re.MULTILINE)
+
+
+def _starts_install(nx: str, bin_dir: str) -> bool:
+    """Whether *nx* is the ``nx`` of *bin_dir*: a link into it, the file itself, the generated shim whose pointer leads
+    there, or a script that names it (a wrapper that sets something up and then runs the real one)."""
+    if os.path.dirname(os.path.realpath(nx)) == bin_dir:
+        return True
+    try:
+        with open(nx, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    if not head.startswith(b"#!"):
+        return False
+    pointer = _SHIM_POINTER.search(head)
+    if pointer and _SHIM_EXEC.search(head):
+        return os.path.realpath(os.path.join(os.fsdecode(pointer[1]), "bin")) == bin_dir
+    code = b"\n".join(line for line in head.splitlines() if not line.lstrip().startswith(b"#"))
+    named = re.escape(os.fsencode(os.path.join(bin_dir, "nx")))
+    return re.search(named + rb"(?![\w.-])", code) is not None
+
+
+def _nx_status_posix() -> "_ToolStatus":
+    from nexus.util.cloud_session import is_cloud_session  # noqa: PLC0415 - stdlib-only, a few microseconds
+    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
+
+    name = "nx (conexus CLI)"
+    if is_cloud_session():
+        nx = _which("nx")
+        launched = sys.argv[0] if sys.argv and os.path.isabs(sys.argv[0]) else _which("nx-hook")
+        if nx and launched and _starts_install(nx, os.path.dirname(os.path.realpath(launched))):
+            return _ToolStatus(name=name, available=True, detail="same install as nx-hook", install_hint="")
+    return _probe(name, nx_argv("--version"))
+
+
 def _nx_status_windows() -> "_ToolStatus":
     name = "nx (conexus CLI)"
     nx = _which("nx")
@@ -127,6 +178,8 @@ class _ToolStatus:
     available: bool
     detail: str
     install_hint: str
+    #: The program is there and did not answer in time. Not a failure: it may only be starting slowly.
+    slow: bool = False
 
 
 def _probe(name: str, args: list[str], timeout: float = 3.0) -> _ToolStatus:
@@ -151,7 +204,7 @@ def _probe(name: str, args: list[str], timeout: float = 3.0) -> _ToolStatus:
     except subprocess.TimeoutExpired:
         return _ToolStatus(
             name=name, available=False,
-            detail=f"hung > {timeout:.0f}s", install_hint="",
+            detail=f"no answer within {timeout:.0f} s", install_hint="", slow=True,
         )
     except OSError as exc:
         return _ToolStatus(
@@ -222,12 +275,13 @@ def run(payload: dict | None) -> HookResult:
     """Run the preflight checks. Reads *payload* for its ``cwd`` alone (the beads check); this verb never reads
     stdin, exactly as the original script never did.
     """
-    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
-
-    nx_status = (
-        _nx_status_windows() if _platform() == "win32"
-        else _probe("nx (conexus CLI)", nx_argv("--version"))
-    )
+    nx_status = _nx_status_windows() if _platform() == "win32" else _nx_status_posix()
+    if nx_status.slow:
+        return HookResult(stdout=(
+            "## nx Preflight: SLOW\n\n"
+            f"The nx CLI gave {nx_status.detail} at startup. It may only be starting slowly. "
+            "Run ``nx --version`` once before relying on it. The Nexus MCP tools were not checked.\n"
+        ))
     checks = [nx_status]
     # bd is checked, and named in the FAILED marker, only where the project has beads (nexus-sby49.4): a user with no
     # `.beads/` is not told about a tool they do not use.
@@ -252,8 +306,8 @@ def run(payload: dict | None) -> HookResult:
     out.append(
         "The nx CLI is not reachable in this session. The "
         "conexus routing guidance below is INACTIVE: "
-        "any tool path that starts with ``nx ...`` or "
-        "``mcp__plugin_conexus_nexus__*`` will fail. Fall back to "
+        "any tool path that starts with ``nx ...`` will fail. The "
+        "Nexus MCP tools were not checked. Fall back to "
         "direct ``Read`` / ``Grep`` / ``Glob`` for code "
         "exploration; do NOT attempt to invoke conexus skills "
         "(``/conexus:strategic-planning``, ``/conexus:brainstorming-gate``, "
