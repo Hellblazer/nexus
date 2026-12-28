@@ -45,7 +45,7 @@ def _cloud_copy_lines(path: Path, nonce: str, repo: str) -> tuple[str, ...]:
     if (os.environ.get("CLAUDE_CODE_REMOTE") or "").strip().lower() not in ("true", "1"):
         return ()
     title = f"continuation-{time.strftime('%Y-%m-%d', time.gmtime())}-{nonce[:8]}"
-    entry = f"--project {shlex.quote(f'{repo}_active')} --title {title}"
+    project = shlex.quote(f"{repo}_active")
     days = int(continuation.KEEP_S // (24 * 3600))
     return (
         "",
@@ -53,11 +53,11 @@ def _cloud_copy_lines(path: Path, nonce: str, repo: str) -> tuple[str, ...]:
         "",
         "This is a cloud session: no other session can read the target file. After writing it, store a copy:",
         "",
-        f"    nx memory put - {entry} --ttl {days}d < {shlex.quote(str(path))}",
+        f"    nx memory put - --title {title} --project {project} --ttl {days}d < {shlex.quote(str(path))}",
         "",
         "The next session reads it with this. Give the user this command, not `cat <Target file>`, once the copy is stored:",
         "",
-        f"    nx memory get {entry}",
+        f"    nx memory get --project {project} --title {title}",
     )
 
 
