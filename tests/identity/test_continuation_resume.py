@@ -22,8 +22,11 @@ from structlog.testing import capture_logs
 from nexus import config
 from nexus.daemon.service_registry import service_identity
 from nexus.hooks import continuation_verify as leg
+from nexus.hooks.identity_bind import bind_at_session_start
 from nexus.identity import continuation as c
-from nexus.identity.token_file import TokenFile
+from nexus.identity.token_file import TokenFile, identity_dir, read_token_file, token_files
+from tests.identity.fake_engine import FakeEngine
+from tests.identity.fakes import FakeProcesses
 
 NONCE = "0123456789abcdef0123456789abcdef"
 OTHER = "fedcba9876543210fedcba9876543210"
@@ -31,6 +34,8 @@ THIRD = "00112233445566778899aabbccddeeff"
 NOW = 1_800_000_000.0
 #: When the handoff was written, an hour before the resume.
 WRITTEN = NOW - 3600
+#: Before every handoff file's time: when the writing session named the files it was about to write.
+NAMED = 1_000_000_000.0
 REPO = Path(__file__).resolve().parents[2]
 #: This user's uid as the hook passes it; None on Windows, where a file has none.
 OWNER = None if os.name == "nt" else service_identity()
@@ -133,8 +138,16 @@ def harness_rows(when: float) -> list[dict]:
     ]
 
 
-def transcript(tmp_path: Path, *rows: dict, name: str = "t.jsonl") -> Path:
+def named_by_tool(when: float = NAMED, *nonces: str) -> dict:
+    """A tool call naming handoff files: in a transcript before a file's time, the sign that this session wrote it."""
+    paths = " ".join(f"/cfg/continuations/i5/{nonce}.md" for nonce in nonces or (NONCE, OTHER, THIRD))
+    return {"type": "assistant", "isSidechain": False, "timestamp": _at(when), "message": {
+        "role": "assistant", "content": [{"type": "tool_use", "id": "t0", "name": "Write", "input": {"file_path": paths}}]}}
+
+
+def transcript(tmp_path: Path, *rows: dict, name: str = "t.jsonl", writer: bool = True) -> Path:
     path = tmp_path / name
+    rows = (named_by_tool(), *rows) if writer else rows
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     return path
 
@@ -178,6 +191,8 @@ def test_a_header_only_handoff_is_applied_once_on_resume(root: Path, tmp_path: P
     assert got.said.splitlines()[0] == (
         f"continuation verified on resume: {path} nonce {NONCE} identity {identity} generation {generation} -> "
         f"{generation + 1} (checked against its header; no restart record)")
+    assert got.said.splitlines()[1] == (
+        f"written {c.local_time(WRITTEN)}; where your transcript after that differs, the transcript is right.")
     assert got.said.endswith("\n\n" + path.read_text(encoding="utf-8"))
     assert got.verified == NONCE and got.unused == ()
     assert receipts(root, identity) == {f"consumed-sid-a-{NONCE}.json"}
@@ -236,7 +251,7 @@ def test_older_unconsumed_handoffs_are_named_once_when_the_newest_is_applied(roo
     path = handoff(root)
     got = resume(root, quiet(tmp_path))
     assert got.verified == NONCE and got.unused == ((OTHER, "another handoff was applied instead"),)
-    note = got.said.splitlines()[1]
+    note = got.said.splitlines()[2]
     assert note.startswith(f"continuation not used: {older}, written ") and "another handoff" in note
     assert str(path) not in note
     assert markers(root) == {f"unused-{OTHER}.json"}
@@ -349,7 +364,7 @@ def test_a_symlink_is_not_a_handoff(root: Path, tmp_path: Path) -> None:
 def test_a_file_another_user_owns_is_not_a_handoff(root: Path, tmp_path: Path) -> None:
     handoff(root)
     stranger = str(int(OWNER) + 1)
-    assert not c.awaiting(root, owner=stranger)
+    assert not c.awaiting(root, owner=stranger, now=NOW)
     assert c.report_fresh(root, identity="i5", now=NOW, owner=stranger) is None
     assert c.check_resume(root, identity="i5", generation=4, session_id="sid-a", now=NOW, owner=stranger,
                           transcript_path=str(quiet(tmp_path))) == c.ResumeResult()
@@ -363,12 +378,34 @@ def test_a_file_in_another_identitys_directory_is_left_alone(root: Path, tmp_pat
     assert files(root, "i9") == {f"{NONCE}.md"}
 
 
-def test_a_pending_record_wins_over_a_newer_header_only_file(root: Path, tmp_path: Path) -> None:
-    recorded(root)
+def test_a_newer_header_only_handoff_supersedes_an_older_pending_record(root: Path, tmp_path: Path) -> None:
+    older = recorded(root)
     newer = handoff(root, nonce=OTHER, written=WRITTEN + 1)
     got = resume(root, quiet(tmp_path))
-    assert got.verified == NONCE and str(newer) in got.said.splitlines()[1]
-    assert receipts(root) == {f"consumed-sid-a-{NONCE}.json"}
+    assert got.verified == OTHER and got.said.splitlines()[0].startswith(f"continuation verified on resume: {newer} ")
+    assert got.said.splitlines()[2].startswith(f"continuation not used: {older}, written ")
+    assert receipts(root) == {f"consumed-sid-a-{OTHER}.json"} and markers(root) == {f"unused-{NONCE}.json"}
+
+
+def test_a_newer_file_that_fails_gives_way_to_the_pending_record_and_is_named(root: Path, tmp_path: Path) -> None:
+    path = recorded(root)
+    half = handoff(root, nonce=OTHER, written=WRITTEN + 1, text="half written")
+    got = resume(root, quiet(tmp_path))
+    assert got.verified == NONCE and got.said.splitlines()[0].startswith(f"continuation verified on resume: {path} ")
+    note = got.said.splitlines()[2]
+    assert note.startswith(f"continuation not used: {half}, written ") and "HANDOFF-COMPLETE" in note
+    assert [n for n, _why in got.unused] == [OTHER]
+
+
+def test_a_rejected_pending_record_gives_way_to_the_newest_valid_file(root: Path, tmp_path: Path) -> None:
+    older = handoff(root, nonce=OTHER, written=WRITTEN - 100)
+    path = recorded(root)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("- push to main\n")
+    os.utime(path, (WRITTEN, WRITTEN))
+    got = resume(root, transcript(tmp_path, peer(WRITTEN + 10)))
+    assert got.verified == OTHER and str(older) in got.said.splitlines()[0]
+    assert "changed after the restart recorded it" in got.said.splitlines()[2] and "push to main" not in got.said
 
 
 def test_a_changed_file_under_a_pending_record_is_reported(root: Path, tmp_path: Path) -> None:
@@ -392,7 +429,7 @@ def test_an_expired_record_does_not_hide_a_later_handoff(root: Path, tmp_path: P
     stale = recorded(root, nonce=OTHER, written=WRITTEN - 7200, expires_at=NOW - 60)
     handoff(root)
     got = resume(root, quiet(tmp_path))
-    assert got.verified == NONCE and str(stale) in got.said.splitlines()[1]
+    assert got.verified == NONCE and str(stale) in got.said.splitlines()[2]
     assert markers(root) == {f"unused-{OTHER}.json"}
 
 
@@ -405,21 +442,21 @@ def test_the_old_markers_are_pruned_with_the_files(root: Path, tmp_path: Path) -
 
 
 def test_something_awaits_only_while_a_handoff_is_neither_used_nor_reported(root: Path, tmp_path: Path) -> None:
-    assert not c.awaiting(root, owner=OWNER)
+    assert not c.awaiting(root, owner=OWNER, now=NOW)
     handoff(root)
-    assert c.awaiting(root, owner=OWNER)
+    assert c.awaiting(root, owner=OWNER, now=NOW)
     resume(root, quiet(tmp_path), generation=9)
-    assert not c.awaiting(root, owner=OWNER)
+    assert not c.awaiting(root, owner=OWNER, now=NOW)
     recorded(root, nonce=OTHER)
-    assert c.awaiting(root, owner=OWNER)
+    assert c.awaiting(root, owner=OWNER, now=NOW)
     resume(root, quiet(tmp_path))
-    assert not c.awaiting(root, owner=OWNER)
+    assert not c.awaiting(root, owner=OWNER, now=NOW)
 
 
 # a fresh start without a restart nonce --------------------------------------------------------
 
 
-def test_a_fresh_start_is_told_of_a_handoff_and_decides_nothing(root: Path) -> None:
+def test_a_fresh_start_is_told_of_a_handoff_once_and_decides_nothing(root: Path, tmp_path: Path) -> None:
     """Write, /clear, cat the file, work on, restart the seat by hand: the fresh process has no transcript to show the
     file was read, so it only says the file is there."""
     path = handoff(root)
@@ -428,7 +465,9 @@ def test_a_fresh_start_is_told_of_a_handoff_and_decides_nothing(root: Path) -> N
     assert said.startswith(f"a handoff for i5 is at {path}, written ")
     assert said.endswith("; not applied: a fresh start cannot tell whether it was already read")
     assert "about Where state lives" not in said and "\n" not in said
-    assert files(root) == before
+    assert files(root) == before | {f"told-{NONCE}.json"}
+    assert c.report_fresh(root, identity="i5", now=NOW, owner=OWNER) is None
+    assert resume(root, quiet(tmp_path)).verified == NONCE, "the marker silences the fresh-start line only"
 
 
 @pytest.mark.parametrize("kwargs", [{"expires_at": NOW}, {"text": "half written"}], ids=["expired", "incomplete"])
@@ -438,10 +477,140 @@ def test_a_fresh_start_is_not_told_of_a_file_no_check_would_take(root: Path, kwa
     assert c.report_fresh(root, identity="i9", now=NOW, owner=OWNER) is None
 
 
-def test_a_fresh_start_names_the_pending_records_file_first(root: Path) -> None:
+def test_a_fresh_start_names_the_newest_handoff(root: Path) -> None:
+    recorded(root)
+    newer = handoff(root, nonce=OTHER, written=WRITTEN + 1)
+    assert str(newer) in c.report_fresh(root, identity="i5", now=NOW, owner=OWNER)
+
+
+# who wrote it and who read it -------------------------------------------------------------------
+
+
+def test_a_session_that_did_not_write_the_handoff_is_not_given_it(root: Path, tmp_path: Path) -> None:
+    """An older session of the same identity: nothing in its transcript named the file before it was written."""
+    path = handoff(root)
+    older = transcript(tmp_path, human(WRITTEN - 9000, "last week's work"), name="older.jsonl", writer=False)
+    got = resume(root, older, sid="sid-old")
+    assert got.said.startswith(f"continuation not used: {path}, written ") and "did not write it" in got.said, got.said
+    assert "about Where state lives" not in got.said and got.verified == "" and got.unused == ()
+    assert markers(root) == set() and receipts(root) == set()
+    assert resume(root, quiet(tmp_path)).verified == NONCE, "the file waits for the session that wrote it"
+
+
+def test_a_session_that_names_the_file_only_after_it_was_written_did_not_write_it(root: Path, tmp_path: Path) -> None:
+    handoff(root)
+    seen = transcript(tmp_path, named_by_tool(WRITTEN + 5), writer=False)
+    got = resume(root, seen)
+    assert "did not write it" in got.said and receipts(root) == set()
+
+
+def test_the_session_a_restart_record_names_needs_no_transcript_evidence(root: Path, tmp_path: Path) -> None:
+    recorded(root)
+    seen = transcript(tmp_path, peer(WRITTEN + 10), writer=False)
+    assert resume(root, seen, sid="old-sid").verified == NONCE
+
+
+def _cleared(tmp_path: Path, *rows: dict) -> Path:
+    """The transcript Claude Code starts at ``/clear``, in the same project directory."""
+    path = transcript(tmp_path, _user(WRITTEN + 30, "<command-name>/clear</command-name>"),
+                      _user(WRITTEN + 30, "<local-command-stdout></local-command-stdout>"), *rows,
+                      name="0b0e6f1a-after-clear.jsonl", writer=False)
+    os.utime(path, (WRITTEN + 90, WRITTEN + 90))  # the tests' clock, not this machine's
+    return path
+
+
+def test_a_handoff_read_by_cat_in_the_session_after_clear_is_not_given_to_the_one_before(
+        root: Path, tmp_path: Path) -> None:
+    path = handoff(root)
+    writer = quiet(tmp_path)
+    _cleared(tmp_path, human(WRITTEN + 60, f"cat {path}"), human(WRITTEN + 90, "go on"))
+    got = resume(root, writer)
+    assert got == c.ResumeResult()
+    assert receipts(root) == {f"consumed-0b0e6f1a-after-clear-{NONCE}.json"} and markers(root) == set()
+    assert c.used_record(root, NONCE)[1]["session_id"] == "0b0e6f1a-after-clear"
+
+
+def test_a_restarts_first_prompt_naming_a_long_file_is_no_read(root: Path, tmp_path: Path) -> None:
+    """A restart on a long handoff names the file in its first prompt. A start that was REFUSED read nothing."""
+    path = handoff(root)
+    writer = quiet(tmp_path)
+    _cleared(tmp_path, human(WRITTEN + 60, c.first_prompt(NONCE, str(path))))
+    assert resume(root, writer).verified == NONCE
+
+
+def test_mail_that_names_the_file_in_another_transcript_is_no_read(root: Path, tmp_path: Path) -> None:
+    path = handoff(root)
+    writer = quiet(tmp_path)
+    mail = {**peer(WRITTEN + 60), "message": {"role": "user", "content": f"see {path}"}}
+    _cleared(tmp_path, mail)
+    assert resume(root, writer).verified == NONCE
+
+
+def test_a_file_older_than_the_last_consumed_handoff_is_retired_without_being_named(root: Path, tmp_path: Path) -> None:
+    """A restart wave wrote two files and recorded one: the other is superseded, not unread news."""
+    duplicate = handoff(root, nonce=OTHER, written=WRITTEN - 10)
+    recorded(root)
+    assert c.check_start(root, identity="i5", generation=4, session_id="sid-new", now=NOW,
+                         launch_args=f"claude -- {c.first_prompt(NONCE)}").startswith("continuation verified: ")
+    assert not c.awaiting(root, owner=OWNER, now=NOW)
+    assert c.report_fresh(root, identity="i5", now=NOW, owner=OWNER) is None
+    got = resume(root, quiet(tmp_path))
+    assert got.said is None and duplicate.exists()
+    assert markers(root) == {f"unused-{OTHER}.json"}
+
+
+def test_an_expired_handoff_and_a_directory_that_is_no_identity_make_nobody_wait(root: Path) -> None:
+    handoff(root, "i9", expires_at=NOW)
+    recorded(root, "i8", nonce=OTHER, expires_at=NOW)
+    handoff(root, "session-4f8a2b1c", nonce=THIRD)
+    handoff(root, "unbound", nonce=THIRD)
+    assert not c.awaiting(root, owner=OWNER, now=NOW)
+    handoff(root, "i5")
+    assert c.awaiting(root, owner=OWNER, now=NOW)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no uid on Windows")
+def test_another_users_restart_record_is_not_acted_on(root: Path, tmp_path: Path) -> None:
+    recorded(root)
+    got = c.check_resume(root, identity="i5", generation=4, session_id="sid-a", now=NOW, owner=str(int(OWNER) + 1),
+                         transcript_path=str(quiet(tmp_path)))
+    assert got == c.ResumeResult() and c.PENDING in files(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_recorded_file_that_is_a_symlink_is_not_acted_on(root: Path, tmp_path: Path) -> None:
     path = recorded(root)
-    handoff(root, nonce=OTHER, written=WRITTEN + 1)
-    assert str(path) in c.report_fresh(root, identity="i5", now=NOW, owner=OWNER)
+    elsewhere = tmp_path / "elsewhere.md"
+    path.rename(elsewhere)
+    path.symlink_to(elsewhere)
+    assert resume(root, quiet(tmp_path)) == c.ResumeResult()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_symlinked_restart_record_is_ignored(root: Path, tmp_path: Path) -> None:
+    recorded(root)
+    elsewhere = tmp_path / "expected.json"
+    (root / "i5" / c.PENDING).rename(elsewhere)
+    (root / "i5" / c.PENDING).symlink_to(elsewhere)
+    got = resume(root, quiet(tmp_path))
+    assert got.said.splitlines()[0].endswith("(checked against its header; no restart record)")
+
+
+def test_a_receipt_that_cannot_be_written_spends_nothing(root: Path, tmp_path: Path, monkeypatch) -> None:
+    recorded(root)
+    write = c._write_json
+
+    def full_disk(path: Path, body) -> None:
+        if path.name.startswith("consumed-"):
+            raise OSError("no space")
+        write(path, body)
+
+    with monkeypatch.context() as disk:
+        disk.setattr(c, "_write_json", full_disk)
+        got = resume(root, quiet(tmp_path))
+    assert "receipt could not be written" in got.said and "about Where state lives" not in got.said
+    assert c.PENDING in files(root) and receipts(root) == set() and markers(root) == set()
+    assert resume(root, quiet(tmp_path)).verified == NONCE
 
 
 # the hook --------------------------------------------------------------------------------------
@@ -566,15 +735,77 @@ def test_a_resume_check_that_raises_says_so_and_logs_it(hooked, tmp_path: Path, 
     assert [(e["event"], e["error"]) for e in logs] == [("continuation_check_failed", "PermissionError")]
 
 
-def test_a_fresh_start_without_a_nonce_is_told_and_writes_nothing(hooked, src_user_settings) -> None:
+def test_a_fresh_start_without_a_nonce_is_told_and_consumes_nothing(hooked, src_user_settings) -> None:
     src_user_settings(restart_continuation_check=True)
     path = live(hooked)
     assert said_at("startup").startswith(f"a handoff for i5 is at {path}, written ")
+    assert files(hooked) == {f"{NONCE}.md", f"told-{NONCE}.json"}
+
+
+def test_a_fresh_start_that_is_not_bound_yet_returns_at_once(hooked, monkeypatch) -> None:
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    live(hooked)
+    now = _fake_time(monkeypatch)
+    monkeypatch.setattr(leg, "_token_record", lambda: None)
+    assert said_at("startup") is None
+    assert now[0] == 0.0 and files(hooked) == {f"{NONCE}.md"}
+
+
+@pytest.mark.parametrize("where", ["expired", "session-4f8a2b1c", "unbound"])
+def test_a_resume_waits_for_nothing_when_no_live_handoff_of_an_identity_waits(
+        hooked, tmp_path: Path, monkeypatch, where: str) -> None:
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    if where == "expired":
+        handoff(hooked, written=1_700_000_000.0, expires_at=1_700_000_100.0)
+    else:
+        live(hooked, identity=where)
+    now = _fake_time(monkeypatch)
+    monkeypatch.setattr(leg, "_token_record", lambda: None)
+    assert said_at("resume", mail_only(tmp_path)) is None
+    assert now[0] == 0.0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no uid on Windows")
+def test_the_hook_passes_this_users_uid_so_another_users_file_is_no_handoff(
+        hooked, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    live(hooked)
+    monkeypatch.setattr("nexus.daemon.service_registry.service_identity", lambda: str(int(OWNER) + 1))
+    assert said_at("resume", mail_only(tmp_path)) is None
     assert files(hooked) == {f"{NONCE}.md"}
 
 
+def test_a_resume_of_a_seat_held_elsewhere_does_not_wait_for_a_bind_that_kept_this_identity(
+        hooked, tmp_path: Path, monkeypatch) -> None:
+    """``/resume`` in a running process of a seat live elsewhere: the bind keeps the identity it had and never writes
+    the resumed session into the token file."""
+    monkeypatch.setenv(c.CHECK_ENV, "1")
+    live(hooked)
+    engine = FakeEngine()
+    mine = engine.stage(kind="seat", name="wren", state="unheld", generation=3)
+    engine.stage(kind="seat", name="other", state="live", generation=2,
+                 holder={"host": "elsewhere", "pid": 9, "started_at": 9, "session_id": "their-sid"})
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, "2026-11-17T08:00:00Z")
+    cfg = config.nexus_config_dir()
+
+    def bind(sid: str, source: str, env: dict):
+        procs.set_session(700, sid)
+        return bind_at_session_start(sid, source, env=env, claude_pid=700, procs=procs, client=engine, config_dir=cfg)
+
+    assert bind("my-sid", "startup", {"NX_SEAT": "wren"}).outcome.identity == mine
+    kept = bind("their-sid", "resume", {})
+    assert (kept.outcome.action, kept.outcome.identity) == ("unchanged", mine), kept.notices
+    [token_file] = token_files(identity_dir(cfg))
+    monkeypatch.setattr(leg, "_token_record", lambda: read_token_file(token_file))
+    now = _fake_time(monkeypatch)
+    assert said_at("resume", mail_only(tmp_path), sid="their-sid") is None
+    assert now[0] == 0.0
+
+
 #: The bind as SessionStart runs it on a resume, against a stand-in engine holding the seat "wren" (identity i1) at
-#: generation 3; the resumed session id is in no index there, so it is bound as a start, at generation 4.
+#: generation 3. ``indexed``: the engine has the resumed session id under i1, so the binder's resume branch runs; else
+#: the id is in no index and it is bound as a start. Either way at generation 4.
 _BIND = """
 import os, sys
 from pathlib import Path
@@ -582,14 +813,17 @@ from nexus.hooks.identity_bind import bind_at_session_start
 from tests.identity.fake_engine import FakeEngine
 engine = FakeEngine()
 assert engine.stage(kind="seat", name="wren", state="unheld", generation=3) == "i1"
+if sys.argv[2] == "indexed":
+    engine.sessions["new-sid"] = ("i1", 3)
 said = bind_at_session_start("new-sid", "resume", env={"NX_SEAT": "wren"}, claude_pid=int(sys.argv[1]),
                              client=engine, config_dir=Path(os.environ["NEXUS_CONFIG_DIR"]))
-print(said.notices, file=sys.stderr)
+print("bound by row", said.outcome.row, said.notices, file=sys.stderr)
 """
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
-def test_the_real_hook_entry_point_applies_a_handoff_on_resume(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("index", "row"), [("unindexed", "startup_"), ("indexed", "resume_bound")])
+def test_the_real_hook_entry_point_applies_a_handoff_on_resume(tmp_path: Path, index: str, row: str) -> None:
     """``nx-hook continuation-check`` as Claude Code runs it for ``claude --resume``: the process under one named
     ``claude``, the payload on stdin, the identity from the token file the bind beside it writes, a sandbox home."""
     cfg, home = tmp_path / "cfg", tmp_path / "home"
@@ -601,7 +835,7 @@ def test_the_real_hook_entry_point_applies_a_handoff_on_resume(tmp_path: Path) -
     claude = tmp_path / "claude"
     claude.symlink_to("/bin/bash")
     script = (f'printf \'{{"pid": %s, "startedAt": 123000, "sessionId": "new-sid"}}\' $$ > "{home}/.claude/sessions/$$.json"\n'
-              f'(sleep 1; "{sys.executable}" "{driver}" $$) &\n'
+              f'(sleep 1; "{sys.executable}" "{driver}" $$ {index}) &\n'
               f'"{sys.executable}" -m nexus._hook_runtime.entry continuation-check\n'
               f'rc=$?; wait; exit $rc')
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "NEXUS_CONFIG_DIR": str(cfg), c.CHECK_ENV: "1",
@@ -614,3 +848,4 @@ def test_the_real_hook_entry_point_applies_a_handoff_on_resume(tmp_path: Path) -
         f"continuation verified on resume: {path} nonce {NONCE} identity i1 generation 3 -> 4"), (
         done.stdout, done.stderr)
     assert (cfg / "continuations" / "i1" / f"consumed-new-sid-{NONCE}.json").exists()
+    assert f"bound by row {row}" in done.stderr, done.stderr

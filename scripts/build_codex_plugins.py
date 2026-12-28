@@ -413,6 +413,8 @@ RULES: list[tuple[str, str, object]] = [
      "neither, `nx_answer` plan steps fail with \"no LLM backend is available\")"),
     ("llm-backend", r"`?claude -p`? (subprocess|planner|call)", r"headless LLM \1"),
     ("llm-backend-bare", r"`?claude -p`?", "headless LLM"),
+    # Codex has no ``continuation-check`` hook, so the command's account of a resume check is dropped
+    ("continuation-resume-check", r" With the `restart_continuation_check` setting on,[^\n]*", ""),
     ("claude-code-in-claude-code", r"in Claude Code its full name is `([^`]+)`", r"its full name is `\1`"),
     ("claude-code-mcp", r"in Claude Code look at `/mcp`", "look at `/mcp`"),
     # ``nx dt path`` refuses by the Claude Code markers alone, so the rename below would promise Codex a

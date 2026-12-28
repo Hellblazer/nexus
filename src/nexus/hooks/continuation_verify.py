@@ -9,13 +9,14 @@ or ``continuation REFUSED`` with the reason and none of the text
 (:func:`nexus.identity.continuation.check_start` holds the rules). The text goes into context so the session never
 reads a file outside its working directory, which would stop it on a permission prompt.
 
-A ``resume`` gives the session a handoff of its identity that no start consumed, after the same checks and a look at
-its transcript (:func:`nexus.identity.continuation.check_resume`). A ``startup`` with no restart prompt only says such
-a file exists (:func:`nexus.identity.continuation.report_fresh`).
+A ``resume`` gives the session that wrote a handoff it back, when no start consumed it, after the same checks and a
+look at its transcript (:func:`nexus.identity.continuation.check_resume`). A ``startup`` with no restart prompt only
+says such a file exists (:func:`nexus.identity.continuation.report_fresh`).
 
 It is its own hooks.json entry: Claude Code caps each hook's output, and the session guidance and the file together
-would pass the cap. It runs beside ``session-start``, which binds the identity, so a launch on a continuation prompt,
-and any start while a handoff is waiting, waits for the bind; any other start returns at once.
+would pass the cap. It runs beside ``session-start``, which binds the identity. A launch on a continuation prompt
+waits for that bind, and so does a resume while a live handoff is waiting. A fresh start with no restart prompt never
+waits: it says its line only when the identity is bound already.
 
 Off unless the account's ``restart_continuation_check`` setting is true, or the process was launched with
 ``NX_RESTART_CONTINUATION_CHECK=1``, which a restart script sets on the launches it makes onto a continuation. Off, no
@@ -42,6 +43,9 @@ except Exception:  # noqa: BLE001 -- no helper is no check: the setting is off b
 #: How long a launch on a continuation waits for the session-start hook, running beside this one, to bind the identity.
 BIND_WAIT_S: float = 20.0
 BIND_POLL_S: float = 0.2
+#: A bind that kept the process's identity through a ``/resume`` answers this check when it was written no earlier than
+#: this many seconds before the check started: the two hooks run at once.
+KEPT_SLACK_S: float = 10.0
 #: Seams for the wait's tests.
 _clock = time.monotonic
 _sleep = time.sleep
@@ -75,13 +79,18 @@ def _held_identity() -> tuple[str | None, int | None]:
     return (None, None) if record is None else (record.identity, record.generation)
 
 
-def _held_for(session_id: str) -> tuple[str | None, int | None]:
+def _held_for(session_id: str, since: float) -> tuple[str | None, int | None]:
     """:func:`_held_identity` once the record names *session_id*. After a ``/resume`` in a running process the file
-    holds the session being left until the bind rewrites it."""
+    holds the session being left until the bind rewrites it. ``("", None)`` once the bind says it kept the identity the
+    process had (the resumed seat is held elsewhere): no wait ends otherwise."""
     record = _token_record()
-    if record is None or (record.session_id != session_id and session_id not in record.session_ids):
+    if record is None:
         return None, None
-    return record.identity, record.generation
+    if record.session_id == session_id or session_id in record.session_ids:
+        return record.identity, record.generation
+    if record.declined_session_id == session_id and record.written_at >= since - KEPT_SLACK_S:
+        return "", None
+    return None, None
 
 
 def _once_bound(held) -> tuple[str | None, int | None]:
@@ -133,9 +142,9 @@ def continuation_line(session_id: str) -> str | None:
 def _fresh_start_line() -> str | None:
     from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
 
-    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner())):
+    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner()), now=time.time()):
         return None
-    identity, _generation = _once_bound(_held_identity)
+    identity, _generation = _held_identity()  # no wait: a start that is told nothing loses nothing
     if identity is None:
         return None
     return continuation.report_fresh(root, identity=identity, now=time.time(), owner=owner)
@@ -145,11 +154,15 @@ def resume_line(session_id: str, transcript_path: str | None) -> str | None:
     """What a resumed session is told about a handoff no start consumed, or None."""
     from nexus.identity import continuation  # noqa: PLC0415 -- deferred: hook import cost
 
-    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner())):
+    started = time.time()
+    if _binds_nothing() or not continuation.awaiting(root := _root(), owner=(owner := _owner()), now=started):
         return None
-    identity, generation = _once_bound(lambda: _held_for(session_id))
+    identity, generation = _once_bound(lambda: _held_for(session_id, started))
     if identity is None:
         _log().warning("continuation_resume_unbound", session_id=session_id)
+        return None
+    if not identity:
+        _log().info("continuation_resume_identity_kept", session_id=session_id)
         return None
     result = continuation.check_resume(root, identity=identity, generation=generation, session_id=session_id,
                                        transcript_path=transcript_path, now=time.time(), owner=owner)

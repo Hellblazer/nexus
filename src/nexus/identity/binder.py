@@ -31,6 +31,7 @@ only when the engine refuses the fork for want of a live token.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import time
 from collections.abc import Callable, Mapping
@@ -365,19 +366,29 @@ class SessionBinder:
         resumed seat is free (its holder gone, or its other-host reservation over), and keeps what it has (printing
         the holder) when it is live elsewhere."""
         if not self._privileged:
+            self._note_kept(facts)
             return BindOutcome("unchanged", "resume_switch_refused", identity=own["id"], generation=int(own["generation"]))
         if (target.get("state") in ("live", "lapsed") and self._holder_gone(target, facts) is None
                 and not self._reservation_over(target, facts)):
             reason = self._held_notice(target, facts)
+            self._note_kept(facts)
             return BindOutcome("unchanged", "resume_other_held", identity=own["id"], generation=int(own["generation"]),
                                kind=own.get("kind"), alias=own.get("name"), notices=[reason])
         refused = self._close_own(facts, own)
         if refused is not None:
+            self._note_kept(facts)
             return BindOutcome("unchanged", "resume_switch_forbidden", identity=own["id"], generation=int(own["generation"]),
                                kind=own.get("kind"), alias=own.get("name"), notices=[refused])
         outcome = self._take(facts, target, "resume", row_prefix="resume_switch")
         outcome.switched_from = own["id"]
         return outcome
+
+    def _note_kept(self, facts: LaunchFacts) -> None:
+        """Say in the token file that the bind of this resumed session is done and kept the identity the process had."""
+        path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+        with contextlib.suppress(OSError):
+            update_token_file(path, lambda current: None if current is None else dataclasses.replace(
+                current, declined_session_id=facts.session_id, written_at=self._clock()))
 
     def _unindexed_with_own(self, facts: LaunchFacts, own: Mapping[str, Any]) -> BindOutcome:
         """A ``resume`` of an id no index has (or of an ended ephemeral) in a process that already holds an identity:
