@@ -26,12 +26,11 @@ from nexus.commands.upgrade import _refresh_all_git_hooks
 from nexus.health import _check_git_hooks
 from nexus.pre_push_hook import serving
 from tests.test_pre_push_hook import Rig, _commit, _existing_body, _git, _opt, _registry_only, _sweep
-from tests.test_pre_push_hook import pinned_world  # noqa: F401  -- autouse: the in-process world is the rig's (see its docstring)
 
 
 @pytest.fixture()
-def rig(tmp_path: Path) -> Rig:
-    return Rig(tmp_path)
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
+    return Rig(tmp_path, monkeypatch)
 
 
 class HangingRemote:
@@ -118,7 +117,7 @@ def test_the_record_waits_for_the_remote_to_show_the_tip(rig: Rig, tmp_path: Pat
 def test_the_sweep_installs_into_a_missing_hooks_dir_and_survives_one_it_cannot_make(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    broken, served, later = Rig(tmp_path, "broken"), Rig(tmp_path, "served"), Rig(tmp_path, "later")
+    broken, served, later = (Rig(tmp_path, monkeypatch, n) for n in ("broken", "served", "later"))
     _git("config", "core.hooksPath", ".nohooks", cwd=served.work)
     (broken.work / "afile").write_text("x")
     _git("config", "core.hooksPath", "afile/hooks", cwd=broken.work)
@@ -136,7 +135,7 @@ def test_a_shared_hooks_dir_outside_the_repo_gets_no_stanza_from_the_sweep(
 ) -> None:
     shared = tmp_path / "shared-hooks"
     shared.mkdir()
-    a, b = Rig(tmp_path, "a"), Rig(tmp_path, "b")
+    a, b = Rig(tmp_path, monkeypatch, "a"), Rig(tmp_path, monkeypatch, "b")
     for r in (a, b):
         _git("config", "core.hooksPath", str(shared), cwd=r.work)
     summary = _sweep(monkeypatch, [a, b], frozenset({"a-develop"}))
@@ -145,10 +144,12 @@ def test_a_shared_hooks_dir_outside_the_repo_gets_no_stanza_from_the_sweep(
     assert any("shared" in n and str(shared) in n for n in summary["notes"]), summary
 
 
-def test_the_explicit_verb_may_install_into_a_shared_hooks_dir(tmp_path: Path) -> None:
+def test_the_explicit_verb_may_install_into_a_shared_hooks_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     shared = tmp_path / "shared-hooks"
     shared.mkdir()
-    a = Rig(tmp_path, "a")
+    a = Rig(tmp_path, monkeypatch, "a")
     _git("config", "core.hooksPath", str(shared), cwd=a.work)
     result = CliRunner().invoke(main, ["hooks", "install", "--pre-push", str(a.work)])
     assert result.exit_code == 0 and (shared / "pre-push").exists(), result.output
