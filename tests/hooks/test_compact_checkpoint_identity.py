@@ -37,7 +37,7 @@ class TestIdentityLine:
     def _drive(self, mod, monkeypatch, bodies: dict[str, tuple[str, str]], identity: str):
         searches: list[str] = []
 
-        def fake(args, cwd, timeout):
+        def fake(args, cwd, timeout, **_capture):
             if args[1] == "search":
                 searches.append(args[2])
                 rows = [f"[{rid}] threads/{title}  (-, 2026-11-18T20:00:00Z)" for rid, (title, _b) in bodies.items()]
@@ -83,7 +83,7 @@ class TestIdentityLine:
                   "ours": "identity: i12\n## Ours\nstate: x\n"}
         current = {"body": ""}
 
-        def fake(args, cwd, timeout):
+        def fake(args, cwd, timeout, **_capture):
             if args[1] == "search":
                 return "", None
             if args[1] == "list":
@@ -143,7 +143,7 @@ class TestParenthesizedTitle:
         (project / ".git").mkdir(parents=True)
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
 
-        def fake(args, cwd, timeout):
+        def fake(args, cwd, timeout, **_capture):
             if args[1] == "search":
                 return f"[7] threads/{self.TITLE}  (-, 2026-11-18T20:00:00Z)", None
             if args[1] == "get":

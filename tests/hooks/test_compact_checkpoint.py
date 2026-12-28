@@ -54,15 +54,18 @@ NAME = "linda"
 
 #: A stand-in for ``nx``. ``command-context continuation`` prints a block shaped like the
 #: real one (measured 2026-10-31); ``memory get`` prints a board entry or fails. Every
-#: argv is appended to FAKE_NX_LOG so a test can say what was and was not asked.
-_STANDIN = textwrap.dedent(
+#: argv is appended to FAKE_NX_LOG so a test can say what was and was not asked. The hook runs some of its reads at once,
+#: and a plain append from two processes loses lines on Windows, so the line goes through the hooks' atomic append.
+_STANDIN = f"import sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\n" + textwrap.dedent(
     """
     import os, sys, time
+    from _append_atomic import open_append_atomic
     # As src/nexus/cli.py does on Windows: a cp1252 pipe cannot encode the bead glyphs.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
-    with open(os.environ["FAKE_NX_LOG"], "a", encoding="utf-8") as log:
-        log.write(" ".join(args) + "\\n")
+    log_fd = open_append_atomic(os.environ["FAKE_NX_LOG"], create=True, mode=0o600, exclusive=False)
+    os.write(log_fd, (" ".join(args) + "\\n").encode("utf-8"))
+    os.close(log_fd)
     if os.environ.get("FAKE_NX_HANG"):
         print("## Working state\\npartial before the hang", flush=True)
         time.sleep(30)
@@ -824,8 +827,9 @@ class TestInject:
         def refuse(*_a, **_k):
             raise AssertionError("inject must not start a process")
 
-        setattr_in(monkeypatch, mod, "subprocess.run", refuse)
-        setattr_in(monkeypatch, mod, "subprocess.Popen", refuse)
+        for module in (mod, mod._run_tree):
+            setattr_in(monkeypatch, module, "subprocess.run", refuse)
+            setattr_in(monkeypatch, module, "subprocess.Popen", refuse)
         monkeypatch.setattr(mod, "_nx_command", refuse)
 
     def test_emits_this_sessions_checkpoint_and_the_path(self, mod, env, monkeypatch) -> None:
@@ -1265,7 +1269,7 @@ class TestBoardBudget:
         calls: list[tuple[str, float, float]] = []
         monkeypatch.setattr(mod, "_mono", lambda: clock[0], raising=False)
 
-        def fake(args, cwd, timeout):
+        def fake(args, cwd, timeout, **_capture):
             kind = args[1]
             calls.append((kind, timeout, clock[0]))
             assert timeout <= mod._BOARD_TIMEOUT_S - clock[0] + 1e-9, f"{kind} was given more than the budget has left"

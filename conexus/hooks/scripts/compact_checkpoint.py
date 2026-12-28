@@ -33,6 +33,8 @@ the in-progress list keeps only the beads the board entry names, because every s
 claims beads under one assignee (both measured on halcyon's first live compaction,
 2026-11-01).
 
+That command is told its bound; ``_continuation_state.py`` (nexus-od6ju.3) has what is kept of a run that is cut off.
+
 After the checkpoint is on disk, PRE also leaves one ``resume-pointer`` entry in the session's identity scratch scope (RDR-253
 Step 6: thread, worktree, state, waiting_on; ``_resume_pointer.py`` holds the rules), which SessionStart prints once after
 ``/clear``. ``compact_checkpoint.py end`` (SessionEnd, matcher ``clear``) writes the same pointer for a ``/clear`` in a session that
@@ -179,19 +181,24 @@ _endpoint_resolve = None
 _session_facts = None
 _identity_lookup = None
 _resume_pointer = None
+_continuation_state = None
+_run_tree = None
 
 
 def _load_siblings() -> None:
-    global _cli_lookup, _endpoint_resolve, _session_facts, _identity_lookup, _resume_pointer
+    global _cli_lookup, _endpoint_resolve, _session_facts, _identity_lookup, _resume_pointer, _continuation_state, _run_tree
     import _cli_lookup as cli_lookup  # noqa: PLC0415 -- must follow the sys.path insert
+    import _continuation_state as continuation_state  # noqa: PLC0415
     import _endpoint_resolve as endpoint_resolve  # noqa: PLC0415
     import _identity_lookup as identity_lookup  # noqa: PLC0415
     import _resume_pointer as resume_pointer  # noqa: PLC0415
+    import _run_tree as run_tree  # noqa: PLC0415
     import _session_facts as session_facts  # noqa: PLC0415
 
     _cli_lookup, _endpoint_resolve, _session_facts = cli_lookup, endpoint_resolve, session_facts
     _identity_lookup = identity_lookup
     _resume_pointer = resume_pointer
+    _continuation_state, _run_tree = continuation_state, run_tree
 
 
 #: Wall clock for ``nx command-context continuation`` (measured 5.4 s); hooks.json gives
@@ -250,13 +257,6 @@ _BD_ROW_RE = re.compile(r"^[\s│├└─]*[○◐●✓❄]\s+([A-Za-z][A-Za-z
 _REF_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-[0-9a-z]{3,}(?:\.\d+)*")
 _WRITTEN_RE = re.compile(r"(?m)^- written: (\S+)\s*$")
 _TRIGGER_RE = re.compile(r"(?m)^- trigger: (.{1,32})$")
-#: Subsections of the continuation output that are not kept: the same-event SessionStart
-#: group (session_context.py) already injects ready beads and memory titles, and
-#: MEMORY.md is loaded.
-_OMIT_SECTIONS = ("### Ready beads", "### nx memory", "### Feedback memories", "### Commit-scope audit",
-                  "### Continuation file")
-#: Kept subsections, in file order after the board entry. A hard cut takes the tail.
-_KEEP_ORDER = ("### In-progress beads", "### Uncommitted", "### Open PRs", "### Recent commits")
 _STUB_BODY = "[no pre-compaction checkpoint for this compaction]"
 #: Said once in every COMPACT inject that emits context, the restored checkpoint and the no-restore notice alike
 #: (never on a resume, fork or startup, where "after this compaction" is false). The transcript census (T2
@@ -485,21 +485,24 @@ def _cap(text: str) -> str:
     return data[:_OUTPUT_CAP_BYTES].decode("utf-8", "ignore") + "\n[output truncated]\n"
 
 
-def _run_nx(args: list[str], cwd: str | None, timeout: float) -> tuple[str, str | None]:
+def _run_nx(args: list[str], cwd: str | None, timeout: float, capture=None) -> tuple[str, str | None]:
     """``(stdout, error)``. On a timeout the partial output is kept only if it reached the pipe
-    (a child that block-buffers its stdout loses it); the error line is always written. Never raises."""
+    (a child that block-buffers its stdout loses it); the error line is always written. Never raises.
+    *capture* (``_continuation_state.Capture``) sets the child's environment and is told how the run ended."""
     base = _nx_command()
     if base is None:
         return "", "the nx CLI was not found"
     try:
-        result = subprocess.run(
-            [*base, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=max(timeout, 0.5), cwd=cwd if cwd and os.path.isdir(cwd) else None, check=False,
-        )
+        result = _run_tree.run([*base, *args], timeout=max(timeout, 0.5),
+                               cwd=cwd if cwd and os.path.isdir(cwd) else None, env=capture.start() if capture else None)
     except subprocess.TimeoutExpired as exc:
-        return _decode(exc.stdout), f"`nx {' '.join(args)}` timed out after {timeout:g}s"
+        if capture:
+            capture.ended(_decode(exc.stderr), cut=True)
+        return _decode(exc.stdout), f"`nx {' '.join(args)}` timed out after {timeout:.3g}s"
     except (subprocess.SubprocessError, OSError) as exc:
         return "", f"`nx {' '.join(args)}` failed to start: {type(exc).__name__}: {exc}"
+    if capture:
+        capture.ended(result.stderr or "")
     if result.returncode != 0:
         tail = (result.stderr or "").strip().splitlines()[-1:] or [""]
         return result.stdout, f"`nx {' '.join(args)}` exited {result.returncode}: {tail[0][:200]}"
@@ -518,15 +521,10 @@ def _running_work_section(cwd: str | None) -> list[str]:
     through the token file of its nearest Claude ancestor, so this reads no token. A running row of an identity that is
     not alive is stale and is not listed. Never raises; one try, no retry."""
     try:
-        base = _nx_command()
-        if base is None:
+        out, error = _run_nx(["identity", "work", "list", "--running", "--json"], cwd, _WORK_TIMEOUT_S)
+        if error:
             return []
-        done = subprocess.run(
-            [*base, "identity", "work", "list", "--running", "--json"], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=_WORK_TIMEOUT_S, cwd=cwd if cwd and os.path.isdir(cwd) else None, check=False)
-        if done.returncode != 0:
-            return []
-        rows = json.loads(done.stdout)["work"]
+        rows = json.loads(out)["work"]
         # A worktree row whose directory is gone (an agent's isolation worktree the harness removed) is not listed.
         lines = [f"- {r['kind']} {r['ref']}" for r in rows if isinstance(r, dict) and r.get("kind") and r.get("ref")
                  and not (r["kind"] == "worktree" and os.path.isabs(str(r["ref"])) and not os.path.isdir(str(r["ref"])))]
@@ -625,25 +623,6 @@ def _archive_and_prune(directory: Path, session_id: str, now: float) -> None:
             path.unlink()
         except OSError:
             continue
-
-
-def _shape_state(state: str) -> str:
-    """The continuation output reordered for a cut from the tail, minus what is not kept.
-
-    Drops the skill's ``**Target file:**`` and ``**Topic:**`` lines (a stray handoff-write cue)
-    and the omitted subsections, and puts the kept ones in ``_KEEP_ORDER``; the lines before
-    the first ``### `` heading (cwd, branch, HEAD) stay first.
-    """
-    lines = [ln for ln in state.splitlines(keepends=True) if not ln.startswith(("**Target file:**", "**Topic:**"))]
-    pieces = re.split(r"(?m)^(?=### )", "".join(lines))
-    preamble = pieces[0] if pieces and not pieces[0].startswith("### ") else ""
-    preamble = re.sub(r"(?m)^## Working state\s*\n", "", preamble).strip()
-    sections = [p for p in pieces if p.startswith("### ") and not p.startswith(_OMIT_SECTIONS)]
-    ordered: list[str] = []
-    for prefix in _KEEP_ORDER:
-        ordered += [p for p in sections if p.startswith(prefix)]
-    ordered += [p for p in sections if not p.startswith(_KEEP_ORDER)]
-    return "\n\n".join(x for x in [preamble, *(p.strip() for p in ordered)] if x)
 
 
 def _mono() -> float:
@@ -1199,19 +1178,26 @@ def run_pre(payload: dict) -> str:
         cwd = worktree
 
     left = _TOTAL_BUDGET_S - (time.monotonic() - started)
-    pool = _pool(1)
+    pool = _pool(2)
     try:
-        # The fact checks run beside continuation, so they add no wall clock unless they are the slower;
-        # they hold their own budget, and one second past it they are dropped, never waited on.
+        # The fact checks and the running-work read run beside continuation, so they add no wall clock unless they are
+        # the slower; each holds its own budget, and nothing is waited for past the hook's.
         checked = pool.submit(_facts_sections, session_id, board, board_error, worktree, other_worktrees, cwd, payload)
-        state, error = _run_nx(["command-context", "continuation"], cwd, max(1.0, min(_NX_TIMEOUT_S, left)))
+        running = pool.submit(_running_work_section, cwd)
+        capture = _continuation_state.Capture(max(1.0, min(_NX_TIMEOUT_S, left)), time.monotonic() - started)
+        state, error = _run_nx(["command-context", "continuation"], cwd, capture.timeout, capture=capture)
         state_stamp = _now().isoformat(timespec="seconds")
-        got, _cut = _gather({"checks": checked}, time.monotonic() + _FACTS_BUDGET_S + 2.0)
+        checks_by = min(time.monotonic() + _FACTS_BUDGET_S + 2.0, max(time.monotonic() + _MIN_CALL_S, started + _TOTAL_BUDGET_S))
+        got, _cut = _gather({"checks": checked, "running": running}, checks_by)
         checks = got.get("checks") or ["## Board checked against the facts\n\n- [checks cut off: the time budget ran out]\n"]
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    if error and capture.finished():
+        _log("INFO", f"pre: {error}, after it had printed everything")
+        error = None
     if error:
         _log("WARNING", f"pre: {error}")
+    state = capture.whole(state)
 
     parts = [
         "# Compaction checkpoint\n",
@@ -1236,21 +1222,22 @@ def run_pre(payload: dict) -> str:
         else:
             parts.append(f"[no board entry: {board_error or 'empty'}]\n")
     parts.extend(checks)
-    parts.extend(_running_work_section(cwd))
+    parts.extend(got.get("running") or [])
     parts.append(f"## Working state\n\n(nx command-context continuation, run {state_stamp}; old tool output is "
                  "as of when it ran)\n")
-    shaped = _without_beads_section(_filter_in_progress(_shape_state(state), board), payload)
+    shaped = _without_beads_section(_filter_in_progress(_continuation_state.shape_state(state), board), payload)
     if shaped:
         parts.append(_cap(shaped).rstrip() + "\n")
     if error:
-        parts.append(f"[working state incomplete: {error}]\n")
+        parts.append(capture.note(error, state, _has_beads(payload)))
     directory = _checkpoint_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     _archive_and_prune(directory, session_id, time.time())
     _write_atomic(directory / f"{session_id}.md", "\n".join(parts) + "\n")
     pointer = _write_resume_pointer(board, shaped, worktree, cwd, started, _POINTER_DEADLINE_S, "pre")
     board_note = f"board: {board_how}" if board_how and board.strip() else f"board: none ({_one_line(board_error or 'empty')})"
-    return f"wrote checkpoint ({board_note}{'; working state incomplete' if error else ''}; resume pointer: {pointer})"
+    return capture.outcome(f"wrote checkpoint ({board_note}{'; working state incomplete' if error else ''}; "
+                           f"resume pointer: {pointer})", cwd)
 
 
 def _write_resume_pointer(board: str, shaped: str, worktree: str | None, cwd: str | None, started: float,
@@ -1563,7 +1550,7 @@ def _token(value: object, limit: int = 32) -> str:
     return cleaned or "-"
 
 
-def _probe(mode: str, payload: dict, outcome: object) -> None:
+def _probe(mode: str, payload: dict, outcome: object, detail: str = "") -> None:
     """One INFO line per verb run: what fired, with which payload keys, and what the verb did.
 
     Desktop's compaction hooks were never observed directly (nexus-3lcda); this line shows whether
@@ -1580,7 +1567,7 @@ def _probe(mode: str, payload: dict, outcome: object) -> None:
     extra = f" precomputed={value('precomputed')}" if "precomputed" in payload else ""
     _log("INFO", f"probe verb={mode} event={value('hook_event_name')} "
                  f"source={value('source')} trigger={value('trigger')} "
-                 f"keys=[{keys}]{extra} outcome={_one_line(outcome)}")
+                 f"keys=[{keys}]{extra} outcome={_one_line(outcome)}{' ' + _one_line(detail, 900) if detail else ''}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1604,7 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
         # end runs on a SessionEnd whose matcher is clear: any other reason is a no-op and leaves no probe line either.
         quiet = (mode == "inject" and payload.get("source") != "compact") or (mode == "end" and payload.get("reason") != "clear")
         if not quiet:
-            _probe(mode, payload, outcome)
+            _probe(mode, payload, outcome, getattr(outcome, "detail", ""))
     except BaseException as exc:  # noqa: BLE001 -- the no-veto contract is the reason
         _log("ERROR", f"{mode}: unexpected {type(exc).__name__}: {exc}")
     return 0

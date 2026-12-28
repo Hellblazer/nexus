@@ -98,22 +98,30 @@ def _check_output(cmd: list[str], **kwargs: object) -> str:
     return run_bounded(cmd, check=True, **kwargs).stdout  # type: ignore[arg-type,no-any-return]
 
 
-def _run_bd(args: list[str], root: Path) -> tuple[str, str]:
-    """Run ``bd <args>`` in *root* and return ``(stdout, note)``.
+def _run_bd(args: list[str], root: Path, timeout: float = _PREAMBLE_TIMEOUT,
+            status: Callable[[int | str], None] | None = None) -> tuple[str, str]:
+    """Run ``bd <args>`` in *root*, for at most *timeout* seconds, and return ``(stdout, note)``.
 
     *note* is empty when ``bd`` ran and exited 0 (*stdout* may still be empty: a database with no rows).  Otherwise it
     says why there is no list: ``bd`` is not installed, it timed out, it has no database here (the one detector,
     :mod:`nexus.beads_state`, that the console shares), or it failed with its own first line.  A false
     "unavailable or no results" is what GH #1689 removed: the preamble used to drop the exit code and stderr.
+
+    *status*, when given, is told how ``bd`` ended: its exit code, ``"timeout"``, ``"missing"`` or ``"error"``.
     """
+    ended = status or (lambda _how: None)
     try:
-        proc = run_bounded(["bd", *args], cwd=str(root), timeout=_PREAMBLE_TIMEOUT)
+        proc = run_bounded(["bd", *args], cwd=str(root), timeout=timeout, spare_resource_tracker=False)  # bd is not Python
     except FileNotFoundError:
+        ended("missing")
         return "", "bd is not installed"
     except subprocess.TimeoutExpired:
-        return "", f"bd timed out after {_PREAMBLE_TIMEOUT}s"
+        ended("timeout")
+        return "", f"bd timed out after {timeout:g}s"
     except OSError as exc:
+        ended("error")
         return "", f"bd could not run: {exc}"
+    ended(proc.returncode)
     if proc.returncode != 0:
         if is_no_beads_database(proc.stderr, proc.stdout):
             return "", NO_BEADS_DATABASE_NOTE
@@ -197,7 +205,8 @@ def git_branch_block(root: Path) -> list[str]:
         return []
 
 
-def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
+def beads_block(root: Path, args: list[str], heading: str | None, timeout: float | None = None,
+                status: Callable[[int | str], None] | None = None) -> list[str]:
     """Return bead-list lines under *heading* by shelling to ``bd list <args>``.
 
     Degrades gracefully when ``bd`` is absent or exits non-zero, and says which: not installed, timed out, no beads
@@ -210,13 +219,15 @@ def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
             Pass ``None`` to append the bead lines under a preceding section
             without emitting a second heading (avoids a blank-line artifact when
             two ``bd list`` calls share one section).
+        timeout: Seconds ``bd`` may take; ``None`` is the preambles' own bound.
+        status: Told how ``bd`` ended.
 
     Returns:
         List of strings: the optional heading, followed by bd output lines or a
         fallback.
     """
     prefix = [heading] if heading is not None else []
-    output, note = _run_bd(["list"] + args, root)
+    output, note = _run_bd(["list"] + args, root, _PREAMBLE_TIMEOUT if timeout is None else timeout, status)
     if note:
         return prefix + [f"- ({note})"]
     if output:

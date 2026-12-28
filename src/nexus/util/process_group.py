@@ -49,7 +49,10 @@ process reach as before this bead, for any site that spawned before
 ``contain`` existed or where a job could not be created.
 
 A HARD KILL SPARES THE RESOURCE TRACKER (nexus-x3m8e). Every POSIX hard
-group signal in nexus goes through this module, and this module never sends
+group signal in nexus goes through this module, and unless the caller passes
+``spare_tracker=False`` (``run_bounded``'s ``spare_resource_tracker=False``,
+only for a child known to start no ``multiprocessing`` pool: sparing means
+reading the process table first, nexus-od6ju.2) this module never sends
 ``SIGKILL`` to a ``multiprocessing`` resource tracker: the tracker is what
 ``sem_unlink``s a process pool's named semaphores once the pool is dead, and a
 killed tracker leaks them for good (macOS cannot list or unlink them). That
@@ -84,6 +87,8 @@ KILL_SIGNAL: int = getattr(_signal, "SIGKILL", _signal.SIGTERM)
 def safe_killpg(
     proc_or_pid: Any,
     sig: int = KILL_SIGNAL,
+    *,
+    spare_tracker: bool = True,
 ) -> bool:
     """Signal the process group of *proc_or_pid* with *sig*, safely.
 
@@ -113,7 +118,10 @@ def safe_killpg(
        its tree, and ``True`` then means that process was signalled.
     5. A hard signal (``SIGKILL``) reaches every member of the group except
        its ``multiprocessing`` resource tracker (see the module docstring), so
-       ``True`` also means "only the tracker is left".
+       ``True`` also means "only the tracker is left". ``spare_tracker=False``
+       is for a group that cannot hold one (nothing in it is a Python program
+       using ``multiprocessing``): the whole group is signalled at once, with no
+       read of the process table (nexus-od6ju.2).
 
     ON WINDOWS THERE IS NO GRACEFUL SIGNAL. ``os.kill`` with anything but a
     console CTRL event is TerminateProcess, so a caller's ``signal.SIGTERM``
@@ -168,7 +176,7 @@ def safe_killpg(
         pgid = os.getpgid(pid)
     except (ProcessLookupError, PermissionError, OSError):
         return False
-    return _signal_group(pgid, sig)
+    return _signal_group(pgid, sig, spare_tracker=spare_tracker)
 
 
 def leads_own_group(pid: int) -> bool:
@@ -183,7 +191,7 @@ def leads_own_group(pid: int) -> bool:
         return False
 
 
-def safe_killpg_group(pgid: Any, sig: int = KILL_SIGNAL) -> bool:
+def safe_killpg_group(pgid: Any, sig: int = KILL_SIGNAL, *, spare_tracker: bool = True) -> bool:
     """Signal process group *pgid* directly, safely (nexus-5ny9r).
 
     :func:`safe_killpg` resolves the group from a LIVE pid. After the
@@ -213,7 +221,7 @@ def safe_killpg_group(pgid: Any, sig: int = KILL_SIGNAL) -> bool:
     if getattr(os, "killpg", None) is None:
         _log.debug("safe_killpg_group_no_process_groups", pgid=pgid)
         return False
-    return _signal_group(pgid, sig)
+    return _signal_group(pgid, sig, spare_tracker=spare_tracker)
 
 
 #: The command-line marker of CPython's ``multiprocessing.resource_tracker``
@@ -367,14 +375,15 @@ def _pid_running(pid: int) -> bool:
     return pid_running(pid)
 
 
-def _signal_group(pgid: int, sig: int) -> bool:
+def _signal_group(pgid: int, sig: int, *, spare_tracker: bool = True) -> bool:
     """Signal process group *pgid* with *sig*; the single group-signalling
     function behind :func:`safe_killpg` and :func:`safe_killpg_group`.
 
     An uncatchable signal (``SIGKILL``) spares the ``multiprocessing`` resource
     tracker (:func:`_kill_group_sparing_tracker`) so no kill path in nexus can
     leak the group's POSIX named semaphores; any other signal goes to the whole
-    group. Where ``os.killpg`` does not exist (Windows) there is no group and
+    group, and so does every signal when the caller says *spare_tracker* is not
+    needed. Where ``os.killpg`` does not exist (Windows) there is no group and
     this returns ``False``; the callers handle that platform before they get
     here."""
     if getattr(os, "killpg", None) is None:
@@ -389,7 +398,7 @@ def _signal_group(pgid: int, sig: int) -> bool:
         # would take nx (or, sparing it, every sibling) down with the target.
         _log.warning("process_group_refused_own_group", pgid=pgid, sig=sig)
         return False
-    if sig in _UNCATCHABLE_SIGNALS and not getattr(_in_sparing_kill, "active", False):
+    if spare_tracker and sig in _UNCATCHABLE_SIGNALS and not getattr(_in_sparing_kill, "active", False):
         return _kill_group_sparing_tracker(pgid, sig)
     return _plain_killpg(pgid, sig)
 

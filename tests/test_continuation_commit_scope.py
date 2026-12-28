@@ -119,20 +119,21 @@ def _checkpoint_module():
     spec = importlib.util.spec_from_file_location("compact_checkpoint_shape_under_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._load_siblings()
     return module
 
 
 def test_the_checkpoint_keeps_the_working_state_lines_first_when_the_block_is_present(
         pinned_home, project_settings_repo, monkeypatch) -> None:
-    """``_shape_state`` splits on ``### `` and keeps the lines before the first heading (cwd, branch, HEAD) first. The block's
+    """``shape_state`` splits on ``### `` and keeps the lines before the first heading (cwd, branch, HEAD) first. The block's
     own heading must neither push them to the tail nor ride into the checkpoint, which is not a handoff."""
     project = project_settings_repo(commit_scope_audit=COMMAND)
     out = _real_continuation_output(project, monkeypatch)
     assert "### Commit-scope audit" in out and "- **cwd:**" in out, out
-    shaped = _checkpoint_module()._shape_state(out)
+    shaped = _checkpoint_module()._continuation_state.shape_state(out)
     assert shaped.splitlines()[0].startswith("- **cwd:**"), shaped[:200]
     assert shaped.index("- **branch:**") < shaped.index("### "), "the branch line stays in the preamble"
     assert "Commit-scope audit" not in shaped
     plain = _real_continuation_output(project_settings_repo(), monkeypatch)
     assert "Commit-scope audit" not in plain
-    assert _checkpoint_module()._shape_state(plain).splitlines()[0].startswith("- **cwd:**")
+    assert _checkpoint_module()._continuation_state.shape_state(plain).splitlines()[0].startswith("- **cwd:**")
