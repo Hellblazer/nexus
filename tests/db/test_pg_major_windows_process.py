@@ -139,6 +139,7 @@ def test_direct_windows_spawn_resolves_child_before_launcher(tmp_path, monkeypat
     monkeypatch.setattr(runner, "argv_off_cwd", lambda argv: [resolved, *argv[1:]] if argv[0] == "pg_ctl" else argv)
 
     def launch(argv, **kwargs):
+        assert argv[1:3] == ["-I", "-c"]  # isolated, with site initialization for install leases
         assert argv[-2:] == [resolved, "--version"]
         raise OSError("checked launch")
 

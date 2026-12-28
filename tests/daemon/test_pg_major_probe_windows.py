@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""nexus-3rc7t.32. A real Windows PostgreSQL 19 trial must die with its owner or after a failed stop."""
+"""nexus-3rc7t.32. PostgreSQL 19 trial shutdown on all platforms and Windows Job Object recovery."""
 from __future__ import annotations
 
 import os
@@ -16,10 +16,28 @@ from nexus.db import pg_bundle
 from tests._child_process import stop_and_remove_cluster
 from tests.daemon._major_assets import assets
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(sys.platform != "win32", reason="requires a native Windows Job Object"),
-]
+pytestmark = pytest.mark.integration
+
+
+def test_staged_pg19_trial_stops_and_removes_its_cluster(tmp_path):
+    tree = pg_bundle_next.next_bundle_root(tmp_path)
+    pg_bundle.extract_bundle(assets().target, tree)
+    stopped = []
+    stop = pg_bundle_probe._stop
+
+    def observe_stop(bins, pgdata):
+        try:
+            pid = int((pgdata / "postmaster.pid").read_text(encoding="utf-8").splitlines()[0])
+            assert pid_running(pid)
+            stopped.append(pid)
+        finally:
+            stop(bins, pgdata)
+
+    with patch.object(pg_bundle_probe, "_stop", observe_stop):
+        pg_bundle_next._trial_start(tmp_path, tree)
+    assert len(stopped) == 1
+    assert not wait_for_exit(stopped, timeout_s=10)
+    assert not list(tmp_path.glob("pg-probe-*"))
 
 
 def _trial(work: Path, crash: bool) -> None:
@@ -36,6 +54,7 @@ def _trial(work: Path, crash: bool) -> None:
     assert not wait_for_exit([int((work / "trial.pid").read_text(encoding="utf-8"))], timeout_s=10)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="requires a native Windows Job Object")
 @pytest.mark.parametrize("crash", [True, False], ids=["owner-death", "failed-stop"])
 def test_no_trial_postmaster_survives(tmp_path, crash):
     tree = pg_bundle_next.next_bundle_root(tmp_path)

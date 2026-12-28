@@ -142,7 +142,7 @@ def spawn_program(
     # A venv's python.exe may itself spawn a child before assignment. Use the real interpreter.
     python = console_python(getattr(sys, "_base_executable", sys.executable))
     proc = subprocess.Popen(
-        argv_off_cwd([python, "-I", "-S", "-c", _WINDOWS_LAUNCHER, *argv_off_cwd(argv)]),
+        argv_off_cwd([python, "-I", "-c", _WINDOWS_LAUNCHER, *argv_off_cwd(argv)]),
         cwd=cwd, env=env,
         stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.STDOUT,
         creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
