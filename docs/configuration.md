@@ -615,7 +615,7 @@ Expiry quarantines; it does not delete (RDR-207). `T2Database.expire(relevance_l
 | `~/.config/nexus/postgres/` | The nx-provisioned Postgres cluster the service serves T3 from (local `nx init`) |
 | `~/.local/share/nexus/chroma/`, `~/.config/nexus/memory.db`, `~/.config/nexus/catalog/.catalog.db` | Pre-Postgres stores. Nothing treats them as a migration signal, so a box holding them reads as empty; `nx doctor` may list them as relics. To migrate them, see [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres). `nx` never reads or deletes them. Live T2 and the catalog are Postgres tables served by the nexus-service. |
 | `~/.config/nexus/sessions/` | Legacy per-session records from the retired T1 server (session ID, `created_at`, `tmpdir`); T1 is now service-backed and nothing needs this directory |
-| `~/.config/nexus/index.log` | Background indexing log (written by git hooks) |
+| `~/.config/nexus/index.log` | Background indexing log (written by git hooks; under `$NEXUS_CONFIG_DIR` when set) |
 | `~/.config/nexus/cli_lockstep_marker` | The last CLI version confirmed to match the plugin (`NX_LOCKSTEP_MARKER` replaces the path). The version-lockstep SessionStart hook writes it only after a confirmed upgrade. With a missing or stale value, the hook falls back to the CLI's own `nx --version`: a CLI at least as new as the plugin is in lockstep, and an older or unreadable one triggers a new nudge next session. |
 | `~/.config/nexus/lockstep.log` | Append-only log (always on, not gated behind `NX_HOOK_DEBUG`) of every upgrade attempt the version-lockstep hook starts: one `lockstep_upgrade_started` line and one `lockstep_upgrade_result` line per attempt (outcome: `success`, `uv_upgrade_failed`, `nx_upgrade_failed` or `version_still_mismatched`). The detached action's own output is discarded, so this file is the only record that a background upgrade happened. It is capped at about 1 MB and rotates once to `lockstep.log.1`. |
 | `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/` | The MiniLM embedding model, downloaded once and verified by sha256; the engine's `OnnxEmbedder` reads the same artifact. `NX_MINILM_CACHE_DIR` replaces the `~/.cache/chroma/onnx_models` root. The unit suite sets it to the real cache, so a test that moves HOME does not download the model again. |
@@ -648,7 +648,7 @@ Central configuration: `src/nexus/logging_setup.py` — `configure_logging(mode,
 
 | File | Writer | Format |
 |---|---|---|
-| `~/.config/nexus/index.log` | Git post-commit hook (`nx index repo`) | Unstructured, ~60 MB observed |
+| `~/.config/nexus/index.log` (or `$NEXUS_CONFIG_DIR/index.log`) | Git post-commit hook (`nx index repo`) | Unstructured, ~60 MB observed |
 | `~/.config/nexus/logs/mcp.log` | MCP servers (via `logging_setup`) | `%(asctime)s %(name)s %(levelname)s %(message)s` |
 | `~/.config/nexus/logs/console.log` | Console server (via `logging_setup`) | Same as above |
 
