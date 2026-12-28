@@ -11,13 +11,16 @@ import json
 import shutil
 import subprocess
 import sys
+import time
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from nexus.daemon.service_registry import pid_running, wait_for_exit
+from nexus.daemon import service_registry
+from nexus.daemon.service_registry import pid_running
 from nexus.util.process_group import safe_killpg_group
 from nexus.db.pg_upgrade.source_check import target_identifier
 from tests._child_process import group_alive
@@ -72,7 +75,18 @@ def _job_processes(db: Any) -> list[int]:
     return [row["pid"] for row in json.loads((db.config / "service/pg-major-job-processes.json").read_text(encoding="utf-8"))]
 
 
-def _crash(db: Any, point: str, marker: Path) -> list[int]:
+def _check_exited(handles: dict[int, int], timeout_s: float = 0) -> None:
+    deadline = time.monotonic() + timeout_s
+    for pid, handle in handles.items():
+        api = service_registry._ctypes_win_process_api()
+        status = api.wait_zero(handle)
+        while status == service_registry.WAIT_TIMEOUT and time.monotonic() < deadline:
+            time.sleep(0.05)
+            status = api.wait_zero(handle)
+        assert status == service_registry.WAIT_OBJECT_0, f"copy process {pid} did not exit: wait={status:#x}"
+
+
+def _crash(db: Any, point: str, marker: Path, stack: ExitStack, handles: dict[int, int]) -> list[int]:
     """Kill the command at *point*. Returns the programs the job had recorded as running."""
     running: list[int] = []
 
@@ -98,6 +112,16 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
                 assert workers and all(pid != running[0] and pid_running(pid) for pid in workers)
                 assert pid_running(running[0]) == (point == "copy_alive")
                 running.extend(workers)
+                # The restart launches many processes. A later numeric PID lookup can identify
+                # a different process. Retain each live process object through both exit checks.
+                api = service_registry._ctypes_win_process_api()
+                for pid in running if point == "copy_alive" else workers:
+                    handle, error = api.open_process(pid)
+                    assert handle is not None, (pid, error)
+                    stack.callback(api.close, handle)
+                    assert api.wait_zero(handle) == service_registry.WAIT_TIMEOUT, pid
+                    handles[pid] = handle
+                assert handles
                 return
         if point == "copy":
             # A frozen worker is left for the recovery: without this the group check after it could pass idle.
@@ -130,8 +154,7 @@ def _crash(db: Any, point: str, marker: Path) -> list[int]:
     )
     if sys.platform == "win32" and running:
         # Windows kills the job on CLI death, before recovery can run.
-        survivors = wait_for_exit(running, timeout_s=15)
-        assert not survivors, f"Windows job survived CLI death: {survivors}"
+        _check_exited(handles, timeout_s=15)
     return running
 
 
@@ -159,7 +182,7 @@ def test_real_major_upgrade(
     tmp_path: Path, catalog: str, checksums: bool, point: str
 ) -> None:
     bundles = assets()
-    with cluster(tmp_path, bundles, catalog, checksums) as db:
+    with cluster(tmp_path, bundles, catalog, checksums) as db, ExitStack() as stack:
         pending = db.config / "service/pg19-pending"
         pending.mkdir(parents=True)
         for file in (bundles.target, bundles.target.with_name("nexus-pg.meta.json")):
@@ -173,6 +196,7 @@ def test_real_major_upgrade(
         _check(db, 17, original, catalog, checksums, fingerprint)
         db.stop()
         orphans: list[int] = []
+        handles: dict[int, int] = {}
         if point == "validation":
             _cli(
                 db,
@@ -190,7 +214,7 @@ def test_real_major_upgrade(
         elif point != "clean":
             if point == "reverse":
                 _cli(db, *_UPGRADE, "--apply")  # there is something to roll back
-            orphans = _crash(db, point, tmp_path / point)
+            orphans = _crash(db, point, tmp_path / point, stack, handles)
         if point == "private":
             _refuse_wrong_source(db, original)
         if point == "omitted":
@@ -220,7 +244,10 @@ def test_real_major_upgrade(
                 if point == "copy_alive" and sys.platform != "win32":
                     assert pid_running(orphans[0]), "pg_upgrade did not outlive the killed job"
                 _cli(db, "service", "start")
-                assert not any(group_alive(pid) for pid in orphans), "the recovery left pg_upgrade or a worker running"
+                if sys.platform == "win32":
+                    _check_exited(handles)
+                else:
+                    assert not any(group_alive(pid) for pid in orphans), "the recovery left pg_upgrade or a worker running"
             finally:
                 for pid in orphans:
                     if sys.platform != "win32" and group_alive(pid):
