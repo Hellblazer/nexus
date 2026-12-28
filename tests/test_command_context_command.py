@@ -1402,6 +1402,56 @@ def test_continuation_target_without_an_identity(
     assert Path(line.split("`")[1]).parent == tmp_path / "cfg" / "continuations" / directory
 
 
+def _continuation_output(monkeypatch, tmp_path: Path, *args: str) -> str:
+    from nexus.cli import main
+
+    repo = tmp_path / "my repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "cfg"))
+    result = CliRunner().invoke(main, ["command-context", "continuation", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+@pytest.mark.parametrize("remote", [None, "", "false"])
+def test_a_local_continuation_names_no_cloud_copy(
+    tmp_path: Path, monkeypatch, stub_continuation_subprocess, remote: str | None
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
+    if remote is not None:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", remote)
+    assert "Cloud copy" not in _continuation_output(monkeypatch, tmp_path)
+
+
+def test_a_cloud_continuation_gives_the_commands_that_store_the_file_and_read_it_back(
+    tmp_path: Path, monkeypatch, stub_continuation_subprocess
+) -> None:
+    """The two commands must parse as `nx memory` calls and name one entry, and the stored text is the target file."""
+    import shlex
+
+    from nexus.commands.memory import memory
+
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    out = _continuation_output(monkeypatch, tmp_path)
+    target = next(ln for ln in out.splitlines() if ln.startswith("**Target file:**")).split("`")[1]
+    commands = [shlex.split(ln) for ln in out.split("**Cloud copy**", 1)[1].splitlines() if ln.startswith("    nx ")]
+    [put, get] = commands
+    assert put[-2:] == ["<", target]
+    parsed = [
+        memory.commands[argv[2]].make_context(argv[2], argv[3:]).params for argv in (put[:-2], get)
+    ]
+    assert [p["project"] for p in parsed] == ["my repo_active"] * 2
+    assert parsed[0]["title"] == parsed[1]["title"] and parsed[0]["title"].startswith("continuation-")
+    assert parsed[0]["ttl"] == "7d" and parsed[0]["content"] == "-"
+
+
+def test_a_restart_request_names_no_cloud_copy(tmp_path: Path, monkeypatch, stub_continuation_subprocess) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    wanted = tmp_path / "cfg" / "continuations" / "i12" / f"{'a' * 32}.md"
+    assert "Cloud copy" not in _continuation_output(monkeypatch, tmp_path, "--target", str(wanted))
+
+
 def test_a_restart_request_target_is_the_only_header_and_last_line(
     tmp_path: Path, monkeypatch, stub_continuation_subprocess
 ) -> None:

@@ -43,10 +43,12 @@ the table is the stand-in's ``QUESTION_TABLE``.
 A usable service is the CLI's own definition, ``_endpoint_resolve.endpoint_usable``:
 ``resolve_service_endpoint()`` returning. A saved address with no token is not usable.
 
-In a remote workspace (``CLAUDE_CODE_REMOTE`` is true) it prints nothing and reads
-nothing: a Desktop conversation's loop runs in a cloud workspace whose servers are on
-the user's machine, and the hook cannot see them from there (measured 2026-10-13,
-nexus-217c3).
+In a remote workspace (``CLAUDE_CODE_REMOTE`` is true) none of the eight states is said.
+The workspace may be a cloud session's own container, or the place where a Desktop
+conversation's loop runs while its servers are on the user's machine, and the hook cannot
+tell which (measured 2026-10-13, nexus-217c3). So it says only what is true in both: this
+container has no CLI that starts, or a CLI and no usable service. The model checks its own
+tool list for the rest. With both present it says nothing. It never offers setup there.
 
 It starts no process, opens no socket, makes no network request and writes no file,
 its own bytecode cache included. It does not read its payload. Its file reads (the
@@ -234,6 +236,31 @@ _FAILURES = ("failed", "doctor-failed", "unsupported")
 _UNFINISHED = (*_FAILURES, "interrupted")
 
 
+#: What both cloud texts go on to say. ``setup`` and ``setup_status`` are named because the stand-in serves them in
+#: the very container that has no CLI: their presence is no sign of a working Nexus.
+_REMOTE_REST = (
+    " If this session lists Nexus tools other than setup and setup_status, they may run elsewhere, such as on the "
+    "user's computer: use them. Shell `nx` commands{which}, and skills that run them, will fail here. If the work needs "
+    "Nexus and there are no such tools, or a call says that no service, address or token is there, stop calling them and "
+    "tell the user once that this session's cloud environment did not provide {what}. "
+    "Do not offer local setup or call the setup tool, and never ask for a token in chat."
+)
+
+
+def remote_text(config: Path) -> str | None:
+    """The one note for a cloud workspace, or ``None`` when its CLI and a service are usable."""
+    exe = _cli_lookup.resolve(PROBE_PROGRAM)
+    if exe is None or _cli_lookup.cannot_start(exe) is not None:
+        return "This cloud container has no working nx." + _REMOTE_REST.format(which="", what="nx")
+    if service_usable(config):
+        return None
+    if nx_setup.provisioned(config):
+        lack, what = "its local service is not running", "a running Nexus service"
+    else:
+        lack, what = "no service address and token are configured", "a Nexus service address and token"
+    return f"nx is installed in this cloud container, but {lack}." + _REMOTE_REST.format(which=" that need storage", what=what)
+
+
 # -- the decision --------------------------------------------------------------------------------
 
 
@@ -250,9 +277,9 @@ def _status(config: Path, deadline: float | None = None) -> dict[str, Any]:
 
 def decide() -> str | None:
     """The text for the model, or ``None`` for silence."""
-    if in_remote_workspace():
-        return None
     load_siblings()
+    if in_remote_workspace():
+        return remote_text(nx_setup.config_dir())
     deadline = time.monotonic() + HOOK_READ_BUDGET_S  # after the import: that time is not the reads'
     config = nx_setup.config_dir()
     view = _status(config, deadline)

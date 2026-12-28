@@ -658,6 +658,12 @@ modules:
     wrapper: none
     predicates: []
 constants:
+- id: hooks/scripts/nx_setup_notice.py:_REMOTE_REST
+  audience: EVERY-USER
+  gate: data
+  evidence: 'said only in a cloud session (CLAUDE_CODE_REMOTE) whose container has no working nx or no usable service; true for a Desktop conversation too (nexus-217c3)'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.subagent_start:_RELAY
   audience: EVERY-USER
   gate: none

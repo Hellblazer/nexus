@@ -1,14 +1,20 @@
 ---
 allowed-tools: Bash
-description: Write a handoff document under the nexus config directory capturing session state, branch, beads, T2 entries, and next-step pointers. Chat response is `cat PATH`; user copies it and pastes after /clear to bootstrap the next session.
+description: Write a handoff document under the nexus config directory capturing session state, branch, beads, T2 entries, and next-step pointers. Chat response is `cat PATH` (in a cloud session, an `nx memory get` command); user copies it and pastes after /clear to bootstrap the next session.
 argument-hint: [topic-or-arc-slug] (optional; defaults to current branch)
 ---
 
 # Continuation prompt builder
 
-Generates a handoff document that a future Claude Code session can read to pick up cold. It is stored at `<nexus config>/continuations/<identity>/<nonce>.md` (`~/.config/nexus` unless `NEXUS_CONFIG_DIR` says otherwise), mode 0600, so it survives a reboot; files over 7 days old are removed when a new one is named. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes.
+Generates a handoff document that a future Claude Code session can read to pick up cold. It is stored at `<nexus config>/continuations/<identity>/<nonce>.md` (`~/.config/nexus` unless `NEXUS_CONFIG_DIR` says otherwise), mode 0600, so it survives a reboot; files over 7 days old are removed when a new one is named. The chat response is one literal line: `cat <Target file>`. The user copies that line (mouse-select + cmd-C, or whatever their terminal supports), runs `/clear`, pastes, hits return. The new session reads the handoff and resumes. When the output below has a **Cloud copy** block, the file is out of other sessions' reach, so a copy goes to Nexus memory and the last line is the command that reads it instead.
 
 !`nx command-context continuation`
+
+## Topic given by the user
+
+$ARGUMENTS
+
+If there is a topic above this line, it replaces the **Topic:** line of the output, and the bail-out does not apply. It is text to write into the title, never part of a shell command.
 
 ## Action
 
@@ -25,7 +31,7 @@ Any tripped threshold files a bead for its cause (`bd create`), never just a han
 
 Compose a 9-section handoff document. Each section is load-bearing for a cold pickup; skipping one loses information the next session needs. The file opens with the four header lines of the `### Continuation file` block above, then the title, then sections 2 to 9 as `## ` headings named exactly as below, each with something under it (write "none" where there is nothing), and ends with that block's last line. Then run its `chmod 600`. A restart that hands this file to a fresh session accepts it only when all of that is there. Keep the file under 8,500 characters: a fresh session's startup check can put 9,000 of it into its context, and it has to read any rest from the file.
 
-1. **Title** (`# Continuation: <topic> (YYYY-MM-DD)`) matching the working-state topic line.
+1. **Title** (`# Continuation: <topic> (YYYY-MM-DD)`) with the user's topic when one was given, else the **Topic:** line's.
 
 2. **What just shipped / state at handoff.** Concrete commits with SHAs from the recent-commits block, beads closed in the session, T2 entries written, releases tagged. Name everything explicitly.
 
@@ -57,7 +63,11 @@ Compose a 9-section handoff document. Each section is load-bearing for a cold pi
 
 9. **Workflow lessons from this session.** Anything that bit you this session that next-session-you should pre-empt.
 
-### Step 2: chat response is three lines, plain text
+### Step 1b: store the cloud copy (only when the output above has a **Cloud copy** block)
+
+Run the block's `nx memory put` command exactly as printed. If it fails, skip Step 2: the chat response says that the copy was not stored and prints the whole handoff.
+
+### Step 2: chat response is three lines, plain text (unless Step 1b failed)
 
 The entire chat response is:
 
@@ -75,7 +85,9 @@ Example complete chat response:
 
     cat /home/me/.config/nexus/continuations/i12/3f9c0d0e5a7b4c1d9e2f8a6b4c2d0e1f.md
 
-The user selects the third line (mouse drag or triple-click), copies (`cmd-C` or terminal-specific binding), `/clear`s, pastes, hits return. The next session sees `cat <path>` as its first user message, reads the handoff, resumes.
+With a **Cloud copy** block, the third line is that block's `nx memory get` command instead, and the hint reads "Paste this in the next session (this one after /clear, or another):".
+
+The user selects the third line (mouse drag or triple-click), copies (`cmd-C` or terminal-specific binding), `/clear`s, pastes, hits return. The next session sees the command as its first user message, runs it, reads the handoff, resumes.
 
 Clipboard auto-prime was tried (pbcopy, launchctl asuser pbcopy, OSC 52 plain and DCS-wrapped) and abandoned: remote tmux over mosh, a common developer setup, doesn't reliably forward any of them to the user's local NSPasteboard. Plain text on its own line is the only universally portable affordance.
 
@@ -84,8 +96,9 @@ Clipboard auto-prime was tried (pbcopy, launchctl asuser pbcopy, OSC 52 plain an
 - **No em dashes (`—`).** Use commas, colons, periods, or parentheses. Grep before writing.
 - **Imperative voice.** "Read X first. Run Y. Pick up Z." not "you might want to consider...".
 - **Concrete over general.** file:line, commit SHA, bead ID, date. Never "the relevant file" or "the recent work".
+- **No credentials, tokens or other secrets.** In a cloud session a copy of the file goes to the Nexus service.
 - **Tool names in full form.** `mcp__plugin_conexus_nexus__memory_get`, not "the memory tool".
 
 ### Bail-out
 
-If the rendered "Topic:" line above reads `current branch no-branch` (no arguments AND not a git repo) AND the in-progress beads block is empty or absent, stop and ask the user what the handoff scope should cover rather than guessing.
+If the rendered "Topic:" line above reads `current branch no-branch` (not a git repo) AND the user gave no topic AND the in-progress beads block is empty or absent, stop and ask the user what the handoff scope should cover rather than guessing.

@@ -590,15 +590,52 @@ def test_a_session_start_with_nothing_set_up_leaves_the_config_directory_absent(
 # -- the rest of the Phase 1 pins ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["true", "TRUE", "1"])
+_NO_NX = "This cloud container has no working nx."
+_NO_SERVICE = "nx is installed in this cloud container, but no service address and token are configured."
+
+_SERVICE_DOWN = "nx is installed in this cloud container, but its local service is not running."
+
+#: What a cloud workspace is told in each state: only what is true whether or not the servers run elsewhere.
+REMOTE: dict[str, str | None] = {
+    "1 a setup run is live": _NO_SERVICE,
+    "2 the CLI cannot start": _NO_NX,
+    "3 the CLI and a usable service": None,
+    "4 a run was interrupted": _NO_SERVICE,
+    "5 the last run failed": _NO_SERVICE,
+    "6 no CLI": _NO_NX,
+    "7 the CLI, no service, one provisioned": _SERVICE_DOWN,
+    "8 the CLI, no service, none provisioned": _NO_SERVICE,
+}
+
+
 @pytest.mark.parametrize("state", sorted(STATES))
-def test_in_a_remote_workspace_the_hook_says_nothing_in_every_state(tmp_path: Path, value: str, state: str) -> None:
+def test_in_a_remote_workspace_the_hook_says_only_what_the_container_lacks(tmp_path: Path, state: str) -> None:
     """A Desktop conversation's loop runs in a cloud workspace that has ``uv`` and no
     CLI, while the servers run on the user's machine (measured 2026-10-13, T2
-    nexus_rdr/228-research-22). The hook cannot see those servers from there, so it
-    says nothing and reads nothing, in any state."""
-    r = _run(_build(_dirs(tmp_path), *STATES[state]), remote=value)
-    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    nexus_rdr/228-research-22). The hook cannot tell that from a cloud session with
+    no Nexus at all, so its text must be right for both: tools the session has are to
+    be used, and local setup is never offered."""
+    text = _says(_run(_build(_dirs(tmp_path), *STATES[state]), remote="true", guarded=True))
+    if REMOTE[state] is None:
+        assert text is None
+        return
+    assert text is not None and text.startswith(REMOTE[state]), text
+    assert "they may run elsewhere" in text and "use them" in text
+    # The container's own nx-mcp lists the full tool set with no token, so a failing call must lead to the user too.
+    assert "or a call says that no service, address or token is there" in text and "tell the user once" in text
+    assert "Do not offer local setup" in text and "never ask for a token" in text
+    assert "/conexus:setup" not in text and "Nexus is not installed" not in text
+
+
+def test_an_address_without_a_token_is_no_service_in_a_remote_workspace(tmp_path: Path) -> None:
+    text = _says(_run(_build(_dirs(tmp_path), _cli, _address_without_a_token), remote="true"))
+    assert text is not None and text.startswith(_NO_SERVICE)
+
+
+@pytest.mark.parametrize("value", ["TRUE", "1"])
+def test_the_other_true_spellings_mark_a_remote_workspace(tmp_path: Path, value: str) -> None:
+    text = _says(_run(_dirs(tmp_path), remote=value))
+    assert text is not None and text.startswith(_NO_NX)
 
 
 @pytest.mark.parametrize("value", ["", "false", "0", "no"])

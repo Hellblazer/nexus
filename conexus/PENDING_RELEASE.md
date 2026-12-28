@@ -47,5 +47,13 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/commands/continuation.md`: uses the topic given by the user; in a cloud session stores the handoff in T2 and answers
+  with the command that reads it (nexus-cloud-session-fixes).
+- `conexus/hooks/scripts/nx_setup_notice.py`: a cloud container with no working nx, or no service address and token, is noted
+  (nexus-cloud-session-fixes).
+- `codex/conexus/skill-files.json`: rendered from the continuation command above (nexus-cloud-session-fixes).
+- `codex/conexus/skills/continuation/SKILL.md`: rendered from the continuation command above (nexus-cloud-session-fixes).
+- `codex/conexus/skills/continuation/full-skill-1.md`: rendered from the continuation command above (nexus-cloud-session-fixes).
+
 ## Deferred to the next client release
 

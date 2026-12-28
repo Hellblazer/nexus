@@ -1405,7 +1405,7 @@ def continuation(args: tuple[str, ...], requested: Path | None) -> None:
     from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
     from nexus.commands.continuation_target import continuation_target  # noqa: PLC0415 — command-local import
 
-    target = continuation_target(requested)
+    target = continuation_target(requested, repo=cwd.name)
 
     # ---- Emit header lines --------------------------------------------------
     print(f"**Target file:** `{target.path}`")
