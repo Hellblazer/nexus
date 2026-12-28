@@ -75,6 +75,12 @@ _HOOK_NAMES = INDEX_HOOK_NAMES
 _STANZA = """\
 {begin}
 REPO_TOP="$(git rev-parse --show-toplevel)"
+# The log's directory is made before anything redirects into it: a redirect into
+# a missing directory fails, and the indexer behind it then never runs. A log
+# that cannot be written at all costs the log, never the index.
+NX_INDEX_LOG="$HOME/.config/nexus/index.log"
+mkdir -p "$HOME/.config/nexus" 2>/dev/null || :
+( : >> "$NX_INDEX_LOG" ) 2>/dev/null || NX_INDEX_LOG=/dev/null
 # LINKED-WORKTREE GUARD. A linked worktree is a transient view of a repository,
 # not something worth indexing: it is created for a branch and deleted when the
 # branch is done, so an index of it describes a path that will not exist
@@ -90,7 +96,7 @@ _NX_GIT_DIR="$(cd "$(git rev-parse --git-dir 2>/dev/null)" 2>/dev/null && pwd -P
 _NX_GIT_COMMON="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
 if [ -n "$_NX_GIT_DIR" ] && [ -n "$_NX_GIT_COMMON" ] && [ "$_NX_GIT_DIR" != "$_NX_GIT_COMMON" ]; then
   echo "=== nx index post-commit SKIPPED (linked worktree) $REPO_TOP $(date '+%Y-%m-%dT%H:%M:%S%z') ===" \\
-    >> "$HOME/.config/nexus/index.log"
+    >> "$NX_INDEX_LOG"
   exit 0
 fi
 # pgrep guard: skip if an indexer for THIS
@@ -113,7 +119,6 @@ fi
 # 1528 aspect_source_path_uncanonical warnings and 49 manifest write
 # failures accumulated unread. Bound it here, at the only layer that sees
 # the whole process output: one generation, 4MiB.
-NX_INDEX_LOG="$HOME/.config/nexus/index.log"
 if [ -f "$NX_INDEX_LOG" ] && [ "$(wc -c < "$NX_INDEX_LOG" 2>/dev/null || echo 0)" -gt 4194304 ]; then
   mv -f "$NX_INDEX_LOG" "$NX_INDEX_LOG.1" 2>/dev/null || :
 fi
@@ -122,9 +127,11 @@ echo "=== nx index post-commit $REPO_TOP $(date '+%Y-%m-%dT%H:%M:%S%z') ===" \\
 # A background run never starts a 374 MB PDF-stack download.
 # With the stack missing it indexes code and prose, logs each PDF it left, and
 # exits 69; `nx doctor` counts them and names the command.
+# A plain `&` with both outputs redirected is the whole detach. The hook is
+# `#!/bin/sh`, which is dash on Debian and Ubuntu: nothing here may be a bash
+# builtin.
 NX_PDF_STACK=refuse nx index repo "$REPO_TOP" --since-head --on-locked=skip \\
   >> "$NX_INDEX_LOG" 2>&1 &
-disown
 {end}""".format(begin=SENTINEL_BEGIN, end=SENTINEL_END)
 
 
