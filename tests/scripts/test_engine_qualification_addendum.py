@@ -5,9 +5,12 @@ The addendum under test is built from excerpts of real addendum runs by ``_q4_ad
 """
 from __future__ import annotations
 
+import csv
 import json
+import lzma
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -141,8 +144,8 @@ def test_an_unreviewed_module_holds_and_names_the_archive_member(addendum: Adden
     addendum.doc["reviewed_modules"] = {}
     addendum.save()
     summary = _run(addendum)
-    for label in ("17/0.8.7", "17/1.0.0", "19/1.0.0"):
-        assert any(label in line and "plpgsql" in line and "no reviewed digest" in line
+    for version in pg.PAIRS:
+        assert any(f"({version})" in line and "plpgsql" in line and "no reviewed digest" in line
                    and "equals the release archive member" in line for line in summary["held"]), summary["held"]
     assert len(summary["examined_nothing"]) == 6
 
@@ -265,6 +268,8 @@ def test_a_listed_file_must_be_unchanged(addendum: Addendum, change, message: st
     (lambda i: i.update(pairs=["16.4/0.7.0"]), "database pair"),
     (lambda i: i.update(pairs=[]), "database pair"),
     (lambda i: i.update(supplements=""), "supplements"),
+    (lambda i: i.update(supplements=["recovery"]), "supplements"),
+    (lambda i: i.update(controls=["runs/absent/out/race.json"]), "control run that is no listed result"),
     (lambda i: i.update(kind="notes"), "unknown kind"),
     (lambda i: i.update(sums={}), "no digest list"),
     (lambda i: i.update(dir="../published"), "leaves the addendum root"),
@@ -365,7 +370,7 @@ def test_the_checker_mode_takes_the_addendum(addendum: Addendum, reviewed: bool)
         [sys.executable, str(CHECKER), "evidence", str(addendum.tree.manifest), str(addendum.tree.root),
          "--addendum", str(addendum.root)], capture_output=True, text=True, timeout=60, check=False)
     assert (result.returncode == 0) == reviewed, result.stderr
-    assert json.loads(result.stdout)["addendum"]["maps_runs"]
+    assert bool(json.loads(result.stdout)["addendum"]["maps_runs"]) == reviewed
     assert ("Release held: " in result.stderr and "plpgsql" in result.stderr) != reviewed
 
 
@@ -375,3 +380,173 @@ def test_the_checker_mode_refuses_other_arguments(addendum: Addendum) -> None:
          str(addendum.root)], capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode != 0 and "Release held: usage" in result.stderr
     assert ENGINE not in result.stdout
+
+
+def test_a_failed_maps_run_supplements_nothing(addendum: Addendum) -> None:
+    addendum.change(chain_path(FIRST), lambda d: d.update(passed=False))
+    summary = _run(addendum)
+    assert len(summary["examined_nothing"]) == 2 and f"{ARCH} 17/0.8.7" not in summary["addendum"]["maps_runs"]
+
+
+def test_a_rerun_supersedes_whatever_its_directory_is_called(addendum: Addendum) -> None:
+    addendum.change(chain_path(FIRST), lambda d: d.update(passed=False))
+    rerun = f"{MAPS}/round2/runs/chain3run2-{slug(FIRST)}/out/chain3.json"
+    chain = json.loads(addendum.chain("chain3.json", FIRST))
+    chain.update(started="2026-12-29T23:00:00Z")
+    addendum.write(rerun, json.dumps(chain))
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == [], summary["held"]
+    assert summary["addendum"]["maps_runs"][f"{ARCH} 17/0.8.7"] == rerun
+
+
+def test_the_report_names_every_judged_run_even_when_it_holds(addendum: Addendum) -> None:
+    addendum.doc["reviewed_modules"] = {}
+    addendum.save()
+    used = _run(addendum)["addendum"]["runs_used"]
+    assert chain_path(FIRST) in used and f"{RESULTS}/round2/runs/race2-19.0-1.0.0/out/race2.json" in used
+    assert f"{MAPS}/runs/mint-red/out/mint.json" not in used and len(used) == 9
+
+
+# Stages that swap the module on purpose.
+
+
+@pytest.mark.parametrize("stage", ["file-replaced-retained", "file-replaced-new-backends", "wrong-bytes",
+                                   "replaced-while-running", "replaced-new-session", "replaced-next-move",
+                                   "restored-no-restart"])
+def test_the_swapped_module_may_be_deleted_in_each_fault_stage(addendum: Addendum, stage: str) -> None:
+    def rename(data: dict) -> None:
+        inventory = data["library_inventory"]
+        inventory[stage] = inventory.pop("file-replaced-retained")
+
+    addendum.change(chain_path(FIRST), rename)
+    assert _run(addendum)["held"] == []
+
+
+def test_a_module_from_a_system_directory_is_not_a_system_library(addendum: Addendum) -> None:
+    addendum.change(chain_path(FIRST), lambda d: _libs(d, "preload")[0].append(
+        {"path": "/usr/lib/aarch64-linux-gnu/vector.so", "deleted": False, "origin": "system", "sha256": "x"}))
+    _held(addendum, "vector.so is mapped outside the run's bundle")
+
+
+def test_an_unrecorded_module_with_other_bytes_says_so(addendum: Addendum) -> None:
+    addendum.doc["reviewed_modules"] = {}
+    addendum.save()
+    addendum.change(chain_path(FIRST), lambda d: _lib(_libs(d, "backends-replaced")[3], "plpgsql.so").update(
+        sha256="sha256:" + "9" * 64))
+    _held(addendum, "which differs from the release archive member")
+
+
+def test_a_process_without_a_library_list_holds(addendum: Addendum) -> None:
+    addendum.change(chain_path(FIRST), lambda d: d["library_inventory"]["preload"]["processes"][0].pop("libraries"))
+    _held(addendum, "no unfiltered maps")
+
+
+def test_a_release_archive_of_other_bytes_holds(addendum: Addendum) -> None:
+    name = "nexus-pg-linux-arm64-pg17.12-vector0.8.7-pgbg2.0.5.txz"
+    with (addendum.tree.root / ARCH / "assets" / name).open("ab") as archive:
+        archive.write(b"\0" * 4)
+    _held(addendum, f"{name} is missing or not the release's")
+
+
+def test_a_chain_run_is_held_to_the_maps_rule_in_any_item(addendum: Addendum) -> None:
+    chain = json.loads(addendum.chain("chain.json", FIRST))
+    _libs(chain, "preload")[0].append({"path": "/opt/inject/hook.so", "deleted": False, "origin": "other"})
+    addendum.write(f"{RESULTS}/round2/runs/chain-{slug(FIRST)}/out/chain.json", json.dumps(chain))
+    addendum.pin()
+    _held(addendum, "/opt/inject/hook.so")
+
+
+# Which run is judged.
+
+
+def test_the_newest_run_wins_even_when_it_sorts_first(addendum: Addendum) -> None:
+    addendum.change(chain_path(FIRST), lambda d: d.update(passed=False))
+    chain = json.loads(addendum.chain("chain3.json", FIRST))
+    chain.update(started="2026-12-29T23:00:00Z")
+    addendum.write(f"{MAPS}/runs/aaa-{slug(FIRST)}/out/chain3.json", json.dumps(chain))
+    addendum.pin()
+    assert _run(addendum)["held"] == []
+
+
+def test_a_pointer_to_the_newest_run_supersedes_nothing(addendum: Addendum) -> None:
+    addendum.item(MAPS)["runs"] = {FIRST: chain_path(FIRST).removeprefix(MAPS + "/")}
+    addendum.save()
+    summary = _run(addendum)
+    assert summary["held"] == [] and summary["addendum"]["superseding"] == []
+
+
+def test_a_pointer_to_another_pairs_run_holds(addendum: Addendum) -> None:
+    addendum.item(MAPS)["runs"] = {FIRST: chain_path(PG19).removeprefix(MAPS + "/")}
+    addendum.save()
+    _held(addendum, "points at no listed result of the pair")
+
+
+def test_a_results_item_needs_a_result_for_each_pair(addendum: Addendum) -> None:
+    (addendum.root / f"{RESULTS}/round2/runs/race2-{slug(PG19)}/out/race2.json").unlink()
+    addendum.pin()
+    _held(addendum, "19.0/1.0.0: no result for the pair")
+
+
+def test_only_runs_without_a_pass_flag_are_named_so(addendum: Addendum) -> None:
+    assert _run(addendum)["addendum"]["no_pass_flag"] == [
+        f"{MAPS}/runs/mint-{slug(version)}/out/mint.json" for version in pg.PAIRS]
+
+
+# Job details.
+
+
+def test_a_verdict_log_must_be_in_the_digest_list(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/late.log", f"extra PASS {FIRST}\n")
+    addendum.item(JOB)["verdicts"]["late.log"] = [f"extra PASS {FIRST}"]
+    addendum.save()
+    _held(addendum, "late.log is not in its digest list")
+
+
+def test_a_verdict_line_may_name_the_postgresql_major(addendum: Addendum) -> None:
+    item = addendum.item(JOB)
+    addendum.write(f"{JOB}/job.log", "K11 PASS PG19 1 refused\n")
+    item.update(pairs=[PG19], verdicts={"job.log": ["K11 PASS PG19 1 refused"]})
+    addendum.pin()
+    assert _run(addendum)["held"] == []
+
+
+def test_a_pair_directory_must_hold_that_pairs_modules(addendum: Addendum) -> None:
+    addendum.write(_evidence(addendum, "loaded.json"), json.dumps(addendum.loaded(PG19)))
+    addendum.pin()
+    _held(addendum, "differs from the recorded module digests")
+
+
+def test_a_module_list_outside_a_pair_directory_matches_any_of_the_items_pairs(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/evidence/host/loaded.json", json.dumps(addendum.loaded(PG19)))
+    addendum.pin()
+    assert _run(addendum)["held"] == []
+
+
+@pytest.mark.parametrize("error", [AttributeError, EOFError, IndexError, KeyError, TypeError, ValueError, OSError,
+                                   csv.Error, tarfile.TarError, lzma.LZMAError])
+def test_unreadable_input_refuses_instead_of_raising(
+    addendum: Addendum, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    def broken(*args: object) -> None:
+        raise error("boom")
+
+    monkeypatch.setattr(contents, "_verify", broken)
+    with pytest.raises(SystemExit, match="malformed or unreadable input: " + error.__name__):
+        _run(addendum)
+
+
+def test_an_item_declared_without_engine_binding_is_named_not_held(addendum: Addendum) -> None:
+    for path in (addendum.root / JOB).rglob("engine.loaded"):
+        path.unlink()
+    addendum.item(JOB)["engine_bound"] = False
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == [] and summary["addendum"]["no_engine_binding"] == [JOB]
+
+
+def test_an_engine_the_files_do_record_is_checked_even_when_declared_unbound(addendum: Addendum) -> None:
+    addendum.item(JOB)["engine_bound"] = False
+    addendum.write(_evidence(addendum, "engine.loaded"), "a" * 64 + "  /proc/1/exe\n")
+    addendum.pin()
+    _held(addendum, "not the row's engine")

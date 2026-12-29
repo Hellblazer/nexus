@@ -44,6 +44,8 @@ class Addendum:
             race.update(passed=True, failures=[])
             self.write(f"{RESULTS}/round2/runs/race2-{slug(version)}/out/race2.json", json.dumps(race))
         self.write(f"{RESULTS}/harness/race.py", "# harness\n")
+        self.write(f"{RESULTS}/harness/settings.json", '{"work_mem": "4MB"}')  # not a result
+        self.write(f"{RESULTS}/harness/empty.json", "")
         self.doc["items"].append({"dir": RESULTS, "kind": "results", "supplements": "recovery", **common,
                                   "sums": {"SHA256SUMS": "", "round2/SHA256SUMS": ""}})
         verdicts = {}

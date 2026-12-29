@@ -163,12 +163,15 @@ if __name__ == "__main__":
     if sys.argv[1] == "mode":
         require(os.environ["GITHUB_EVENT_NAME"] == "push", "dispatch cannot target a release tag")
         sys.stdout.write("held\n" if candidate(sys.argv[2]) else "ordinary\n")
-    elif sys.argv[1] == "evidence":  # evidence MANIFEST ROOT: what the recorded files say
+    elif sys.argv[1] == "evidence":  # evidence MANIFEST ROOT [--addendum ROOT]: what the recorded files say
         from engine_qualification_evidence import verify  # noqa: PLC0415
 
-        summary = verify(Path(sys.argv[2]), Path(sys.argv[3]))
+        paths = sys.argv[2:]
+        require(len(paths) == 2 or (len(paths) == 4 and paths[2] == "--addendum"),
+                "usage: evidence MANIFEST ROOT [--addendum ADDENDUM_ROOT]")
+        summary = verify(Path(paths[0]), Path(paths[1]), Path(paths[3]) if len(paths) == 4 else None)
         sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
-        require(not summary["examined_nothing"], "examined nothing: " + "; ".join(summary["examined_nothing"])
-                + ". Every other check passed.")
+        problems = summary["held"] + summary["examined_nothing"]
+        require(not problems, f"{len(problems)} problem(s), every other check passed: " + "; ".join(problems))
     else:
         sys.stdout.write(check(sys.argv[1], sys.argv[2], set(sys.argv[3:])) + "\n")

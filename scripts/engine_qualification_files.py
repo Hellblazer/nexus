@@ -11,15 +11,21 @@ refuses.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import lzma
 import re
+import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from engine_qualification import _unique, require
 
+# What unreadable or misshapen input raises; each is a refusal, not a traceback.
+MALFORMED = (AttributeError, EOFError, IndexError, KeyError, TypeError, ValueError, OSError, csv.Error,
+             tarfile.TarError, lzma.LZMAError)
 # A line of the index census the harness prints: method|count|all-valid.
 CENSUS = r"^(?:btree|gin|hnsw|brin|gist|hash|spgist)\|\d+\|"
 # An executable mapping in /proc/PID/maps: any permissions with x.
@@ -96,6 +102,42 @@ class Row:
     @property
     def directory(self) -> str:
         return f"{self.version.split('.')[0]}-{self.vector}"
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def inside(root: Path, relative: str, what: str) -> Path:
+    path = (root / relative).resolve()
+    require(path.is_relative_to(root.resolve()), f"{relative} leaves {what}")
+    return path
+
+
+def digest_list(listing: Path) -> dict[str, str]:
+    """A ``sha256sum`` list as path -> digest; a bad or repeated line refuses."""
+    listed: dict[str, str] = {}
+    for line in listing.read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        require(match is not None and match[2] not in listed, f"bad or repeated evidence list line: {line[:120]}")
+        listed[match[2]] = match[1]
+    return listed
+
+
+def verify_listed(root: Path, name: str, digest: str) -> None:
+    path = inside(root, name, "the evidence root")
+    require(path.is_file(), f"listed file is missing: {name}")
+    require(sha(path) == digest, f"digest mismatch: {name}")
+
+
+def archive_members(path: Path, wanted: dict[str, str]) -> dict[str, str]:
+    """Digests of the named members of a released PostgreSQL archive, keyed by ``wanted``'s values."""
+    found = {}
+    with tarfile.open(path, "r:xz") as archive:
+        for member in archive:
+            if name := wanted.get(member.name.removeprefix("./")):
+                found[name] = "sha256:" + hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+    return found
 
 
 def clean(where: str, text: str) -> None:

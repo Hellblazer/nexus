@@ -84,17 +84,18 @@ is verified before any test.
 
 ```bash
 uv run python scripts/engine_qualification.py evidence \
-  docs/engine-qualifications/<tag>/manifest.json <evidence-root>
+  docs/engine-qualifications/<tag>/manifest.json <evidence-root> \
+  [--addendum <addendum-root>]
 ```
 
 Run it when reviewing a record. The promotion job has only the two committed
-JSON records, so it does not run it. Scope is the published Q4 record: the
+JSON records, so it does not run it. It reads the published record: the
 manifest, `approval.json` beside it and the files under the evidence root that
-the manifest's digest list pins. Addendum evidence is not read; a later step
-checks it.
+the manifest's digest list pins. Runs made after publication are read only
+with `--addendum`.
 
-It prints a JSON summary and exits non-zero on the first thing that does not
-hold:
+It prints a JSON summary. The published record is refused on the first of
+these that does not hold:
 
 - every file on the list is present with its digest;
 - the tag and commit agree with the release record and the release workflow
@@ -120,6 +121,36 @@ is one: the unknown-module check cannot fail on it, so the command exits
 non-zero. `not_checked` lists what the command does not attempt, among them
 inventory signature bundles, the digests of `plpgsql.so` and `pgaudit.so`,
 system-library and anonymous mappings, and latency where none was predeclared.
+
+### The addendum
+
+`<addendum-root>/addendum.json` names the published manifest's digest, the
+platform, any module digests reviewed since (`reviewed_modules`, per pair) and
+one item per directory of later runs: its digest lists and their digests, the
+engine, the pairs and the published check it supplements. Every file a list
+names is verified, and only listed files are read. Every problem is collected
+into `held`, and the command exits non-zero while one remains.
+
+- `results` items: the newest result file of each pair and harness (the file
+  name without its round number, so `chain3.json` supersedes `chain.json`), or
+  the one `runs` points at, completed and passed on the record's engine and
+  release. `runs_used` names them. A deliberate red run is declared in
+  `controls`. A result file the digest lists do not name refuses the item. A
+  run that wrote no result file is not seen.
+- `maps` items must have a `chain` run for each pair. A `chain` run in any
+  item is held to this: its unfiltered maps hold only
+  recorded or reviewed modules with those digests, from one bundle, plus system
+  libraries. A reviewed digest must equal the member of the release archive.
+  `pg_background` may be deleted or differ in the stages that replace it on
+  purpose. A row whose maps run passes leaves `examined_nothing`;
+  `modules_never_mapped` names the recorded modules no sampled process loaded.
+- `job` items: `job.rc` is 0, the named verdict lines are present and cover
+  each pair, and every listed `engine.loaded`, `version.json` and `loaded.json`
+  matches the row. A job whose files record no engine is held unless its item
+  says `"engine_bound": false`; the summary then names it in
+  `no_engine_binding`.
+
+`unlisted` names directories no item covers.
 
 The file names, markers and formats are those of the v1.0.4 linux-arm64
 harness. Another layout, including the T2 record references of v1.0.2, is

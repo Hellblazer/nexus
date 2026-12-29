@@ -149,7 +149,7 @@ def test_the_checker_mode_fails_when_something_went_unexamined(tree: Tree, unfil
     assert (result.returncode == 0) == unfiltered, result.stderr
     summary = json.loads(result.stdout)
     assert summary["references"] == 111 and summary["stages"] == 27
-    assert ("Release held: examined nothing" in result.stderr) != unfiltered
+    assert ("Release held: 6 problem(s)" in result.stderr and "examined nothing" in result.stderr) != unfiltered
 
 
 # Loaded digests are bound to something outside the record itself.

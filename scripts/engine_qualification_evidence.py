@@ -4,8 +4,9 @@
 # class: U
 """Check what the files behind a qualification record say (RDR-272).
 
-``engine_qualification.py evidence MANIFEST ROOT`` reads the manifest and the evidence under ROOT. It is run
-by hand by whoever reviews a record: the promotion job has only the two committed JSON records, not the files.
+``engine_qualification.py evidence MANIFEST ROOT [--addendum ADDENDUM_ROOT]`` reads the manifest, the evidence
+under ROOT and, when given, the runs made after publication (``engine_qualification_addendum``). It is run by
+hand by whoever reviews a record: the promotion job has only the two committed JSON records, not the files.
 
 It checks, and refuses on the first failure:
 
@@ -22,22 +23,20 @@ It checks, and refuses on the first failure:
 * the search matrix cells and their summaries against the predeclared budgets, and the vector libraries an
   activation run says it swapped against the rows.
 
-It does not verify signatures, read addendum evidence, or recompute verdicts the harness did not print. What
-it could not check is listed in the summary (``not_checked``); a check that had nothing to examine is listed
-in ``examined_nothing``, and the command then exits non-zero.
+It does not verify signatures or recompute verdicts the harness did not print. What it could not check is
+listed in the summary (``not_checked``). A check that had nothing to examine is listed in ``examined_nothing``
+and what the addendum does not bear out in ``held``; the command exits non-zero while either has a line.
 """
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
-import lzma
 import re
-import tarfile
 from pathlib import Path
 
 import pg_candidate_manifest as pg
 
+import engine_qualification_addendum as addendum
 import engine_qualification_files as files
 from engine_qualification import PAIRS, _unique, engine_asset, require
 
@@ -74,16 +73,6 @@ NOT_CHECKED = (
 )
 
 
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _inside(root: Path, relative: str) -> Path:
-    path = (root / relative).resolve()
-    require(path.is_relative_to(root.resolve()), f"{relative} leaves the evidence root")
-    return path
-
-
 class Evidence:
     """The pinned digest list, with every file it names present and unchanged; reads go through it."""
 
@@ -91,24 +80,17 @@ class Evidence:
         self.root = root
         pinned = manifest.get("evidence_sha256")
         require(isinstance(pinned, dict), "the manifest pins no evidence list")
-        listing = _inside(root, pinned["path"])
-        require("sha256:" + _sha(listing) == pinned["sha256"], "evidence list digest mismatch")
-        self.listed: dict[str, str] = {}
-        for line in listing.read_text().splitlines():
-            match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
-            require(match is not None and match[2] not in self.listed,
-                    f"bad or repeated evidence list line: {line[:120]}")
-            self.listed[match[2]] = match[1]
+        listing = files.inside(root, pinned["path"], "the evidence root")
+        require("sha256:" + files.sha(listing) == pinned["sha256"], "evidence list digest mismatch")
+        self.listed = files.digest_list(listing)
         require(len(self.listed) == pinned["files"],
                 f"evidence list has {len(self.listed)} files, the manifest says {pinned['files']}")
         for name, digest in self.listed.items():
-            path = _inside(root, name)
-            require(path.is_file(), f"listed file is missing: {name}")
-            require(_sha(path) == digest, f"digest mismatch: {name}")
+            files.verify_listed(root, name, digest)
 
     def read(self, relative: str) -> str:
         require(relative in self.listed, f"{relative} is not in the evidence list")
-        return _inside(self.root, relative).read_text(errors="replace")
+        return files.inside(self.root, relative, "the evidence root").read_text(errors="replace")
 
 
 def _out(where: str, log: str) -> str:
@@ -151,18 +133,6 @@ def _runs(evidence: Evidence, arch: str) -> tuple[dict[str, dict[str, tuple[str,
     return runs, len(found)
 
 
-def _archive_modules(path: Path, version: str) -> dict[str, str]:
-    """Digests of the module files inside a released PostgreSQL archive."""
-    wanted = {f"bundle/lib/postgresql/{name}.so": name for name in pg.modules_for(version)}
-    wanted["bundle/bin/postgres"] = "postgres"
-    found = {}
-    with tarfile.open(path, "r:xz") as archive:
-        for member in archive:
-            if name := wanted.get(member.name.removeprefix("./")):
-                found[name] = "sha256:" + hashlib.sha256(archive.extractfile(member).read()).hexdigest()
-    return found
-
-
 def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest: dict, evidence: Evidence) -> None:
     """The row's own claims: result, engine, module names, and digests bound to an inventory or the archive."""
     result, inventory, loaded = recorded.get("result"), recorded.get("inventory"), recorded.get("loaded")
@@ -191,9 +161,11 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
         return
     name = f"nexus-pg-{arch}.txz"
     archive = evidence.root / arch / "assets" / name
-    require(archive.is_file() and "sha256:" + _sha(archive) == manifest["assets"][name],
+    require(archive.is_file() and "sha256:" + files.sha(archive) == manifest["assets"][name],
             f"{label}: the release archive {name} is missing or not the release's")
-    require(loaded == _archive_modules(archive, version), f"{label}: loaded modules differ from the release archive")
+    wanted = {f"bundle/lib/postgresql/{module}.so": module for module in pg.modules_for(version)}
+    wanted["bundle/bin/postgres"] = "postgres"
+    require(loaded == files.archive_members(archive, wanted), f"{label}: loaded modules differ from the release archive")
 
 
 def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[str, str]],
@@ -342,10 +314,26 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             "examined_nothing": examined, "not_checked": not_checked}
 
 
-def verify(manifest_path: Path, root: Path) -> dict[str, object]:
-    """Refuse (``SystemExit``) unless the files behind the manifest say what it records."""
+def verify(manifest_path: Path, root: Path, addendum_root: Path | None = None) -> dict[str, object]:
+    """Refuse (``SystemExit``) unless the files behind the manifest say what it records.
+
+    With an addendum, a row whose unfiltered maps runs passed leaves ``examined_nothing``, and what the
+    addendum does not bear out is listed in ``held``.
+    """
     try:
-        return _verify(manifest_path, root)
-    except (AttributeError, EOFError, IndexError, KeyError, TypeError, ValueError, OSError, csv.Error,
-            tarfile.TarError, lzma.LZMAError) as error:
+        summary = _verify(manifest_path, root)
+        summary["held"] = []
+        if addendum_root is None:
+            return summary
+        raw = manifest_path.read_bytes()
+        report = addendum.check(addendum_root, json.loads(raw), raw, root)
+    except files.MALFORMED as error:
         raise SystemExit(f"Release held: malformed or unreadable input: {type(error).__name__}: {error}") from None
+    examined = summary["examined_nothing"]
+    cleared = [line for line in examined if any(line.startswith(label + " ") for label in report["maps_runs"])]
+    summary["held"] = report.pop("held")
+    summary["examined_nothing"] = [line for line in examined if line not in cleared]
+    summary["not_checked"] = [line for line in summary["not_checked"] if not line.startswith("addendum evidence")]
+    summary["not_checked"] += addendum.NOT_CHECKED
+    summary["addendum"] = {**report, "supplemented": cleared}
+    return summary
