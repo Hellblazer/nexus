@@ -2,13 +2,16 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+import engine_qualification_evidence as contents
 import pg_candidate_manifest as pg
 
 from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
@@ -261,3 +264,323 @@ def _checkout(tmp_path: Path, files: list[str], tag: str) -> tuple[Path, str]:
     assert git(work, "rev-list", "--count", "HEAD") == "1"
     assert not (work / ".github").exists()
     return work, git(work, "rev-parse", "HEAD")
+
+
+# --- evidence contents (nexus-qouqu.1.12) ---------------------------------------------------------------
+
+ENGINE = "e" * 64
+ARCH = "linux-arm64"
+LATE = "".join(f"late-commit|{v}\n" for v in ("t|0|0|0|0", "t|3|3|3|3", "t|4|4|4|4", "f|4|4|4|4", "f|4|4|4|4"))
+RECALL = "".join(f"{mode} {case} 12 {'1' if case == 'empty' else '1.0'}\n"
+                 for mode in ("inherited", "strict_order", "relaxed_order", "off")
+                 for case in ("sparse", "filtered", "threshold", "empty"))
+CENSUS = "btree|543|t\ngin|1|t\nhnsw|55|t\n"
+AREA_FILES = {
+    "database": ["database.log", "recovery.log", "backup.log", "databases.txt", "audit-move.log"],
+    "modules": ["loaded.json", "modules.log", "align.log"],
+    "recovery": ["worker.log", "exit.log", "late.log", "pause.log", "success.log", "sibling.log", "busy.log",
+                 "archive.log", "finish.log", "unknown.log"],
+    "service": ["contracts.log", "pool.log", "supplement.log", "dangling.log", "grace.log", "engine.loaded"],
+    "indexes": ["indexes.log", "nexus.csv", "postgres.csv", "template1.csv"],
+    "search": ["cases.log", "http.log", "cohort.log", "supplement.log", "initial.explain", "changed.explain",
+               "rebuilt.explain", "cell.json", "plans.txt"],
+}
+
+
+def _bodies(version: str, loaded: dict[str, str]) -> dict[str, str]:
+    """The smallest text of each evidence file that carries its pass markers."""
+    major, vector = version.split("/")[0].split(".")[0], version.split("/")[1]
+    mapped = "".join(f"00490000-009a5000 r-xp 00090000 00:3b 1   /w/bundle/{'bin/postgres' if n == 'postgres' else f'lib/postgresql/{n}.so'}\n"
+                     for n in loaded)
+    replay = "fixed cookie replay PASS\nfixed missing replay PASS\n"
+    explain = "  ->  Index Scan using arm_probe on arm_search\nExecution Time: 2.3 ms\n"
+    header = "database,index,kind,method,operators,indisvalid,indisready\n"
+    bodies = {
+        "database.log": "nexus|C|C|UTF8|c|\non\n",
+        "recovery.log": f"7724|{vector}\n" + CENSUS,
+        "backup.log": "backup successfully verified\n",
+        "databases.txt": "template1|t||\npostgres|t||\nnexus|t||\n",
+        "audit-move.log": "*Clusters are compatible*\nLOG:  AUDIT: SESSION\n42\n",
+        "loaded.json": json.dumps(loaded, sort_keys=True) + "\n",
+        "modules.log": f"1|PostgreSQL {version.split('/')[0]} on aarch64\npg_background|2.0\npg_trgm|1.6\nvector|{vector}\n"
+                       + ("gin_index_check passed\n" if major == "19" else "") + mapped
+                       + json.dumps(loaded, sort_keys=True) + "\n",
+        "align.log": "1|signed_audit_check1|42|1\nLOG:  AUDIT: SESSION\n2|signed_audit_check2|42|1\nLOG:  AUDIT: SESSION\n"
+                     + "00490000-009a5000 r-xp 00000000 00:3b 2   /w/bundle/lib/postgresql/pgaudit.so\n"
+                     + f"{loaded['pg_background'][7:]}  bundle/lib/postgresql/pg_background.so\n",
+        "worker.log": replay + "service automatic retry PASS\n",
+        "exit.log": "exactly-once|4\nservice CALLs before old worker exit=1\n",
+        "late.log": "ERROR:  57014: canceling\n" + LATE + "finalize PASS\nreplay PASS\n",
+        "pause.log": "overlap returned success while paused and worker still blocked\nERROR:  57014: canceling\n"
+                     + LATE + "replay PASS\n",
+        "success.log": "NOTICE:  run for label late-commit is paused; resume it\n",
+        "sibling.log": replay,
+        "busy.log": "1|x|PgSleep\narchive deferred PASS\narchive resumed PASS\n",
+        "archive.log": "archive deferred PASS\narchive resumed PASS\n",
+        "finish.log": "2|t\nrecovery returned; investigate before resuming\nincomplete recovery stopped PASS\n",
+        "unknown.log": "100 worker PID matches\nunknown blocked before call\nunknown resumed four rows\n",
+        "contracts.log": "NOTICE:  dangling insert 23503\ntenant PASS\nregistry PASS\ntrigger PASS\nscope PASS\n",
+        "pool.log": "first read PASS\nfirst write PASS\nfirst health PASS\nfirst version PASS\none visible write PASS\n",
+        "supplement.log": "reconnect-PASS\n" + RECALL,
+        "dangling.log": "dangling FK rollback and successful control PASS\n",
+        "grace.log": "grace and quarantine PASS\nbinary copy and locale PASS\n",
+        "engine.loaded": f"{ENGINE}  /proc/1/exe\n",
+        "indexes.log": CENSUS + ("migrated_text||checked\n" if major == "19" else ""),
+        "nexus.csv": header + "nexus,a,i,gin,{gin_trgm_ops},t,t\n",
+        "postgres.csv": header + "postgres,b,i,btree,{int4_ops},t,t\n",
+        "template1.csv": header + "template1,c,i,btree,{int4_ops},t,t\n",
+        "cases.log": "".join(f"{stage} -1 12 [0.7, 1.4, 1.4] 1.0 20912\n" for stage in ("initial", "changed", "rebuilt"))
+                     + "exact PASS\n",
+        "http.log": json.dumps({"requests": 60, "recall": 1.0, "timeout": 0}) + "\n",
+        "cohort.log": "".join(json.dumps({"times": [1.0] * 12}) + "\n" for _ in range(10)),
+        "cell.json": json.dumps({"pair": version, "completed": True, "failures": [], "boots": {
+            "load": {"engine_sha256": "sha256:" + ENGINE, "live_sha256": "sha256:" + ENGINE}}}),
+        "plans.txt": "Execution Time: 2.3 ms\n",
+    }
+    for stage in ("initial", "changed", "rebuilt"):
+        bodies[f"{stage}.explain"] = explain
+    return bodies
+
+
+class _Tree:
+    """An evidence root with its digest list and manifest; ``pin`` re-signs whatever is on disk."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.refs: dict[str, dict[str, list[str]]] = {}
+        self.rows: dict[str, dict] = {}
+        for version in pg.PAIRS:
+            short = version.split(".")[0] + "/" + version.split("/")[1]
+            loaded = {name: "sha256:" + hashlib.sha256(f"{version}{name}".encode()).hexdigest()
+                      for name in ("postgres", *pg.modules_for(version))}
+            bodies = _bodies(version, loaded)
+            self.refs[short] = {}
+            for area, names in AREA_FILES.items():
+                for name in names:
+                    path = self.path(short, name)
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(bodies[name])
+                    self.refs[short].setdefault(area, []).append(path)
+            self.rows[short] = {"engine": "sha256:" + ENGINE, "result": "pass", "loaded": loaded}
+        self.manifest = root / "manifest.json"
+        self.doc: dict = {"assets": {"nexus-service-linux-arm64": "sha256:" + ENGINE}, ARCH: self.rows}
+        self.pin()
+
+    @staticmethod
+    def path(pair: str, name: str) -> str:
+        major, vector = pair.split("/")
+        if name in ("cell.json", "plans.txt"):
+            full = "19.0" if major == "19" else "17.12"
+            return f"hnsw-matrix/results/cell-{full}-{vector}/{name}"
+        if name == "audit-move.log":
+            return f"{ARCH}/audit-move.log"
+        return f"{ARCH}/evidence/run.Ab12/{major}-{vector}/{name}"
+
+    def pin(self, *, skip: tuple[str, ...] = (), refs: bool = True) -> None:
+        files = sorted(p for p in self.root.rglob("*") if p.is_file()
+                       and p.name not in ("manifest.json", "evidence.sha256"))
+        digests = {str(p.relative_to(self.root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+        for path in skip:
+            del digests[path]
+        listing = self.root / "evidence.sha256"
+        listing.write_text("".join(f"{d}  {p}\n" for p, d in digests.items()))
+        self.doc["evidence_sha256"] = {"path": "evidence.sha256", "files": len(digests),
+                                       "sha256": "sha256:" + hashlib.sha256(listing.read_bytes()).hexdigest()}
+        if refs:
+            for short, areas in self.refs.items():
+                self.rows[short]["evidence"] = {area: " ; ".join(
+                    f"file {p} sha256:{digests.get(p, '0' * 64)}" for p in paths) for area, paths in areas.items()}
+        self.save()
+
+    def save(self) -> None:
+        self.manifest.write_text(json.dumps(self.doc))
+
+    def edit(self, pair: str, name: str, old: str, new: str) -> None:
+        path = self.root / self.path(pair, name)
+        text = path.read_text()
+        assert old in text, (name, old)
+        path.write_text(text.replace(old, new, 1))
+
+
+def test_evidence_contents_pass(tmp_path: Path) -> None:
+    tree = _Tree(tmp_path)
+    summary = contents.verify(tree.manifest, tree.root)
+    assert summary == {"platforms": [ARCH], "pairs": 3, "references": 111, "files": summary["files"],
+                       "results": {f"{ARCH} {p}": "pass" for p in ("17/0.8.7", "17/1.0.0", "19/1.0.0")}}
+    assert summary["files"] > 90
+
+
+def _drop_ref(t: _Tree) -> None:
+    t.refs["17/0.8.7"]["recovery"].remove(t.path("17/0.8.7", "late.log"))
+    t.pin()
+
+
+def _drop_area(t: _Tree) -> None:
+    del t.rows["19/1.0.0"]["evidence"]["search"]
+    t.save()
+
+
+def _delete_file(t: _Tree) -> None:
+    (t.root / t.path("17/1.0.0", "pool.log")).unlink()
+
+
+def _unlisted(t: _Tree) -> None:
+    t.pin(skip=(t.path("19/1.0.0", "grace.log"),))
+
+
+def _no_platform(t: _Tree) -> None:
+    del t.doc[ARCH]
+    t.save()
+
+
+def _missing_pair(t: _Tree) -> None:
+    del t.rows["17/1.0.0"]
+    t.save()
+
+
+def _changed_after_pin(t: _Tree) -> None:
+    t.edit("17/0.8.7", "worker.log", "service automatic retry PASS", "service automatic retry PASS\nmore")
+
+
+def _wrong_ref_digest(t: _Tree) -> None:
+    ref = t.rows["17/0.8.7"]["evidence"]["service"]
+    t.rows["17/0.8.7"]["evidence"]["service"] = ref[:-4] + ("0000" if not ref.endswith("0000") else "1111")
+    t.save()
+
+
+def _wrong_list_pin(t: _Tree) -> None:
+    t.doc["evidence_sha256"]["sha256"] = "sha256:" + "0" * 64
+    t.save()
+
+
+def _wrong_list_count(t: _Tree) -> None:
+    t.doc["evidence_sha256"]["files"] += 1
+    t.save()
+
+
+def _other_pair(t: _Tree) -> None:
+    refs = t.refs["19/1.0.0"]["recovery"]
+    refs[refs.index(t.path("19/1.0.0", "late.log"))] = t.path("17/0.8.7", "late.log")
+    t.pin()
+
+
+def _other_engine(t: _Tree) -> None:
+    t.edit("17/0.8.7", "engine.loaded", ENGINE, "a" * 64)
+    t.pin()
+
+
+def _other_module_bytes(t: _Tree) -> None:
+    t.edit("17/0.8.7", "loaded.json", t.rows["17/0.8.7"]["loaded"]["vector"], "sha256:" + "9" * 64)
+    t.pin()
+
+
+def _says_fail(t: _Tree) -> None:
+    t.edit("17/1.0.0", "contracts.log", "scope PASS\n", "scope PASS\ntenant FAIL\n")
+    t.pin()
+
+
+def _marker_gone(name: str, marker: str, pair: str = "17/0.8.7"):
+    def mutate(t: _Tree) -> None:
+        t.edit(pair, name, marker, "")
+        t.pin()
+    return mutate
+
+
+def _replaced(name: str, old: str, new: str, pair: str = "17/0.8.7"):
+    def mutate(t: _Tree) -> None:
+        t.edit(pair, name, old, new)
+        t.pin()
+    return mutate
+
+
+def _row_failed(t: _Tree) -> None:
+    t.rows["19/1.0.0"]["result"] = "fail"
+    t.save()
+
+
+def _unknown_in_record(t: _Tree) -> None:
+    loaded = t.rows["17/0.8.7"]["loaded"]
+    before = json.dumps(loaded, sort_keys=True)
+    loaded["auto_explain"] = "sha256:" + "7" * 64
+    path = t.root / t.path("17/0.8.7", "loaded.json")
+    path.write_text(path.read_text().replace(before, json.dumps(loaded, sort_keys=True)))
+    t.pin()
+
+
+def _unknown_mapped(name: str):
+    def mutate(t: _Tree) -> None:
+        path = t.root / t.path("17/0.8.7", name)
+        path.write_text("00400000-00500000 r-xp 00000000 00:3b 9   /w/bundle/lib/postgresql/auto_explain.so\n"
+                        + path.read_text())
+        t.pin()
+    return mutate
+
+
+def _unknown_file(t: _Tree) -> None:
+    extra = t.path("17/0.8.7", "notes.log")
+    (t.root / extra).write_text("PASS\n")
+    t.refs["17/0.8.7"]["service"].append(extra)
+    t.pin()
+
+
+@pytest.mark.parametrize(("mutate", "message"), [
+    # missing
+    (_drop_ref, "missing late.log"),
+    (_drop_area, "missing search evidence"),
+    (_delete_file, "listed file is missing"),
+    (_unlisted, "not in the evidence list"),
+    (_no_platform, "no platform"),
+    (_missing_pair, "missing or unexpected database pair"),
+    (_marker_gone("late.log", "replay PASS\n"), "lacks"),
+    (_marker_gone("backup.log", "backup successfully verified"), "lacks"),
+    (_marker_gone("supplement.log", "off empty 12 1\n"), "lacks"),
+    (_marker_gone("modules.log", "gin_index_check passed\n", "19/1.0.0"), "lacks"),
+    # failed
+    (_says_fail, "reports a failure"),
+    (_replaced("unknown.log", "unknown resumed four rows", "unknown resume FAILED"), "reports a failure"),
+    (_replaced("late.log", "late-commit|f|4|4|4|4", "late-commit|f|4|4|4|3"), "late-commit"),
+    (_replaced("cell.json", '"completed": true', '"completed": false'), "did not complete"),
+    (_replaced("cell.json", '"failures": []', '"failures": ["recall"]'), "did not complete"),
+    (_replaced("http.log", '"recall": 1.0', '"recall": 0.5'), "http"),
+    (_replaced("cohort.log", "[1.0, ", "["), "cohort"),
+    (_replaced("cases.log", "1.0 20912", "0.9 20912"), "recall below 1"),
+    (_replaced("nexus.csv", "t,t", "f,t"), "invalid index"),
+    (_replaced("indexes.log", "hnsw|55|t", "hnsw|55|f"), "invalid index"),
+    (_marker_gone("indexes.log", "migrated_text||checked\n", "19/1.0.0"), "GIN"),
+    (_row_failed, "result is 'fail'"),
+    # mismatched
+    (_changed_after_pin, "digest mismatch"),
+    (_wrong_ref_digest, "digest mismatch"),
+    (_wrong_list_pin, "evidence list digest mismatch"),
+    (_wrong_list_count, "evidence list has"),
+    (_other_pair, "another pair"),
+    (_other_engine, "lacks"),
+    (_other_module_bytes, "differs from the recorded module digests"),
+    (_replaced("cell.json", '"pair": "17.12/0.8.7"', '"pair": "17.12/1.0.0"'), "another pair"),
+    (_replaced("cell.json", '"live_sha256": "sha256:e', '"live_sha256": "sha256:a'), "different engine"),
+    # unknown loaded modules
+    (_unknown_in_record, "unknown loaded module"),
+    (_unknown_mapped("modules.log"), "unknown loaded module"),
+    (_unknown_mapped("align.log"), "unknown loaded module"),
+    (_unknown_file, "unknown evidence file"),
+])
+def test_evidence_contents_refused(tmp_path: Path, mutate, message: str) -> None:
+    tree = _Tree(tmp_path)
+    mutate(tree)
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        contents.verify(tree.manifest, tree.root)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_evidence_mode_of_the_checker(tmp_path: Path, broken: bool) -> None:
+    tree = _Tree(tmp_path)
+    if broken:
+        _says_fail(tree)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT.with_name("engine_qualification.py")), "evidence", str(tree.manifest), str(tree.root)],
+        capture_output=True, text=True, timeout=30, check=False)
+    assert (result.returncode != 0) == broken, result.stderr
+    if broken:
+        assert "Release held: " in result.stderr and "reports a failure" in result.stderr
+    else:
+        assert json.loads(result.stdout)["references"] == 111

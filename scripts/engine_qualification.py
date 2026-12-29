@@ -158,5 +158,9 @@ if __name__ == "__main__":
     if sys.argv[1] == "mode":
         require(os.environ["GITHUB_EVENT_NAME"] == "push", "dispatch cannot target a release tag")
         sys.stdout.write("held\n" if candidate(sys.argv[2]) else "ordinary\n")
+    elif sys.argv[1] == "evidence":  # evidence MANIFEST ROOT: what the recorded files say
+        from engine_qualification_evidence import verify  # noqa: PLC0415
+
+        sys.stdout.write(json.dumps(verify(Path(sys.argv[2]), Path(sys.argv[3])), sort_keys=True) + "\n")
     else:
         sys.stdout.write(check(sys.argv[1], sys.argv[2], set(sys.argv[3:])) + "\n")
