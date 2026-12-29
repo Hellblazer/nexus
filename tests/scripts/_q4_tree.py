@@ -68,6 +68,10 @@ def sha(data: bytes | str) -> str:
     return hashlib.sha256(data.encode() if isinstance(data, str) else data).hexdigest()
 
 
+def plpgsql_bytes(version: str) -> bytes:
+    return f"{version} plpgsql module bytes".encode()
+
+
 def short(version: str) -> str:
     full, vector = version.split("/")
     return f"{full.split('.')[0]}/{vector}"
@@ -174,6 +178,17 @@ class Tree:
     def _module_bytes(self, version: str) -> dict[str, bytes]:
         return {name: f"{version} {name} module bytes".encode() for name in ("postgres", *pg.modules_for(version))}
 
+    def _archive(self, asset: str, version: str, blobs: dict[str, bytes]) -> bytes:
+        path = self.root / ARCH / "assets" / asset
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(path, "w:xz") as archive:
+            for name, blob in {**blobs, "plpgsql": plpgsql_bytes(version)}.items():
+                member = tarfile.TarInfo("bundle/bin/postgres" if name == "postgres"
+                                         else f"bundle/lib/postgresql/{name}.so")
+                member.size = len(blob)
+                archive.addfile(member, io.BytesIO(blob))
+        return path.read_bytes()
+
     def _pair(self, version: str) -> dict:
         pair = short(version)
         blobs = self._module_bytes(version)
@@ -202,17 +217,11 @@ class Tree:
             asset = f"nexus-pg-{ARCH}-pg{full}-vector{vector}-pgbg2.0.5.txz"
             inventory = json.loads(fixture("inventory17.json"))
             inventory.update(pair=version, asset=asset, postgres=loaded["postgres"],
-                             modules={k: v for k, v in loaded.items() if k != "postgres"})
+                             modules={k: v for k, v in loaded.items() if k != "postgres"},
+                             digest="sha256:" + sha(self._archive(asset, version, blobs)))
             self.write(f"{ARCH}/assets/{asset}.manifest.json", json.dumps(inventory))
         else:
-            path = self.root / ARCH / "assets" / ARCHIVE
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(path, "w:xz") as archive:
-                for name, blob in blobs.items():
-                    member = tarfile.TarInfo("bundle/bin/postgres" if name == "postgres"
-                                             else f"bundle/lib/postgresql/{name}.so")
-                    member.size = len(blob)
-                    archive.addfile(member, io.BytesIO(blob))
+            self._archive(ARCHIVE, version, blobs)
         refs = self._cell(f"cell-{version.replace('/', '-')}", version)
         cell = json.loads((self.root / refs[0]["path"]).read_text())
         return {"engine": "sha256:" + ENGINE, "loaded": loaded, "inventory": inventory,

@@ -10,7 +10,7 @@ dist/
 htmlcov/
 *.log
 # Harness output excerpts the qualification checker tests read (nexus-qouqu.1.12).
-!tests/scripts/fixtures/engine_qualification_q4/*.log
+!tests/scripts/fixtures/engine_qualification_q4/**/*.log
 # The pre-push stress run's proof (scripts/stress_new_tests.py, nexus-zzbtl.8): run output, never committed.
 /stress.json
 # Real engine log excerpts used as test fixtures (RDR-224, nexus-f9bgu.29).

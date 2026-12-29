@@ -1,0 +1,6 @@
+automatic retry with sibling and stable replay PASS 19.0/1.0.0
+    PID COMMAND
+   3471 nexus-service-l
+waiting for server to shut down.... done
+server stopped
+extra PASS 19.0/1.0.0

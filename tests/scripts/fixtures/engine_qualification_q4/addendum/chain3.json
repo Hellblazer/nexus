@@ -1,0 +1,1047 @@
+{
+"pair": "17.12/0.8.7",
+"passed": false,
+"failures": [],
+"engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+"live_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+"release_version": "1.0.4",
+"started": "2026-12-29T16:57:56Z",
+"stages": {
+"idle": [
+{
+"kind": "postmaster",
+"pid": 29,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "idle backend",
+"pid": 55,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+}
+],
+"engine-booted": [
+{
+"kind": "postmaster",
+"pid": 29,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "engine nexus_svc nexus-service/1.0.4/bdc810f7",
+"pid": 59,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/vector.so",
+"inode": 36,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6",
+"inode_label": "reviewed vector.so",
+"reviewed_sha256": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "engine nexus_admin nexus-data-move-bdc810f7-bootwork",
+"pid": 110,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+}
+],
+"running-reviewed": [
+{
+"kind": "postmaster",
+"pid": 29,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "engine worker",
+"pid": 372,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "engine caller",
+"pid": 119,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "probe-old",
+"pid": 353,
+"verdict": "PASS",
+"problems": [],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+}
+],
+"replaced-while-running": [
+{
+"kind": "engine worker",
+"pid": 471,
+"verdict": "FAIL",
+"problems": [
+"pg_background.so: mapping is (deleted)"
+],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": true,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "engine caller",
+"pid": 119,
+"verdict": "FAIL",
+"problems": [
+"pg_background.so: mapping is (deleted)"
+],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": true,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+},
+{
+"kind": "probe-old",
+"pid": 353,
+"verdict": "FAIL",
+"problems": [
+"pg_background.so: mapping is (deleted)"
+],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 44,
+"deleted": true,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+"inode_label": "reviewed pg_background.so",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+}
+],
+"replaced-new-session": [
+{
+"kind": "probe-unreviewed",
+"pid": 475,
+"verdict": "FAIL",
+"problems": [
+"pg_background.so: digest differs from the reviewed archive member"
+],
+"libraries": [
+{
+"path": "/tmp/work/w/cluster/bundle/bin/postgres",
+"inode": 77,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+"inode_label": "reviewed postgres",
+"reviewed_sha256": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/pg_background.so",
+"inode": 2890,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:cb01b446a5dcdd3eba78598deb466468ab564995a3be3d35fe9fa1373a85ea9c",
+"inode_label": "unreviewed",
+"reviewed_sha256": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2"
+},
+{
+"path": "/tmp/work/w/cluster/bundle/lib/postgresql/plpgsql.so",
+"inode": 50,
+"deleted": false,
+"executable": true,
+"origin": "bundle",
+"sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+"inode_label": "reviewed plpgsql.so",
+"reviewed_sha256": "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+"inode": 4741081,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:acdf33063ca493829e874f3f458e6f4f7d5fbb7ced05837a10a09d246a277455"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
+"inode": 4741099,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:6eed7e5389a9d692988c624d153b1b963a3d4a8759985b0d6db215c7514f7c4e"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+"inode": 4741107,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:0e3663c3c6606cfe51140536a0c284c45d2eaefafa941c0dbfed42c440913494"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
+"inode": 4741154,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:5324b340093a58cb069cc81fca712b2c4adf8e18925b2839c507338f46a3df47"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+"inode": 4741177,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c239f951a3ba350e85c2f5ebf579c1cc364f83a366150b6bd128e048f3423f3b"
+},
+{
+"path": "/usr/lib/aarch64-linux-gnu/librt.so.1",
+"inode": 4741181,
+"deleted": false,
+"executable": true,
+"origin": "system",
+"sha256": "sha256:c1cf48676f0f67de1029d952b826c40e055b5e241d03d3624a4a1a408e88a420"
+}
+]
+}
+]
+}
+}
