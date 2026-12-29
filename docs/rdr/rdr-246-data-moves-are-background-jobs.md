@@ -622,7 +622,8 @@ completed nor cancelled, which the next pass resumes, unless this pass
 recorded a chunk error that is permanent below;
 a chunk error dml_utils recorded with SQLSTATE 40001 (serialization), 40P01
 (deadlock), 55P03 (lock not available) or 57014 (statement cancelled), which
-live writers cause, or in class 53 (insufficient resources) or 57P01, 57P02
+live writers cause, or 25P04 (`transaction_timeout`, a host setting that also
+ends a chunk waiting on a lock), or in class 53 (insufficient resources) or 57P01, 57P02
 or 57P03 (shutdown and startup), which a busy or restarting host causes; a
 later pass of the same label clears these, because dml_utils re-claims every
 boundary whose `completed_at` and `cancelled_at` are NULL
@@ -630,7 +631,12 @@ boundary whose `completed_at` and `cancelled_at` are NULL
 (README: the call "raises the error, leaving the run to be resumed"); and an error the
 CALL raised that dml_utils did not record as a chunk error, with SQLSTATE in
 class 08 (connection exception) or class 53 (insufficient resources), or
-57P01, 57P02 or 57P03 (shutdown and startup), 40001, 40P01, 55P03, 57014,
+57P01, 57P02 or 57P03 (shutdown and startup), 25P04, 40001, 40P01, 55P03, 57014,
+a library the backend could not load (XX000 or class 58 with `could not load
+library` or `could not access file`; the state follows whatever `errno` was
+last set, 58P01 for a truncated file: a file being replaced or left unusable
+under a running server, which a session opened afterwards meets at its first
+`pg_background` launch),
 42501 (insufficient_privilege: a grant not yet made) or 42883
 (undefined_function: an install that vanished between the check and the
 CALL). A recorded chunk error with any other SQLSTATE is permanent, 42501 and

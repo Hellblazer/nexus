@@ -5,5 +5,6 @@
   running server), finalizing a partition-wise run and the cancellation marks now raise, a failed
   error record is warned about, and a chunk whose worker did no work fails the run as a retryable
   error instead of being relaunched without end. A chunk worker that exited FATAL now fails the run
-  with its own SQLSTATE, and cancelling a move's statement now cancels the workers it was waiting
-  for (nexus-qouqu.1.19).
+  with its own SQLSTATE. Cancelling a move's statement cancels the bookkeeping worker it was waiting
+  for and releases, without ending, its chunk workers. A `transaction_timeout` (25P04) and a library
+  that will not load after a restart are now retried instead of failing the move (nexus-qouqu.1.19).

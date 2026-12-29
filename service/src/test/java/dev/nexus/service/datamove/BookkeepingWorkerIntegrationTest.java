@@ -27,7 +27,9 @@ import org.testcontainers.containers.Container.ExecResult;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +37,7 @@ import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -51,12 +54,15 @@ import java.util.function.BooleanSupplier;
  * itself raise 53000 "could not start background process" (seen about one launch in thirty with the server short of CPU),
  * so every case accepts exactly those two.
  *
- * <p>The later cases cover what the same change does without that fault: a worker that exits FATAL keeps its SQLSTATE, and
- * a cancel of the calling session reaches the worker it is waiting for.
+ * <p>The later cases cover what the same change does without that fault: a worker that exits FATAL keeps its SQLSTATE; a
+ * cancel of the calling session reaches the bookkeeping worker it is waiting for, and releases, without ending, the chunk
+ * worker (its lifetime is the engine's, nexus-qouqu.1.18); and a session opened after the fault, as after a restart with the
+ * file still broken, raises an error the engine takes as transient.
  */
 class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
 
     private static final String TEMPLATE_RESOURCE = "bookkeeping-template.sql";
+    private static final String SLOW_TEMPLATE_RESOURCE = "bookkeeping-slow-template.sql";
 
     private final List<Connection> sessions = new ArrayList<>();
     private String module;
@@ -270,6 +276,35 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
             .as("the engine retries it").isFalse();
     }
 
+    @Test
+    void cancellingTheCancellationMark_stopsItsWorker() throws Exception {
+        var old = oldImageSession();
+        long run = createRun(old, "bk-abort-mark", "bk_rows", false, 0, 10);   // ten chunks of ten rows
+        var rows = session(false);
+        rows.selectFrom(table("dm_test", "bk_rows")).where(ID.eq(55L)).forUpdate().fetch();   // the sixth chunk
+        int caller = backendPid(old);
+
+        var call = async(() -> runChunks(old, "bk-abort-mark", "bk_rows", 10));
+        awaitBlockedWorker(call);
+        var lastBoundary = session(false);
+        lastBoundary.selectFrom(table("dml_utils_data", "migration_boundary"))
+            .where(RUN_ID.eq(run).and(DSL.field(DSL.name("boundary_no"), Long.class).eq(9L))).forUpdate().fetch();
+        ctx().update(table("dml_utils_data", "migration_run"))
+            .set(DSL.field(DSL.name("cancelled_at"), SQLDataType.TIMESTAMPWITHTIMEZONE), DSL.currentOffsetDateTime())
+            .where(RUN_ID.eq(run)).execute();
+        await("the cancellation-mark worker blocked", () -> ctx().fetchCount(table("pg_catalog", "pg_stat_activity"),
+            DSL.field(DSL.name("query"), String.class).like("%mark_migration_run_cancelled%")
+                .and(DSL.field(DSL.name("backend_type"), String.class).eq("pg_background"))
+                .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))) == 1);
+        cancelBackend(caller);
+        var raised = sqlError(() -> join(call));
+
+        assertThat(raised.getSQLState()).isEqualTo("57014");
+        awaitNoWorkers();   // both locks are still held
+        rows.configuration().connectionProvider().acquire().rollback();
+        lastBoundary.configuration().connectionProvider().acquire().rollback();
+    }
+
     // ── after the repair ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -296,6 +331,26 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
         assertThat(ctx().fetchCount(table("dm_test", "bk_rows"), N.eq(1))).as("each row moved once").isEqualTo(100);
     }
 
+    @Test
+    void aMoveMeetingAnUnloadableModule_isBlockedToRetry_notFailed() throws Exception {
+        register("bk-restart", "bk_rows", 1000, 0, TEMPLATE_RESOURCE);
+        var w = worker(resetInstaller(), null,
+            new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(), DataMoveFailureHandler.RECORDER_WAIT),
+            MoveFinisher.RUNS_ONLY);
+        breakModule();   // every CALL connection is new, so it meets the file as a restarted server does
+
+        w.runCycle();
+
+        var row = ctx().select(DSL.field(DSL.name("failed_at"), OffsetDateTime.class),
+                DSL.field(DSL.name("transient_retries"), Integer.class), DSL.field(DSL.name("last_transient"), String.class))
+            .from(table("nexus", "data_moves")).where(DSL.field(DSL.name("label"), String.class).eq("bk-restart")).fetchOne();
+        assertThat(row.value1()).as("failed_at, last error %s", row.value3()).isNull();
+        assertThat(row.value2()).as("transient passes; state %s", w.states().state("bk-restart")).isEqualTo(1);
+        assertThat(row.value3()).contains("could not load library");
+
+        repairModule();
+    }
+
     // ── a worker that exited FATAL ──────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -317,9 +372,9 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
     // ── a cancel of the calling session ─────────────────────────────────────────────────────────────────────
 
     @Test
-    void cancellingTheCall_stopsItsChunkWorker() throws Exception {
+    void cancellingTheCall_releasesItsHandle_andTheChunkStillCommits() throws Exception {
         var old = oldImageSession();
-        createRun(old, "bk-abort", "bk_rows", false, 0);
+        long run = createRun(old, "bk-abort", "bk_rows", false, 0);
         var holder = lockRows("bk_rows");
         int caller = backendPid(old);
 
@@ -329,8 +384,42 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
         var raised = sqlError(() -> join(call));
 
         assertThat(raised.getSQLState()).isEqualTo("57014");
-        awaitNoWorkers();   // while the lock is still held, so the worker cannot have finished on its own
+        assertThat(handles(old)).as("handles left in the caller's session").isZero();
+        assertThat(blockedWorkers()).as("the chunk worker is left running").isOne();
         holder.configuration().connectionProvider().acquire().rollback();
+        awaitNoWorkers();
+        assertThat(ctx().fetchCount(table("dm_test", "bk_rows"), N.eq(1))).as("the abandoned chunk committed").isEqualTo(100);
+        assertThat(completedBoundaries(run)).isOne();
+    }
+
+    /**
+     * The engine cancels a CALL that shows no progress for its deadline, and calls again on a later pass. A chunk longer
+     * than that deadline must still complete the run: the cancel must not end the worker that is doing the work.
+     */
+    @Test
+    void aChunkSlowerThanTheCallDeadline_completesTheRun() throws Exception {
+        var old = oldImageSession();
+        long run = createRun(old, "bk-slow", "bk_rows", false, 0, 1000, SLOW_TEMPLATE_RESOURCE);   // one chunk, 8 s
+        int caller = backendPid(old);
+        int calls = 0;
+        boolean returned = false;
+        while (!returned) {
+            assertThat(++calls).as("CALLs cancelled at a 2 s deadline before the run completed").isLessThanOrEqualTo(8);
+            var call = async(() -> runChunks(old, "bk-slow", "bk_rows", 1000, SLOW_TEMPLATE_RESOURCE));
+            try {
+                call.get(2, TimeUnit.SECONDS);
+                returned = true;
+            } catch (TimeoutException deadline) {
+                cancelBackend(caller);
+                assertThat(sqlError(() -> join(call)).getSQLState()).isEqualTo("57014");
+            }
+        }
+        awaitNoWorkers();
+
+        assertThat(calls).as("the first CALL was cancelled").isGreaterThan(1);
+        assertThat(runCompletedAt(run)).isNotNull();
+        assertThat(recordedErrors(run)).isZero();
+        assertThat(ctx().fetchCount(table("dm_test", "bk_rows"), N.eq(1))).as("each row moved once").isEqualTo(100);
     }
 
     @Test
@@ -370,7 +459,7 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void cancellingTheErrorRecord_isReportedAndNotRaised() throws Exception {
+    void cancellingTheErrorRecord_raisesTheCancel() throws Exception {
         var old = oldImageSession();
         long run = createRun(old, "bk-abort-rec", "bk_rows", false, 0);
         var holder = lockBoundaries(run);   // the record's foreign key waits for its boundary row
@@ -380,9 +469,10 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
             DSL.val("boom")));
         awaitBlockedWorker(call);
         cancelBackend(caller);
-        join(call);   // returns: the caller goes on to raise the chunk's own error
+        var raised = sqlError(() -> join(call));
 
-        assertThat(serverLog()).contains("recording the failure of run " + run + " boundary 0 failed");
+        assertThat(raised.getSQLState()).isEqualTo("57014");
+        assertThat(handles(old)).as("handles left in the caller's session").isZero();
         holder.configuration().connectionProvider().acquire().rollback();
     }
 
@@ -441,8 +531,13 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
 
     private long createRun(DSLContext ctx, String label, String tableName, boolean partitionWise, int maxRetries,
                            int chunkSize) {
+        return createRun(ctx, label, tableName, partitionWise, maxRetries, chunkSize, TEMPLATE_RESOURCE);
+    }
+
+    private long createRun(DSLContext ctx, String label, String tableName, boolean partitionWise, int maxRetries,
+                           int chunkSize, String templateResource) {
         return ctx.select(DSL.function(DSL.name("dml_utils_lib", "create_migration_run"), SQLDataType.BIGINT,
-            DSL.val("dm_test"), DSL.val(tableName), DSL.val(label), DSL.val(resource(TEMPLATE_RESOURCE)),
+            DSL.val("dm_test"), DSL.val(tableName), DSL.val(label), DSL.val(resource(templateResource)),
             DSL.val(chunkSize), DSL.val(1), DSL.val("primary_key"), DSL.val("t"), DSL.val(0),
             DSL.val(null, SQLDataType.VARCHAR), DSL.val(partitionWise), DSL.val(maxRetries), DSL.val(10)))
             .fetchOne().value1();
@@ -458,9 +553,14 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private static Object runChunks(DSLContext ctx, String label, String tableName, int chunkSize) {
+        return runChunks(ctx, label, tableName, chunkSize, TEMPLATE_RESOURCE);
+    }
+
+    private static Object runChunks(DSLContext ctx, String label, String tableName, int chunkSize,
+                                    String templateResource) {
         Configuration call = new DefaultConfiguration().set(ctx.configuration().connectionProvider())
             .set(SQLDialect.DEFAULT).set(new Settings().withRenderQuotedNames(RenderQuotedNames.NEVER));
-        new CommittingProcedure(EntryPoint.RUN_MIGRATION_CHUNKS, resource(TEMPLATE_RESOURCE), "dm_test", tableName, label,
+        new CommittingProcedure(EntryPoint.RUN_MIGRATION_CHUNKS, resource(templateResource), "dm_test", tableName, label,
             chunkSize, 0, 1).execute(call);
         return null;
     }
@@ -509,6 +609,11 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
 
     private static void setting(DSLContext ctx, String name, String value) {
         ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(name), DSL.val(value), DSL.val(false))).fetch();
+    }
+
+    /** The pg_background handles {@code ctx}'s session still holds. */
+    private static int handles(DSLContext ctx) {
+        return ctx.fetchCount(table("public", "pg_background_list"));
     }
 
     private static int backendPid(DSLContext ctx) {
@@ -571,6 +676,11 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     /** How often the server has logged a worker's failure to load the library. */
+    private int completedBoundaries(long run) {
+        return ctx().fetchCount(table("dml_utils_data", "migration_boundary"), RUN_ID.eq(run)
+            .and(DSL.field(DSL.name("completed_at"), OffsetDateTime.class).isNotNull()));
+    }
+
     private int failedLoads() {
         return serverLog().split("could not load library", -1).length - 1;
     }

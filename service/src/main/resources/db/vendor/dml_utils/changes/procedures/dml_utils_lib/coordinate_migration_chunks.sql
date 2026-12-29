@@ -709,8 +709,12 @@ BEGIN
                 -- otherwise abandon the workers already in flight. Wait for each to
                 -- finish and detach it, so it commits/finishes and its handle does
                 -- not leak, then re-raise the original error. A cancel of the
-                -- coordinator (57014, which WHEN OTHERS does not catch) is
-                -- forwarded to the workers instead of waiting for them.
+                -- coordinator (57014, which WHEN OTHERS does not catch) only
+                -- releases the handles: the chunk workers are neither waited
+                -- for nor cancelled. A chunk that is working finishes and
+                -- commits, and a resume reads that from the boundary table.
+                -- Cancelling them would end a chunk longer than the caller's
+                -- deadline on every retry, so the run would never complete.
                 l_pids := ARRAY(SELECT (h).pid FROM pg_catalog.unnest(l_in_flight) AS h);
                 l_cookies := ARRAY(SELECT (h).cookie FROM pg_catalog.unnest(l_in_flight) AS h);
                 -- A lost handle leaves the coordinator unable to supervise
@@ -721,9 +725,10 @@ BEGIN
                 PERFORM dml_utils_lib.stop_migration_workers(
                         i_pids => l_pids,
                         i_cookies => l_cookies,
-                        i_cancel => l_checking_handles OR SQLSTATE = '57014',
-                        i_wait_ms => CASE WHEN l_checking_handles OR SQLSTATE = '57014'
-                                          THEN 5000 ELSE 30000 END);
+                        i_cancel => l_checking_handles AND SQLSTATE <> '57014',
+                        i_wait_ms => CASE WHEN SQLSTATE = '57014' THEN 1
+                                          WHEN l_checking_handles THEN 5000
+                                          ELSE 30000 END);
                 RAISE;
         END;
 

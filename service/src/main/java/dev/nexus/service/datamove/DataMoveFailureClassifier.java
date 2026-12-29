@@ -63,13 +63,16 @@ final class DataMoveFailureClassifier {
         return sqlstate != null && sqlstate.length() == 5 && sqlstate.startsWith(prefix);
     }
 
-    /** Whether a chunk error dml_utils recorded with this SQLSTATE is transient. */
+    /**
+     * Whether a chunk error dml_utils recorded with this SQLSTATE is transient. 25P04 is {@code transaction_timeout}: a host
+     * setting that ends a chunk waiting on a lock as readily as a slow one, so it is the host's, like 57014 (nexus-qouqu.1.19).
+     */
     static boolean transientRecorded(String sqlstate) {
         if (sqlstate == null) {
             return false;
         }
         return switch (sqlstate) {
-            case "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03" -> true;
+            case "25P04", "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03" -> true;
             default -> inClass(sqlstate, "53");
         };
     }
@@ -195,12 +198,27 @@ final class DataMoveFailureClassifier {
             case PROBE, PASS -> raised != null && transientRaised(raised.getSQLState())
                 ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail);
             case CALL -> recorded.isEmpty()
-                ? (raised != null && (transientRaised(raised.getSQLState()) || lostCoordinatorHandle(raised))
+                ? (raised != null
+                    && (transientRaised(raised.getSQLState()) || lostCoordinatorHandle(raised) || libraryLoadFailure(raised))
                     ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail))
                 : byRecorded(recorded);
             // the CALL returned, so the next pass resumes the run: transient, unless a chunk recorded a fault of its own
             case INCOMPLETE -> recorded.isEmpty() ? Verdict.transientFailure(detail) : byRecorded(recorded);
         };
+    }
+
+    /**
+     * A backend could not load a library: the file is being replaced, or was left unusable, under a running server. A session that
+     * already has the library mapped never sees this; one opened after (a restart with the file still broken) gets it from the
+     * first launch. That is the host's fault, not the move's. The SQLSTATE does not say so: PostgreSQL derives it from whatever
+     * {@code errno} was last set (a truncated file read as 58P01 "undefined file" on PostgreSQL 17), so it is XX000 or a class
+     * 58 system error, and the message decides (nexus-qouqu.1.19).
+     */
+    private static boolean libraryLoadFailure(SQLException raised) {
+        String message = raised.getMessage();
+        return message != null
+            && ("XX000".equals(raised.getSQLState()) || inClass(raised.getSQLState(), "58"))
+            && (message.contains("could not load library") || message.contains("could not access file"));
     }
 
     /**

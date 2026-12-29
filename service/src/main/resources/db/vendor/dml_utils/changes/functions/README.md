@@ -2511,8 +2511,8 @@ RETURNS void
 `dml_utils_data.migration_error` through an autonomous `pg_background`
 transaction. A NULL or blank (any ASCII whitespace) sqlstate/message is replaced
 with a generic value so the record is never lost, and a recording failure (launch
-or worker), or a cancel arriving while it records, is reported as a `WARNING`
-rather than raised, so the caller can still re-raise the worker error.
+or worker) is reported as a `WARNING` rather than raised, so the caller can still
+re-raise the worker error. A cancel arriving while it records is raised.
 
 ### `dml_utils_lib.sleep_between_migration_chunks(i_run_id, i_sleep_ms)`
 
@@ -2549,7 +2549,8 @@ no-op); an invalid array is a domain violation (`23514`). The cross-array rule
 that a non-empty `i_pids` needs a same-length non-null `i_cookies` is `22023`.
 A NULL or empty pid array is a no-op, a NULL wait timeout waits indefinitely, and
 per-worker errors are swallowed so the coordinator can finish its own error
-path.
+path. A cancel of the caller (`57014`) releases every handle without waiting and
+is then raised.
 
 ## `dml_utils_data`
 

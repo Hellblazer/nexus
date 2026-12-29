@@ -418,7 +418,7 @@ class TestCheckedInTree:
         library = v.LIBRARIES["dml_utils"]
         assert "nexus-bba1d" in v.render_manifest(library, pin)
         assert "nexus-bba1d" not in v.render_manifest(library, v.Manifest("a" * 40, {}))
-        detection = v.Manifest("4773a86945fb2a13cb706f059ff976ddec3c0af8", {})
+        detection = v.Manifest("9a1b841798e9b3596f461848040f2ead3b6a17cb", {})
         assert "nexus-qouqu.1.19" in v.render_manifest(library, detection)
 
     def test_every_library_is_pinned_to_a_full_revision(self):

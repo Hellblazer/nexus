@@ -139,8 +139,11 @@ could not load `pg_background`, for example) is a `08006` failure, retried
 within `i_max_retries`, then raised, with no `migration_error` row. A worker
 that could not load can also stop before the launch has checked its start, and
 then the launch itself raises `53000` `could not start background process`, on
-this and every other worker launch. A cancel of the coordinator (`57014`) is
-forwarded to its in-flight workers. Requires `READ COMMITTED` (`assert_read_committed`
+this and every other worker launch. A cancel of the coordinator (`57014`)
+releases the handles of the chunk workers in flight and leaves them running: a
+chunk that is working commits, and a resume continues from the boundary table.
+It is forwarded to the bookkeeping workers (finalize and the cancellation marks).
+Requires `READ COMMITTED` (`assert_read_committed`
 raises `0A000` otherwise), because the coordinator observes workers' autonomous
 commits and polls the run row; do not hold locks on the driving table across the
 call. `i_poll_timeout_ms` defaults to 1. Each sweep checks every handle with

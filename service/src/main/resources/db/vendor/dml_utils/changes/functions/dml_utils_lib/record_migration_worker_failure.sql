@@ -33,9 +33,18 @@ BEGIN
         PERFORM worker.tag
         FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
     EXCEPTION
-        -- QUERY_CANCELED is not caught by WHEN OTHERS; the chunk error the caller
-        -- re-raises must survive a cancel that arrives here.
-        WHEN QUERY_CANCELED OR OTHERS THEN
+        -- A cancel of the caller is not a recording failure: it is raised, so
+        -- that the coordinator stops here and releases its other workers. The
+        -- recording worker is left to finish.
+        WHEN QUERY_CANCELED THEN
+            BEGIN
+                PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+            EXCEPTION
+                WHEN QUERY_CANCELED OR OTHERS THEN
+                    NULL;
+            END;
+            RAISE;
+        WHEN OTHERS THEN
             RAISE WARNING
                 'recording the failure of run % boundary % failed: % (%)',
                 i_run_id, i_boundary_no, SQLERRM, SQLSTATE;
@@ -55,4 +64,5 @@ COMMENT ON FUNCTION dml_utils_lib.record_migration_worker_failure IS
         'whitespace) sqlstate or message is replaced with a generic value so the '
         'record is never lost. A recording '
         'failure is reported as a WARNING instead of being raised, so the caller '
-        'can still re-raise the original worker error.';
+        'can still re-raise the original worker error. A cancel that arrives while '
+        'it records is raised.';

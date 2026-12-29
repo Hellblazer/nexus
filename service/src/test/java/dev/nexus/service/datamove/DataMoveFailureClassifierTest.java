@@ -66,6 +66,8 @@ class DataMoveFailureClassifierTest {
     @CsvSource({
         // live writers: the next pass re-claims the boundary
         "40001, true", "40P01, true", "55P03, true", "57014, true",
+        // transaction_timeout, a host setting that also ends a chunk waiting on a lock
+        "25P04, true",
         // a busy or restarting host: class 53 whole, and the three shutdown and startup states
         "53000, true", "53100, true", "53200, true", "53300, true", "53400, true",
         "57P01, true", "57P02, true", "57P03, true",
@@ -111,7 +113,7 @@ class DataMoveFailureClassifierTest {
 
     @ParameterizedTest(name = "raised {0} -> transient={1}")
     @CsvSource({
-        "40001, true", "40P01, true", "55P03, true", "57014, true",
+        "25P04, true", "40001, true", "40P01, true", "55P03, true", "57014, true",
         "53000, true", "53200, true", "57P01, true", "57P02, true", "57P03, true",
         "08000, true", "08001, true", "08003, true", "08006, true", "08P01, true",
         // a grant not yet made, an install that vanished between the check and the CALL
@@ -142,6 +144,30 @@ class DataMoveFailureClassifierTest {
         var verdict = DataMoveFailureClassifier.classify(Stage.CALL, null, List.of(), "the call failed in some way");
         assertThat(verdict.permanent()).isTrue();
         assertThat(verdict.reason()).contains("the call failed in some way");
+    }
+
+    @ParameterizedTest(name = "{0} {1} -> transient={2}")
+    @CsvSource(delimiter = '|', textBlock = """
+        XX000 | ERROR: could not load library "/usr/lib/pg_background.so": file too short        | true
+        XX000 | ERROR: could not access file "$libdir/pg_background": Input/output error         | true
+        58P01 | ERROR: could not load library "/usr/lib/pg_background.so": file too short        | true
+        58030 | ERROR: could not access file "$libdir/pg_background": Input/output error         | true
+        58P01 | ERROR: could not access file "$libdir/pg_background": No such file or directory  | true
+        XX000 | ERROR: unexpected data beyond EOF in block 3 of relation base/1/2               | false
+        58P01 | ERROR: could not open file "base/1/2": No such file or directory                | false
+        22023 | ERROR: could not load library "x": the template's own word for it                | false
+        """)
+    void aRaisedLibraryLoadFailure_isTransient_andOnlyThat(String sqlstate, String message, boolean transientExpected) {
+        var verdict = DataMoveFailureClassifier.classify(Stage.CALL, new SQLException(message, sqlstate), List.of(), "d");
+
+        assertThat(verdict.permanent()).isEqualTo(!transientExpected);
+    }
+
+    @Test
+    void aRecordedChunkError_beatsALibraryLoadFailureTheCallRaised() {
+        var raised = new SQLException("ERROR: could not load library \"x\": y", "XX000");
+
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, raised, List.of(recorded("22012")), "d").permanent()).isTrue();
     }
 
     // ── the other stages ────────────────────────────────────────────────────────────────────────────────────
