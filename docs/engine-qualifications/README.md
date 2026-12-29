@@ -57,6 +57,17 @@ On develop, review and record two files under
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
    `nexus-qouqu.1.9` must both record `pass` after matrix and phase
    validation. The startup diagnostics alone never qualify.
+To check what the files behind those references say, run
+`uv run python scripts/engine_qualification.py evidence <manifest.json> <evidence-root>`.
+It reads the digest list the manifest pins in `evidence_sha256` and every file
+on it. Each per-area reference takes the form `file <path> sha256:<hex>`, joined
+by ` ; `, and must match its digest, belong to its pair and carry that file's
+pass markers. A loaded module the record does not name refuses. The promotion
+job has only the two committed records, so it does not run this: run it when
+reviewing a record. It expects the file names and markers of the v1.0.4
+linux-arm64 harness, and it refuses any other reference form, including the T2
+record references of v1.0.2.
+
 2. After the operator explicitly authorizes **publication** of those
    exact bytes, record the decision separately in `approval.json`.
    Use the same `tag`, `decision` of `release`, a `record` pointing to

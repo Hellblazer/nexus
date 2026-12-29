@@ -306,7 +306,8 @@ def _bodies(version: str, loaded: dict[str, str]) -> dict[str, str]:
                        + ("gin_index_check passed\n" if major == "19" else "") + mapped
                        + json.dumps(loaded, sort_keys=True) + "\n",
         "align.log": "1|signed_audit_check1|42|1\nLOG:  AUDIT: SESSION\n2|signed_audit_check2|42|1\nLOG:  AUDIT: SESSION\n"
-                     + "00490000-009a5000 r-xp 00000000 00:3b 2   /w/bundle/lib/postgresql/pgaudit.so\n"
+                     + "".join(f"00490000-009a5000 r-xp 00000000 00:3b 2   /w/bundle/lib/postgresql/{n}.so\n"
+                               for n in ("pgaudit", "pg_background"))
                      + f"{loaded['pg_background'][7:]}  bundle/lib/postgresql/pg_background.so\n",
         "worker.log": replay + "service automatic retry PASS\n",
         "exit.log": "exactly-once|4\nservice CALLs before old worker exit=1\n",
