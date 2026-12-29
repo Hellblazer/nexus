@@ -52,13 +52,15 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
 
         awaitWorkerAge(survivor, w.priorWorkerBound);
         clock.advance(Duration.ofMinutes(5));
+        var asItIsEnded = sampleAsTheWorkerIsEnded(w);
         w.runCycle();   // past the bound and waiting on a lock: ended, and the next CALL starts and blocks the same way
         assertThat(alive(survivor)).as("the blocked worker is ended while the lock is still held").isFalse();
         assertThat(calls.get()).isEqualTo(2);
         assertThat(events("data_move_prior_worker_terminated")).singleElement()
             .satisfies(m -> assertThat(m).contains("pid=" + survivor).contains("exited=true"));
         assertThat(events("data_move_needs_operator")).singleElement()
-            .satisfies(m -> assertThat(m).contains("label=\"m-held\"").contains("step=prior_worker"));
+            .satisfies(m -> assertThat(m).contains("label=\"m-held\"").contains("step=prior_worker").contains("is being ended"));
+        assertThat(asItIsEnded).singleElement().satisfies(s -> assertThat(step(s)).isEqualTo("prior_worker_gone"));
         JsonNode paged = status(w, clock);
         assertThat(listed(paged)).containsExactly(label);
         assertThat(what(paged, label)).contains("needs an operator");
@@ -212,6 +214,51 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         assertThat(listed(during)).isEmpty();
         assertThat(what(during, label)).doesNotContain("needs an operator");
         healthy.get();
+    }
+
+    @Test
+    void aWorkerPagedWhileItsWaitWasYoung_readsGoneFromTheMomentItIsBeingEnded() throws Exception {
+        String label = "m-young";
+        register(label, "plain_rows", 25_000, 0);
+        var w = quickDeadlineWorker();
+        w.priorWorkerLockWait = Duration.ofSeconds(15);
+        holdRows();
+        w.runCycle();
+        var survivors = chunkWorkers();
+        assertThat(survivors).hasSize(1);
+        int survivor = survivors.get(0);
+
+        clock.advance(Duration.ofMinutes(11));
+        w.runCycle();   // past the bound, its wait a few seconds old: paged, not ended
+        assertThat(alive(survivor)).isTrue();
+        assertThat(events("data_move_needs_operator")).singleElement()
+            .satisfies(m -> assertThat(m).contains("is still working past its bound").contains("lasted 15 s"));
+        assertThat(step(status(w, clock))).isEqualTo("prior_worker");
+
+        awaitWorkerAge(survivor, w.priorWorkerLockWait.plusSeconds(3));
+        var asItIsEnded = sampleAsTheWorkerIsEnded(w);
+        w.runCycle();
+
+        assertThat(alive(survivor)).isFalse();
+        assertThat(asItIsEnded).singleElement().satisfies(s -> assertThat(step(s)).isEqualTo("prior_worker_gone"));
+    }
+
+    /** The status bodies read at the point where the sweep has marked a move and is about to end its worker. */
+    private List<JsonNode> sampleAsTheWorkerIsEnded(DataMoveWorker w) {
+        var samples = new ArrayList<JsonNode>();
+        w.priorWorkers.beforeEndHook = () -> {
+            w.priorWorkers.beforeEndHook = null;
+            try {
+                samples.add(status(w, clock));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        return samples;
+    }
+
+    private static String step(JsonNode status) {
+        return status.get("data_moves_need_operator_moves").get(0).get("step").asText();
     }
 
     /** The status body's need-operator entry has the keys and value types of {@code tests/fixtures/.../<fixture>}. */

@@ -737,5 +737,5 @@ def test_a_move_whose_overdue_chunk_worker_is_gone_waits_for_a_chunk_and_names_n
     assert "is gone" in row.detail and "chunk to commit" in row.detail
     assert "still running" not in row.detail
     hint = " ".join(row.fix_suggestions)
-    assert "data_move_prior_worker_terminated" in hint
+    assert "If the engine ended it" in hint and "data_move_prior_worker_terminated" in hint
     assert "pg_blocking_pids" not in hint and "transient_retries" not in hint

@@ -239,8 +239,9 @@ def _gone_worker_row(label: str, bound: int | None, entry: dict[str, Any]) -> He
                 "gets another chunk to commit" + _counts(entry)),
         fix_suggestions=[
             "The engine goes on with the move by itself, and the row clears when a chunk commits; nothing committed is "
-            "lost. If it stays, the engine log says why: event=data_move_prior_worker_terminated names what held the "
-            "worker, and event=data_move_blocked has the reason of each later attempt.",
+            "lost. If it stays, the engine log says why. If the engine ended it, event=data_move_prior_worker_terminated "
+            "names what held it up (a worker that finished by itself leaves no such line), and event=data_move_blocked "
+            "has the reason of each later attempt.",
         ],
     )
 

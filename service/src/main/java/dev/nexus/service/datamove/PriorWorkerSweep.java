@@ -54,6 +54,9 @@ final class PriorWorkerSweep {
         }
     }
 
+    /** Test seam: runs after the move is marked and just before its worker is ended. */
+    Runnable beforeEndHook;
+
     PriorWorkerSweep(Clock clock, MoveStates states, String callName) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.states = Objects.requireNonNull(states, "states");
@@ -104,13 +107,20 @@ final class PriorWorkerSweep {
             var move = open.stream().filter(m -> m.label().equals(b.moveLabel())).findFirst();
             boolean paused = move.map(DataMove::paused).orElse(false);
             boolean stuck = b.lockWait() != null && b.lockWait().compareTo(minLockWait) >= 0;
-            if (move.isPresent() && !paused) {
-                page(ctx, move.get(), id(key), boundMs, stuck ? ENDING : String.format(Locale.ROOT, WORKING, minLockWait.toSeconds()));
+            boolean paged = move.isPresent() && !paused;
+            if (paged) {
+                page(ctx, move.get(), id(key), boundMs, stuck, minLockWait);
             }
             if (stuck) {
+                if (beforeEndHook != null) {
+                    beforeEndHook.run();
+                }
                 boolean exited = PriorWorkers.end(ctx, b);
                 MoveEvents.priorWorkerTerminated(b.moveLabel(), b.pid(), unsupervised.toSeconds(), boundMs,
                     b.lockWait().toSeconds(), b.blockedBy(), paused, exited);
+                if (!exited && paged) {   // still running after all: the next look tries again
+                    states.workerOverdue(b.moveLabel(), id(key), boundMs, DataMoveRuns.progress(ctx, b.moveLabel()).done());
+                }
                 if (exited) {
                     seen.remove(key);
                     states.priorWorkersPresent(seen.keySet().stream().map(PriorWorkerSweep::id)
@@ -132,9 +142,14 @@ final class PriorWorkerSweep {
         states.priorWorkersPresent(Set.of());
     }
 
-    private void page(DSLContext ctx, DataMove move, String worker, int boundMs, String reason) {
-        if (states.workerOverdue(move.label(), worker, boundMs, DataMoveRuns.progress(ctx, move.label()).done())) {
-            MoveEvents.needsOperator(move.label(), STEP, null, boundMs, move.transientRetries(), false, reason);
+    /** Marks the move, as ending its worker when {@code ending}, and logs the page when the mark is new. */
+    private void page(DSLContext ctx, DataMove move, String worker, int boundMs, boolean ending, Duration minLockWait) {
+        long done = DataMoveRuns.progress(ctx, move.label()).done();
+        boolean first = ending ? states.workerEnding(move.label(), worker, boundMs, done)
+            : states.workerOverdue(move.label(), worker, boundMs, done);
+        if (first) {
+            MoveEvents.needsOperator(move.label(), STEP, null, boundMs, move.transientRetries(), false,
+                ending ? ENDING : String.format(Locale.ROOT, WORKING, minLockWait.toSeconds()));
         }
     }
 

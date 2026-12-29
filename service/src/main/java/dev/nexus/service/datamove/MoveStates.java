@@ -56,7 +56,7 @@ public final class MoveStates implements MoveReporter {
      */
     private final Map<String, Overdue> overdueWorkers = new ConcurrentHashMap<>();
 
-    /** The bound missed, the move's done chunks when first marked, and its overdue workers still alive. */
+    /** The bound missed, the move's done chunks when first marked, and its overdue workers still alive and not being ended. */
     private record Overdue(int boundMs, long doneAtMark, Set<String> live) { }
 
     public MoveStates(Clock clock) {
@@ -116,6 +116,23 @@ public final class MoveStates implements MoveReporter {
         return first[0];
     }
 
+    /**
+     * As {@link #workerOverdue}, for a worker that is about to be terminated: the mark is made, or kept, without it among the
+     * live ones, in the one step, so no reader sees a worker that is being ended as still running.
+     *
+     * @return true when the move was not marked already
+     */
+    boolean workerEnding(String label, String worker, int boundMs, long done) {
+        boolean[] first = {false};
+        overdueWorkers.compute(label, (k, o) -> {
+            first[0] = o == null;
+            Set<String> live = o == null ? new HashSet<>() : new HashSet<>(o.live());
+            live.remove(worker);
+            return new Overdue(boundMs, o == null ? done : o.doneAtMark(), Set.copyOf(live));
+        });
+        return first[0];
+    }
+
     /** The background workers alive now: any other overdue worker has gone. */
     void priorWorkersPresent(Set<String> alive) {
         overdueWorkers.replaceAll((k, o) -> alive.containsAll(o.live()) ? o
@@ -135,7 +152,7 @@ public final class MoveStates implements MoveReporter {
         return overdueWorkers.containsKey(label);
     }
 
-    /** The bound a marked move's worker missed, and whether an overdue worker of it is still alive. */
+    /** The bound a marked move's worker missed, and whether an overdue worker of it is alive and not being ended. */
     record OverdueWorker(int boundMs, boolean alive) { }
 
     /** The move's mark, if it has one. */

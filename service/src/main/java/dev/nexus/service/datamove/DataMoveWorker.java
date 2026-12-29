@@ -349,7 +349,7 @@ public final class DataMoveWorker implements AutoCloseable {
     // Each repair has its own transaction. A locked swap must never stall the rest of the open list.
     private final Set<String> pendingSwapRepairs = new HashSet<>(List.of("chunks", "taxonomy_centroids"));
     /** nexus-qouqu.1.18: the background workers no CALL supervises; touched on the worker thread only. */
-    private final PriorWorkerSweep priorWorkers;
+    final PriorWorkerSweep priorWorkers;
     /** Set once the skipped orphan reaping has been logged. */
     private boolean orphansSkipLogged;
 
