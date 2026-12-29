@@ -18,7 +18,8 @@ import org.slf4j.LoggerFactory;
  *   <li>{@code data_move_blocked label= stage= tenant= retries= sqlstate= reason=}: the transition to blocked, to be
  *       retried; {@code retries} is the consecutive transient count after this failure;</li>
  *   <li>{@code data_move_needs_operator label= step= sqlstate= bound_ms= retries= terminates_index_builds= reason=}: ERROR,
- *       once, on the transient failure that enters the needs-an-operator state ({@link MoveRetryPolicy#needsOperator}: the
+ *       once, on the transient failure that enters the needs-an-operator state, or when a background worker of an earlier CALL
+ *       outlives its bound ({@code bound_ms} is that bound) ({@link MoveRetryPolicy#needsOperator}: the
  *       {@value MoveRetryPolicy#NEEDS_OPERATOR_AT}th consecutive transient, or the
  *       {@value MoveRetryPolicy#NEEDS_OPERATOR_AT_ON_COMPLETE}rd consecutive lock or statement timeout at {@code on_complete});
  *       the move keeps retrying. {@code step} is the stage ({@code on_complete}), {@code bound_ms} the bound that step missed
@@ -29,6 +30,10 @@ import org.slf4j.LoggerFactory;
  *       whose only holders were ordinary autovacuum workers on the relations the move's read covers ({@link AutovacuumBlockers}); it
  *       is not counted toward {@value MoveRetryPolicy#NEEDS_OPERATOR_AT_ON_COMPLETE}, and the move needs an operator with the reason
  *       {@value MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM} after {@link MoveRetryPolicy#AUTOVACUUM_CEILING} of them in a row;</li>
+ *   <li>{@code data_move_waiting_for_prior_workers label= run= blockers=}: INFO, each pass that cannot CALL because a
+ *       coordinator or background worker of an earlier CALL is still alive; {@code blockers} is their pids, types and ages;</li>
+ *   <li>{@code data_move_prior_worker_terminated label= pid= age_s= bound_ms= exited=}: WARN, when a chunk worker of an earlier
+ *       CALL outlived its bound and was terminated ({@link PriorWorkers}); the move also needs an operator;</li>
  *   <li>{@code data_move_failed label= stage= tenant= sqlstate= error=}: the transition to failed, for good;</li>
  *   <li>{@code data_move_completed label= on_complete=}: the move is complete in the registry;</li>
  *   <li>{@code data_move_verification_failed label= found=}: a detail line, not a transition. Every verification ran and
@@ -89,6 +94,16 @@ final class MoveEvents {
         log.error("event=data_move_needs_operator label=\"{}\" step={} sqlstate={} bound_ms={} retries={} "
                 + "terminates_index_builds={} reason=\"{}\"", value(label), value(step), value(sqlstate),
             boundMs < 0 ? "-" : Integer.toString(boundMs), retries, terminatesIndexBuilds, value(reason));
+    }
+
+    static void waitingForPriorWorkers(String label, String run, String blockers) {
+        log.info("event=data_move_waiting_for_prior_workers label=\"{}\" run=\"{}\" blockers=\"{}\"", value(label),
+            value(run), value(blockers));
+    }
+
+    static void priorWorkerTerminated(String label, int pid, long ageSeconds, long boundMs, boolean exited) {
+        log.warn("event=data_move_prior_worker_terminated label=\"{}\" pid={} age_s={} bound_ms={} exited={}", value(label),
+            pid, ageSeconds, boundMs, exited);
     }
 
     static void blockedByAutovacuum(String label, String step, String pids, String relations) {

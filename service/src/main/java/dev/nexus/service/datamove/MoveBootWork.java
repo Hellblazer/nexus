@@ -348,8 +348,9 @@ public final class MoveBootWork implements AutoCloseable {
     /**
      * The open moves in the needs-an-operator state, for {@code /v1/status}: the row says it ({@link MoveRetryPolicy#needsOperator(DataMove)},
      * 20 consecutive transients, so a restart brings it back) or the worker's state does (the early rule, latched in the handler
-     * and carried in {@link MoveStates.State#needsOperator()}). The list is empty again the sample after the move completes or
-     * its retry count is reset. Also announces ({@link #announce}) each move this process has not yet paged.
+     * and carried in {@link MoveStates.State#needsOperator()}), or a background worker of an earlier CALL outlived its bound
+     * ({@link MoveStates#hasOverdueWorker}). The list is empty again the sample after the move completes or
+     * its retry count is reset; the worker's case also clears when the move is paused or its runs complete. Also announces ({@link #announce}) each move this process has not yet paged.
      */
     private List<BootWorkRegistry.NeedsOperator> needOperator(List<DataMove> open) {
         List<BootWorkRegistry.NeedsOperator> out = new java.util.ArrayList<>();
@@ -357,10 +358,12 @@ public final class MoveBootWork implements AutoCloseable {
             var state = states.state(m.label());
             boolean held = !m.paused() && m.transientRetries() > 0 && m.lastTransientAt() != null
                 && state.map(MoveStates.State::needsOperator).orElse(false);
-            if (!MoveRetryPolicy.needsOperator(m) && !held) {
+            // a worker past its bound pages whatever the row's count: a stop or a restart counts no retry
+            boolean overdue = !m.paused() && states.hasOverdueWorker(m.label());
+            if (!MoveRetryPolicy.needsOperator(m) && !held && !overdue) {
                 continue;
             }
-            Instant last = m.lastTransientAt().toInstant();
+            Instant last = m.lastTransientAt() != null ? m.lastTransientAt().toInstant() : clock.instant();
             // the last failure this process saw says the step, the bound and whether it ended builds; with none (an engine that
             // has just started) the move's definition says whether an attempt would
             boolean seen = state.map(s -> s.step() != null).orElse(false);

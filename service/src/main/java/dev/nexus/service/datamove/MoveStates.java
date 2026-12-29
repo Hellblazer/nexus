@@ -49,13 +49,24 @@ public final class MoveStates implements MoveReporter {
     private final Map<String, CallInFlight> calls = new ConcurrentHashMap<>();
     /** The moves whose needs-an-operator page this process has logged, so the worker's and the sampler's never double up. */
     private final java.util.Set<String> announced = ConcurrentHashMap.newKeySet();
+    /**
+     * The moves a background worker of an earlier CALL held past its bound, with that bound in ms (nexus-qouqu.1.18). Such a
+     * move needs an operator through its retries, until it is paused, failed, runs complete or is forgotten.
+     */
+    private final Map<String, Integer> overdueWorkers = new ConcurrentHashMap<>();
 
     public MoveStates(Clock clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     private void put(String label, Kind kind, String maskable, String pausedBy, FailureHandler.PageInfo page) {
-        String reason = SecretMask.mask(maskable);
+        if (kind == Kind.FAILED || kind == Kind.PAUSED || kind == Kind.RUNS_COMPLETE) {
+            overdueWorkers.remove(label);
+        }
+        Integer overdueBound = overdueWorkers.get(label);
+        String masked = SecretMask.mask(maskable);
+        String reason = overdueBound != null && kind == Kind.BLOCKED && !masked.endsWith(NEEDS_OPERATOR)
+            ? masked + NEEDS_OPERATOR : masked;
         State old = byLabel.get(label);
         Instant now = clock.instant();
         // the time moves only when the kind or the reason does: a move that stays blocked keeps the time it first was
@@ -84,7 +95,31 @@ public final class MoveStates implements MoveReporter {
             bound = old.boundMs();
             builds = old.terminatesIndexBuilds();
         }
+        if (overdueBound != null) {
+            needs = true;
+            step = step != null ? step : MoveRetryPolicy.step(FailureHandler.Stage.CALL);
+            bound = bound != FailureHandler.PageInfo.NO_BOUND ? bound : overdueBound;
+        }
         byLabel.put(label, new State(label, kind, reason, pausedBy, since, now, firstBlocked, needs, step, bound, builds));
+    }
+
+    private static final String NEEDS_OPERATOR = "; needs an operator";
+
+    /**
+     * A background worker of an earlier CALL of this move outlived {@code boundMs}. A blocked state says so at once. Its
+     * times stay: the retry delay runs from {@code updatedAt}, and a page is not a report of a pass.
+     */
+    void workerOverdue(String label, int boundMs) {
+        overdueWorkers.put(label, boundMs);
+        byLabel.computeIfPresent(label, (k, s) -> s.kind() != Kind.BLOCKED ? s : new State(label, s.kind(),
+            s.reason().endsWith(NEEDS_OPERATOR) ? s.reason() : s.reason() + NEEDS_OPERATOR, s.pausedBy(), s.since(),
+            s.updatedAt(), s.firstBlockedAt(), true,
+            s.step() != null ? s.step() : MoveRetryPolicy.step(FailureHandler.Stage.CALL),
+            s.boundMs() != FailureHandler.PageInfo.NO_BOUND ? s.boundMs() : boundMs, s.terminatesIndexBuilds()));
+    }
+
+    boolean hasOverdueWorker(String label) {
+        return overdueWorkers.containsKey(label);
     }
 
     @Override
@@ -132,6 +167,7 @@ public final class MoveStates implements MoveReporter {
         byLabel.remove(label);
         calls.remove(label);
         announced.remove(label);
+        overdueWorkers.remove(label);
     }
 
     /**
@@ -180,6 +216,7 @@ public final class MoveStates implements MoveReporter {
             return drop;
         });
         calls.keySet().removeIf(label -> !byLabel.containsKey(label));
+        overdueWorkers.keySet().retainAll(openLabels);
         return dropped;
     }
 }

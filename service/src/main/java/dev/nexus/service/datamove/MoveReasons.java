@@ -226,8 +226,16 @@ final class MoveReasons {
         }
         Matcher role = LIBRARY_ROLE.matcher(text);
         Matcher notInstalled = NOT_INSTALLED.matcher(text);
-        if (lower.contains("waiting for a background worker slot")) {
+        if (lower.startsWith("waiting for prior workers")) {   // the run label that follows stays in the log
+            return "waiting for earlier chunk workers to exit";
+        }
+        // a CALL's two launch failures share SQLSTATE 53000 (nexus-qouqu.1.18): no slot given, or a worker that died at its start
+        if (lower.contains("waiting for a background worker slot")
+            || lower.contains("raised sqlstate=53000: error: could not register background process")) {
             return "waiting for a background worker slot";
+        }
+        if (lower.contains("raised sqlstate=53000: error: could not start background process")) {
+            return "a background worker exited before it started";
         }
         if (role.find()) {
             return "library role " + role.group(1) + " is missing";

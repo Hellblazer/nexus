@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-qouqu.1.18: put pg_background's own launch function back after
+    db.changelog-test-datamove-early-exit-launch.xml. Superuser, runAlways.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-datamove-restore-launch-1" author="nexus-qouqu.1.18" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+DROP FUNCTION public.pg_background_launch(text, integer, text);
+DROP SEQUENCE public.datamove_test_chunk_launches;
+ALTER FUNCTION public.pg_background_launch_real(text, integer, text) RENAME TO pg_background_launch;
+ALTER EXTENSION pg_background ADD FUNCTION public.pg_background_launch(text, integer, text);
+        </sql>
+        <rollback>
+            <!-- Test-only. -->
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

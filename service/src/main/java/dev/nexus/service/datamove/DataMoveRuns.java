@@ -53,15 +53,18 @@ public final class DataMoveRuns {
      */
     static boolean drained(DSLContext admin, String callName) {
         var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
+        var tracking = DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("track_activities"));
+        return Boolean.TRUE.equals(admin.select(tracking.eq("on").andNotExists(
+            admin.selectOne().from(activity).where(DataMoveOrphans.ours()).and(busy(callName)))).fetchSingle().value1());
+    }
+
+    /** The {@code pg_stat_activity} rows of our own backends that {@link #drained} counts as still able to commit. */
+    static Condition busy(String callName) {
         var type = DSL.field(DSL.name("backend_type"), String.class);
         var name = DSL.field(DSL.name("application_name"), String.class);
         var state = DSL.field(DSL.name("state"), String.class);
-        var tracking = DSL.function("current_setting", SQLDataType.VARCHAR, DSL.val("track_activities"));
         var caller = name.eq(callName).or(name.startsWith(DataMoveWorker.APPLICATION_NAME_PREFIX).and(name.endsWith("-call")));
-        var busy = type.isNull().or(type.eq("pg_background"))
-            .or(caller.and(state.isNull().or(state.ne("idle"))));
-        return Boolean.TRUE.equals(admin.select(tracking.eq("on").andNotExists(
-            admin.selectOne().from(activity).where(DataMoveOrphans.ours()).and(busy))).fetchSingle().value1());
+        return type.isNull().or(type.eq("pg_background")).or(caller.and(state.isNull().or(state.ne("idle"))));
     }
 
     /**

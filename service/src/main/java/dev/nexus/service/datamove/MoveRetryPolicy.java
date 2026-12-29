@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code /v1/status} lists the move for as long as {@link #needsOperator(int, boolean)} holds. The state is entered at
  * {@link #NEEDS_OPERATOR_AT} consecutive transients, or at {@link #NEEDS_OPERATOR_AT_ON_COMPLETE} consecutive lock or statement
  * timeouts at {@code on_complete}; the second is latched ({@link OnCompleteRuns}) until the move completes or is forgotten, or
- * the row's count breaks continuity.
+ * the row's count breaks continuity. A move also needs an operator when a background worker of one of its earlier CALLs
+ * outlives its bound ({@link PriorWorkers}, nexus-qouqu.1.18), which {@link MoveStates} holds, not the row.
  */
 final class MoveRetryPolicy {
 

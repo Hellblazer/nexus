@@ -86,6 +86,30 @@ class MoveStatesNeedsOperatorTest {
         }
     }
 
+    /** nexus-qouqu.1.18: the page of a worker past its bound outlives later reports that carry no page of their own. */
+    @Test
+    void anOverdueWorkersPage_staysThroughRetries_untilTheMoveIsPausedOrForgotten() {
+        states.blocked(MOVE, "waiting");
+        states.workerOverdue("m", 600_000);
+        assertThat(state().reason()).isEqualTo("waiting; needs an operator");
+        assertThat(state().needsOperator()).isTrue();
+        assertThat(state().step()).isEqualTo("call");
+        assertThat(state().boundMs()).isEqualTo(600_000);
+
+        states.working(MOVE);
+        states.blocked(MOVE, "r", BELOW);
+        assertThat(state().needsOperator()).as("the next CALL's own failure does not clear it").isTrue();
+        assertThat(state().reason()).isEqualTo("r; needs an operator");
+
+        states.paused(MOVE);
+        states.blocked(MOVE, "r", BELOW);
+        assertThat(state().needsOperator()).as("a pause is the operator taking it").isFalse();
+
+        states.workerOverdue("m", 600_000);
+        states.forget("m");
+        assertThat(states.hasOverdueWorker("m")).isFalse();
+    }
+
     @Test
     void aMoveIsAnnouncedOncePerLabel_untilItLeavesTheListOrIsForgotten() {
         assertThat(states.announce("m")).isTrue();

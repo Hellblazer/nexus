@@ -187,21 +187,31 @@ public final class DataMoveWorker implements AutoCloseable {
         return Math.max(1, Math.min(configured, freeSlots - 1));
     }
 
-    /** The sqlstate of a {@code pg_background_launch} that found no free background worker slot ("could not register background process"). */
-    static final String NO_FREE_SLOT = "53000";
+    /**
+     * What {@code pg_background_launch} says when the postmaster had no slot to give (pg_background.c v2.0.5, an extension with
+     * no translations). A worker that got a slot and exited before publishing its pid raises the same SQLSTATE, 53000, with
+     * "could not start background process" (nexus-qouqu.1.18): the message is what tells them apart.
+     */
+    static final String NO_FREE_SLOT_MESSAGE = "could not register background process";
+
+    /** Whether a failure is a launch that obtained no background worker slot. */
+    static boolean noFreeSlot(SQLException raised) {
+        return raised instanceof org.postgresql.util.PSQLException pg && "53000".equals(pg.getSQLState())
+            && pg.getServerErrorMessage() != null && NO_FREE_SLOT_MESSAGE.equals(pg.getServerErrorMessage().getMessage());
+    }
 
     /**
-     * Whether a CALL's failure is a full pool of background worker slots that cost nothing: the failure is 53000 (a launch that
-     * found no slot), no chunk worker recorded an error of its own, and more chunks were done when it ended than when it began.
+     * Whether a CALL's failure is a full pool of background worker slots that cost nothing: a launch found no slot
+     * ({@link #noFreeSlot}), no chunk worker recorded an error of its own, and more chunks were done when it ended than when it began.
      * Such a pass moved the run forward; counting it a retry would double the backoff (30, 60, 120, 240 s) for a move that is
-     * making headway. The other class-53 codes are not this: a full disk (53100), an out of memory (53200) and too many
-     * connections (53300) take the ordinary failure path and count.
+     * making headway. Nothing else is this: a worker that exited at its start (53000 as well), a full disk (53100), an out of
+     * memory (53200) and too many connections (53300) take the ordinary failure path and count.
      *
      * <p>{@code nx upgrade} stops waiting for a progress signature that stands still for 150 s. A busy pass changes it: the done
      * count rises, and the move's state goes from blocked to working and back. The public text stays the same.
      */
-    static boolean slotsBusyWithProgress(String sqlstate, boolean workerErrorsRecorded, long doneBefore, long doneAfter) {
-        return NO_FREE_SLOT.equals(sqlstate) && !workerErrorsRecorded && doneAfter > doneBefore;
+    static boolean slotsBusyWithProgress(SQLException raised, boolean workerErrorsRecorded, long doneBefore, long doneAfter) {
+        return noFreeSlot(raised) && !workerErrorsRecorded && doneAfter > doneBefore;
     }
 
     /**
@@ -282,6 +292,12 @@ public final class DataMoveWorker implements AutoCloseable {
     /** Bound a stall, not the duration of a whole migration. A test shortens this interval. */
     Duration progressLimit = Duration.ofMinutes(5);
     java.util.function.Consumer<CallConnection> stallCancel = CallConnection::cancel;
+    /**
+     * How long a pg_background chunk worker no CALL supervises may live, from its start, before the worker ends it
+     * ({@link PriorWorkers}, nexus-qouqu.1.18): twice the progress limit, so a chunk that is slow but alive when the deadline
+     * cancels its CALL has that long again to commit. A test shortens it.
+     */
+    Duration priorWorkerBound = Duration.ofMinutes(10);
     /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
     Runnable beforeCallHook;
     /** Test seam: which moves may run on more than one worker; production reads {@link #threadSafeMove}. */
@@ -568,6 +584,7 @@ public final class DataMoveWorker implements AutoCloseable {
         }
         failures.retainOnly(labels);
         libraryBlocked.retainAll(labels);   // superseded or no longer open: its wait on the libraries is not the floor's
+        endOverdueChunkWorkers(open);
         int worked = 0;
         for (DataMove move : open) {
             if (stopped) {
@@ -1218,8 +1235,52 @@ public final class DataMoveWorker implements AutoCloseable {
         if (DataMoveRuns.drained(ctx, applicationName + "-call")) {
             return true;
         }
+        var blockers = PriorWorkers.list(ctx, applicationName + "-call");
+        // what endOverdueChunkWorkers does not end (another kind of worker, or one that would not exit) still pages
+        if (blockers.stream().anyMatch(b -> b.olderThan(priorWorkerBound))) {
+            workerOverdue(move);
+        }
+        MoveEvents.waitingForPriorWorkers(move.label(), label, PriorWorkers.describe(blockers));
         states.blocked(move, "waiting for prior workers before advancing " + label, keptPage(move));
         return false;
+    }
+
+    /**
+     * Ends every chunk worker of a registered move that has lived past {@link #priorWorkerBound} (nexus-qouqu.1.18). Called
+     * between CALLs only, so no CALL of this engine supervises one. Without the singleton lock another live engine may own
+     * them, so none is ended, as {@link #terminateOrphans} does. Every pass runs it, whatever the moves' own backoffs.
+     */
+    private void endOverdueChunkWorkers(List<DataMove> open) {
+        if (open.isEmpty() || !singletonLockHeld || stopped) {
+            return;
+        }
+        try {
+            DSLContext ctx = registry().ctx();
+            for (var worker : PriorWorkers.list(ctx, applicationName + "-call")) {
+                if (worker.moveLabel() == null || !worker.olderThan(priorWorkerBound)) {
+                    continue;
+                }
+                open.stream().filter(m -> !m.paused() && m.label().equals(worker.moveLabel())).forEach(this::workerOverdue);
+                boolean exited = PriorWorkers.end(ctx, worker);
+                MoveEvents.priorWorkerTerminated(worker.moveLabel(), worker.pid(), worker.age().toSeconds(),
+                    priorWorkerBound.toMillis(), exited);
+            }
+        } catch (DataAccessException e) {   // the fence still holds the moves; the next pass tries again
+            closeRegistry();
+            log.warn("event=data_move_prior_worker_not_ended cause=\"{}\"", FailureHandler.oneLine(e.toString()));
+        }
+    }
+
+    /** A background worker of an earlier CALL outlived its bound: the move needs an operator, and says so once. */
+    private void workerOverdue(DataMove move) {
+        int boundMs = Math.toIntExact(priorWorkerBound.toMillis());
+        states.workerOverdue(move.label(), boundMs);
+        if (states.announce(move.label())) {
+            MoveEvents.needsOperator(move.label(), MoveRetryPolicy.step(FailureHandler.Stage.CALL),
+                MoveReasons.sqlstateOf(move.lastTransient()), boundMs, move.transientRetries(), false,
+                "a background worker of an earlier CALL outlived its bound; the engine ends a move's chunk worker and keeps "
+                    + "retrying, and another holder of the wait is in data_move_waiting_for_prior_workers");
+        }
     }
 
     private boolean verifiedRun(DataMove move, DSLContext ctx, DataMoveRuns.ActiveRun run, String label,
@@ -1276,7 +1337,7 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * A CALL that raised 53000 (no free background worker slot) after more chunks were done than when it began, with no worker
+     * A CALL a launch of which found no free background worker slot ({@link #noFreeSlot}) after more chunks were done than when it began, with no worker
      * error recorded for it ({@link #slotsBusyWithProgress}): the pass ends blocked for {@link Settings#blockedRetry()} and no
      * failure reaches the handler, so no retry is counted and the row's backoff does not grow. The reason is the public phrase for
      * a wait on a slot ({@link #slotsBusyText}); the client sees that phrase only, and its stall clock moves because the done count
@@ -1285,15 +1346,14 @@ public final class DataMoveWorker implements AutoCloseable {
      * @return the state's reason, or null when the failure is an ordinary one
      */
     private String slotsBusyReason(DSLContext ctx, String runLabel, DataMoveRuns.ActiveRun before, long errorMark, SQLException e) {
-        String sqlstate = e.getSQLState();
-        if (!NO_FREE_SLOT.equals(sqlstate)) {
+        if (!noFreeSlot(e)) {
             return null;
         }
         try {
             DataMoveRuns.ActiveRun after = DataMoveRuns.activeRun(ctx, runLabel);
             boolean recorded = !DataMoveRuns.errorsAbove(ctx, runLabel, errorMark).isEmpty();
             long doneBefore = before == null ? 0 : before.done();
-            if (after == null || !slotsBusyWithProgress(sqlstate, recorded, doneBefore, after.done())) {
+            if (after == null || !slotsBusyWithProgress(e, recorded, doneBefore, after.done())) {
                 return null;
             }
             return slotsBusyText(runLabel, after.done(), after.total());
