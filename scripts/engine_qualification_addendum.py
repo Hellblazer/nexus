@@ -459,7 +459,7 @@ class Addendum:
         """Run directory -> the engine logs a result file there binds through its ``boots``, each checked."""
         bound: dict[Path, set[str]] = {}
         for relative in sorted(listed):
-            if not relative.endswith(".json") or Path(relative).name in ("loaded.json", "version.json"):
+            if not relative.endswith(".json"):
                 continue
             data = json.loads(read(relative) or "null")
             for name, boot in (data.get("boots") or {}).items() if isinstance(data, dict) else ():

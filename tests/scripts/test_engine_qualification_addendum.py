@@ -1051,3 +1051,32 @@ def test_a_boot_of_another_engine_holds(addendum: Addendum, over: dict) -> None:
 def test_an_engine_log_no_boot_names_is_an_unbound_run(addendum: Addendum) -> None:
     _cells(addendum, {"base": _boot()}, ("engine-base.log", "engine-activated.log"))
     _held(addendum, "cells/matrix-17.12-0.8.7/out booted an engine and records no engine.loaded")
+
+
+def test_the_run_that_decides_is_never_listed_as_superseded(addendum: Addendum) -> None:
+    deciding = chain_path(FIRST)
+    addendum.change(deciding, lambda d: d.update(passed=False, failures=["lost"]))
+    summary = _run(addendum)
+    assert any(deciding in line for line in summary["held"])
+    assert not any(line.startswith(deciding) for line in summary["addendum"]["superseded_red"])
+
+
+@pytest.mark.parametrize("pair", [FIRST, "18.0/1.0.0"])
+def test_only_a_chain_run_of_the_records_pairs_has_its_mappings_read_again(addendum: Addendum, pair: str) -> None:
+    family = "race" if pair == FIRST else "chain"
+    for number, started in ((1, "2000-01-01T00:00:00Z"), (9, "2001-01-01T00:00:00Z")):
+        data = json.loads(addendum.chain("chain.json", FIRST))
+        data.update(pair=pair, started=started)
+        if family == "race":
+            del data["library_inventory"]
+            data["started"] = "1999-01-01T00:00:00Z"
+        addendum.write(f"{RESULTS}/round2/runs/{family}{number}-old/out/{family}{number}.json", json.dumps(data))
+    addendum.pin()
+    assert _run(addendum)["addendum"]["superseded_red"] == []
+
+
+@pytest.mark.parametrize("text", ["", "[1, 2]", '"text"'])
+def test_a_jobs_json_that_is_no_result_does_not_hold(addendum: Addendum, text: str) -> None:
+    addendum.write(f"{JOB}/evidence/extra/note.json", text)
+    addendum.pin()
+    assert _run(addendum)["held"] == []
