@@ -57,16 +57,6 @@ On develop, review and record two files under
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
    `nexus-qouqu.1.9` must both record `pass` after matrix and phase
    validation. The startup diagnostics alone never qualify.
-To check what the files behind those references say, run
-`uv run python scripts/engine_qualification.py evidence <manifest.json> <evidence-root>`.
-It reads the digest list the manifest pins in `evidence_sha256` and every file
-on it. Each per-area reference takes the form `file <path> sha256:<hex>`, joined
-by ` ; `, and must match its digest, belong to its pair and carry that file's
-pass markers. A loaded module the record does not name refuses. The promotion
-job has only the two committed records, so it does not run this: run it when
-reviewing a record. It expects the file names and markers of the v1.0.4
-linux-arm64 harness, and it refuses any other reference form, including the T2
-record references of v1.0.2.
 
 2. After the operator explicitly authorizes **publication** of those
    exact bytes, record the decision separately in `approval.json`.
@@ -89,6 +79,51 @@ for a fresh tag and repeat qualification. Before qualification starts, a
 build job that failed before uploading anything may be rerun with
 `gh run rerun --failed`, provided that no asset is replaced and every asset
 is verified before any test.
+
+## Check what a record's evidence files say
+
+```bash
+uv run python scripts/engine_qualification.py evidence \
+  docs/engine-qualifications/<tag>/manifest.json <evidence-root>
+```
+
+Run it when reviewing a record. The promotion job has only the two committed
+JSON records, so it does not run it. Scope is the published Q4 record: the
+manifest, `approval.json` beside it and the files under the evidence root that
+the manifest's digest list pins. Addendum evidence is not read; a later step
+checks it.
+
+It prints a JSON summary and exits non-zero on the first thing that does not
+hold:
+
+- every file on the list is present with its digest;
+- the tag and commit agree with the release record and the release workflow
+  runs, and `approval.json` covers the manifest's digest;
+- each pair has all nine harness stages with status `pass`, their `extra PASS`
+  line and no failure line, plus its baseline and inventory PASS lines;
+- every engine-booting run loaded the row's engine, release and module digests;
+- each per-area reference (`file <path> sha256:<hex>`, joined by ` ; `) is the
+  file its stage wrote, matches its digest and carries that file's pass markers
+  and counts;
+- module digests equal the signed inventory, or the release archive's where the
+  pair has none. `measured-only` is accepted for 19/1.0.0 only, with null
+  inventory and known finding K1;
+- every expected module is mapped from the run's own bundle, nothing is mapped
+  deleted and no other module is mapped;
+- row matrix summaries equal their cells, and the cells and `matrix_extra`
+  entries finished without failures on the release's engine, inside the
+  predeclared recall, latency and memory lines.
+
+`examined_nothing` lists checks that had nothing to look at. A mapping log in
+which the harness printed only the expected module names (no C library line)
+is one: the unknown-module check cannot fail on it, so the command exits
+non-zero. `not_checked` lists what the command does not attempt, among them
+inventory signature bundles, the digests of `plpgsql.so` and `pgaudit.so`,
+system-library and anonymous mappings, and latency where none was predeclared.
+
+The file names, markers and formats are those of the v1.0.4 linux-arm64
+harness. Another layout, including the T2 record references of v1.0.2, is
+refused. A record with no `evidence_sha256` list is refused.
 
 ## A candidate that fails qualification
 

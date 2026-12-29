@@ -55,6 +55,8 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
                ("supplement", "supplement.log"), ("main", "initial.explain"), ("main", "changed.explain"),
                ("main", "rebuilt.explain"), ("cell", "cell.json"), ("cell", "plans.txt")),
 }
+ACTIVATION_ARMS = ("upgraded_default", "upgraded_off", "written_default", "written_off", "reindexed",
+                   "upgraded_forced", "written_forced")
 LIBC = "ffff80000000-ffff80010000 r-xp 00000000 00:3b 77                    /usr/lib/aarch64-linux-gnu/libc.so.6\n"
 
 
@@ -75,7 +77,7 @@ def matrix_summary(cell: dict) -> dict:
     """What the harness's ``build_manifest.py`` wrote into a row from its cell."""
     out = {"completed": cell["completed"], "failures": cell["failures"],
            "engine_sha256": cell["boots"]["load"]["engine_sha256"]}
-    for arm in ("default", "off", "churned"):
+    for arm in (a for a in ("default", "off", "churned", "forced", *ACTIVATION_ARMS) if a in cell):
         scopes = cell[arm]["scopes"]
         out[arm] = {"min_recall_mean": min(s["recall_mean"] for s in scopes.values()),
                     "max_p50_ms": max(s["ms"]["p50"] for s in scopes.values()),
@@ -104,12 +106,21 @@ class Tree:
         assets = {"nexus-service-linux-arm64": "sha256:" + ENGINE, ARCHIVE: "sha256:" + sha(archive)}
         self.write("release-1.0.4.json", json.dumps({"tag": TAG, "id": RELEASE_ID, "assets": assets}))
         extra = self._cell("cell-1024-17.12-0.8.7", "17.12/0.8.7")
+        activation = self._cell("cell-activate-17.12-0.8.7", "17.12/0.8.7")
+        signed = {v: rows[f"17/{v}"]["loaded"]["vector"] for v in ("0.8.7", "1.0.0")}
+        cell = json.loads((root / activation[0]["path"]).read_text())
         self.doc: dict = {
             "tag": TAG, "commit": COMMIT, "draft": RELEASE_ID, "release_id": RELEASE_ID, "assets": assets,
             ARCH: rows,
-            "matrix_extra": {"cell_1024_17.12-0.8.7": {
-                "completed": True, "failures": [], "refs": extra, "summary": matrix_summary(
-                    json.loads((root / extra[0]["path"]).read_text()))}},
+            "matrix_extra": {
+                "cell_1024_17.12-0.8.7": {
+                    "completed": True, "failures": [], "refs": extra, "summary": matrix_summary(
+                        json.loads((root / extra[0]["path"]).read_text()))},
+                "activation_17.12-0.8.7-to-1.0.0": {
+                    "completed": True, "failures": [], "refs": activation, "summary": matrix_summary(cell),
+                    "predeclared_sha256": cell["predeclared_sha256"], "signed_modules": signed,
+                    "pre_upgrade_vector": "0.8.7", "post_upgrade_vector": "1.0.0",
+                    "mapped_vector_before": [signed["0.8.7"]], "mapped_vector_after": [signed["1.0.0"]]}},
             "known_findings": [{"id": "K1", "finding": "The 19/1.0.0 pair is measured only. There is no signed "
                                                        "1.0.4 inventory, so its inventory is null."}],
         }
@@ -210,6 +221,13 @@ class Tree:
     def _cell(self, name: str, version: str) -> list[dict[str, str]]:
         cell = json.loads(fixture("cell.json"))
         cell["pair"] = version
+        if "1024" in name:  # the 1024-d cell also ran the forced arm
+            cell["forced"] = json.loads(json.dumps(cell["default"]))
+        if "activate" in name:  # an activation run has the upgraded, written and reindexed arms instead
+            arm = cell.pop("default")
+            del cell["off"], cell["churned"]
+            for key in ACTIVATION_ARMS:
+                cell[key] = json.loads(json.dumps(arm))
         base = f"hnsw-matrix/results/{name}"
         self.write(f"{base}/cell.json", json.dumps(cell, indent=1) + "\n")
         self.write(f"{base}/plans.txt", fixture("plans.txt"))

@@ -44,6 +44,11 @@ def _unique(items: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def engine_asset(arch: str) -> str:
+    """The release asset holding a platform's engine."""
+    return "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
+
+
 def candidate_assets(expected: set[str]) -> set[str]:
     import pg_candidate_manifest as pg  # noqa: PLC0415
 
@@ -76,7 +81,7 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
 
     assets = manifest["assets"]
     for arch in pg.SUFFIX:
-        engine = "nexus-service-" + arch + (".txz" if arch == "windows-x64" else "")
+        engine = engine_asset(arch)
         # Every held release: the installer consumes the unversioned asset. Qualify those exact bytes.
         require(assets[f"nexus-pg-{arch}.txz"] == assets[pg.filename(arch, pg.DEFAULT_PAIR)],
                 f"{arch} default archive differs from the qualified PostgreSQL 19 archive")
@@ -161,6 +166,9 @@ if __name__ == "__main__":
     elif sys.argv[1] == "evidence":  # evidence MANIFEST ROOT: what the recorded files say
         from engine_qualification_evidence import verify  # noqa: PLC0415
 
-        sys.stdout.write(json.dumps(verify(Path(sys.argv[2]), Path(sys.argv[3])), sort_keys=True) + "\n")
+        summary = verify(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        require(not summary["examined_nothing"], "examined nothing: " + "; ".join(summary["examined_nothing"])
+                + ". Every other check passed.")
     else:
         sys.stdout.write(check(sys.argv[1], sys.argv[2], set(sys.argv[3:])) + "\n")
