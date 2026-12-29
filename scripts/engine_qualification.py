@@ -95,7 +95,7 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
             require(row["result"] == "pass" and row["engine"] == assets[engine],
                     f"{arch} {pair} failed or used different engine bytes")
             loaded = row["loaded"]
-            modules = pg.modules_for(version)
+            modules = pg.modules_for(version, tag)
             require(set(loaded) == {"postgres", *modules}
                     and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in loaded.values()),
                     f"{arch} {pair} incomplete runtime probes")

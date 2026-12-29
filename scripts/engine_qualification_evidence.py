@@ -5,7 +5,8 @@
 """Check what the files behind a qualification record say (RDR-272).
 
 ``engine_qualification.py evidence MANIFEST ROOT [--addendum ADDENDUM_ROOT]`` reads the manifest, the evidence
-under ROOT and, when given, the runs made after publication (``engine_qualification_addendum``). It is run by
+under ROOT and, when given, the runs made after publication, as ``addendum.json`` beside the manifest pins
+them (``engine_qualification_addendum``). It is run by
 hand by whoever reviews a record: the promotion job has only the two committed JSON records, not the files.
 
 It checks, and refuses on the first failure:
@@ -61,15 +62,17 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 REF = re.compile(r"file (\S+) sha256:([0-9a-f]{64})")
 NOT_CHECKED = (
+    "the trust root is the committed manifest.json and approval.json: no signature on either is verified",
     "inventory signatures: the signed manifest file is compared, its sigstore bundle is not verified",
-    "plpgsql.so and pgaudit.so are allowed from the run's bundle with no recorded digest",
+    "published listings: plpgsql.so and pgaudit.so pass from the run's bundle with no digest where the row "
+    "records none; an addendum's chain runs hold plpgsql.so to a digest and refuse pgaudit.so",
     "anonymous executable mappings, and those from the system library directories, are not inventoried",
     "cohort.log latency: no predeclared line",
     "latency of the forced search arms: reported by the harness, not judged",
     "matrix_extra index, statement and churn counts: the harness's failures list only",
     "database.log, databases.txt, plans.txt and the .explain files print no verdict; their content is checked",
     "which matrix_extra entries a record must carry",
-    "addendum evidence outside the manifest is not read",
+    "addendum evidence is not read without --addendum",
 )
 
 
@@ -148,7 +151,7 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
         require(False, f"{label} result is {result!r}")
     require(recorded.get("engine") == manifest["assets"][engine_asset(arch)], f"{label} used different engine bytes")
     require(isinstance(loaded, dict), f"{label} incomplete runtime probes")
-    expected = {"postgres", *pg.modules_for(version)}
+    expected = {"postgres", *pg.modules_for(version, manifest["tag"])}
     files.refuse_unknown(label, set(loaded), expected)
     require(set(loaded) == expected, f"{label} incomplete runtime probes")
     full, vector = version.split("/")
@@ -163,7 +166,7 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
     archive = evidence.root / arch / "assets" / name
     require(archive.is_file() and "sha256:" + files.sha(archive) == manifest["assets"][name],
             f"{label}: the release archive {name} is missing or not the release's")
-    wanted = {f"bundle/lib/postgresql/{module}.so": module for module in pg.modules_for(version)}
+    wanted = {f"bundle/lib/postgresql/{module}.so": module for module in pg.modules_for(version, manifest["tag"])}
     wanted["bundle/bin/postgres"] = "postgres"
     require(loaded == files.archive_members(archive, wanted), f"{label}: loaded modules differ from the release archive")
 
@@ -301,6 +304,9 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
     cells = len(results) + _check_extra(manifest, evidence, predeclared)
 
     not_checked = list(NOT_CHECKED)
+    not_checked += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
+                    "memory budgets are not judged"
+                    for label, entry in manifest.get("matrix_extra", {}).items() if "superseded_by" in entry]
     approval_path = manifest_path.with_name("approval.json")
     if approval_path.is_file():
         approval = json.loads(approval_path.read_bytes(), object_pairs_hook=_unique)
@@ -326,7 +332,7 @@ def verify(manifest_path: Path, root: Path, addendum_root: Path | None = None) -
         if addendum_root is None:
             return summary
         raw = manifest_path.read_bytes()
-        report = addendum.check(addendum_root, json.loads(raw), raw, root)
+        report = addendum.check(manifest_path, addendum_root, json.loads(raw), raw, root)
     except files.MALFORMED as error:
         raise SystemExit(f"Release held: malformed or unreadable input: {type(error).__name__}: {error}") from None
     examined = summary["examined_nothing"]

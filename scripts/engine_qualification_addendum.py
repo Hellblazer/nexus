@@ -4,23 +4,30 @@
 # class: U
 """Check the addendum a published qualification record is supplemented by (RDR-272).
 
-``ADDENDUM_ROOT/addendum.json`` pins the runs made after the record was published::
+``addendum.json``, committed beside the record's ``manifest.json``, pins the runs made after publication.
+It is the trust root for them, as the manifest is for the published evidence; ADDENDUM_ROOT holds only files::
 
     {"manifest_sha256": "<the published manifest>", "platform": "linux-arm64",
-     "reviewed_modules": {"17.12/0.8.7": {"plpgsql": "sha256:..."}},
+     "excluded": {"red-1.0.1": "<why this directory is no evidence for the record>"},
      "items": [{"dir": "nexus-qouqu.1.11", "kind": "maps|results|job", "supplements": "<published check>",
                 "engine": "sha256:...", "pairs": ["17.12/0.8.7"], "sums": {"SHA256SUMS": "sha256:..."},
-                "runs": {pair: result file}, "controls": [result file], "verdicts": {log: [line]}}]}
+                "controls": [result file], "verdicts": {log: [line]}, "engine_bound": false}]}
 
-``sums`` names each digest list of the item and its own digest; every file a list names is checked, and only
-listed files are read. ``results`` items judge the newest result file of each pair and harness (the file name
-without its round number, or the one ``runs`` points at): it must have completed and passed on the record's engine and release. ``maps`` items
-must have ``chain*.json`` runs. A chain run, in any item, carries unfiltered per-process maps: every mapped
-library is a module the row or ``reviewed_modules`` records, with that digest, from the run's one bundle, or a system library; a
-reviewed digest must equal the member of the release archive. In the harness's fault-injection stages the
-module it swaps (pg_background) may be deleted or differ. ``job`` items end with ``job.rc`` 0 and the verdict
-lines the item names, and their runs load the row's engine, release and modules. A job whose files record no
-engine holds unless the item declares ``"engine_bound": false``; it is then named in ``no_engine_binding``.
+Every directory under ADDENDUM_ROOT is an item or is excluded with a reason. ``sums`` names each digest list of
+the item and its own digest; every file a list names is checked, and only listed files are read.
+
+``results`` items judge the newest result file of each pair and harness: it must have completed and passed on
+the record's engine and release. Older red ones are listed in ``superseded_red``. A ``controls`` run is left
+out only if it ran other engine bytes. ``maps`` items must have ``chain*.json`` runs that mapped at least
+``MAPS_MUST_MAP``. A chain run, in any item, carries unfiltered per-process maps: every mapped library is a
+module the row records, or one ``ACCEPTED_ARCHIVE_MEMBERS`` names, with that digest, from the run's one
+bundle, or a system library. In the harness's fault-injection stages the module it swaps (pg_background) may be
+deleted or differ.
+
+``job`` items end with ``job.rc`` 0 and the verdict lines the item names, cover each pair with a line that is
+not one ``baseline.log`` printed, have no failure line in any listed log and ``pass`` in every listed status
+file, and their runs load the row's engine, release and modules. A job whose files record no engine holds
+unless the item declares ``"engine_bound": false``; it is then named in ``no_engine_binding``.
 
 Every problem is collected, not only the first; the record stays held while any remains.
 """
@@ -44,9 +51,34 @@ FAULT_STAGES = frozenset({"file-replaced-retained", "file-replaced-new-backends"
 SWAPPED = "pg_background"
 VERDICT_LINE = re.compile(r"\bPASS\b|\bcomplete\b")
 PAIR_DIRECTORIES = {f"{version.split('.')[0]}-{version.split('/')[1]}": version for version in pg.PAIRS}
+# Modules no signed inventory or row records, accepted because the released archive holds these bytes. Each
+# entry is a named decision; the addendum cannot add one. (tag, PostgreSQL version, module) -> digest.
+# plpgsql.so for engine-service-v1.0.4 only: T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29. Later
+# tags bind it in the signed inventory (pg_candidate_manifest.modules_for).
+ACCEPTED_ARCHIVE_MEMBERS = {
+    ("engine-service-v1.0.4", "17.12", "plpgsql"):
+        "sha256:21ebc6a13b14bfe39830d3488db0b39989b08b4629c3d160482ab9a16b366e8e",
+    ("engine-service-v1.0.4", "19.0", "plpgsql"):
+        "sha256:393e599d361158014017975a256b49e4334f3da3f68d52f90e05ca26c1ffc792",
+}
+# A maps run that never loaded these examined nothing the engine's search and chunk work loads.
+MAPS_MUST_MAP = ("vector", "pg_background")
+TOP_KEYS = frozenset({"manifest_sha256", "platform", "items", "excluded"})
+ITEM_KEYS = frozenset({"dir", "kind", "supplements", "engine", "pairs", "sums", "controls", "verdicts",
+                       "engine_bound"})
 NOT_CHECKED = (
+    "the addendum's trust root is the committed addendum.json: nothing signs it, and whoever edits it can exclude "
+    "a directory, re-pin changed files, choose a job's pairs and verdict lines or declare engine_bound false",
+    "an excluded directory is never read: excluding one that holds a red run removes that run, and only the reason "
+    "written beside it says why",
     "addendum result files: their verdict and engine, not what their checks measured",
-    "maps runs: only the processes the harness sampled; anonymous and system-library mappings are not inventoried",
+    "which run is newest is read from the file's own started field; a run that wrote no result file is not seen",
+    "files that lie beside item directories, in the addendum root or a directory above an item, are not read",
+    "a control need only have run other engine bytes; that it failed as intended is not checked",
+    "maps runs: the processes their harness sampled, not the published stages' processes; anonymous and "
+    "system-library mappings are not inventoried; a row is supplemented even when a recorded module other than "
+    "vector and pg_background was never mapped (modules_never_mapped)",
+    "job items: engine binding only where the files record it",
     "which runs and items an addendum must carry",
 )
 
@@ -59,9 +91,9 @@ def _row(manifest: dict, platform: str, version: str) -> dict:
 class Addendum:
     """One addendum judged against one published record; ``held`` collects what does not hold."""
 
-    def __init__(self, root: Path, manifest: dict, evidence_root: Path) -> None:
+    def __init__(self, record: Path, root: Path, manifest: dict, evidence_root: Path) -> None:
         self.root, self.manifest, self.evidence_root = root, manifest, evidence_root
-        raw = (root / "addendum.json").read_bytes()
+        raw = record.read_bytes()
         self.sha256 = hashlib.sha256(raw).hexdigest()
         self.doc = json.loads(raw, object_pairs_hook=_unique)
         self.platform = self.doc["platform"]
@@ -73,11 +105,11 @@ class Addendum:
         self.seen_modules: dict[str, set[str]] = {}
         self.controls: list[str] = []
         self.no_pass_flag: list[str] = []
-        self.superseding: list[str] = []
+        self.superseded_red: list[str] = []
         self.unbound: list[str] = []
         self.runs_used: list[str] = []
         self.members: dict[tuple[str, str], str] = {}
-        self.reviewed_used: set[str] = set()
+        self.accepted_used: set[str] = set()
 
     def _try(self, where: str, check, *args: object) -> None:
         try:
@@ -104,6 +136,7 @@ class Addendum:
         return listed
 
     def _item(self, item: dict) -> None:
+        self.held += [f"{item.get('dir', '?')}: unknown key {key}" for key in sorted(set(item) - ITEM_KEYS)]
         require(isinstance(item["supplements"], str) and bool(item["supplements"]), "no supplements named")
         require(item["engine"] == self.engine, "another engine than the record's")
         require(bool(item["pairs"]) and set(item["pairs"]) <= set(pg.PAIRS), "names no database pair of the record")
@@ -130,25 +163,19 @@ class Addendum:
             if isinstance(data, dict) and {"pair", "started"} <= set(data):
                 require(relative in listed, f"unpinned result {relative}: its digest list does not name it")
                 results[relative] = data
-        controls = set(item.get("controls", ()))
-        require(controls <= set(results), "names a control run that is no listed result")
-        self.controls += [f"{item['dir']}/{name}" for name in sorted(controls)]
+        self.held += [f"{item['dir']}: a result for a pair the item does not name: {pair}"
+                      for pair in sorted({data["pair"] for data in results.values()} - set(item["pairs"]))]
+        controls = self._controls(item, results)
         chosen: dict[tuple[str, str], str] = {}
         for relative, data in results.items():
             if relative in controls:
                 continue
-            family = self._family(relative)
-            key = (data["pair"], family)
+            key = (data["pair"], self._family(relative))
             if key not in chosen or results[chosen[key]]["started"] < data["started"]:
                 chosen[key] = relative
-        for version, relative in item.get("runs", {}).items():
-            require(relative in results and results[relative]["pair"] == version,
-                    f"{version}: points at no listed result of the pair: {relative}")
-            family = self._family(relative)
-            newest = chosen[(version, family)]
-            if newest != relative:
-                self.superseding.append(f"{item['dir']}/{newest}")
-            chosen[(version, family)] = relative
+        for relative, data in results.items():
+            if relative not in controls and relative not in chosen.values() and (reason := self._red(data)):
+                self.superseded_red.append(f"{item['dir']}/{relative} ({data['pair']}): {reason}")
         for version in item["pairs"]:
             runs = sorted(path for (pair, _), path in chosen.items() if pair == version)
             require(bool(runs), f"{version}: no result for the pair")
@@ -158,21 +185,42 @@ class Addendum:
                 self.runs_used.append(f"{item['dir']}/{relative}")
                 self._run(item["kind"], f"{item['dir']}/{relative}", version, results[relative])
 
+    def _controls(self, item: dict, results: dict[str, dict]) -> set[str]:
+        """The declared controls that really are: a run of the record's own engine is judged like any other."""
+        declared = set(item.get("controls", ()))
+        require(declared <= set(results), "names a control run that is no listed result")
+        controls = set()
+        for name in sorted(declared):
+            if all(isinstance(results[name].get(key), str) and results[name][key] != self.engine
+                   for key in ("engine_sha256", "live_sha256")):
+                controls.add(name)
+                self.controls.append(f"{item['dir']}/{name}")
+            else:
+                self.held.append(f"{item['dir']}/{name}: declared control ran the record's engine, or names none")
+        return controls
+
     def _run(self, kind: str, path: str, version: str, result: dict) -> None:
         """One run's verdict and, in a maps item, its mappings; a row is supplemented only when both hold."""
         where, before = f"{path} ({version})", len(self.held)
         self._try(where, self._verdict, path, result)
         if Path(path).name.startswith("chain"):
-            self._try(where, self._modules, where, version, result)
+            required = MAPS_MUST_MAP if kind == "maps" else ()
+            self._try(where, self._modules, where, version, result, required)
             if kind == "maps" and len(self.held) == before:
                 self.maps.setdefault(version, []).append(path)
 
-    def _verdict(self, path: str, result: dict) -> None:
+    def _red(self, result: dict) -> str:
+        """Why a result is no pass on the record's engine and release; empty when it is one."""
         failures = result.get("failures", [])
-        require(result["completed"] is True and result.get("passed", True) is True and failures == [],
-                "did not pass: " + ("; ".join(map(str, failures)) or "not completed"))
-        require(result["engine_sha256"] == self.engine and result["live_sha256"] == self.engine, "ran another engine")
-        require(result["release_version"] == self.release, "ran another release")
+        if result.get("completed") is not True or result.get("passed", True) is not True or failures != []:
+            return "did not pass: " + ("; ".join(map(str, failures)) or "not completed")
+        if result.get("engine_sha256") != self.engine or result.get("live_sha256") != self.engine:
+            return "ran another engine"
+        return "" if result.get("release_version") == self.release else "ran another release"
+
+    def _verdict(self, path: str, result: dict) -> None:
+        reason = self._red(result)
+        require(not reason, reason)
         if "passed" not in result:
             self.no_pass_flag.append(path)
 
@@ -190,14 +238,14 @@ class Addendum:
                 require("libraries" in process, "no unfiltered maps")
                 yield stage, process
 
-    def _reviewed(self, version: str, name: str) -> str | None:
-        """The addendum's reviewed digest of a module the rows do not record, checked against the archive."""
-        digest = self.doc["reviewed_modules"].get(version, {}).get(name)
+    def _accepted(self, version: str, name: str) -> str | None:
+        """The digest a named rule accepts for a module no row records, checked against the release archive."""
+        digest = ACCEPTED_ARCHIVE_MEMBERS.get((self.manifest["tag"], version.split("/")[0], name))
         if digest is None:
             return None
         require(self._member(version, name) == digest,
-                f"the reviewed digest of {name} is not the release archive member")
-        self.reviewed_used.add(f"{version} {name} {digest}")
+                f"the digest accepted by name for {name} is not the release archive member")
+        self.accepted_used.add(f"{version} {name} {digest}")
         return digest
 
     def _member(self, version: str, name: str) -> str:
@@ -220,11 +268,12 @@ class Addendum:
                 f"the release archive {asset} is missing or not the release's")
         return files.archive_members(archive, {f"bundle/lib/postgresql/{name}.so": name}).get(name, "")
 
-    def _modules(self, where: str, version: str, result: dict) -> None:
+    def _modules(self, where: str, version: str, result: dict, required: tuple[str, ...]) -> None:
         """Every mapped library of every sampled process; collects each distinct problem once."""
         loaded = _row(self.manifest, self.platform, version)["loaded"]
         problems: dict[str, None] = {}
         roots: set[str] = set()
+        seen: set[str] = set()
         engine_backends = 0
         for stage, process in self._processes(result):
             fault = stage in FAULT_STAGES
@@ -252,13 +301,14 @@ class Addendum:
                 if path != wanted:
                     problems[f"unknown loaded module outside the module directory: {path}"] = None
                     continue
-                self.seen_modules.setdefault(version, set()).add(stem)
-                digest = loaded.get(stem) or self._reviewed(version, stem)
+                seen.add(stem)
+                digest = loaded.get(stem) or self._accepted(version, stem)
                 swapped = fault and stem == SWAPPED
                 if digest is None:
                     same = library.get("sha256") == self._member(version, stem)
-                    problems[f"unknown loaded module {stem}: no reviewed digest (mapped {library.get('sha256')}, "
-                             f"which {'equals' if same else 'differs from'} the release archive member)"] = None
+                    problems[f"unknown loaded module {stem}: no recorded digest and no rule accepts it (mapped "
+                             f"{library.get('sha256')}, which {'equals' if same else 'differs from'} the release "
+                             "archive member)"] = None
                 elif library.get("sha256") != digest and not swapped:
                     problems[f"{name} differs from the recorded digest"] = None
                 if library["deleted"] and not swapped:
@@ -267,6 +317,10 @@ class Addendum:
             problems["examined nothing: no engine backend outside the fault stages"] = None
         if len(roots) > 1:
             problems["processes map more than one bundle"] = None
+        for name in required:
+            if name not in seen:
+                problems[f"the maps run never mapped {name}"] = None
+        self.seen_modules.setdefault(version, set()).update(seen)
         self.held += [f"{where}: {problem}" for problem in problems]
 
     # -- jobs ---------------------------------------------------------------------------------------------
@@ -276,6 +330,13 @@ class Addendum:
             return (base / relative).read_text(errors="replace")
 
         require(read("job.rc").strip() == "0", "job.rc is not 0")
+        for relative in sorted(listed):
+            if relative.endswith(".log"):
+                files.clean(relative, read(relative))
+            elif relative.endswith(".status"):
+                require(read(relative).strip() == "pass", f"{relative} does not read pass")
+        baseline = {line for relative in listed if Path(relative).name == "baseline.log"
+                    for line in read(relative).splitlines()}
         named: list[str] = []
         for log, lines in item["verdicts"].items():
             text = read(log)
@@ -283,7 +344,8 @@ class Addendum:
             for line in lines:
                 require(bool(VERDICT_LINE.search(line)), f"{line!r} is no verdict line")
                 require(line in text.splitlines(), f"{log} lacks its verdict line {line!r}")
-                named.append(line)
+                if line not in baseline:  # a baseline pass is not the job's own check of the pair
+                    named.append(line)
         for version in item["pairs"]:
             major = f"PG{version.split('.')[0]}"
             require(any(version in line or re.search(rf"\b{major}\b", line) for line in named),
@@ -312,29 +374,42 @@ class Addendum:
             self.unbound.append(item["dir"])
 
     # -- the whole addendum -------------------------------------------------------------------------------
-    def unlisted(self) -> list[str]:
-        """Directories holding evidence that no item names."""
-        claimed = [Path(item["dir"]) for item in self.doc["items"]]
-        found = []
-        for top in sorted(p for p in self.root.iterdir() if p.is_dir()):
-            name = Path(top.name)
-            if name in claimed:
-                continue
-            if not any(path.is_relative_to(name) for path in claimed):
-                found.append(top.name)
-                continue
-            found += [f"{top.name}/{sub.name}" for sub in sorted(top.iterdir())
-                      if sub.is_dir() and name / sub.name not in claimed and any(sub.glob("SHA256SUMS*"))]
-        return found
+    def directories(self) -> dict[str, str]:
+        """Hold every directory that is neither an item nor excluded with a reason; return the exclusions."""
+        items = [Path(item["dir"]) for item in self.doc["items"]]
+        excluded: dict[Path, str] = {}
+        for name, reason in self.doc.get("excluded", {}).items():
+            path = Path(name)
+            if any(path.is_relative_to(item) or item.is_relative_to(path) for item in items):
+                self.held.append(f"excluded {name} holds or lies within an item")
+            elif not (isinstance(reason, str) and reason.strip()):
+                self.held.append(f"excluded {name} gives no reason")
+            else:
+                excluded[path] = reason
+
+        def walk(directory: Path) -> None:
+            for sub in sorted(path for path in directory.iterdir() if path.is_dir()):
+                name = sub.relative_to(self.root)
+                if name in items or name in excluded:
+                    continue
+                if any(path.is_relative_to(name) for path in (*items, *excluded)):
+                    walk(sub)
+                else:
+                    self.held.append(f"evidence directory {name} is neither an item nor excluded")
+
+        walk(self.root)
+        return {str(path): reason for path, reason in excluded.items()}
 
 
-def check(root: Path, manifest: dict, manifest_raw: bytes, evidence_root: Path) -> dict[str, object]:
-    """What the addendum holds against the record, and which rows' unfiltered maps passed."""
-    addendum = Addendum(root, manifest, evidence_root)
+def check(record: Path, root: Path, manifest: dict, manifest_raw: bytes, evidence_root: Path) -> dict[str, object]:
+    """What the addendum beside ``record`` holds against it, and which rows' unfiltered maps passed."""
+    addendum = Addendum(record.with_name("addendum.json"), root, manifest, evidence_root)
     require(addendum.doc["manifest_sha256"] == hashlib.sha256(manifest_raw).hexdigest(),
             "the addendum supplements another record")
+    addendum.held += [f"addendum.json: unknown key {key}" for key in sorted(set(addendum.doc) - TOP_KEYS)]
     for item in addendum.doc["items"]:
         addendum._try(item.get("dir", "?"), addendum._item, item)
+    excluded = addendum.directories()
     runs, never = {}, {}
     for version, paths in sorted(addendum.maps.items()):
         full, vector = version.split("/")
@@ -344,7 +419,6 @@ def check(root: Path, manifest: dict, manifest_raw: bytes, evidence_root: Path) 
                               - addendum.seen_modules.get(version, set()))
     return {"held": addendum.held, "sha256": addendum.sha256, "items": addendum.items, "maps_runs": runs,
             "modules_never_mapped": never, "controls": addendum.controls,
-            "no_pass_flag": sorted(set(addendum.no_pass_flag)), "superseding": addendum.superseding,
-            "no_engine_binding": addendum.unbound,
-            "reviewed_modules": sorted(addendum.reviewed_used), "runs_used": sorted(addendum.runs_used),
-            "unlisted": addendum.unlisted()}
+            "no_pass_flag": sorted(set(addendum.no_pass_flag)), "superseded_red": addendum.superseded_red,
+            "no_engine_binding": addendum.unbound, "accepted_by_rule": sorted(addendum.accepted_used),
+            "runs_used": sorted(addendum.runs_used), "excluded": excluded}

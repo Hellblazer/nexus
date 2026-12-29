@@ -176,7 +176,7 @@ class Tree:
         return re.sub(r"run\.\w{6}", run, text)
 
     def _module_bytes(self, version: str) -> dict[str, bytes]:
-        return {name: f"{version} {name} module bytes".encode() for name in ("postgres", *pg.modules_for(version))}
+        return {name: f"{version} {name} module bytes".encode() for name in ("postgres", *pg.modules_for(version, TAG))}
 
     def _archive(self, asset: str, version: str, blobs: dict[str, bytes]) -> bytes:
         path = self.root / ARCH / "assets" / asset

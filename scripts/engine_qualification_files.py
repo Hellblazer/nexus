@@ -32,8 +32,8 @@ CENSUS = r"^(?:btree|gin|hnsw|brin|gist|hash|spgist)\|\d+\|"
 MAPPING = re.compile(r"^[0-9a-f]+-[0-9a-f]+ +[r-][w-]x[ps] +\S+ +\S+ +\d+ +(\S.*)$", re.M)
 FAILURE = re.compile(r"\bFAIL(?:ED)?\b|^Traceback \(most recent call last\)", re.M)
 LATE = ("t|0|0|0|0", "t|3|3|3|3", "t|4|4|4|4", "f|4|4|4|4", "f|4|4|4|4")
-# Bundle modules a backend may map that the record's module list does not carry: pgaudit is preloaded
-# container-wide (EXTRA_PRELOAD) and plpgsql is PostgreSQL's own language. Neither has a recorded digest.
+# Bundle modules a published listing may name that the row does not record: pgaudit is preloaded container-wide
+# (EXTRA_PRELOAD) and plpgsql is PostgreSQL's own language, recorded only by inventories after v1.0.4.
 UNRECORDED = frozenset({"pgaudit", "plpgsql"})
 SYSTEM_LIBRARIES = ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")
 

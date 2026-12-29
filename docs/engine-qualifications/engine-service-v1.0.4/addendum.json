@@ -1,0 +1,308 @@
+{
+ "manifest_sha256": "16874ae05c2ad9ec80a18b6e5fbf1c86a7c00491e85b5e11e7e2a803c18ceb97",
+ "platform": "linux-arm64",
+ "excluded": {
+  "nexus-qouqu.1.12": "the checker's own run records, not evidence for the record",
+  "nexus-qouqu.1.17/prospero-historical-01": "F16 historical damage, not reproduced; closed on current evidence by T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29. No engine ran and no verdict line exists",
+  "red-1.0.1": "the 1.0.1 engine binary the red mint control ran, not a result"
+ },
+ "items": [
+  {
+   "dir": "nexus-qouqu.1.11",
+   "kind": "maps",
+   "supplements": "modules area: unknown loaded module (name-filtered listings); preload chain",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS": "sha256:b1fe0b2ca6c3980179b67a169c4ad503c969769ca293aafc10260a5430b641b1",
+    "round2/SHA256SUMS": "sha256:40f04fd0727d85244ad137bf81ccd43eaf18b7e9cf7d96e3d5f132663cbdae44"
+   },
+   "controls": [
+    "runs/mint-red/out/mint.json"
+   ]
+  },
+  {
+   "dir": "nexus-qouqu.1.13",
+   "kind": "results",
+   "supplements": "recovery area: deadline cancel, follow-the-survivor and engine restart",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS": "sha256:c0ec99f171124ab2f44c1da33cadb1b8005bc8e4fade34984cc429b8364aa759",
+    "round2/SHA256SUMS": "sha256:f2ab88f36ef4d087413138e94c170487a42ae46416135eda6322640db931b524"
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.14",
+   "kind": "results",
+   "supplements": "recovery area: worker race, fault injection on lab builds",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS": "sha256:703efc415c84c8773b0ea0171377c62e978a5d7d85f9f668e94fc61f56f1ba92",
+    "round2/SHA256SUMS": "sha256:c894476675557dbce27fc3c583df20144ce60756313e274c2235a96263894ac8"
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.15/prospero-recovery-01",
+   "kind": "job",
+   "supplements": "recovery area: automatic retry and stable replay",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:22cc85f14dfd231a7e15f8be822647ecd4772ba8b5d03af5e311610d9ee6d10a"
+   },
+   "verdicts": {
+    "recovery-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7"
+    ],
+    "recovery-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0"
+    ],
+    "recovery-19.0-1.0.0.log": [
+     "extra PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.15/prospero-recovery-02",
+   "kind": "job",
+   "supplements": "recovery area: automatic retry with a sibling",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:1eac8155a68c2849022ca94947cb40bc8f52d9c13fd844967628551f0212023a"
+   },
+   "verdicts": {
+    "retry_sibling-recovery-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7"
+    ],
+    "retry_sibling-recovery-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0"
+    ],
+    "retry_sibling-recovery-19.0-1.0.0.log": [
+     "extra PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.16/prospero-contracts-02",
+   "kind": "job",
+   "supplements": "service area: contracts",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:81d44de1c93abc21585634551a96afae6720bcf3f05316efb4428c7e9009bffa"
+   },
+   "verdicts": {
+    "contracts-17.12-0.8.7.log": [
+     "Q4 contracts PASS 17.12/0.8.7"
+    ],
+    "contracts-17.12-1.0.0.log": [
+     "Q4 contracts PASS 17.12/1.0.0"
+    ],
+    "contracts-19.0-1.0.0.log": [
+     "Q4 contracts PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.16/prospero-k16-02",
+   "kind": "job",
+   "supplements": "K16: host report and inventory",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:74f78a0edbf0ccf65bab4e15a8ecaf95e54efa8ab1fc8c797a72d04725b56e77"
+   },
+   "verdicts": {
+    "job.log": [
+     "HOST PASS linux-arm64",
+     "K16 complete"
+    ],
+    "inventory.log": [
+     "inventory PASS 17.12/0.8.7",
+     "inventory PASS 17.12/1.0.0",
+     "inventory PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.16/prospero-preflight-03",
+   "kind": "job",
+   "supplements": "K11: PG 19 upgrade preflight",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:611a50573965ab9bd86881151c13055a104c7645498d06f5ebfb5aee83b4b138"
+   },
+   "verdicts": {
+    "job.log": [
+     "K11 PASS PG19 1 refused, 1 walked, 0 skipped"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.17/prospero-damage-01",
+   "kind": "job",
+   "supplements": "indexes area: damaged index detection",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:0dcda9aa49cd44456819f89e04e696760237167092e3d423cace73fde9e6f89c"
+   },
+   "verdicts": {
+    "damage-damage-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7",
+     "Q4 damage PASS 17.12/0.8.7 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
+    ],
+    "damage-damage-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0",
+     "Q4 damage PASS 17.12/1.0.0 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
+    ],
+    "damage-damage-19.0-1.0.0.log": [
+     "extra PASS 19.0/1.0.0",
+     "Q4 damage PASS 19.0/1.0.0 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.17/prospero-strict-01",
+   "kind": "job",
+   "supplements": "search area: K8 strict recall and K12 with iterative scan off",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:a0d8c22a92b81f3ddf20f7f1c2ec56afc2aec4de00ad9165c8e9dee2c5502558"
+   },
+   "verdicts": {
+    "strict-strict-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7",
+     "Q4 strict PASS 17.12/0.8.7"
+    ],
+    "strict-strict-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0",
+     "Q4 strict PASS 17.12/1.0.0"
+    ],
+    "strict-strict-19.0-1.0.0.log": [
+     "extra PASS 19.0/1.0.0",
+     "Q4 strict PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.17/prospero-amcheck17-01",
+   "kind": "job",
+   "supplements": "indexes area: physical index check on PostgreSQL 17",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:a67ea96f84201e1c16640425ed190ca1993deba928e1969874dd6a22eb25a722"
+   },
+   "verdicts": {
+    "damage-damage-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7",
+     "Q4 damage PASS 17.12/0.8.7 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
+    ],
+    "damage-damage-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0",
+     "Q4 damage PASS 17.12/1.0.0 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.17/halcyon-k12-01",
+   "kind": "job",
+   "supplements": "search area: K12",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS": "sha256:dadf2c59dacf0eb620d7f833c6ad6d2d67985567445768d18c5b2c800c35c057"
+   },
+   "verdicts": {
+    "k12-k12-17.12-0.8.7.log": [
+     "extra PASS 17.12/0.8.7",
+     "Q4 k12 PASS 17.12/0.8.7"
+    ],
+    "k12-k12-17.12-1.0.0.log": [
+     "extra PASS 17.12/1.0.0",
+     "Q4 k12 PASS 17.12/1.0.0"
+    ],
+    "k12-k12-19.0-1.0.0.log": [
+     "extra PASS 19.0/1.0.0",
+     "Q4 k12 PASS 19.0/1.0.0"
+    ]
+   }
+  },
+  {
+   "dir": "nexus-qouqu.1.17/prospero-isolation-01",
+   "kind": "job",
+   "supplements": "search area: two-tenant isolation",
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "pairs": [
+    "17.12/0.8.7",
+    "17.12/1.0.0",
+    "19.0/1.0.0"
+   ],
+   "sums": {
+    "SHA256SUMS.evidence": "sha256:aca12d4d0b9e93274c5d91560db3388185a433ba74f4a1d269dea94f78bd1f4b"
+   },
+   "verdicts": {
+    "job.log": [
+     "ISOLATION PASS 17.12/0.8.7 bge-base-en-v15-768 88 skipped=0",
+     "ISOLATION PASS 17.12/0.8.7 voyage-context-3 88 skipped=0",
+     "ISOLATION PASS 17.12/0.8.7 bge-base-en-v15-768 176 skipped=0",
+     "ISOLATION PASS 17.12/0.8.7 voyage-context-3 176 skipped=0",
+     "ISOLATION PASS 17.12/1.0.0 bge-base-en-v15-768 88 skipped=0",
+     "ISOLATION PASS 19.0/1.0.0 bge-base-en-v15-768 88 skipped=0"
+    ]
+   },
+   "engine_bound": false
+  }
+ ]
+}

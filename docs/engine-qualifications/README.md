@@ -119,38 +119,78 @@ these that does not hold:
 which the harness printed only the expected module names (no C library line)
 is one: the unknown-module check cannot fail on it, so the command exits
 non-zero. `not_checked` lists what the command does not attempt, among them
-inventory signature bundles, the digests of `plpgsql.so` and `pgaudit.so`,
-system-library and anonymous mappings, and latency where none was predeclared.
+inventory signature bundles, the digests of `plpgsql.so` and `pgaudit.so` in
+the published listings, system-library and anonymous mappings, latency where
+none was predeclared, and the budgets of a `matrix_extra` entry marked
+`superseded_by`.
 
 ### The addendum
 
-`<addendum-root>/addendum.json` names the published manifest's digest, the
-platform, any module digests reviewed since (`reviewed_modules`, per pair) and
-one item per directory of later runs: its digest lists and their digests, the
-engine, the pairs and the published check it supplements. Every file a list
-names is verified, and only listed files are read. Every problem is collected
-into `held`, and the command exits non-zero while one remains.
+`addendum.json`, committed beside the record's `manifest.json`, pins the runs
+made after publication. `<addendum-root>` holds only the files; an
+`addendum.json` there is not read. The addendum names the published manifest's
+digest, the platform, the excluded directories with a reason each, and one item
+per directory of later runs: its digest lists and their digests, the engine,
+the pairs and the published check it supplements. A key it does not define is
+held. Every file a list names is verified, and only listed files are read.
+Every problem is collected into `held`, and the command exits non-zero while
+one remains.
 
+- Every directory under `<addendum-root>` is an item or is under `excluded`
+  with a reason. An exclusion may not hold or lie within an item.
 - `results` items: the newest result file of each pair and harness (the file
-  name without its round number, so `chain3.json` supersedes `chain.json`), or
-  the one `runs` points at, completed and passed on the record's engine and
-  release. `runs_used` names them. A deliberate red run is declared in
-  `controls`. A result file the digest lists do not name refuses the item. A
-  run that wrote no result file is not seen.
-- `maps` items must have a `chain` run for each pair. A `chain` run in any
-  item is held to this: its unfiltered maps hold only
-  recorded or reviewed modules with those digests, from one bundle, plus system
-  libraries. A reviewed digest must equal the member of the release archive.
+  name without its round number, so `chain3.json` supersedes `chain.json`)
+  completed and passed on the record's engine and release. `runs_used` names
+  them and `superseded_red` the older ones that did not pass. A run declared in
+  `controls` is left out only if it ran other engine bytes. A result file the
+  digest lists do not name refuses the item, and a result for a pair the item
+  does not name is held.
+- `maps` items must have a `chain` run for each pair, and each must have mapped
+  `vector` and `pg_background`. A `chain` run in any item is held to this: its
+  unfiltered maps hold only modules the row records, or ones the checker
+  accepts by name, with those digests, from one bundle, plus system libraries.
   `pg_background` may be deleted or differ in the stages that replace it on
   purpose. A row whose maps run passes leaves `examined_nothing`;
   `modules_never_mapped` names the recorded modules no sampled process loaded.
-- `job` items: `job.rc` is 0, the named verdict lines are present and cover
-  each pair, and every listed `engine.loaded`, `version.json` and `loaded.json`
-  matches the row. A job whose files record no engine is held unless its item
-  says `"engine_bound": false`; the summary then names it in
-  `no_engine_binding`.
+- `job` items: `job.rc` is 0; the named verdict lines are present; each pair is
+  named by one that `baseline.log` did not print; no listed log has a failure
+  line and every listed status file reads `pass`; and every listed
+  `engine.loaded`, `version.json` and `loaded.json` matches the row. A job whose
+  files record no engine is held unless its item says `"engine_bound": false`;
+  the summary then names it in `no_engine_binding`.
 
-`unlisted` names directories no item covers.
+`plpgsql.so` is in no inventory or row of v1.0.4. The checker accepts its two
+release-archive digests by name, for that tag only
+(`ACCEPTED_ARCHIVE_MEMBERS`, T2
+`nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29`), and lists what it
+accepted in `accepted_by_rule`. The addendum cannot accept a module. From the
+next tag the signed inventory binds `plpgsql`.
+
+`scripts/q4_addendum/make_addendum.py <manifest> <addendum-root>` rewrites the
+v1.0.4 file from the digest lists on disk. Review its diff: it pins whatever is
+there.
+
+### What the check rests on, and where it is weak
+
+The trust root is the three committed files of the record: `manifest.json`,
+`approval.json` and `addendum.json`. Git review is their only protection; the
+checker verifies no signature on any of them, nor the sigstore bundle of an
+inventory. Whoever can change them can:
+
+- exclude a directory with any reason, red runs and all (an excluded directory
+  is never read);
+- re-pin changed files, choose which pairs and verdict lines a job item
+  names, or declare it unbound;
+- declare as a control any run of other engine bytes, whether or not it failed
+  as a control should.
+
+The checker also does not recompute what a result file or a job measured;
+takes a run's age from its own `started` field and cannot see a run that wrote
+no result; does not read files that lie beside item directories; inventories
+only the processes the addendum's harness sampled, not those of the published
+stages, and no anonymous or system-library mapping; and supplements a row even
+when a recorded module other than `vector` and `pg_background` was never
+mapped. `not_checked` prints this list.
 
 The file names, markers and formats are those of the v1.0.4 linux-arm64
 harness. Another layout, including the T2 record references of v1.0.2, is

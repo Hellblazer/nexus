@@ -23,9 +23,22 @@ SUFFIX = {"mac-arm64": ".dylib", "linux-amd64": ".so", "linux-arm64": ".so", "wi
 MODULES = ("vector", "pg_background", "pg_trgm")
 
 
-def modules_for(pair: str) -> tuple[str, ...]:
-    """PG 17 keeps its existing inventory. Physical GIN verification starts at PG 19."""
-    return (*MODULES, "amcheck") if pair.startswith("19.") else MODULES
+#: The last tag whose signed inventories name no ``plpgsql``. Its digests are accepted by name in
+#: ``engine_qualification_addendum`` (T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29).
+LAST_TAG_WITHOUT_PLPGSQL = (1, 0, 4)
+
+
+def modules_for(pair: str, tag: str) -> tuple[str, ...]:
+    """The modules ``tag``'s signed inventory binds for ``pair``.
+
+    PG 17 keeps its existing inventory; physical GIN verification starts at PG 19. Every inventory after
+    engine-service-v1.0.4 also binds ``plpgsql``, PostgreSQL's procedural language, which the engine loads.
+    """
+    match = re.fullmatch(r"engine-service-v(\d+)\.(\d+)\.(\d+)", tag)
+    if match is None:
+        raise ValueError("wrong tag")
+    modules = (*MODULES, "amcheck") if pair.startswith("19.") else MODULES
+    return (*modules, "plpgsql") if tuple(map(int, match.groups())) > LAST_TAG_WITHOUT_PLPGSQL else modules
 
 
 def filename(arch: str, pair: str) -> str:
@@ -64,7 +77,7 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
     version, vector = pair.split("/")
     server = "bin/postgres.exe" if arch == "windows-x64" else "bin/postgres"
     files = {server: "postgres", "THIRD-PARTY-NOTICES.txt": "versions"}
-    modules = modules_for(pair)
+    modules = modules_for(pair, tag)
     if "amcheck" in modules:
         # Require the pinned extension's entire path from its base script to 1.5.
         for name in ("amcheck.control", "amcheck--1.0.sql", *(f"amcheck--1.{i}--1.{i+1}.sql" for i in range(5))):
