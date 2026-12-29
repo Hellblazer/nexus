@@ -23,14 +23,15 @@ class PriorWorkerMatcherIntegrationTest extends PriorWorkerTestBase {
         register(label, "plain_rows", 50_000, 0);
         var w = quickDeadlineWorker();
         w.progressLimit = Duration.ofMinutes(5);
+        w.priorWorkerLockWait = Duration.ZERO;
         w.runCycle();   // the runs complete; the move stays open, so the engine keeps looking at workers
         long run = DataMoveRuns.activeRun(ctx(), label).runId();
 
-        holdKey();
+        holdKey(LOCK_KEY);
         try (Connection admin = adminPool.getConnection()) {
-            int ours = launch(admin, run);
-            int unregisteredRun = launch(admin, run + 1_000);
-            int anotherRole = launch(su, run);
+            int ours = launchChunkLookalike(admin, run, LOCK_KEY);
+            int unregisteredRun = launchChunkLookalike(admin, run + 1_000, LOCK_KEY);
+            int anotherRole = launchChunkLookalike(su, run, LOCK_KEY);
 
             clock.advance(Duration.ofMinutes(1));
             w.runCycle();
@@ -57,7 +58,7 @@ class PriorWorkerMatcherIntegrationTest extends PriorWorkerTestBase {
         var calls = new AtomicInteger();
         w.beforeCallHook = calls::incrementAndGet;
         int free = MovePreflight.freeWorkerSlots(ctx());
-        holdKey();
+        holdKey(LOCK_KEY);
         try (Connection admin = adminPool.getConnection()) {
             var ctx = DSL.using(admin, org.jooq.SQLDialect.POSTGRES);
             var wait = ctx.select(DSL.function("pg_advisory_lock", Object.class, DSL.val(LOCK_KEY)));
@@ -80,41 +81,5 @@ class PriorWorkerMatcherIntegrationTest extends PriorWorkerTestBase {
             release();
             awaitFreeSlots(free);
         }
-    }
-
-    private void holdKey() throws Exception {
-        holder = pg.createConnection("");
-        holder.setAutoCommit(false);
-        DSL.using(holder, org.jooq.SQLDialect.POSTGRES)
-            .select(DSL.function("pg_advisory_xact_lock", Object.class, DSL.val(LOCK_KEY))).fetch();
-    }
-
-    /**
-     * A background worker whose statement reads like a chunk of {@code run} and waits on the held key: the argument is
-     * evaluated before the function is called, so the chunk itself never runs.
-     *
-     * @return the worker's pid
-     */
-    private int launch(Connection as, long run) throws Exception {
-        String statement = PriorWorkers.CHUNK_CALL + run + ", 1, length(pg_advisory_lock_shared(" + LOCK_KEY + ")::text)::text)";
-        var before = chunkPids();
-        DSL.using(as, org.jooq.SQLDialect.POSTGRES).select(DSL.function(DSL.name("public", "pg_background_launch"),
-            Object.class, DSL.val(statement), DSL.val(0), DSL.val("lookalike"))).fetch();
-        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-        while (true) {
-            var now = chunkPids();
-            now.removeAll(before);
-            if (now.size() == 1) {
-                return now.get(0);
-            }
-            assertThat(System.nanoTime()).as("the worker never appeared").isLessThan(deadline);
-            Thread.sleep(50);
-        }
-    }
-
-    private java.util.List<Integer> chunkPids() {
-        return new java.util.ArrayList<>(ctx().select(PID).from(table("pg_catalog", "pg_stat_activity"))
-            .where(QUERY.contains("dml_utils_lib.process_migration_chunk(")).and(BACKEND_TYPE.eq("pg_background"))
-            .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock")).fetch(PID));
     }
 }

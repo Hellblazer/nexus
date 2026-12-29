@@ -727,3 +727,15 @@ def test_a_move_held_by_an_overdue_chunk_worker_is_not_reported_as_failing_and_o
     hint = " ".join(row.fix_suggestions)
     assert "pg_blocking_pids" in hint and "data_move_needs_operator" in hint
     assert "transient_retries" not in hint and "retry count" not in hint
+
+
+def test_a_move_whose_overdue_chunk_worker_is_gone_waits_for_a_chunk_and_names_no_dead_pid():
+    """nexus-qouqu.1.18: nothing is left to look up in pg_blocking_pids once the worker has gone."""
+    status = json.loads((_FIXTURES / "ended.json").read_text())
+    (row,) = [r for r in check_data_moves(status) if r.label == "Data move rdr229-swap-chunks"]
+    assert not row.ok
+    assert "is gone" in row.detail and "chunk to commit" in row.detail
+    assert "still running" not in row.detail
+    hint = " ".join(row.fix_suggestions)
+    assert "data_move_prior_worker_terminated" in hint
+    assert "pg_blocking_pids" not in hint and "transient_retries" not in hint

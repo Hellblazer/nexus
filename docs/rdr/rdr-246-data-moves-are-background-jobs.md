@@ -697,9 +697,10 @@ always reports how many times it has been retried:
   retries every 15 minutes indefinitely, so a move registered before its
   install or roles exist runs once they appear (the cloud order in
   Activation Step 1). After 20 consecutive transients, about four hours of
-  backoff, `blocked:` adds "needs an operator". A `blocked:` move also adds it
-  while a chunk worker of its own is past its bound (*Unsupervised chunk
-  workers*, below), whatever its retry count. nx doctor shows a
+  backoff, `blocked:` adds "needs an operator". A move that is not paused also
+  carries it, whatever its state and retry count, from when a chunk worker of
+  its own passes its bound until the worker is gone and another chunk has
+  committed (*Unsupervised chunk workers*, below). nx doctor shows a
   `blocked:` move red, except a move blocked on `pg_background is not
   installed`: the engine marks that entry `reason_class: missing_prerequisite`
   (`MoveReasons.classOf`) and nx doctor shows a warning (the move waits for
@@ -752,22 +753,31 @@ always reports how many times it has been retried:
   - the move whose chunk the worker runs, if open and not paused, needs an
     operator (`event=data_move_needs_operator`, `step=prior_worker`); a move
     that only waits behind it is not paged;
-  - the worker is ended with `pg_terminate_backend` only if it was waiting on a
-    lock (`wait_event_type` `Lock`, or a non-empty `pg_blocking_pids`) at two
-    looks in a row. A paused move's blocked worker is ended too: its open chunk
-    has committed nothing. A worker that is not waiting on a lock is working and
-    is never ended. `pg_background` handles SIGTERM as a query cancel, so chunk
-    SQL that traps `query_canceled` would survive the signal; the registered
-    templates are plain UPDATEs;
+  - the worker is ended with `pg_terminate_backend` only once the lock wait it
+    is in has lasted 60 s (`pg_locks.waitstart`, which restarts with every new
+    wait). A shorter wait is part of working, and a working chunk is never
+    ended. The worker of a paused, failed or superseded move is ended the same
+    way, also when no move is open: its open chunk has committed nothing.
+    `pg_background` handles SIGTERM as a query cancel, so chunk SQL that traps
+    `query_canceled` would survive the signal; the registered templates are
+    plain UPDATEs;
   - a background worker that is no registered move's chunk is logged once
-    (`event=data_move_prior_worker_overdue`), never ended, and pages no move.
+    while a move is open (`event=data_move_prior_worker_overdue`), never ended,
+    and pages no move.
 
   The page is lifted when the worker is gone and the move has completed another
   chunk, or has none left, and when the move is paused, its runs complete or it
   fails. `/v1/status` lists it in `data_moves_need_operator_moves` with `step:
-  prior_worker`, no next retry and a retry count that the page does not depend
-  on; resetting the count does not clear it. It is held in memory, so after a
-  restart a surviving worker is timed again from first sight.
+  prior_worker`, or `prior_worker_gone` once the worker has gone, no next retry
+  and a retry count that the page does not depend on; resetting the count does
+  not clear it. It is held in memory, so after a restart a surviving worker is
+  timed again from first sight.
+
+  A busy coordinator backend of this boot whose connection is lost also holds
+  the fence, and is neither paged nor ended: the waiting moves show `blocked:
+  waiting for earlier chunk workers to exit` and the engine log names its pid
+  (`event=data_move_waiting_for_prior_workers`), for an operator to end with
+  `pg_terminate_backend`. One left by an earlier boot is ended at start.
 - *Order.* While the oldest open move is paused or backing off, the move
   worker takes the next open move, oldest `registered_at` first and `label`
   as the tiebreak. A move that must follow another is registered by a
@@ -976,8 +986,10 @@ the last committed batch"`. The shape has no state field, so `what` begins
 admin session that cannot see every row; no free background worker slot; a
 verification or `on_complete` that a later pass can clear; earlier chunk
 workers still running; with the retry count, and "needs an operator" past the
-cap or while a chunk worker of its own is past its bound), `failed:` (with the reduced `failure`), `paused:` (with `paused_by`),
-`stalled:` or `runs complete:` (verification pending). `stalled:` is shown when
+cap), `failed:` (with the reduced `failure`), `paused:` (with `paused_by`),
+`stalled:` or `runs complete:` (verification pending). Any state but `paused:`
+ends in "needs an operator" while an overdue chunk worker's page stands
+(*Unsupervised chunk workers*). `stalled:` is shown when
 a CALL has completed no chunk for `NX_DATA_MOVE_STALL_MINUTES` (default 15,
 clamped to 1 to 1,440; a value that is not a whole number gives the default).
 The CALL connection has no socket timeout, so a silent network partition parks

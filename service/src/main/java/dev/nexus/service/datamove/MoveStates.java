@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -136,10 +135,12 @@ public final class MoveStates implements MoveReporter {
         return overdueWorkers.containsKey(label);
     }
 
-    /** The bound the move's overdue worker missed, if the move is marked. */
-    OptionalInt overdueBoundMs(String label) {
-        Overdue o = overdueWorkers.get(label);
-        return o == null ? OptionalInt.empty() : OptionalInt.of(o.boundMs());
+    /** The bound a marked move's worker missed, and whether an overdue worker of it is still alive. */
+    record OverdueWorker(int boundMs, boolean alive) { }
+
+    /** The move's mark, if it has one. */
+    Optional<OverdueWorker> overdueWorker(String label) {
+        return Optional.ofNullable(overdueWorkers.get(label)).map(o -> new OverdueWorker(o.boundMs(), !o.live().isEmpty()));
     }
 
     @Override

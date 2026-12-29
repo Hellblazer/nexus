@@ -35,6 +35,7 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         register(label, "plain_rows", 5_000, 0, SLOW);
         var w = quickDeadlineWorker();
         w.priorWorkerBound = Duration.ofSeconds(25);
+        w.priorWorkerLockWait = Duration.ofSeconds(2);
         var calls = new AtomicInteger();
         w.beforeCallHook = calls::incrementAndGet;
         holdRows();
@@ -85,7 +86,7 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         assertThat(DataMoveRuns.reconciled(ctx(), run.runId())).as("boundaries and affected rows agree").isTrue();
         assertEveryRowMovedOnce("plain_rows", ROWS);
         // the entry the client and nx doctor read is the shape of the fixtures their tests are written against
-        assertShape(paged, "overdue.json");
+        assertShape(paged, "ended.json");
         assertThat(recovered.get("data_moves_need_operator_moves")).isEmpty();
     }
 
@@ -111,6 +112,7 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         JsonNode paged = status(w, clock);
         assertThat(listed(paged)).as("the move that owns the worker, not the one waiting behind it").containsExactly("m-slow");
         assertThat(what(paged, "m-behind")).doesNotContain("needs an operator");
+        assertShape(paged, "overdue.json");
 
         awaitNoChunkWorkers();   // it commits
         w.progressLimit = Duration.ofMinutes(5);
@@ -133,6 +135,7 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         int survivor = survivors.get(0);
 
         var restarted = quickDeadlineWorker();   // nothing in memory: the row and pg_stat_activity are all it has
+        restarted.priorWorkerLockWait = Duration.ofSeconds(1);
         var calls = new AtomicInteger();
         restarted.beforeCallHook = calls::incrementAndGet;
         clock.advance(Duration.ofMinutes(1));
@@ -155,6 +158,7 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         String label = "m-paused";
         register(label, "plain_rows", 25_000, 0);
         var w = quickDeadlineWorker();
+        w.priorWorkerLockWait = Duration.ofSeconds(1);
         holdRows();
         w.runCycle();
         var survivors = chunkWorkers();
@@ -174,6 +178,40 @@ class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
         assertThat(events("data_move_prior_worker_terminated")).singleElement()
             .satisfies(m -> assertThat(m).contains("paused=true"));
         assertThat(listed(status(w, clock))).isEmpty();
+    }
+
+    @Test
+    void duringALongHealthyCall_theSamplerLiftsThePage() throws Exception {
+        String label = "m-sampled";
+        register(label, "plain_rows", 5_000, 0, SLOW);
+        var w = quickDeadlineWorker();
+        w.priorWorkerLockWait = Duration.ofSeconds(1);
+        holdRows();
+        w.runCycle();
+        assertThat(chunkWorkers()).hasSize(1);
+
+        clock.advance(Duration.ofMinutes(11));
+        w.progressLimit = Duration.ofMinutes(5);
+        // the sweep of this pass ends the worker and finds no new chunk; the lock then goes just before the CALL
+        w.beforeCallHook = () -> {
+            try {
+                release();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        CompletableFuture<Integer> healthy = CompletableFuture.supplyAsync(w::runCycle);
+        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        while (events("data_move_needs_operator").isEmpty() || progress(label).done() < 2) {
+            assertThat(System.nanoTime()).as("the CALL never completed a chunk").isLessThan(deadline);
+            Thread.sleep(50);
+        }
+
+        JsonNode during = status(w, clock);
+        assertThat(DataMoveRuns.activeRun(ctx(), label).completedAt()).as("the CALL is still running").isNull();
+        assertThat(listed(during)).isEmpty();
+        assertThat(what(during, label)).doesNotContain("needs an operator");
+        healthy.get();
     }
 
     /** The status body's need-operator entry has the keys and value types of {@code tests/fixtures/.../<fixture>}. */

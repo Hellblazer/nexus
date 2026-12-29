@@ -226,6 +226,7 @@ final class TenantKeyedStateTables {
         notKeyed.put("MoveStates.calls", DATA_MOVE_STATES);   // nexus-f3yqd.2.17: the CALL in flight, by move label
         notKeyed.put("MoveStates.overdueWorkers", DATA_MOVE_STATES);   // nexus-qouqu.1.18: a bound and worker ids, by move label
         notKeyed.put("MoveStates.Overdue.live", DATA_MOVE_STATES);   // nexus-qouqu.1.18: pid and start time of a worker
+        notKeyed.put("PriorWorkers.Blocker.blockedBy", DATA_MOVE_STATES);   // nexus-qouqu.1.18: backend pids of one look
         notKeyed.put("PriorWorkerSweep.seen", DATA_MOVE_STATES);   // nexus-qouqu.1.18: background workers by pid and start time
         notKeyed.put("MoveBootWork.DbReader.session", DATA_MOVE_REPORT_SESSION);
         notKeyed.put("MoveBootWork.published", DATA_MOVE_REPORT);

@@ -300,7 +300,8 @@ public final class StatusHandler implements HttpHandler {
      * RDR-246 (nexus-p2m1x.22), [additive]: bind the source of {@code data_moves_need_operator}, the data moves whose worker has
      * failed them transiently {@code MoveRetryPolicy.NEEDS_OPERATOR_AT} times in a row, or lock- or statement-timed-out at
      * {@code on_complete} {@code MoveRetryPolicy.NEEDS_OPERATOR_AT_ON_COMPLETE} times in a row, or a chunk worker of
-     * one of whose earlier CALLs is past its bound (nexus-qouqu.1.18: {@code step} is then {@code prior_worker},
+     * one of whose earlier CALLs is past its bound (nexus-qouqu.1.18: {@code step} is then {@code prior_worker}, or
+     * {@code prior_worker_gone} once that worker has gone and no chunk has committed since,
      * {@code next_retry_at} is null, and {@code last_attempt_at} is null when the move has no failed pass). Present whenever bound:
      * {@code data_moves_need_operator} (a boolean), {@code data_moves_need_operator_labels} (their labels) and
      * {@code data_moves_need_operator_moves}, one object each: {@code label}, {@code retries}, {@code last_attempt_at} and

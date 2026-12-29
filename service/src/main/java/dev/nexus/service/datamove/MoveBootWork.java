@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -361,7 +362,7 @@ public final class MoveBootWork implements AutoCloseable {
      * its retry count is reset.
      *
      * <p>A move with a chunk worker past its bound ({@link MoveStates#hasOverdueWorker}) is listed too, with step
-     * {@link PriorWorkerSweep#STEP} and no next retry: nothing retries while the worker lives, and a retry reset does not
+     * {@link PriorWorkerSweep#STEP} while the worker lives and {@link PriorWorkerSweep#STEP_GONE} after, and no next retry: nothing retries while the worker lives, and a retry reset does not
      * touch it. It leaves the list once the worker has gone and the move has completed another chunk, or when the move is
      * paused or its runs complete. Also announces ({@link #announce}) each move this process has not yet paged.
      */
@@ -372,12 +373,10 @@ public final class MoveBootWork implements AutoCloseable {
             boolean held = !m.paused() && m.transientRetries() > 0 && m.lastTransientAt() != null
                 && state.map(MoveStates.State::needsOperator).orElse(false);
             if (!MoveRetryPolicy.needsOperator(m) && !held) {
-                var overdue = m.paused() ? java.util.OptionalInt.empty() : states.overdueBoundMs(m.label());
-                if (overdue.isPresent()) {
-                    out.add(new BootWorkRegistry.NeedsOperator(m.label(), m.transientRetries(),
-                        m.lastTransientAt() == null ? null : m.lastTransientAt().toInstant(), null, null,
-                        m.statementTimeoutMs(), false, PriorWorkerSweep.STEP, overdue.getAsInt(), false));
-                }
+                var overdue = m.paused() ? Optional.<MoveStates.OverdueWorker>empty() : states.overdueWorker(m.label());
+                overdue.ifPresent(o -> out.add(new BootWorkRegistry.NeedsOperator(m.label(), m.transientRetries(),
+                    m.lastTransientAt() == null ? null : m.lastTransientAt().toInstant(), null, null, m.statementTimeoutMs(),
+                    false, o.alive() ? PriorWorkerSweep.STEP : PriorWorkerSweep.STEP_GONE, o.boundMs(), false)));
                 continue;
             }
             Instant last = m.lastTransientAt().toInstant();
@@ -404,7 +403,7 @@ public final class MoveBootWork implements AutoCloseable {
      */
     private void announce(List<BootWorkRegistry.NeedsOperator> listed) {
         for (var e : listed) {
-            if (PriorWorkerSweep.STEP.equals(e.step())) {
+            if (PriorWorkerSweep.STEP.equals(e.step()) || PriorWorkerSweep.STEP_GONE.equals(e.step())) {
                 continue;   // the sweep logged it
             }
             var state = states.state(e.label());

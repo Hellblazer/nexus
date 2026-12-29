@@ -299,6 +299,17 @@ def test_a_chunk_worker_past_its_bound_fails_the_wait_and_says_what_it_is() -> N
     text = str(err.value)
     assert "rdr229-swap-chunks" in text and "chunk worker" in text and "nx doctor" in text
     assert "failed repeatedly" not in text
+    assert "still running past" in text
+
+
+def test_a_chunk_worker_that_was_ended_is_not_reported_as_running() -> None:
+    """nexus-qouqu.1.18: after the engine ends a blocked worker the move stays listed until a chunk commits."""
+    w = World(lambda w, t: _engine_status("ended.json"))
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    text = str(err.value)
+    assert "rdr229-swap-chunks" in text and "chunk worker" in text and "is gone" in text and "chunk to commit" in text
+    assert "still running" not in text
 
 
 def test_the_wait_proceeds_once_the_engine_no_longer_lists_the_move() -> None:

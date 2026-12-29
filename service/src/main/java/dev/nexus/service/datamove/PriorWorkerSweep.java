@@ -11,6 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -19,13 +20,22 @@ import java.util.Set;
  * nexus-qouqu.1.18: the move worker's watch over background workers no CALL supervises, between CALLs and on its thread only.
  * A worker's time runs from when this process first sees it so: right after its CALL failed, or at the first pass after an
  * engine restart. Past the bound, a chunk worker of an open, unpaused move marks that move as needing an operator, and a chunk
- * worker of a registered move that is waiting on a lock is terminated. One that is not waiting on a lock is working, and is
- * never ended. Any other background worker is logged and left.
+ * worker of a registered move, open or not, is terminated once a single lock wait of its own has lasted the minimum. A wait met
+ * in passing is part of working, and a working chunk is never ended. Any other background worker is logged and left.
  */
 final class PriorWorkerSweep {
 
-    /** The step of a needs-an-operator entry that stands for an overdue chunk worker, not for a failed pass. */
+    /** The step of a needs-an-operator entry for a chunk worker past its bound that is still alive. */
     static final String STEP = "prior_worker";
+    /** The step once that worker is gone and the move has not committed a chunk since. */
+    static final String STEP_GONE = "prior_worker_gone";
+
+    private static final String ENDING = "a chunk worker of an earlier CALL outlived its bound while waiting on a lock and is "
+        + "being ended (event=data_move_prior_worker_terminated names what held it); the move stays listed until it commits "
+        + "another chunk";
+    private static final String WORKING = "a chunk worker of an earlier CALL is still working past its bound; it is ended only "
+        + "once one lock wait has lasted %d s, so if it makes no progress find what it waits for with pg_blocking_pids on its "
+        + "pid (event=data_move_prior_worker_found)";
 
     private final Clock clock;
     private final MoveStates states;
@@ -37,12 +47,10 @@ final class PriorWorkerSweep {
 
     private static final class Seen {
         private final Instant since;
-        private boolean lockWaiting;
         private boolean overdueLogged;
 
-        private Seen(Instant since, boolean lockWaiting) {
+        private Seen(Instant since) {
             this.since = since;
-            this.lockWaiting = lockWaiting;
         }
     }
 
@@ -64,8 +72,8 @@ final class PriorWorkerSweep {
         for (var b : alive) {
             var key = new Worker(b.pid(), b.backendStart());
             present.add(key);
-            if (seen.putIfAbsent(key, new Seen(now, b.lockWaiting())) == null) {
-                MoveEvents.priorWorkerFound(b.moveLabel(), b.pid(), b.lockWaiting());
+            if (seen.putIfAbsent(key, new Seen(now)) == null && b.moveLabel() != null) {
+                MoveEvents.priorWorkerFound(b.moveLabel(), b.pid(), b.lockWait() != null);
             }
         }
         seen.keySet().retainAll(present);
@@ -73,34 +81,36 @@ final class PriorWorkerSweep {
         return alive;
     }
 
-    /** One look, before a pass: pages and ends what is past {@code bound}, and lifts the page of a move that is advancing again. */
-    void sweep(DSLContext ctx, List<DataMove> open, Duration bound) {
+    /**
+     * One look, before a pass: pages and ends what is past {@code bound}, and lifts the page of a move that is advancing again.
+     * It runs with no move open too: a worker of the last move to fail or be superseded has nothing else to end it.
+     */
+    void sweep(DSLContext ctx, List<DataMove> open, Duration bound, Duration minLockWait) {
         int boundMs = Math.toIntExact(bound.toMillis());
         for (var b : observe(ctx)) {
             var key = new Worker(b.pid(), b.backendStart());
             Seen s = seen.get(key);
-            boolean waitedBefore = s.lockWaiting;
-            s.lockWaiting = b.lockWaiting();
             Duration unsupervised = Duration.between(s.since, clock.instant());
             if (unsupervised.compareTo(bound) < 0) {
                 continue;
             }
             if (b.moveLabel() == null) {   // not a chunk of a registered move: nothing says whose it is
-                if (!s.overdueLogged) {
+                if (!s.overdueLogged && !open.isEmpty()) {   // with no move open it holds nothing up
                     s.overdueLogged = true;
-                    MoveEvents.priorWorkerOverdue(b.pid(), unsupervised.toSeconds(), boundMs, b.lockWaiting());
+                    MoveEvents.priorWorkerOverdue(b.pid(), unsupervised.toSeconds(), boundMs, b.lockWait() != null);
                 }
                 continue;
             }
             var move = open.stream().filter(m -> m.label().equals(b.moveLabel())).findFirst();
             boolean paused = move.map(DataMove::paused).orElse(false);
+            boolean stuck = b.lockWait() != null && b.lockWait().compareTo(minLockWait) >= 0;
             if (move.isPresent() && !paused) {
-                page(ctx, move.get(), id(key), boundMs);
+                page(ctx, move.get(), id(key), boundMs, stuck ? ENDING : String.format(Locale.ROOT, WORKING, minLockWait.toSeconds()));
             }
-            // two looks in a row on a lock: a chunk that waits a moment on its way is not ended for where one look found it
-            if (b.lockWaiting() && waitedBefore) {
+            if (stuck) {
                 boolean exited = PriorWorkers.end(ctx, b);
-                MoveEvents.priorWorkerTerminated(b.moveLabel(), b.pid(), unsupervised.toSeconds(), boundMs, paused, exited);
+                MoveEvents.priorWorkerTerminated(b.moveLabel(), b.pid(), unsupervised.toSeconds(), boundMs,
+                    b.lockWait().toSeconds(), b.blockedBy(), paused, exited);
                 if (exited) {
                     seen.remove(key);
                     states.priorWorkersPresent(seen.keySet().stream().map(PriorWorkerSweep::id)
@@ -122,11 +132,9 @@ final class PriorWorkerSweep {
         states.priorWorkersPresent(Set.of());
     }
 
-    private void page(DSLContext ctx, DataMove move, String worker, int boundMs) {
+    private void page(DSLContext ctx, DataMove move, String worker, int boundMs, String reason) {
         if (states.workerOverdue(move.label(), worker, boundMs, DataMoveRuns.progress(ctx, move.label()).done())) {
-            MoveEvents.needsOperator(move.label(), STEP, null, boundMs, move.transientRetries(), false,
-                "a chunk worker of an earlier CALL outlived its bound; it is ended only if it is waiting on a lock, so find what "
-                    + "it waits for with pg_blocking_pids on its pid (event=data_move_prior_worker_found)");
+            MoveEvents.needsOperator(move.label(), STEP, null, boundMs, move.transientRetries(), false, reason);
         }
     }
 

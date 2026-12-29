@@ -45,10 +45,12 @@ final class PriorWorkers {
 
     /**
      * A backend the fence waits for. {@code age} is by the database's clock: a background worker's since it started, a
-     * coordinator's since its statement did. {@code lockWaiting} is whether it waits on a lock now. {@code moveLabel} is set
-     * for a chunk worker of that registered move and null for anything else.
+     * coordinator's since its statement did. {@code lockWait} is how long the lock wait it is in now has lasted, null when it
+     * is not waiting, and {@code blockedBy} the pids holding it up. {@code moveLabel} is set for a chunk worker of that
+     * registered move and null for anything else.
      */
-    record Blocker(int pid, String type, OffsetDateTime backendStart, Duration age, boolean lockWaiting, String moveLabel) {
+    record Blocker(int pid, String type, OffsetDateTime backendStart, Duration age, Duration lockWait, List<Integer> blockedBy,
+                   String moveLabel) {
         boolean background() {
             return "pg_background".equals(type);
         }
@@ -59,9 +61,13 @@ final class PriorWorkers {
         var query = DSL.field(DSL.name("query"), String.class);
         var queryStart = DSL.field(DSL.name("query_start"), SQLDataType.TIMESTAMPWITHTIMEZONE);
         var now = DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE);
-        var waitType = DSL.field(DSL.name("wait_event_type"), String.class);
+        // waitstart is that of the one wait in progress: it restarts with every new wait, so progress between two looks shows
+        var waitStart = DSL.field(DSL.select(DSL.min(DSL.field(DSL.name("l", "waitstart"), SQLDataType.TIMESTAMPWITHTIMEZONE)))
+            .from(DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l"))
+            .where(DSL.field(DSL.name("l", "pid"), Integer.class).eq(DSL.field(DSL.name("pg_stat_activity", "pid"), Integer.class)))
+            .and(DSL.not(DSL.field(DSL.name("l", "granted"), Boolean.class))));
         var blockedBy = DSL.function("pg_blocking_pids", Integer[].class, PID);
-        var rows = admin.select(PID, BACKEND_TYPE, BACKEND_START, queryStart, query, now, waitType, blockedBy).from(ACTIVITY)
+        var rows = admin.select(PID, BACKEND_TYPE, BACKEND_START, queryStart, query, now, waitStart, blockedBy).from(ACTIVITY)
             .where(DataMoveOrphans.ours()).and(DataMoveRuns.busy(callName)).orderBy(PID).fetch();
         Map<Integer, Long> runOfPid = new HashMap<>();
         for (var r : rows) {
@@ -75,9 +81,9 @@ final class PriorWorkers {
             boolean background = "pg_background".equals(r.value2());
             OffsetDateTime since = background || r.value4() == null ? r.value3() : r.value4();
             Long run = runOfPid.get(r.value1());
-            boolean lockWaiting = "Lock".equals(r.value7()) || r.value8() != null && r.value8().length > 0;
+            Duration lockWait = r.value7() == null ? null : Duration.between(r.value7(), r.value6());
             return new Blocker(r.value1(), r.value2(), r.value3(), since == null ? Duration.ZERO : Duration.between(since, r.value6()),
-                lockWaiting, run == null ? null : moveOfRun.get(run));
+                lockWait, r.value8() == null ? List.of() : List.of(r.value8()), run == null ? null : moveOfRun.get(run));
         });
     }
 

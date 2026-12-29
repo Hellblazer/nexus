@@ -281,8 +281,9 @@ def _parse_utc(value: object) -> float | None:
         return None
 
 
-#: ``step`` of a need-operator item that stands for an overdue chunk worker (``PriorWorkerSweep.STEP`` in the engine).
+#: ``step`` of a need-operator item for an overdue chunk worker, still running or gone (``PriorWorkerSweep`` in the engine).
 _PRIOR_WORKER_STEP = "prior_worker"
+_PRIOR_WORKER_GONE_STEP = "prior_worker_gone"
 
 
 def _need_operator_items(status: dict[str, Any]) -> list[dict[str, Any]]:
@@ -397,6 +398,9 @@ def _failure(status: dict[str, Any]) -> str | None:
         if item.get("step") == _PRIOR_WORKER_STEP:
             return (f"data move {item['label']} needs an operator: a chunk worker of an earlier attempt is still running past "
                     "the engine's bound")
+        if item.get("step") == _PRIOR_WORKER_GONE_STEP:
+            return (f"data move {item['label']} needs an operator: a chunk worker that ran past the engine's bound is gone, "
+                    "and the move is waiting for a chunk to commit")
         if item["label"] not in _lock_wait_labels(status):
             return f"data move {item['label']} needs an operator (it has failed repeatedly)"
     return None

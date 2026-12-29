@@ -113,6 +113,72 @@ abstract class PriorWorkerTestBase extends DataMoveIntegrationBase {
         }
     }
 
+    /** Takes the advisory lock {@code key} in a session of its own; rollback or close of the returned connection releases it. */
+    Connection holdKey(long key) throws Exception {
+        Connection c = pg.createConnection("");
+        c.setAutoCommit(false);
+        DSL.using(c, org.jooq.SQLDialect.POSTGRES)
+            .select(DSL.function("pg_advisory_xact_lock", Object.class, DSL.val(key))).fetch();
+        if (holder == null) {
+            holder = c;
+        }
+        return c;
+    }
+
+    /**
+     * A background worker whose statement reads like a chunk of {@code run} and waits on the held keys in turn: the argument
+     * is evaluated before the function is called, so the chunk itself never runs.
+     *
+     * @return the worker's pid, once it waits on the first key
+     */
+    int launchChunkLookalike(Connection as, long run, long... keys) throws Exception {
+        var waits = new StringBuilder();
+        for (long key : keys) {
+            waits.append(waits.isEmpty() ? "" : " || ").append("pg_advisory_lock_shared(").append(key).append(")::text");
+        }
+        String statement = PriorWorkers.CHUNK_CALL + run + ", 1, length(" + waits + ")::text)";
+        var before = lockWaitingChunkPids();
+        DSL.using(as, org.jooq.SQLDialect.POSTGRES).select(DSL.function(DSL.name("public", "pg_background_launch"),
+            Object.class, DSL.val(statement), DSL.val(0), DSL.val("lookalike"))).fetch();
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (true) {
+            var now = lockWaitingChunkPids();
+            now.removeAll(before);
+            if (now.size() == 1) {
+                awaitLockWait(now.get(0), keys[0], Duration.ZERO);
+                return now.get(0);
+            }
+            assertThat(System.nanoTime()).as("the worker never appeared").isLessThan(deadline);
+            Thread.sleep(50);
+        }
+    }
+
+    private List<Integer> lockWaitingChunkPids() {
+        return new ArrayList<>(ctx().select(PID).from(table("pg_catalog", "pg_stat_activity"))
+            .where(QUERY.contains("dml_utils_lib.process_migration_chunk(")).and(BACKEND_TYPE.eq("pg_background"))
+            .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock")).fetch(PID));
+    }
+
+    /** Waits until {@code pid} has waited on the advisory lock {@code key} for {@code age}, by the database's clock. */
+    void awaitLockWait(int pid, long key, Duration age) throws InterruptedException {
+        var waitStart = DSL.field(DSL.name("waitstart"), org.jooq.impl.SQLDataType.TIMESTAMPWITHTIMEZONE);
+        long deadline = System.nanoTime() + age.plusSeconds(30).toNanos();
+        while (true) {
+            var row = ctx().select(waitStart, DSL.function("clock_timestamp", org.jooq.impl.SQLDataType.TIMESTAMPWITHTIMEZONE))
+                .from(table("pg_catalog", "pg_locks"))
+                .where(DSL.field(DSL.name("pid"), Integer.class).eq(pid))
+                .and(DSL.field(DSL.name("locktype"), String.class).eq("advisory"))
+                .and(DSL.cast(DSL.field(DSL.name("objid")), Long.class).eq(key))
+                .and(DSL.not(DSL.field(DSL.name("granted"), Boolean.class)))
+                .and(waitStart.isNotNull()).fetchOne();
+            if (row != null && Duration.between(row.value1(), row.value2()).compareTo(age) >= 0) {
+                return;
+            }
+            assertThat(System.nanoTime()).as("pid %s never waited %s on lock %s", pid, age, key).isLessThan(deadline);
+            Thread.sleep(50);
+        }
+    }
+
     /** The {@code event=<name>} lines logged since the test began. */
     List<String> events(String event) {
         return List.copyOf(logs.list).stream().map(ILoggingEvent::getFormattedMessage)

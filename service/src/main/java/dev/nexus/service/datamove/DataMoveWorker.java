@@ -295,10 +295,13 @@ public final class DataMoveWorker implements AutoCloseable {
     /**
      * How long a background worker may go on after no CALL supervises it ({@link PriorWorkerSweep}, nexus-qouqu.1.18),
      * counted from when this process first sees it so: right after the CALL failed, or at the first pass after a restart.
-     * Past it the move that owns a chunk worker needs an operator, and the worker is ended only if it waits on a lock.
+     * Past it the move that owns a chunk worker needs an operator, and the worker is ended only once one lock wait of its
+     * own has lasted {@link #priorWorkerLockWait}.
      * Twice the progress limit. A test shortens it.
      */
     Duration priorWorkerBound = Duration.ofMinutes(10);
+    /** How old one lock wait of a chunk worker past its bound must be, by the database's clock, before the worker is ended. */
+    Duration priorWorkerLockWait = Duration.ofSeconds(60);
     /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
     Runnable beforeCallHook;
     /** Test seam: which moves may run on more than one worker; production reads {@link #threadSafeMove}. */
@@ -1249,14 +1252,15 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /**
      * {@link PriorWorkerSweep#sweep}, between CALLs. Without the singleton lock another live engine may own the workers, so
-     * none is looked at, as {@link #terminateOrphans} ends none. Every pass runs it, whatever the moves' own backoffs.
+     * none is looked at, as {@link #terminateOrphans} ends none. Every pass runs it, whatever the moves' own backoffs, and
+     * with no move open.
      */
     private void sweepPriorWorkers(List<DataMove> open) {
-        if (open.isEmpty() || !singletonLockHeld || stopped) {
+        if (!singletonLockHeld || stopped) {
             return;
         }
         try {
-            priorWorkers.sweep(registry().ctx(), open, priorWorkerBound);
+            priorWorkers.sweep(registry().ctx(), open, priorWorkerBound, priorWorkerLockWait);
         } catch (DataAccessException e) {   // the fence still holds the moves; the next pass tries again
             closeRegistry();
             log.warn("event=data_move_prior_workers_unread cause=\"{}\"", FailureHandler.oneLine(e.toString()));
