@@ -715,6 +715,22 @@ BEGIN
                 -- commits, and a resume reads that from the boundary table.
                 -- Cancelling them would end a chunk longer than the caller's
                 -- deadline on every retry, so the run would never complete.
+                -- A cancel delivered during the COMMIT below is outside this
+                -- handler: the handles then stay until the session ends.
+                IF SQLSTATE = '57014' THEN
+                    FOREACH l_candidate IN ARRAY l_in_flight
+                        LOOP
+                            BEGIN
+                                PERFORM public.pg_background_detach(
+                                        l_candidate.pid, l_candidate.cookie);
+                            EXCEPTION
+                                WHEN QUERY_CANCELED OR OTHERS THEN
+                                    RAISE WARNING 'run %: detach failed for pid=%: %',
+                                        l_run_id, l_candidate.pid, SQLERRM;
+                            END;
+                        END LOOP;
+                    RAISE;
+                END IF;
                 l_pids := ARRAY(SELECT (h).pid FROM pg_catalog.unnest(l_in_flight) AS h);
                 l_cookies := ARRAY(SELECT (h).cookie FROM pg_catalog.unnest(l_in_flight) AS h);
                 -- A lost handle leaves the coordinator unable to supervise
@@ -725,9 +741,8 @@ BEGIN
                 PERFORM dml_utils_lib.stop_migration_workers(
                         i_pids => l_pids,
                         i_cookies => l_cookies,
-                        i_cancel => l_checking_handles AND SQLSTATE <> '57014',
-                        i_wait_ms => CASE WHEN SQLSTATE = '57014' THEN 1
-                                          WHEN l_checking_handles THEN 5000
+                        i_cancel => l_checking_handles,
+                        i_wait_ms => CASE WHEN l_checking_handles THEN 5000
                                           ELSE 30000 END);
                 RAISE;
         END;

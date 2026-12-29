@@ -8,6 +8,7 @@ import dev.nexus.service.log.SecretMask;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Set;
 
 /**
  * nexus-f3yqd.2.15 (RDR-246, The move worker, the failure classes): tells a transient failure, retried after the move's
@@ -15,19 +16,22 @@ import java.util.List;
  * can read and touches nothing.
  *
  * <p><b>Two lists.</b> A chunk error dml_utils <em>recorded</em> ({@code migration_error}, above the pass's {@code error_id}
- * mark) is transient for 40001, 40P01, 55P03, 57014, class 53 and 57P01 to 57P03: live writers or a busy or restarting host
- * cause these, and a later pass re-claims the boundary. Any other recorded SQLSTATE is permanent, 42501, 42883 and class 08
+ * mark) is transient for 25P04, 40001, 40P01, 55P03, 57014, class 53 and 57P01 to 57P03: live writers or a busy or restarting
+ * host cause these, and a later pass re-claims the boundary. Any other recorded SQLSTATE is permanent, 42501, 42883 and class 08
  * included: a chunk records its own statement's error, so it is the template's fault, never the coordinator's connection.
  * An error the CALL <em>raised</em> with nothing recorded is transient for the same states plus class 08, 42501 (a grant not
  * yet made) and 42883 (an install that vanished between the check and the CALL). Anything else, an unknown or missing
  * SQLSTATE included, is permanent, so nothing loops.
  *
+ * <p><b>A library that cannot be loaded</b> ({@link #libraryLoadFailure}) is the host's at every stage and in a recorded chunk
+ * error too: the file is being replaced, or was left truncated or built for another major, under a running server.
+ *
  * <p><b>By stage.</b> A preflight miss the worker names and a connection that cannot be opened are the environment's,
  * always transient; a preflight check that itself raised follows the raised list. A surprise from a query (the tenant probe, the pass itself) follows the raised list. A CALL, and a CALL that returned without
  * completing its run, are read through the recorded rows first. A run dml_utils recorded as cancelled is permanent. A
  * verification that found rows, or whose text the worker refuses, is permanent; one that could not finish is transient when
- * it timed out (57014), lost its connection (class 08), met a shutdown or startup (57P01 to 57P03), ran out of resources
- * (class 53) or carries no error, and is otherwise permanent, 42501 and 42883 included, since a verification text that names
+ * it timed out (57014 or 25P04), lost its connection (class 08), met a shutdown or startup (57P01 to 57P03), ran out of
+ * resources (class 53) or carries no error, and is otherwise permanent, 42501 and 42883 included, since a verification text that names
  * a missing function or an ungranted table is the text's own fault; a verification connection that cannot be opened is a
  * {@link Stage#CONNECTION} failure, always transient. {@code on_complete} is transient for those same errors plus its lock
  * timeout (55P03), a deadlock (40P01) and a serialization failure (40001): its completion transaction rolls back whole, so a
@@ -87,8 +91,9 @@ final class DataMoveFailureClassifier {
     }
 
     /**
-     * Whether a failure of a verification or {@code on_complete} statement is the host's: the statement timeout (57014), a lost
-     * connection (class 08), a shutdown or startup (57P01 to 57P03) and a busy host (class 53). {@code on_complete} also takes
+     * Whether a failure of a verification or {@code on_complete} statement is the host's: the statement timeout (57014) or the
+     * transaction timeout (25P04), a lost connection (class 08), a shutdown or startup (57P01 to 57P03) and a busy host
+     * (class 53). {@code on_complete} also takes
      * its lock timeout (55P03), a deadlock (40P01) and a serialization failure (40001), which live writers cause during its
      * DDL; its transaction rolls back whole, so a retry is safe. The first pass's verification is a READ ONLY SELECT at the server's
      * default isolation with no lock_timeout, so in the shipped session it cannot raise 40001 or 55P03 (a lock wait ends at the
@@ -102,7 +107,7 @@ final class DataMoveFailureClassifier {
             return false;
         }
         return switch (sqlstate) {
-            case "57014", "57P01", "57P02", "57P03" -> true;
+            case "25P04", "57014", "57P01", "57P02", "57P03" -> true;
             case "55P03", "40P01", "40001" -> onComplete;
             default -> inClass(sqlstate, "08") || inClass(sqlstate, "53");
         };
@@ -174,6 +179,10 @@ final class DataMoveFailureClassifier {
     }
 
     private static Verdict decide(Stage stage, SQLException raised, List<DataMoveRuns.RunError> recorded, String detail) {
+        // before the stages, whose own lists would call it the statement's fault; a recorded chunk error still comes first
+        if (recorded.isEmpty() && raised != null && libraryLoadFailure(raised)) {
+            return Verdict.transientFailure(detail);
+        }
         return switch (stage) {
             // a named miss (no install, missing role, no slot, the admin view) carries no SQLException and is transient; a
             // check that itself raised follows the raised list, so a missing driving schema or table (3F000, 42P01) is permanent
@@ -198,8 +207,7 @@ final class DataMoveFailureClassifier {
             case PROBE, PASS -> raised != null && transientRaised(raised.getSQLState())
                 ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail);
             case CALL -> recorded.isEmpty()
-                ? (raised != null
-                    && (transientRaised(raised.getSQLState()) || lostCoordinatorHandle(raised) || libraryLoadFailure(raised))
+                ? (raised != null && (transientRaised(raised.getSQLState()) || lostCoordinatorHandle(raised))
                     ? Verdict.transientFailure(detail) : Verdict.permanentFailure(detail))
                 : byRecorded(recorded);
             // the CALL returned, so the next pass resumes the run: transient, unless a chunk recorded a fault of its own
@@ -207,18 +215,38 @@ final class DataMoveFailureClassifier {
         };
     }
 
+    /** The routines of {@code dfmgr.c} that raise for a library that cannot be loaded (PostgreSQL 17 and 19). */
+    private static final Set<String> LOADER_ROUTINES = Set.of("internal_load_library", "incompatible_module_error");
+
     /**
      * A backend could not load a library: the file is being replaced, or was left unusable, under a running server. A session that
-     * already has the library mapped never sees this; one opened after (a restart with the file still broken) gets it from the
-     * first launch. That is the host's fault, not the move's. The SQLSTATE does not say so: PostgreSQL derives it from whatever
-     * {@code errno} was last set (a truncated file read as 58P01 "undefined file" on PostgreSQL 17), so it is XX000 or a class
-     * 58 system error, and the message decides (nexus-qouqu.1.19).
+     * already has the library mapped never sees this; one opened after (a restart with the file still broken, or a new chunk
+     * worker) does. That is the host's fault, not the move's. The server names {@code dfmgr.c} in the error it sends, whatever
+     * language it speaks; an error forwarded without that, a recorded chunk error included, is read by its text.
      */
     private static boolean libraryLoadFailure(SQLException raised) {
-        String message = raised.getMessage();
-        return message != null
-            && ("XX000".equals(raised.getSQLState()) || inClass(raised.getSQLState(), "58"))
-            && (message.contains("could not load library") || message.contains("could not access file"));
+        if (raised instanceof org.postgresql.util.PSQLException pg) {
+            var error = pg.getServerErrorMessage();
+            if (error != null && "dfmgr.c".equals(error.getFile()) && LOADER_ROUTINES.contains(error.getRoutine())) {
+                return libraryLoadState(raised.getSQLState());
+            }
+        }
+        return libraryLoadFailure(raised.getSQLState(), raised.getMessage());
+    }
+
+    private static boolean libraryLoadFailure(String sqlstate, String message) {
+        return libraryLoadState(sqlstate) && message != null
+            && (message.contains("could not load library") || message.contains("could not access file")
+                || message.contains("incompatible library"));
+    }
+
+    /**
+     * The SQLSTATE does not place such an error by itself: PostgreSQL derives it from whatever {@code errno} was last set (a
+     * truncated file read as 58P01 "undefined file" on PostgreSQL 17), and a module built for another major carries none
+     * (XX000).
+     */
+    private static boolean libraryLoadState(String sqlstate) {
+        return "XX000".equals(sqlstate) || inClass(sqlstate, "58");
     }
 
     /**
@@ -242,7 +270,7 @@ final class DataMoveFailureClassifier {
 
     private static Verdict byRecorded(List<DataMoveRuns.RunError> recorded) {
         for (DataMoveRuns.RunError e : recorded) {
-            if (!transientRecorded(e.sqlstate())) {
+            if (!transientRecorded(e.sqlstate()) && !libraryLoadFailure(e.sqlstate(), e.message())) {
                 return new Verdict(true, describe(e), e.sqlstate());
             }
         }

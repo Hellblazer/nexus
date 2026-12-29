@@ -1,6 +1,6 @@
 # Hellblazer/dml_utils, vendored by scripts/vendor_dml_utils.py. Regenerate with --update; never edit by hand.
 # <git blob id> <path under this directory>, as git ls-tree -r reports them at the revision.
-revision 9a1b841798e9b3596f461848040f2ead3b6a17cb
+revision 84819f045d892ecfc9b4e3eb70f9c13b8cf437ed
 # nexus-qouqu.1.19: workers that ran nothing are detected, on the nexus-bba1d backport.
 10cc277098a9ee386b494ff99543aa95c789a246 LICENSE
 f2a56ed8ee35e1d4dc715d22fe3f6b38808539e8 changes/changes.xml
@@ -231,7 +231,7 @@ d0134249d84a96d249943c328544054de15fab64 changes/functions/dml_utils_lib/populat
 8b0d98c267fbe34bd51b59cb1ed4f38a52f58ab8 changes/functions/dml_utils_lib/process_migration_chunk.sql
 77453c0142435260dd9c6d7d05077fb6e8eebc95 changes/functions/dml_utils_lib/record_migration_error.sql
 6918fb6678ca236356689dcc403c04a7058a9c9f changes/functions/dml_utils_lib/record_migration_leaf_error.sql
-7014dd2a035dfa05dcc60cc0629b459bfa706e90 changes/functions/dml_utils_lib/record_migration_worker_failure.sql
+c7327882331565b0385e13d35a8bc809d18df7a9 changes/functions/dml_utils_lib/record_migration_worker_failure.sql
 491f0bf71c6395bef0366dadc551be23e2369385 changes/functions/dml_utils_lib/relation_filepath.sql
 4f6ba1424b4d3b5dace30eb0b3eb57307187bffa changes/functions/dml_utils_lib/render_block_chunk_sql.sql
 1bc31f418498f387a38b2da34a6f0c3cdbd6b6f9 changes/functions/dml_utils_lib/render_chunk_sql.sql
@@ -253,7 +253,7 @@ f12e12d1ee319cb32cd3054ede5f15683677f874 changes/procedures.xml
 201043ae99e5bf967c03cf946e34a2d209a41dc1 changes/procedures/README.md
 a5c47661c5154f0d6e9783a33fc03239c4ed0d27 changes/procedures/dml_utils/run_function_over_table.sql
 1a0a9de8f31b7f5464ed55080a145f4b769b575a changes/procedures/dml_utils/run_migration_chunks.sql
-a2253f0bd85420a5df12f5f8af621e7dc413a150 changes/procedures/dml_utils_lib/coordinate_migration_chunks.sql
+81f4c2b6fb67d34c8ffc2a8f969246b00e9044c0 changes/procedures/dml_utils_lib/coordinate_migration_chunks.sql
 8ca853d5ad1ac692250945f33f321aecb94aa660 changes/rollback/001-create-schema-rollback.sql
 66016db37958f533a67cc4a8919ea9155cd6ae06 changes/rollback/002-create-lib-schema-rollback.sql
 bc26360d36344bb0378f6460efffa0b746d23e95 changes/rollback/003-create-data-schema-rollback.sql

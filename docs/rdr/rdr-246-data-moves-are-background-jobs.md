@@ -604,7 +604,8 @@ over a move:
 Failures are classified by what the move worker can read. *Transient*,
 retried after the move's backoff with the move `blocked:`: no free slot; a
 missing install or role; an admin connection that cannot see every row; a
-verification run or `on_complete` that hits `statement_timeout_ms`, or an
+verification run or `on_complete` that hits `statement_timeout_ms` or
+`transaction_timeout` (25P04), or an
 `on_complete` that hits its `lock_timeout` (SQLSTATE 55P03); a verification run
 or `on_complete` that loses its connection (class 08), meets a shutdown or
 startup (57P01, 57P02, 57P03) or a busy host (class 53), and an `on_complete`
@@ -616,7 +617,13 @@ there); a completion re-check (stage `RECHECK`) that hits its share of
 `statement_timeout_ms`, waits out `lock_timeout` behind an ACCESS EXCLUSIVE
 holder (55P03) or meets a deadlock or serialization failure, classified as
 `on_complete`'s are, and one that finds the session carrying a tenant; a verification that fails with no SQLSTATE (a fault inside the
-engine, or a connection that still carries a tenant); a lost connection
+engine, or a connection that still carries a tenant); at any of these stages,
+or in a chunk error dml_utils recorded, a library the backend could not load
+(XX000 or class 58 with `could not load library`, `could not access file` or
+`incompatible library`, or raised by PostgreSQL's library loader, `dfmgr.c`:
+a file being replaced, left unusable or built for another major under a
+running server, which a session opened afterwards meets; the state follows
+whatever `errno` was last set, 58P01 for a truncated file); a lost connection
 or a stopped engine, and any failure to open or authenticate a connection to
 the database, whatever its SQLSTATE, since a connection or credential fault is
 the environment's, not the move's; a CALL that returns with its run neither
@@ -634,11 +641,6 @@ boundary whose `completed_at` and `cancelled_at` are NULL
 CALL raised that dml_utils did not record as a chunk error, with SQLSTATE in
 class 08 (connection exception) or class 53 (insufficient resources), or
 57P01, 57P02 or 57P03 (shutdown and startup), 25P04, 40001, 40P01, 55P03, 57014,
-a library the backend could not load (XX000 or class 58 with `could not load
-library` or `could not access file`; the state follows whatever `errno` was
-last set, 58P01 for a truncated file: a file being replaced or left unusable
-under a running server, which a session opened afterwards meets at its first
-`pg_background` launch),
 42501 (insufficient_privilege: a grant not yet made) or 42883
 (undefined_function: an install that vanished between the check and the
 CALL). A recorded chunk error with any other SQLSTATE is permanent, 42501 and
@@ -737,10 +739,11 @@ always reports how many times it has been retried:
   57014, a transient error that counts a retry; it does not set the run's
   `cancelled_at` and is not dml_utils' `cancel_migration_run`, so the move
   does not become `failed:`. Chunks already committed stay committed and the
-  run resumes on the next pass after the pause is cleared. What the cancel
-  leaves a chunk worker already launched running: dml_utils' coordinator drains
-  workers in a `WHEN OTHERS` handler, which does not catch `query_canceled`
-  (*Unsupervised chunk workers*, below).
+  run resumes on the next pass after the pause is cleared. The cancel leaves a
+  chunk worker already launched running: dml_utils' coordinator releases its
+  chunk worker handles without waiting for them or cancelling them. It cancels
+  the bookkeeping worker it is waiting for, except a worker recording a chunk
+  error, which is left to finish (*Unsupervised chunk workers*, below).
   `NX_DATA_MOVE_SLEEP_MS` throttles a move; it does not pause one, and the
   move worker clamps it to the registry's bounds (0 to 60,000 ms) before
   applying it.
@@ -1347,7 +1350,8 @@ launcher that upstream does not test.
 - **A chunk fails** (a constraint, a bad template): dml_utils stops launching
   chunks, lets the ones in flight commit, records the failure in
   migration_error, and raises. Unless its SQLSTATE is a recorded transient
-  one (40001, 40P01, 55P03, 57014, class 53, 57P01-57P03), the move worker logs
+  one (25P04, 40001, 40P01, 55P03, 57014, class 53, 57P01-57P03) or it is a
+  library the backend could not load, the move worker logs
   the label and the error, sets `failed_at` and `failure`, and boot_work reports it as `failed:` with
   the error text. A failed move is not retried, at this boot or a later one.
   A fix is a new changeset that registers a new move with a new label
@@ -1384,7 +1388,7 @@ launcher that upstream does not test.
   is `failed:` with the error, and the fix is a superseding move with a
   corrected verification.
 - **`on_complete` fails**: it runs on every move under a `lock_timeout` of
-  min(5 s, `statement_timeout_ms` / 2), at least 1 ms. On `statement_timeout_ms`, `lock_timeout`
+  min(5 s, `statement_timeout_ms` / 2), at least 1 ms. On `statement_timeout_ms`, `transaction_timeout` (25P04), `lock_timeout`
   (55P03), a lost connection (class 08), a shutdown or startup (57P01,
   57P02, 57P03), a busy host (class 53), a deadlock (40P01) or a serialization
   failure (40001) it is transient, the transaction rolls back with `completed_at`
@@ -1790,3 +1794,4 @@ the first registered move.
 - 2026-12-05: fix round r2 (nexus-p2m1x.34): the walk paragraph's evidence and cause wording follow the code (a narrowed read is decided by storage blocks, not rows); the storage proof answers UNKNOWN for a view and a deeper tree than it reads; the worker's emptiness probe is bounded (lock_timeout 5 s, statement_timeout 60 s) as the walk's step is. No decision changed.
 - 2026-12-13: wording to reviewed code (grant 3; RDR-229 P4.1, nexus-p2m1x.35, review M12): the `on_complete` `lock_timeout` of min(5 s, `statement_timeout_ms` / 2) has one exception. A bounded chunk-family move with an `on_complete` waits at most 900 ms, under `deadlock_timeout`, as the label-keyed drop moves already did. Stamp and id-twin validation moves (`rdr229-stamp-`, `rdr229-fkvalidate-`, re-runs included), unbounded moves and moves with no `on_complete` keep the old wait (`VerifyingFinisher.lockTimeoutMs`, `ChunkFamily.isStampOrValidation`).
 - 2026-12-29: wording to reviewed code (grant 3), nexus-qouqu.1.18: *Unsupervised chunk workers* is added (the bound on a `pg_background` chunk worker no CALL supervises, what ends it and what pages), the third route into "needs an operator" with step `prior_worker`, what a cancel leaves running (Pause, which had left it to Step 4), the public reasons for earlier chunk workers and for a worker that exited at its start, and the failure list.
+- 2026-12-29: failure classes to the code of nexus-qouqu.1.19 (grant 3): 25P04 (`transaction_timeout`) is transient, recorded, raised, and in a verification run, a re-check or `on_complete`; a library the backend could not load is transient at every stage and in a recorded chunk error; a cancel of the CALL releases the chunk workers without ending them (Pause).

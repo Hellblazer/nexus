@@ -156,11 +156,56 @@ class DataMoveFailureClassifierTest {
         XX000 | ERROR: unexpected data beyond EOF in block 3 of relation base/1/2               | false
         58P01 | ERROR: could not open file "base/1/2": No such file or directory                | false
         22023 | ERROR: could not load library "x": the template's own word for it                | false
+        XX000 | ERROR: incompatible library "/usr/lib/vector.so": version mismatch              | true
+        XX000 | ERROR: incompatible library "/usr/lib/vector.so": ABI mismatch                  | true
+        XX000 | ERROR: incompatible library "/usr/lib/vector.so": magic block mismatch          | true
+        XX000 | ERROR: incompatible library "/usr/lib/vector.so": missing magic block           | true
         """)
     void aRaisedLibraryLoadFailure_isTransient_andOnlyThat(String sqlstate, String message, boolean transientExpected) {
         var verdict = DataMoveFailureClassifier.classify(Stage.CALL, new SQLException(message, sqlstate), List.of(), "d");
 
         assertThat(verdict.permanent()).isEqualTo(!transientExpected);
+    }
+
+    /** A chunk worker records the load failure as its chunk's error: the host's fault there too. */
+    @ParameterizedTest(name = "recorded {0} {1} -> transient={2}")
+    @CsvSource(delimiter = '|', textBlock = """
+        58P01 | ERROR: could not load library "/usr/lib/vector.so": file too short             | true
+        XX000 | ERROR: incompatible library "/usr/lib/vector.so": version mismatch             | true
+        58030 | ERROR: could not access file "$libdir/vector": Input/output error              | true
+        58P01 | ERROR: could not open file "base/1/2": No such file or directory               | false
+        XX000 | ERROR: unexpected data beyond EOF in block 3 of relation base/1/2              | false
+        22023 | ERROR: could not load library "x": the template's own word for it              | false
+        """)
+    void aRecordedLibraryLoadFailure_isTransient_andOnlyThat(String sqlstate, String message, boolean transientExpected) {
+        var chunk = new DataMoveRuns.RunError(7, 0, sqlstate, message);
+        for (Stage stage : List.of(Stage.CALL, Stage.INCOMPLETE)) {
+            var verdict = DataMoveFailureClassifier.classify(stage, null, List.of(chunk), "d");
+            assertThat(verdict.permanent()).as("%s", stage).isEqualTo(!transientExpected);
+        }
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, null, List.of(chunk, recorded("23505")), "d").permanent())
+            .as("another chunk's own error still fails the move").isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PREFLIGHT", "PASS", "PROBE", "VERIFICATION", "RECHECK", "ON_COMPLETE", "CALL"})
+    void aLibraryLoadFailure_isTransientAtEveryStageThatCanRaiseIt(Stage stage) {
+        var raised = new SQLException("ERROR: could not load library \"/usr/lib/vector.so\": file too short", "58P01");
+
+        assertThat(DataMoveFailureClassifier.classify(stage, raised, List.of(), "d").permanent()).isFalse();
+    }
+
+    /** The server names where it raised from whatever language it speaks. */
+    @ParameterizedTest(name = "{0} {1} -> transient={2}")
+    @CsvSource({"internal_load_library, 58P01, true", "incompatible_module_error, XX000, true",
+        "load_external_function, XX000, false", "internal_load_library, 22023, false"})
+    void aLoaderErrorInAnotherLanguage_isPlacedByItsSourceFileAndRoutine(String routine, String state,
+                                                                        boolean transientExpected) {
+        var error = new org.postgresql.util.PSQLException(new org.postgresql.util.ServerErrorMessage(
+            "SFEHLER\0C" + state + "\0Mkonnte Bibliothek nicht laden\0Fdfmgr.c\0R" + routine + "\0\0"));
+
+        assertThat(DataMoveFailureClassifier.classify(Stage.CALL, error, List.of(), "d").permanent())
+            .isEqualTo(!transientExpected);
     }
 
     @Test
@@ -249,7 +294,7 @@ class DataMoveFailureClassifierTest {
     @ParameterizedTest(name = "a verification that raised {0} -> transient={1}")
     @CsvSource(nullValues = "NULL", value = {"NULL, true", "57014, true", "08000, true", "08006, true", "08001, true",
         "57P01, true", "57P02, true", "57P03, true", "53200, true", "53300, true", "53100, true",
-        "42501, false", "42883, false", "40001, false", "40P01, false", "55P03, false",
+        "25P04, true", "42501, false", "42883, false", "40001, false", "40P01, false", "55P03, false",
         "42P01, false", "22012, false", "3F000, false", "XX000, false"})
     void aVerificationThatCouldNotFinish_isTransientOnlyForATimeoutALostConnectionAShutdownOrABusyHost(String sqlstate,
                                                                                             boolean expected) {
@@ -260,7 +305,7 @@ class DataMoveFailureClassifierTest {
 
     @ParameterizedTest(name = "on_complete raised {0} -> transient={1}")
     @CsvSource(nullValues = "NULL", value = {"55P03, true", "57014, true", "08000, true", "08006, true", "08001, true",
-        "57P01, true", "57P02, true", "57P03, true", "40P01, true", "40001, true", "53200, true", "53300, true",
+        "57P01, true", "57P02, true", "57P03, true", "40P01, true", "40001, true", "53200, true", "53300, true", "25P04, true",
         "42501, false", "42883, false", "42P01, false", "23514, false",
         "22012, false", "XX000, false", "NULL, false"})
     void anOnCompleteFailure_isTransientForItsTimeoutsAConflictALostConnectionAShutdownOrABusyHost(String sqlstate, boolean expected) {
@@ -271,7 +316,8 @@ class DataMoveFailureClassifierTest {
 
     @ParameterizedTest(name = "the completion re-check raised {0} -> transient={1}")
     @CsvSource(nullValues = "NULL", value = {"NULL, true", "55P03, true", "57014, true", "08006, true", "57P01, true",
-        "40P01, true", "40001, true", "53200, true", "42501, false", "42883, false", "42P01, false", "22012, false"})
+        "40P01, true", "40001, true", "53200, true", "25P04, true", "42501, false", "42883, false", "42P01, false",
+        "22012, false"})
     void aRecheckInTheCompletionTransaction_isClassifiedAsOnCompleteIs_soALockWaitIsNeverPermanent(String sqlstate,
                                                                                                boolean expected) {
         SQLException error = sqlstate == null ? null : raised(sqlstate);

@@ -21,6 +21,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.Container.ExecResult;
 
@@ -63,10 +65,26 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
 
     private static final String TEMPLATE_RESOURCE = "bookkeeping-template.sql";
     private static final String SLOW_TEMPLATE_RESOURCE = "bookkeeping-slow-template.sql";
+    private static final String VECTOR_TEMPLATE_RESOURCE = "bookkeeping-vector-template.sql";
+    private static final String VECTOR_MODULE = "/usr/lib/postgresql/17/lib/vector.so";
+
+    /** How a library on disk is left unusable under a running server. */
+    enum Fault {
+        /** A file that is no shared object: PostgreSQL's "could not load library". */
+        TRUNCATED("could not load library"),
+        /** The real module with another major version in its magic block: "incompatible library ... version mismatch". */
+        OTHER_MAJOR("incompatible library");
+
+        private final String text;
+
+        Fault(String text) {
+            this.text = text;
+        }
+    }
 
     private final List<Connection> sessions = new ArrayList<>();
     private String module;
-    private boolean broken;
+    private final List<String> broken = new ArrayList<>();
 
     @BeforeEach
     void fixtures() throws Exception {
@@ -331,24 +349,37 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
         assertThat(ctx().fetchCount(table("dm_test", "bk_rows"), N.eq(1))).as("each row moved once").isEqualTo(100);
     }
 
-    @Test
-    void aMoveMeetingAnUnloadableModule_isBlockedToRetry_notFailed() throws Exception {
-        register("bk-restart", "bk_rows", 1000, 0, TEMPLATE_RESOURCE);
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    void aMoveMeetingAnUnloadableModule_isBlockedToRetry_notFailed(Fault fault) throws Exception {
+        breakLibrary(module, fault);   // every CALL connection is new, so it meets the file as a restarted server does
+
+        assertMoveIsRetried("bk-restart-" + fault, TEMPLATE_RESOURCE, fault.text);
+    }
+
+    /** A library only the chunk's own statement needs: the chunk worker fails to load it and records the error. */
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    void aChunkThatCannotLoadALibrary_isBlockedToRetry_notFailed(Fault fault) throws Exception {
+        breakLibrary(VECTOR_MODULE, fault);
+
+        assertMoveIsRetried("bk-vector-" + fault, VECTOR_TEMPLATE_RESOURCE, fault.text);
+    }
+
+    private void assertMoveIsRetried(String label, String templateResource, String errorText) throws Exception {
+        register(label, "bk_rows", 1000, 0, templateResource);
         var w = worker(resetInstaller(), null,
             new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC(), DataMoveFailureHandler.RECORDER_WAIT),
             MoveFinisher.RUNS_ONLY);
-        breakModule();   // every CALL connection is new, so it meets the file as a restarted server does
 
         w.runCycle();
 
         var row = ctx().select(DSL.field(DSL.name("failed_at"), OffsetDateTime.class),
                 DSL.field(DSL.name("transient_retries"), Integer.class), DSL.field(DSL.name("last_transient"), String.class))
-            .from(table("nexus", "data_moves")).where(DSL.field(DSL.name("label"), String.class).eq("bk-restart")).fetchOne();
+            .from(table("nexus", "data_moves")).where(DSL.field(DSL.name("label"), String.class).eq(label)).fetchOne();
         assertThat(row.value1()).as("failed_at, last error %s", row.value3()).isNull();
-        assertThat(row.value2()).as("transient passes; state %s", w.states().state("bk-restart")).isEqualTo(1);
-        assertThat(row.value3()).contains("could not load library");
-
-        repairModule();
+        assertThat(row.value2()).as("transient passes; state %s", w.states().state(label)).isEqualTo(1);
+        assertThat(row.value3()).contains(errorText);
     }
 
     // ── a worker that exited FATAL ──────────────────────────────────────────────────────────────────────────
@@ -380,12 +411,16 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
 
         var call = async(() -> runChunks(old, "bk-abort", "bk_rows"));
         awaitBlockedWorker(call);
+        var state = holdCoordinatorAtItsStateRead(caller);
+        int warnings = stopWarnings();
         cancelBackend(caller);
         var raised = sqlError(() -> join(call));
 
         assertThat(raised.getSQLState()).isEqualTo("57014");
         assertThat(handles(old)).as("handles left in the caller's session").isZero();
+        assertThat(stopWarnings()).as("no 'did not stop in time' for a worker released on purpose").isEqualTo(warnings);
         assertThat(blockedWorkers()).as("the chunk worker is left running").isOne();
+        state.rollback();
         holder.configuration().connectionProvider().acquire().rollback();
         awaitNoWorkers();
         assertThat(ctx().fetchCount(table("dm_test", "bk_rows"), N.eq(1))).as("the abandoned chunk committed").isEqualTo(100);
@@ -468,12 +503,16 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
         var call = async(() -> call(old, "record_migration_worker_failure", DSL.val(run), DSL.val(0L), DSL.val("22012"),
             DSL.val("boom")));
         awaitBlockedWorker(call);
+        // past the launch, in the wait that leaves the handle in the session when it is cancelled
+        await("the caller waiting on the recording worker", () -> "BgworkerShutdown".equals(waitEvent(caller)));
         cancelBackend(caller);
         var raised = sqlError(() -> join(call));
 
         assertThat(raised.getSQLState()).isEqualTo("57014");
         assertThat(handles(old)).as("handles left in the caller's session").isZero();
         holder.configuration().connectionProvider().acquire().rollback();
+        awaitNoWorkers();
+        assertThat(recordedErrors(run)).as("the recording worker was left to finish").isOne();
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -485,16 +524,53 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private void breakModule() throws Exception {
-        exec("sh", "-c", "cp -p " + module + " " + module + ".reviewed && echo 'not a module' > " + module
-            + ".new && chmod 755 " + module + ".new && mv " + module + ".new " + module);
-        broken = true;
+        breakLibrary(module, Fault.TRUNCATED);
+    }
+
+    /** Replaces {@code path} by rename, so a backend that already mapped it keeps the old image. */
+    private void breakLibrary(String path, Fault fault) throws Exception {
+        // PG_VERSION_NUM / 100 (1700) followed by the other fields of the PostgreSQL 17 magic block, patched to 1600
+        String write = switch (fault) {
+            case TRUNCATED -> "echo 'not a module' > " + path + ".new";
+            case OTHER_MAJOR -> "perl -0777 -pe 's/\\xa4\\x06\\x00\\x00(?=\\x64\\x00\\x00\\x00"
+                + "\\x20\\x00\\x00\\x00\\x40\\x00\\x00\\x00)/\\x40\\x06\\x00\\x00/' " + path + " > "
+                + path + ".new && ! cmp -s " + path + " " + path + ".new";
+        };
+        exec("sh", "-c", "cp -p " + path + " " + path + ".reviewed && " + write + " && chmod 755 " + path + ".new && mv "
+            + path + ".new " + path);
+        broken.add(path);
     }
 
     private void repairModule() throws Exception {
-        if (broken) {
-            exec("mv", module + ".reviewed", module);
-            broken = false;
+        for (String path : broken) {
+            exec("mv", path + ".reviewed", path);
         }
+        broken.clear();
+    }
+
+    private String waitEvent(int pid) {
+        return ctx().select(DSL.field(DSL.name("wait_event"), String.class)).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("pid"), Integer.class).eq(pid)).fetchOne().value1();
+    }
+
+    /**
+     * Holds the coordinator, its worker already launched, on the read of the run's state it repeats while it waits. A cancel then
+     * lands in the block that handles it: not inside {@code pg_background_launch}, which would take the worker with it, and not in
+     * the {@code COMMIT} between passes, which no handler covers. Returns the holding session.
+     */
+    private Connection holdCoordinatorAtItsStateRead(int coordinator) throws Exception {
+        var holder = pg.createConnection("");
+        holder.setAutoCommit(false);
+        sessions.add(holder);
+        PgContainerHelper.lockTable(holder, table("dml_utils_data", "migration_run"), PgContainerHelper.LockMode.ACCESS_EXCLUSIVE);
+        await("the coordinator held at its state read", () -> "Lock".equals(ctx()
+            .select(DSL.field(DSL.name("wait_event_type"), String.class)).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("pid"), Integer.class).eq(coordinator)).fetchOne().value1()));
+        return holder;
+    }
+
+    private int stopWarnings() {
+        return serverLog().split("did not stop in time", -1).length - 1;
     }
 
     /** A session on the migration role whose backend has pg_background mapped before the fault. */

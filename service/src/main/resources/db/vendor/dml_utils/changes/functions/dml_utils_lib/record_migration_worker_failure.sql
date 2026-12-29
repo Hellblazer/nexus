@@ -30,6 +30,10 @@ BEGIN
                 COALESCE(
                         NULLIF(pg_catalog.btrim(i_error_message, E' \t\n\r\f\013'), ''),
                         'chunk failed without an error message')));
+        -- Wait first: a cancel that interrupts pg_background_wait leaves the
+        -- handle in the session, for the detach below, and the worker running.
+        -- One that interrupts pg_background_result takes the handle with it.
+        PERFORM public.pg_background_wait(l_handle.pid, l_handle.cookie);
         PERFORM worker.tag
         FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
     EXCEPTION
