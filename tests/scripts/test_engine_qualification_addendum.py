@@ -868,3 +868,76 @@ def test_only_a_job_may_declare_a_pair_baseline_only(addendum: Addendum) -> None
     addendum.item(RESULTS).update(pairs=list(pg.PAIRS[:2]), baseline_only=[PG19])
     addendum.save()
     _held(addendum, "baseline_only is for job items")
+
+
+def test_a_results_item_judges_a_result_that_carries_no_verdict(addendum: Addendum) -> None:
+    path = f"{RESULTS}/round2/runs/x-17.12-0.8.7/out/probe.json"
+    addendum.write(path, json.dumps({"pair": FIRST, "started": "2026-12-29T00:00:00Z", "recall": 1.0}))
+    addendum.pin()
+    _held(addendum, f"{path} ({FIRST}): did not pass")
+
+
+def test_a_failure_line_in_a_log_no_verdict_names_holds(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/evidence/extra/worker.log", "step 4 FAIL lost a row\n")
+    addendum.pin()
+    _held(addendum, "evidence/extra/worker.log reports a failure")
+
+
+@pytest.mark.parametrize("alone", [["18.0/1.0.0"], [FIRST]])
+def test_baseline_only_names_an_unjudged_pair_of_the_record(addendum: Addendum, alone: list[str]) -> None:
+    addendum.item(JOB)["baseline_only"] = alone
+    addendum.write(f"{JOB}/baseline.log", f"PASS {alone[0]}\n")
+    addendum.pin()
+    _held(addendum, "baseline_only names a judged pair or none of the record's")
+
+
+def test_only_a_job_that_declares_one_reports_a_baseline_only_pair(addendum: Addendum) -> None:
+    assert _run(addendum)["addendum"]["baseline_only"] == {}
+
+
+def test_a_result_that_is_not_json_holds(addendum: Addendum) -> None:
+    addendum.write(f"{RESULTS}/round2/runs/x-17.12-0.8.7/out/probe.json", "{")
+    addendum.pin()
+    _held(addendum, f"{RESULTS}: malformed or unreadable")
+
+
+def test_only_a_maps_item_supplements_a_row(addendum: Addendum) -> None:
+    for item, directory in ((RESULTS, f"{RESULTS}/round2/runs/z"), (JOB, f"{JOB}/evidence/z")):
+        addendum.write(f"{directory}/out/chain.json", addendum.chain("chain3.json", FIRST))
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == []
+    assert all(path.startswith(f"{MAPS}/") for path in summary["addendum"]["maps_runs"].values())
+
+
+def test_the_hold_says_when_a_mapping_differs_from_the_archive_member(
+    addendum: Addendum, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_rule(monkeypatch)
+
+    def change(data: dict) -> None:
+        for stage in data.get("library_inventory") or data["stages"]:
+            for process in _libs(data, stage):
+                for library in process:
+                    if library["path"].endswith("/plpgsql.so"):
+                        library["sha256"] = "sha256:" + "a" * 64
+
+    addendum.change(chain_path(FIRST), change)
+    _held(addendum, "which differs from the release archive member")
+
+
+def test_a_failure_line_in_a_verdict_file_of_another_name_holds(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/verdict.out", f"PASS {FIRST}\nstep 4 FAIL lost a row\n")
+    addendum.item(JOB)["verdicts"]["verdict.out"] = [f"PASS {FIRST}"]
+    addendum.pin()
+    _held(addendum, "verdict.out reports a failure")
+
+
+def test_only_a_maps_item_must_have_mapped_vector(addendum: Addendum) -> None:
+    def change(data: dict) -> None:
+        for stage in data.get("library_inventory") or data["stages"]:
+            for libraries in _libs(data, stage):
+                libraries[:] = [lib for lib in libraries if not lib["path"].endswith("/vector.so")]
+
+    _job_chain(addendum, change)
+    assert _run(addendum)["held"] == []
