@@ -643,7 +643,8 @@ class 08 (connection exception) or class 53 (insufficient resources), or
 57P01, 57P02 or 57P03 (shutdown and startup), 25P04, 40001, 40P01, 55P03, 57014,
 42501 (insufficient_privilege: a grant not yet made) or 42883
 (undefined_function: an install that vanished between the check and the
-CALL). A recorded chunk error with any other SQLSTATE is permanent, 42501 and
+CALL). A recorded chunk error with any other SQLSTATE, a library load failure
+excepted, is permanent, 42501 and
 42883 included, because there it is the template's own fault (a function it
 names, or a table its role cannot write), and so is a recorded class 08
 error, since a chunk records its own statement's error, not the

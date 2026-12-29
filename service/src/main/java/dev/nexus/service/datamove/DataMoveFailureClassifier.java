@@ -17,7 +17,8 @@ import java.util.Set;
  *
  * <p><b>Two lists.</b> A chunk error dml_utils <em>recorded</em> ({@code migration_error}, above the pass's {@code error_id}
  * mark) is transient for 25P04, 40001, 40P01, 55P03, 57014, class 53 and 57P01 to 57P03: live writers or a busy or restarting
- * host cause these, and a later pass re-claims the boundary. Any other recorded SQLSTATE is permanent, 42501, 42883 and class 08
+ * host cause these, and a later pass re-claims the boundary. Any other recorded SQLSTATE is permanent (a library that cannot be
+ * loaded excepted, below), 42501, 42883 and class 08
  * included: a chunk records its own statement's error, so it is the template's fault, never the coordinator's connection.
  * An error the CALL <em>raised</em> with nothing recorded is transient for the same states plus class 08, 42501 (a grant not
  * yet made) and 42883 (an install that vanished between the check and the CALL). Anything else, an unknown or missing
