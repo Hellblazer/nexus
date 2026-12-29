@@ -86,6 +86,42 @@ class MoveStatesNeedsOperatorTest {
         }
     }
 
+    /** nexus-qouqu.1.18: the mark of an overdue worker stands until that worker has gone and the move has advanced. */
+    @Test
+    void anOverdueWorkersMark_needsTheWorkerGoneAndAChunkDone_andLeavesTheFailurePageAlone() {
+        states.blocked(MOVE, "waiting");
+        assertThat(states.workerOverdue("m", "7@t", 600_000, 3)).isTrue();
+        assertThat(states.workerOverdue("m", "7@t", 600_000, 4)).as("marked once, the first count kept").isFalse();
+        assertThat(state().needsOperator()).as("the failure page is a separate thing").isFalse();
+
+        states.recovered("m", 5, 10);
+        assertThat(states.hasOverdueWorker("m")).as("advancing, but the worker still lives").isTrue();
+        states.priorWorkersPresent(java.util.Set.of("8@t"));
+        states.recovered("m", 3, 10);
+        assertThat(states.hasOverdueWorker("m")).as("gone, but no chunk since").isTrue();
+        states.working(MOVE);
+        states.blocked(MOVE, "r", BELOW);
+        assertThat(states.hasOverdueWorker("m")).as("a failed retry is not an advance").isTrue();
+
+        states.recovered("m", 4, 10);
+        assertThat(states.hasOverdueWorker("m")).isFalse();
+    }
+
+    @Test
+    void anOverdueWorkersMark_alsoGoesWithNothingLeftToDo_orWhenAnOperatorOrTheEndTakesTheMove() {
+        states.workerOverdue("m", "7@t", 600_000, 10);
+        states.priorWorkersPresent(java.util.Set.of());
+        states.recovered("m", 10, 10);
+        assertThat(states.hasOverdueWorker("m")).isFalse();
+
+        for (Runnable end : List.<Runnable>of(() -> states.failed(MOVE, "r"), () -> states.paused(MOVE),
+            () -> states.runsComplete(MOVE), () -> states.forget("m"))) {
+            states.workerOverdue("m", "7@t", 600_000, 1);
+            end.run();
+            assertThat(states.hasOverdueWorker("m")).isFalse();
+        }
+    }
+
     @Test
     void aMoveIsAnnouncedOncePerLabel_untilItLeavesTheListOrIsForgotten() {
         assertThat(states.announce("m")).isTrue();

@@ -146,17 +146,25 @@ class DataMoveWorkerSettingsTest {
      * (53100), an out of memory (53200) and too many connections (53300) take the ordinary failure path and count.
      */
     @Test
-    void slotsBusyWithProgress_is53000WithNoRecordedWorkerError_andMoreChunksDone() {
-        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 6)).isTrue();
-        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 0, 1)).isTrue();
-        for (String other : new String[] {"53100", "53200", "53300", "53400", "53"}) {
-            assertThat(DataMoveWorker.slotsBusyWithProgress(other, false, 4, 9)).as(other + " is not a full slot pool").isFalse();
+    void slotsBusyWithProgress_isALaunchThatGotNoSlot_withNoRecordedWorkerError_andMoreChunksDone() {
+        var noSlot = launchError("53000", "could not register background process");
+        assertThat(DataMoveWorker.slotsBusyWithProgress(noSlot, false, 4, 6)).isTrue();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(noSlot, false, 0, 1)).isTrue();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(launchError("53000", "could not start background process"), false, 4, 9))
+            .as("a worker that exited at its start had a slot: it counts").isFalse();
+        for (String other : new String[] {"53100", "53200", "53300", "53400", "40001", "57014"}) {
+            assertThat(DataMoveWorker.slotsBusyWithProgress(launchError(other, "could not register background process"), false, 4, 9))
+                .as(other + " is not a full slot pool").isFalse();
         }
-        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 4)).as("no chunk completed: an ordinary transient").isFalse();
-        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", true, 4, 9)).as("a chunk worker recorded it: the chunk's own failure").isFalse();
-        assertThat(DataMoveWorker.slotsBusyWithProgress("40001", false, 4, 9)).isFalse();
-        assertThat(DataMoveWorker.slotsBusyWithProgress("57014", false, 4, 9)).isFalse();
-        assertThat(DataMoveWorker.slotsBusyWithProgress(null, false, 4, 9)).isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(noSlot, false, 4, 4)).as("no chunk completed: an ordinary transient").isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(noSlot, true, 4, 9)).as("a chunk worker recorded it: the chunk's own failure").isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(new java.sql.SQLException("x", "53000"), false, 4, 9))
+            .as("no server message").isFalse();
+    }
+
+    private static java.sql.SQLException launchError(String state, String message) {
+        return new org.postgresql.util.PSQLException(
+            new org.postgresql.util.ServerErrorMessage("SERROR\0C" + state + "\0M" + message + "\0\0"));
     }
 
     /**

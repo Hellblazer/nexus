@@ -83,6 +83,20 @@ class MoveReasonsTest {
         assertThat(MoveReasons.classOf("some_other_extension is not installed")).isNull();
     }
 
+    // nexus-qouqu.1.18: one SQLSTATE (53000), two launch failures, two public reasons
+
+    @Test
+    void aLaunchWithNoSlotAndAWorkerThatExitedAtStart_haveAPhraseEach() {
+        String raised = "retry 1, last 2026-12-29T16:46:11Z: run m raised sqlstate=53000: ERROR: ";
+        assertThat(MoveReasons.publicForm(raised + "could not register background process Hint: Background worker slots"))
+            .isEqualTo("retry 1: waiting for a background worker slot");
+        assertThat(MoveReasons.publicForm(raised + "could not start background process Hint: More details may be available"))
+            .isEqualTo("retry 1: a background worker exited before it started");
+        // the severity word follows the server's lc_messages; pg_background's own message does not
+        assertThat(MoveReasons.publicForm("retry 1, last x: run m raised sqlstate=53000: FEHLER: could not start background process"))
+            .endsWith("a background worker exited before it started");
+    }
+
     // nexus-p2m1x.27 row 23: the name-key drop's deferral reads as a wait, not as an unknown failure
 
     private static String deferral(String tail) {

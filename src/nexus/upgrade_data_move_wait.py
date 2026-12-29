@@ -27,7 +27,9 @@ run, which restarts nothing, answers at the ask), and goes on waiting until ``he
   restart fails, or at :data:`CEILING_S`. A needs-an-operator move whose last failure was a lock wait (``55P03``) or a statement timeout
   (``57014``) at ``on_complete``, with a ``bound_ms``, is the exception while the engine is visibly retrying it (its retry count or last
   attempt advanced, or a retry runs, or ``next_retry_at`` plus a minute is ahead): the wait goes on and says so; once the retries stop it
-  fails, pointing at the lock holders.
+  fails, pointing at the lock holders. The other exception is step ``prior_worker_gone``: a chunk worker that ran past the engine's bound
+  has gone and the move is listed only until its next chunk commits, so the wait goes on, under the stall rule. Step ``prior_worker``, the
+  worker still running, fails it.
 
 Progress is any change in the moves' states, counts and text, in which entries exist, or in the floor's ``missing`` list: a move that
 finishes and the next that starts count, and so does a ``validating for N`` text. A move waiting for an index build to end is not
@@ -281,6 +283,11 @@ def _parse_utc(value: object) -> float | None:
         return None
 
 
+#: ``step`` of a need-operator item for an overdue chunk worker, still running or gone (``PriorWorkerSweep`` in the engine).
+_PRIOR_WORKER_STEP = "prior_worker"
+_PRIOR_WORKER_GONE_STEP = "prior_worker_gone"
+
+
 def _need_operator_items(status: dict[str, Any]) -> list[dict[str, Any]]:
     """The engine's ``data_moves_need_operator_moves`` entries that carry a label (one object each, ``StatusHandler``)."""
     listed = status.get("data_moves_need_operator_moves")
@@ -390,6 +397,11 @@ def _failure(status: dict[str, Any]) -> str | None:
         if _state(entry) == "stalled":
             return f"data move {_label(entry)} stalled: the engine reports no chunk completed within its stall bound"
     for item in _need_operator_items(status):
+        if item.get("step") == _PRIOR_WORKER_STEP:
+            return (f"data move {item['label']} needs an operator: a chunk worker of an earlier attempt is still running past "
+                    "the engine's bound")
+        if item.get("step") == _PRIOR_WORKER_GONE_STEP:
+            continue   # the engine goes on by itself and unlists the move at its next chunk; the stall rule still applies
         if item["label"] not in _lock_wait_labels(status):
             return f"data move {item['label']} needs an operator (it has failed repeatedly)"
     return None

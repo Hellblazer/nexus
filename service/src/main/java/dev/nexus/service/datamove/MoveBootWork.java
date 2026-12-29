@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -320,7 +321,16 @@ public final class MoveBootWork implements AutoCloseable {
         Instant now = clock.instant();
         Map<String, Desired> desired = new LinkedHashMap<>();
         for (DataMove move : snapshot.open()) {
-            desired.put(move.label(), describeOpen(move, snapshot.progress().get(move.label()), now));
+            var progress = snapshot.progress().get(move.label());
+            if (progress != null) {   // a healthy CALL can run for hours: the sampler lifts the mark, not only the next pass
+                states.recovered(move.label(), progress.done(), progress.total());
+            }
+            var entry = describeOpen(move, progress, now);
+            if (!move.paused() && states.hasOverdueWorker(move.label()) && !entry.what().contains("needs an operator")) {
+                entry = new Desired(entry.what() + "; needs an operator", entry.done(), entry.total(), entry.step(),
+                    entry.reasonClass());
+            }
+            desired.put(move.label(), entry);
         }
         for (DataMoveRegistry.FailedMove f : snapshot.failed()) {
             desired.putIfAbsent(f.label(), failedEntry(f.label(), f.failure(), snapshot.progress().get(f.label())));
@@ -348,8 +358,13 @@ public final class MoveBootWork implements AutoCloseable {
     /**
      * The open moves in the needs-an-operator state, for {@code /v1/status}: the row says it ({@link MoveRetryPolicy#needsOperator(DataMove)},
      * 20 consecutive transients, so a restart brings it back) or the worker's state does (the early rule, latched in the handler
-     * and carried in {@link MoveStates.State#needsOperator()}). The list is empty again the sample after the move completes or
-     * its retry count is reset. Also announces ({@link #announce}) each move this process has not yet paged.
+     * and carried in {@link MoveStates.State#needsOperator()}). A failure page is gone the sample after the move completes or
+     * its retry count is reset.
+     *
+     * <p>A move with a chunk worker past its bound ({@link MoveStates#hasOverdueWorker}) is listed too, with step
+     * {@link PriorWorkerSweep#STEP} while the worker lives and {@link PriorWorkerSweep#STEP_GONE} after, and no next retry: nothing retries while the worker lives, and a retry reset does not
+     * touch it. It leaves the list once the worker has gone and the move has completed another chunk, or when the move is
+     * paused or its runs complete. Also announces ({@link #announce}) each move this process has not yet paged.
      */
     private List<BootWorkRegistry.NeedsOperator> needOperator(List<DataMove> open) {
         List<BootWorkRegistry.NeedsOperator> out = new java.util.ArrayList<>();
@@ -358,6 +373,10 @@ public final class MoveBootWork implements AutoCloseable {
             boolean held = !m.paused() && m.transientRetries() > 0 && m.lastTransientAt() != null
                 && state.map(MoveStates.State::needsOperator).orElse(false);
             if (!MoveRetryPolicy.needsOperator(m) && !held) {
+                var overdue = m.paused() ? Optional.<MoveStates.OverdueWorker>empty() : states.overdueWorker(m.label());
+                overdue.ifPresent(o -> out.add(new BootWorkRegistry.NeedsOperator(m.label(), m.transientRetries(),
+                    m.lastTransientAt() == null ? null : m.lastTransientAt().toInstant(), null, null, m.statementTimeoutMs(),
+                    false, o.alive() ? PriorWorkerSweep.STEP : PriorWorkerSweep.STEP_GONE, o.boundMs(), false)));
                 continue;
             }
             Instant last = m.lastTransientAt().toInstant();
@@ -384,6 +403,9 @@ public final class MoveBootWork implements AutoCloseable {
      */
     private void announce(List<BootWorkRegistry.NeedsOperator> listed) {
         for (var e : listed) {
+            if (PriorWorkerSweep.STEP.equals(e.step()) || PriorWorkerSweep.STEP_GONE.equals(e.step())) {
+                continue;   // the sweep logged it
+            }
             var state = states.state(e.label());
             boolean workerAboutToLog = state.map(s -> s.step() != null && !s.needsOperator()).orElse(false);
             if (!workerAboutToLog && states.announce(e.label())) {

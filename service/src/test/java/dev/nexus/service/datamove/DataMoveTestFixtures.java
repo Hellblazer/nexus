@@ -75,6 +75,15 @@ final class DataMoveTestFixtures {
         run(su, "release-slots");
     }
 
+    /** The second chunk launch raises what pg_background raises for a worker that exited before publishing its pid. */
+    static void failSecondChunkLaunch(Connection su) throws Exception {
+        run(su, "early-exit-launch");
+    }
+
+    static void restoreChunkLaunch(Connection su) throws Exception {
+        run(su, "restore-launch");
+    }
+
     /** A test resource under {@code datamove/}. */
     static String resource(String name) {
         try (InputStream in = DataMoveTestFixtures.class.getResourceAsStream("/datamove/" + name)) {

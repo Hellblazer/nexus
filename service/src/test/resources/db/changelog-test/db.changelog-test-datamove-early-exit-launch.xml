@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-qouqu.1.18: the second chunk launch fails the way pg_background_launch fails when a worker got a slot and exited
+    before publishing its pid: 53000, "could not start background process" (pg_background.c v2.0.5). A stock build cannot
+    make a real worker die in that window, so the launch function is replaced by one that raises for that one call and hands
+    every other to the extension's own, which stays under another name. db.changelog-test-datamove-restore-launch.xml puts it
+    back. Superuser, runAlways.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-datamove-early-exit-launch-1" author="nexus-qouqu.1.18" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+ALTER EXTENSION pg_background DROP FUNCTION public.pg_background_launch(text, integer, text);
+ALTER FUNCTION public.pg_background_launch(text, integer, text) RENAME TO pg_background_launch_real;
+CREATE SEQUENCE public.datamove_test_chunk_launches;
+GRANT USAGE ON SEQUENCE public.datamove_test_chunk_launches TO PUBLIC;
+CREATE FUNCTION public.pg_background_launch(sql text, queue_size integer, label text)
+    RETURNS public.pg_background_handle LANGUAGE plpgsql AS $$
+BEGIN
+    IF label LIKE 'run % chunk %' AND nextval('public.datamove_test_chunk_launches') = 2 THEN
+        RAISE EXCEPTION USING ERRCODE = '53000', MESSAGE = 'could not start background process';
+    END IF;
+    RETURN public.pg_background_launch_real(sql, queue_size, label);
+END $$;
+        </sql>
+        <rollback>
+            <!-- Test-only. -->
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
