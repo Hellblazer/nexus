@@ -11,6 +11,10 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
+import engine_qualification_addendum as supplement
+import engine_qualification_evidence as contents
 import pg_candidate_manifest as pg
 from tests.scripts._q4_tree import ARCH, ENGINE, TAG, Tree, fixture, plpgsql_bytes, sha, short
 
@@ -138,3 +142,48 @@ class Addendum:
         path.write_text(json.dumps(data))
         if pin:
             self.pin()
+
+
+FIRST = "17.12/0.8.7"
+PG19 = "19.0/1.0.0"
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Tree:
+    return Tree(tmp_path / "published")
+
+
+@pytest.fixture
+def addendum(tree: Tree, tmp_path: Path) -> Addendum:
+    return Addendum(tree, tmp_path / "addendum")
+
+
+@pytest.fixture(autouse=True)
+def rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supplement, "ACCEPTED_ARCHIVE_MEMBERS", accepted_rule(), raising=False)
+
+
+def _run(add: Addendum) -> dict:
+    return contents.verify(add.tree.manifest, add.tree.root, add.root)
+
+
+def _held(add: Addendum, *needles: str) -> list[str]:
+    held = _run(add)["held"]
+    for needle in needles:
+        assert any(needle in line for line in held), (needle, held)
+    return held
+
+
+def _libs(result: dict, stage: str) -> list[dict]:
+    """The library lists of a stage's processes, in either harness format."""
+    stages = result.get("library_inventory")
+    processes = stages[stage]["processes"] if stages else result["stages"][stage]
+    return [p["libraries"] for p in processes]
+
+
+def _lib(libraries: list[dict], name: str) -> dict:
+    return next(lib for lib in libraries if lib["path"].endswith("/" + name))
+
+
+def _job_log(version: str = FIRST) -> str:
+    return f"{JOB}/retry_sibling-recovery-{slug(version)}.log"
