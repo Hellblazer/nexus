@@ -1,0 +1,22 @@
+1
+C|C
+true
+1
+true
+reconnect-PASS
+inherited sparse 12 1.0
+inherited filtered 12 1.0
+inherited threshold 12 1.0
+inherited empty 12 1
+strict_order sparse 12 1.0
+strict_order filtered 12 1.0
+strict_order threshold 12 1.0
+strict_order empty 12 1
+relaxed_order sparse 12 1.0
+relaxed_order filtered 12 1.0
+relaxed_order threshold 12 1.0
+relaxed_order empty 12 1
+off sparse 12 1.0
+off filtered 12 1.0
+off threshold 12 1.0
+off empty 12 1

@@ -1,0 +1,10 @@
+{
+ "tag": "engine-service-v1.0.4",
+ "id": 497821581,
+ "commit": "main",
+ "draft": false,
+ "assets": {
+  "nexus-pg-linux-amd64.txz": "sha256:1688d7569100b404db00c124671d9c1ed158b67e4e24d330db7677e5c3f58720",
+  "nexus-pg-linux-amd64.txz.sha256": "sha256:206524441a8a1c32b1812b4d6d65c146c515e5df4085d042533ab4a47341a0ba"
+ }
+}

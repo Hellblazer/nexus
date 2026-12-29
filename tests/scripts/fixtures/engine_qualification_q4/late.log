@@ -1,0 +1,13 @@
+NOTICE:  00000: fixture launch run 46 chunk 0
+LOCATION:  exec_stmt_raise, pl_exec.c:3965
+NOTICE:  00000: fixture launch run 46 chunk 1
+LOCATION:  exec_stmt_raise, pl_exec.c:3965
+late-commit|t|0|0|0|0
+ERROR:  57014: canceling statement due to statement timeout
+late-commit|t|3|3|3|3
+late-commit|t|4|4|4|4
+late-commit|f|4|4|4|4
+finalize PASS
+psql:<stdin>:3: NOTICE:  run for label late-commit already completed at 2026-12-28 09:25:14.047031+00
+late-commit|f|4|4|4|4
+replay PASS

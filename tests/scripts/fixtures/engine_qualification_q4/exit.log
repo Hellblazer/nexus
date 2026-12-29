@@ -1,0 +1,9 @@
+first status 1|0|0
+run exit-test raised sqlstate=57P01: FATAL: terminating connection due to administrator command|
+2026-12-28 09:27:48,753 INFO  [data-move-worker] d.n.service.datamove.DataMoveWorker [cid=- tenant=- session=-] - event=data_move_call label=exit-test run=exit-test pid=5821 threads=1
+held|5823
+before|0|0|t
+t
+after|4|4|t
+exactly-once|4
+service CALLs before old worker exit=1

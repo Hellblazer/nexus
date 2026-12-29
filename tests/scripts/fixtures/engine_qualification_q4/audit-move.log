@@ -1,0 +1,11 @@
+/tmp/work/audit.mD5qWu
+waiting for server to start.... done
+server started
+pgaudit
+plpgsql|1.0
+pg_background|2.0
+pgaudit|17.1
+pg_trgm|1.6
+*Clusters are compatible*
+2026-12-28 09:29:40.397 UTC [8225] LOG:  AUDIT: SESSION,1,1,READ,SELECT,,,SELECT count(*) AS signedcheck FROM public.migrated,<not logged>
+42

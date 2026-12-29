@@ -1,0 +1,30 @@
+ERROR:  55000: cookie mismatch for PID 7750
+observed fixed cookie SQLSTATE=55000
+NOTICE:  00000: blocked sibling 7749 locker 7744 prior to cookie fault other 7750
+sibling 7749 exited, lock still held 7744
+incomplete run 46
+1
+1
+1
+matched 46 5 boundaries 4 completed 4 rows
+fixed cookie resume PASS
+NOTICE:  run for label fixed-cookie already completed at 2026-12-28 09:29:37.160824+00
+1
+1
+matched 46 5 boundaries 4 completed 4 rows
+fixed cookie replay PASS
+ERROR:  42704: PID 7793 is not attached to this session
+observed fixed missing SQLSTATE=42704
+NOTICE:  00000: blocked sibling 7792 locker 7787 prior to missing fault other 7793
+sibling 7792 exited, lock still held 7787
+incomplete run 47
+1
+1
+1
+matched 47 5 boundaries 4 completed 4 rows
+fixed missing resume PASS
+NOTICE:  run for label fixed-missing already completed at 2026-12-28 09:29:37.224694+00
+1
+1
+matched 47 5 boundaries 4 completed 4 rows
+fixed missing replay PASS

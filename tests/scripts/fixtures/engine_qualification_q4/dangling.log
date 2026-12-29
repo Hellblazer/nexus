@@ -1,0 +1,5 @@
+{"error":"integrity constraint violation","sqlstate":"23503"}
+409
+{"ok":true}
+200
+dangling FK rollback and successful control PASS

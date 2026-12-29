@@ -1,0 +1,17 @@
+8500|PostgreSQL 19.0 on aarch64-unknown-linux-gnu, compiled by gcc (GCC) 14.2.1 20250110 (Red Hat 14.2.1-11), 64-bit|190000|7724283162834732294
+pg_background|2.0
+pg_trgm|1.6
+pgaudit|19.0
+plpgsql|1.0
+vector|1.0.0
+1
+1
+5|1
+8502|42|1
+gin_index_check passed
+004a0000-00a1a000 r-xp 000a0000 00:3b 61443                              /tmp/work/run.Tjg8sM/19-1.0.0/bundle/bin/postgres
+fa6152730000-fa6152739000 r-xp 00010000 00:3b 61412                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/amcheck.so
+fa6152800000-fa6152808000 r-xp 00010000 00:3b 61402                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pg_trgm.so
+fa6152850000-fa615286d000 r-xp 00010000 00:3b 61401                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/vector.so
+fa615c2a0000-fa615c2a6000 r-xp 00010000 00:3b 61408                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pg_background.so
+{"amcheck": "sha256:75772365dea4e3e570b413ef318101d9d4dbf671a85d2be151eee115d6e5eb7f", "pg_background": "sha256:24621f95de01d91318f4a3ecbb6acf30dd75210d4bdeea805c9779d0261a04c0", "pg_trgm": "sha256:a256511925b02e93e4bd9705c0aff716ca4d78e0afdc912747040a40dcf584ec", "postgres": "sha256:4096a38173ebc1f4e4fef7e811e774887bc52fb22ab3da11856f9b174a13bf8b", "vector": "sha256:c2d81a7b0df7f4f9f3b7f089b767ff78318420aa609c00aa3b93fd596335628c"}

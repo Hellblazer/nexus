@@ -1,0 +1,23 @@
+-- Mirrors of the engine's statement, run by hand as nexus_svc with the serving GUCs. The proof that the
+-- engine's own statements used HNSW is the idx_scan delta per scope in cell.json.
+CREATE OR REPLACE FUNCTION nexus.plain_search_768_by_id(p_query nexus.vector, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude
+ RETURNS TABLE(id text, content text, collection text, distance double precision, metadata jsonb, retention text, collection_id bigint)
+ LANGUAGE sql
+ STABLE
+Execution Time: 23.405 ms
+Execution Time: 23.370 ms
+Execution Time: 22.776 ms
+Execution Time: 23.107 ms
+Execution Time: 22.205 ms
+Execution Time: 43.678 ms
+Execution Time: 22.975 ms
+Execution Time: 25.834 ms
+Execution Time: 76.233 ms
+Execution Time: 23.247 ms
+Execution Time: 6.152 ms
+Execution Time: 16.622 ms
+Execution Time: 1.210 ms
+Execution Time: 62.493 ms
+Execution Time: 41.294 ms
+Execution Time: 8.102 ms
+Execution Time: 0.479 ms

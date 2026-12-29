@@ -1,0 +1,13 @@
+17.1|19.0
+ERROR:  extension "pgaudit" has no update path from version "17.1" to version "19.0"
+1|19.0|19.0
+8478|signed_audit_check1|42|1
+fa615c260000-fa615c267000 r-xp 00000000 00:3b 61416                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pgaudit.so
+fa615c2a0000-fa615c2a6000 r-xp 00010000 00:3b 61408                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pg_background.so
+2026-12-28 09:29:41.851 UTC [8478] LOG:  AUDIT: SESSION,2,1,READ,SELECT,,,"SELECT 8478, 'signed_audit_check1', r.x,1/(r.x=42)::int FROM pg_background_result(('(8479,-3336261275995330529)'::pg_background_handle).pid,('(8479,-3336261275995330529)'::pg_background_handle).cookie) AS r(x int)",<not logged>
+8485|signed_audit_check2|42|1
+fa615c260000-fa615c267000 r-xp 00000000 00:3b 61416                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pgaudit.so
+fa615c2a0000-fa615c2a6000 r-xp 00010000 00:3b 61408                      /tmp/work/run.Tjg8sM/19-1.0.0/bundle/lib/postgresql/pg_background.so
+2026-12-28 09:29:41.855 UTC [8485] LOG:  AUDIT: SESSION,2,1,READ,SELECT,,,"SELECT 8485, 'signed_audit_check2', r.x,1/(r.x=42)::int FROM pg_background_result(('(8486,-2262928417586632053)'::pg_background_handle).pid,('(8486,-2262928417586632053)'::pg_background_handle).cookie) AS r(x int)",<not logged>
+24621f95de01d91318f4a3ecbb6acf30dd75210d4bdeea805c9779d0261a04c0  bundle/lib/postgresql/pg_background.so
+6be6eb69d8c2739bc14e0b93b7870209aa947d31433c5f64d85cadac51b9d404  bundle/lib/postgresql/pgaudit.so

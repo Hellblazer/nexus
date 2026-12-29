@@ -1,0 +1,26 @@
+ERROR:  55000: cookie mismatch for PID 1853
+observed fixed cookie SQLSTATE=55000
+1
+1
+1
+fixed cookie resume PASS
+1
+1
+fixed cookie replay PASS
+ERROR:  42704: PID 1885 is not attached to this session
+observed fixed missing SQLSTATE=42704
+1
+1
+1
+fixed missing resume PASS
+1
+1
+fixed missing replay PASS
+retry:run arm-auto-19-1.0.0 raised sqlstate=42704: ERROR: PID 1946 is not attached to this session
+automatic=done seen=1
+4|t
+1|x
+2|x
+3|x
+4|x
+service automatic retry PASS

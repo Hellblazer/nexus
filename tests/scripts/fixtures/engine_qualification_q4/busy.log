@@ -1,0 +1,17 @@
+46|test-archive/default/gone|2026-12-28 09:26:14.647583+00|
+5092|nexus_admin|client backend|nexus-data-move-probe-call|active|Extension
+5093|nexus_admin|pg_background|nexus-data-move-probe-call|active|PgSleep
+2026-12-28 09:26:24,449 INFO  [data-move-worker] d.nexus.service.datamove.MoveEvents [cid=- tenant=- session=-] - event=data_move_started label="test-archive"
+on
+46|test-archive/default/gone|2026-12-28 09:26:14.647583+00|
+5092|nexus_admin|client backend|nexus-data-move-probe-call|active|Extension
+5093|nexus_admin|pg_background|nexus-data-move-probe-call|active|PgSleep
+work":[{"id":"data-move:test-archive","what":"blocked: test-archive: stopped for a reason kept in the engine log (blocked since 2026-12-28T09:26:24Z)","started_at":"2026-12-28T09:26:15Z"
+archive deferred PASS
+42
+47|test-archive/default/chunks_m0a90d9bc_t_37a8eec1ce19687d|2026-12-28 09:26:54.544525+00|
+48|test-archive/default/chunks_m73e5a8d5_t_37a8eec1ce19687d|2026-12-28 09:26:54.555882+00|
+49|test-archive/default/chunks_m8d62b56d_t_37a8eec1ce19687d|2026-12-28 09:26:54.565376+00|
+50|test-archive/default/chunks_mad318272_t_37a8eec1ce19687d|2026-12-28 09:26:54.574159+00|
+46|test-archive/default/gone|2026-12-28 09:26:14.647583+00|2026-12-28 09:26:54.51195+00
+archive resumed PASS

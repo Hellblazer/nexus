@@ -1,0 +1,15 @@
+2026-12-28 09:25:30,123 INFO  [data-move-worker] d.nexus.service.datamove.MoveEvents [cid=- tenant=- session=-] - event=data_move_started label="test-stamp"
+2026-12-28 09:25:30,144 INFO  [data-move-worker] d.n.service.datamove.DataMoveWorker [cid=- tenant=- session=-] - event=data_move_call label=test-stamp run=test-stamp pid=4722 threads=1
+2026-12-28 09:25:30,183 WARN  [data-move-worker] d.nexus.service.datamove.MoveEvents [cid=- tenant=- session=-] - event=data_move_blocked label="test-stamp" stage=INCOMPLETE tenant="-" retries=1 sqlstate=- reason="retry 1, last 2026-12-28T09:25:30.183423287Z: run test-stamp returned without completi
+2026-12-28 09:26:00,222 INFO  [data-move-worker] d.nexus.service.datamove.MoveEvents [cid=- tenant=- session=-] - event=data_move_started label="test-stamp"
+2026-12-28 09:26:00,229 INFO  [data-move-worker] d.n.service.datamove.DataMoveWorker [cid=- tenant=- session=-] - event=data_move_call label=test-stamp run=test-stamp pid=4722 threads=1
+2026-12-28 09:26:00,235 ERROR [data-move-worker] d.nexus.service.datamove.MoveEvents [cid=- tenant=- session=-] - event=data_move_failed label="test-stamp" stage=PASS tenant="-" sqlstate=- error="recovery CALL for test-stamp returned without completing; investigate before resuming"
+test-stamp||2026-12-28 09:26:00.234945+00|run test-stamp returned without completing
+test-stamp||4|4
+2|t
+1|x
+2|x
+3|x
+4|x
+recovery CALL for test-stamp returned without completing; investigate before resuming
+incomplete recovery stopped PASS

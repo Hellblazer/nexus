@@ -1,0 +1,11 @@
+Limit
+  ->  Index Scan using arm_cos on arm_fixture
+        Order By: (v <=> '[42,1,2]'::vector)
+NOTICE:  restrict 23001
+tenant PASS
+{"error":"integrity constraint violation","sqlstate":"23001"}
+registry PASS
+trigger PASS
+scope PASS
+grace and quarantine PASS
+binary copy and locale PASS

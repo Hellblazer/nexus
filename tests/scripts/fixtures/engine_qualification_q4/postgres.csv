@@ -1,0 +1,3 @@
+database,schema,relation,leaf,table_kind,index,kind,method,operators,collations,indisvalid,indisready,bytes,disposition,definition
+postgres,pg_catalog,pg_aggregate,f,r,pg_aggregate_fnoid_index,i,btree,{oid_ops},{-},t,t,16384,"new isolated source, no prior minor exposure",CREATE UNIQUE INDEX pg_aggregate_fnoid_index ON pg_catalog.pg_aggregate USING btree (aggfnoid)
+postgres,pg_catalog,pg_am,f,r,pg_am_name_index,i,btree,{name_ops},"{""\""C\""""}",t,t,16384,"new isolated source, no prior minor exposure",CREATE UNIQUE INDEX pg_am_name_index ON pg_catalog.pg_am USING btree (amname)

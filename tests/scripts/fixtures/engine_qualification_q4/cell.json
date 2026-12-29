@@ -1,0 +1,118 @@
+{
+ "pair": "19.0/1.0.0",
+ "predeclared_sha256": "sha256:798f31f78186d46a872f9f3828990fb6b8ee48417361c0c46b29a947638d6b09",
+ "failures": [],
+ "completed": true,
+ "host": {
+  "arch": "linux-arm64"
+ },
+ "boots": {
+  "load": {
+   "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "live_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e"
+  }
+ },
+ "oracle": {
+  "hnsw_scan_total": 0,
+  "sql_set_mismatch_queries": {
+   "u_L1": 0,
+   "f1_L1": 0
+  }
+ },
+ "default": {
+  "engine_rss_MiB": 974.67,
+  "backend_peak_rss_MiB": 159.74,
+  "scopes": {
+   "u_L1": {
+    "unfiltered": true,
+    "recall_mean": 1.0,
+    "ms": {
+     "p50": 34.007,
+     "p95": 61.007,
+     "p99": 69.24,
+     "max": 69.2
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   },
+   "f1_L1": {
+    "unfiltered": false,
+    "recall_mean": 1.0,
+    "ms": {
+     "p50": 36.854,
+     "p95": 64.086,
+     "p99": 74.183,
+     "max": 74.2
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   }
+  }
+ },
+ "off": {
+  "engine_rss_MiB": 971.82,
+  "backend_peak_rss_MiB": 159.21,
+  "scopes": {
+   "u_L1": {
+    "unfiltered": true,
+    "recall_mean": 1.0,
+    "ms": {
+     "p50": 34.099,
+     "p95": 61.122,
+     "p99": 69.34,
+     "max": 69.3
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   },
+   "f1_L1": {
+    "unfiltered": false,
+    "recall_mean": 1.0,
+    "ms": {
+     "p50": 36.443,
+     "p95": 64.557,
+     "p99": 73.846,
+     "max": 73.8
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   }
+  }
+ },
+ "churned": {
+  "engine_rss_MiB": 981.39,
+  "backend_peak_rss_MiB": 158.59,
+  "scopes": {
+   "u_L1": {
+    "unfiltered": true,
+    "recall_mean": 1.0,
+    "ms": {
+     "p50": 33.847,
+     "p95": 61.212,
+     "p99": 69.483,
+     "max": 69.5
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   },
+   "f1_L1": {
+    "unfiltered": false,
+    "recall_mean": 0.998,
+    "ms": {
+     "p50": 36.362,
+     "p95": 63.836,
+     "p99": 74.966,
+     "max": 75.0
+    },
+    "hnsw_scan_total": 50,
+    "count_mismatches": 0,
+    "timeouts": 0
+   }
+  }
+ }
+}

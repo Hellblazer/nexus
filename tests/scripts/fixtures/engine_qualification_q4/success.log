@@ -1,0 +1,1 @@
+psql:<stdin>:3: NOTICE:  run for label late-commit is paused; resume it with dml_utils.resume_migration_run

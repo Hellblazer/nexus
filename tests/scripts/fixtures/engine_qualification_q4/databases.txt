@@ -1,0 +1,4 @@
+template0|f||
+template1|t||
+postgres|t||
+nexus|t||

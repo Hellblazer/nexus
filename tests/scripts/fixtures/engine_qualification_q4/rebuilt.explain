@@ -1,0 +1,34 @@
+Limit  (cost=619.22..619.78 rows=10 width=12) (actual time=0.769..0.772 rows=10.00 loops=1)
+  Buffers: shared hit=3083
+  ->  Index Scan using arm_probe on arm_search  (cost=619.22..824.58 rows=3629 width=12) (actual time=0.769..0.771 rows=10.00 loops=1)
+        Order By: (v <=> '[1,3,7,11,13,2,19,23]'::vector)
+        Index Searches: 1
+        Buffers: shared hit=3083
+Planning:
+  Buffers: shared hit=106
+Planning Time: 0.139 ms
+Execution Time: 0.800 ms
+Limit  (cost=619.22..626.60 rows=10 width=12) (actual time=0.847..0.861 rows=10.00 loops=1)
+  Buffers: shared hit=3186
+  ->  Index Scan using arm_probe on arm_search  (cost=619.22..825.28 rows=279 width=12) (actual time=0.847..0.861 rows=10.00 loops=1)
+        Order By: (v <=> '[1,3,7,11,13,2,19,23]'::vector)
+        Filter: (cohort = 2)
+        Rows Removed by Filter: 127
+        Index Searches: 1
+        Buffers: shared hit=3186
+Planning:
+  Buffers: shared hit=111
+Planning Time: 0.135 ms
+Execution Time: 0.885 ms
+Limit  (cost=619.22..824.58 rows=1 width=12) (actual time=2.356..2.356 rows=0.00 loops=1)
+  Buffers: shared hit=10716
+  ->  Index Scan using arm_probe on arm_search  (cost=619.22..824.58 rows=1 width=12) (actual time=2.355..2.355 rows=0.00 loops=1)
+        Order By: (v <=> '[1,3,7,11,13,2,19,23]'::vector)
+        Filter: (cohort = 99)
+        Rows Removed by Filter: 3629
+        Index Searches: 1
+        Buffers: shared hit=10716
+Planning:
+  Buffers: shared hit=111
+Planning Time: 0.136 ms
+Execution Time: 2.379 ms

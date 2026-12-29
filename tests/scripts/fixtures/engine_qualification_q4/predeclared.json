@@ -1,0 +1,18 @@
+{
+ "declared": "2026-12-24, before any measurement of this fix round",
+ "source_budgets": "T2 nexus 64645",
+ "cells": "4 platforms x 3 pairs (17.12/0.8.7, 17.12/1.0.0, 19.0/1.0.0), signed bytes of held draft 496200722",
+ "corpus": "48000 seeded 768-d vectors (gen.py, default_rng 20261224; covariance from the candidate engine's bge embeddings of 2000 docs paragraphs); collections L1=24000, L2=21000, S=1000, plus 2000 churn inserts into L1. Loaded through /v1/vectors/upsert-chunks (precomputed embeddings) and catalog/manifest/write_many. 50 held-out query texts, embedded by the engine at search time.",
+ "scopes": "unfiltered L1, L2, L1+L2+S; metadata filter cohort p10 (about 10%), p1 (1%), p01 (0.1%) on L1; p10 and p1 on L1+L2+S; an absent cohort; the /search-per-collection route unfiltered and p1",
+ "arms": "default = NX_SEARCH_PARTITION unset (on) and NX_SEARCH_EXACT_MAX_ROWS unset; off = NX_SEARCH_PARTITION=off; oracle = NX_SEARCH_EXACT_MAX_ROWS=1000000 (engine exact route), cross-checked by an SQL sequential-scan oracle; churn = default arm after delete of one in seven L1 rows, 2000 inserts, VACUUM ANALYZE and REINDEX CONCURRENTLY, against a fresh SQL oracle",
+ "pass_line": {
+  "recall_at_10": "mean over the 50 queries of each scope >= 0.95 against the exact oracle; every query below 0.95 is counted and reported",
+  "counts": "returned rows == min(10, qualifying rows), empty scope returns 0",
+  "latency_ms": "per scope p50 < 100, p95 < 500, p99 < 1000, measured pass after one warm-up pass; concurrency 1",
+  "timeouts": "no request over 10 s",
+  "backend_rss_MiB": "< 512",
+  "engine_rss_MiB": "< 2048",
+  "hnsw_proof": "for the unfiltered scopes of the default and off arms, idx_scan of an HNSW index increases during the scope; filtered scopes report whether HNSW or an exact plan ran"
+ },
+ "differences_from_64645": "64645 asked for exact ordered parity; that cannot hold for an approximate index, so the HNSW arms are judged by recall >= 0.95. 64645 ran NX_SEARCH_PARTITION=off only; this run adds the shipped default. PostgreSQL settings are the local install's managed block (defaults plus max_locks_per_transaction=128) plus track_commit_timestamp=on, trust auth on loopback. Engine chunk-key and ownerless-write modes are unset (log-only). ANALYZE is run by hand after the bulk load."
+}
