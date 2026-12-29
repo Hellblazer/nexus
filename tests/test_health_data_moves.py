@@ -712,3 +712,18 @@ def test_a_library_note_is_not_counted_as_a_move_and_leaves_the_move_rows_alone(
     assert labels.count(dmh.UPGRADE_LABEL) == 1 and labels.count(dmh.RETIRED_LABEL) == 1
     assert [r.label for r in _red(rows)] == ["Data move m1"]
     assert next(r for r in rows if r.label == SUMMARY_LABEL).detail == "1 open or failed: 1 blocked"
+
+
+def test_a_move_held_by_an_overdue_chunk_worker_is_not_reported_as_failing_and_offers_no_retry_reset():
+    """nexus-qouqu.1.18: the move did not fail N times, a retry reset does nothing for a live worker, and the engine sends no
+    next retry."""
+    status = json.loads((_FIXTURES / "overdue.json").read_text())
+    status["data_moves_need_operator_moves"][0]["last_attempt_at"] = None
+    (row,) = [r for r in check_data_moves(status) if r.label == "Data move rdr229-swap-chunks"]
+    assert not row.ok
+    assert "chunk worker" in row.detail and "600000 ms" in row.detail
+    for wrong in ("failed", "retried", "last attempt", "next retry"):
+        assert wrong not in row.detail, row.detail
+    hint = " ".join(row.fix_suggestions)
+    assert "pg_blocking_pids" in hint and "data_move_needs_operator" in hint
+    assert "transient_retries" not in hint and "retry count" not in hint

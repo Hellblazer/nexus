@@ -515,8 +515,10 @@ starts after the HTTP listener and handles one open move at a time, oldest
 singleton lock, the move worker first terminates every backend named
 `nexus-data-move-` with another boot's nonce: a coordinator left mid-CALL by a
 hard-killed engine. Without the lock (an operator opt-out, or a pooler) it ends
-none, since the other backend may belong to a live engine. Each pass over a
-move:
+none, since the other backend may belong to a live engine. A chunk's
+`pg_background` worker carries no such name and outlives the coordinator, the
+boot and the engine; *Unsupervised chunk workers*, below, handles it. Each pass
+over a move:
 
 1. grants what the libraries need on the driving table (Roles and grants,
    below), then checks that dml_utils is installed (a `pg_proc` row for the
@@ -695,7 +697,9 @@ always reports how many times it has been retried:
   retries every 15 minutes indefinitely, so a move registered before its
   install or roles exist runs once they appear (the cloud order in
   Activation Step 1). After 20 consecutive transients, about four hours of
-  backoff, `blocked:` adds "needs an operator". nx doctor shows a
+  backoff, `blocked:` adds "needs an operator". A `blocked:` move also adds it
+  while a chunk worker of its own is past its bound (*Unsupervised chunk
+  workers*, below), whatever its retry count. nx doctor shows a
   `blocked:` move red, except a move blocked on `pg_background is not
   installed`: the engine marks that entry `reason_class: missing_prerequisite`
   (`MoveReasons.classOf`) and nx doctor shows a warning (the move waits for
@@ -727,12 +731,43 @@ always reports how many times it has been retried:
   `cancelled_at` and is not dml_utils' `cancel_migration_run`, so the move
   does not become `failed:`. Chunks already committed stay committed and the
   run resumes on the next pass after the pause is cleared. What the cancel
-  does to a chunk worker already launched is not documented by dml_utils (its
-  coordinator drains workers in a `WHEN OTHERS` handler, which does not catch
-  `query_canceled`), and the DataMoveWorker tests (Step 4) establish it.
+  leaves a chunk worker already launched running: dml_utils' coordinator drains
+  workers in a `WHEN OTHERS` handler, which does not catch `query_canceled`
+  (*Unsupervised chunk workers*, below).
   `NX_DATA_MOVE_SLEEP_MS` throttles a move; it does not pause one, and the
   move worker clamps it to the registry's bounds (0 to 60,000 ms) before
   applying it.
+- *Unsupervised chunk workers* (nexus-qouqu.1.18). A cancelled CALL (the
+  progress deadline, a stop, an operator), a lost connection or a killed engine
+  leaves the chunk's `pg_background` worker running, with `statement_timeout`,
+  `lock_timeout` and `worker_timeout` 0. The move worker starts no CALL, for any
+  move, while such a worker or a busy coordinator exists, and reports each
+  waiting move `blocked: waiting for earlier chunk workers to exit`. Between
+  CALLs, and only while it holds the singleton lock (without it another live
+  engine may own them), it times every background worker of its own role and
+  database from when this process first sees it unsupervised: right after a
+  failed CALL, or at its first pass after a restart
+  (`event=data_move_prior_worker_found`). Past a fixed bound of 10 minutes,
+  twice the progress limit:
+  - the move whose chunk the worker runs, if open and not paused, needs an
+    operator (`event=data_move_needs_operator`, `step=prior_worker`); a move
+    that only waits behind it is not paged;
+  - the worker is ended with `pg_terminate_backend` only if it was waiting on a
+    lock (`wait_event_type` `Lock`, or a non-empty `pg_blocking_pids`) at two
+    looks in a row. A paused move's blocked worker is ended too: its open chunk
+    has committed nothing. A worker that is not waiting on a lock is working and
+    is never ended. `pg_background` handles SIGTERM as a query cancel, so chunk
+    SQL that traps `query_canceled` would survive the signal; the registered
+    templates are plain UPDATEs;
+  - a background worker that is no registered move's chunk is logged once
+    (`event=data_move_prior_worker_overdue`), never ended, and pages no move.
+
+  The page is lifted when the worker is gone and the move has completed another
+  chunk, or has none left, and when the move is paused, its runs complete or it
+  fails. `/v1/status` lists it in `data_moves_need_operator_moves` with `step:
+  prior_worker`, no next retry and a retry count that the page does not depend
+  on; resetting the count does not clear it. It is held in memory, so after a
+  restart a surviving worker is timed again from first sight.
 - *Order.* While the oldest open move is paused or backing off, the move
   worker takes the next open move, oldest `registered_at` first and `label`
   as the tiebreak. A move that must follow another is registered by a
@@ -939,8 +974,9 @@ the last committed batch"`. The shape has no state field, so `what` begins
 `working:`, `queued:` (an open move the worker has not reached),
 `blocked:` (no pg_background, a library role or the dml_utils install; an
 admin session that cannot see every row; no free background worker slot; a
-verification or `on_complete` that a later pass can clear; with the retry count, and "needs an operator" past the
-cap), `failed:` (with the reduced `failure`), `paused:` (with `paused_by`),
+verification or `on_complete` that a later pass can clear; earlier chunk
+workers still running; with the retry count, and "needs an operator" past the
+cap or while a chunk worker of its own is past its bound), `failed:` (with the reduced `failure`), `paused:` (with `paused_by`),
 `stalled:` or `runs complete:` (verification pending). `stalled:` is shown when
 a CALL has completed no chunk for `NX_DATA_MOVE_STALL_MINUTES` (default 15,
 clamped to 1 to 1,440; a value that is not a whole number gives the default).
@@ -950,8 +986,10 @@ cancels nothing, and an operator ends a dead CALL with `pg_cancel_backend` on
 the pid the engine logs, after which the worker retries it. `/v1/status` is
 unauthenticated, so an entry carries the move's label, a fixed class, the
 SQLSTATE where there is one, "retry N" and "needs an operator", and a few fixed
-phrases that name a role or a changeset (a missing library role, a library
-checksum failure's changeset). It never carries a tenant id, a leaf, a run
+phrases that say what a move waits for or what happened (a background worker
+slot, earlier chunk workers, a background worker that exited before it started)
+or name a role or a changeset (a missing library role, a library checksum
+failure's changeset). It never carries a tenant id, a leaf, a run
 label, a backend pid or PostgreSQL's message text; `MoveReasons.publicForm`
 reduces each reason to that. The full text is in the engine log
 (`event=data_move_blocked`, `data_move_failed`, `data_move_call`) and, for a
@@ -1342,7 +1380,10 @@ launcher that upstream does not test.
   next boot resumes the label at the first unprocessed chunk.
 - **No free background worker slot**, before or at launch: transient; boot_work
   reports `blocked: waiting for a background worker slot`, and the move worker
-  retries on its next pass.
+  retries on its next pass. A worker that exits before it starts raises the same
+  SQLSTATE 53000 with another message; it counts a transient retry and is
+  reported `a background worker exited before it started`.
+- **A chunk worker outlives its CALL**: *Unsupervised chunk workers*, above.
 - **Diagnosis**: `SELECT * FROM dml_utils.migration_run_summary(...)`,
   `dml_utils.migration_errors`, and the engine log's
   `event=data_move_*` lines.
@@ -1730,3 +1771,4 @@ the first registered move.
 - 2026-12-05: one role, empty store (RDR-229 P4.0, Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): the walk's `nexus.data_move_complete_on_empty` (`vectors-087`, not on develop, edited in place) and the worker prove emptiness from storage where the read guard is false. A function change inside the one recorded exception, its scope still the `rdr229-stamp-%` moves; no new function, policy, changeset or rule 4 entry. The proof differs from the ruling's wording ("a policy or a SECURITY DEFINER function") for the reason in the walk paragraph. A store emptied by deletes is held until a vacuum.
 - 2026-12-05: fix round r2 (nexus-p2m1x.34): the walk paragraph's evidence and cause wording follow the code (a narrowed read is decided by storage blocks, not rows); the storage proof answers UNKNOWN for a view and a deeper tree than it reads; the worker's emptiness probe is bounded (lock_timeout 5 s, statement_timeout 60 s) as the walk's step is. No decision changed.
 - 2026-12-13: wording to reviewed code (grant 3; RDR-229 P4.1, nexus-p2m1x.35, review M12): the `on_complete` `lock_timeout` of min(5 s, `statement_timeout_ms` / 2) has one exception. A bounded chunk-family move with an `on_complete` waits at most 900 ms, under `deadlock_timeout`, as the label-keyed drop moves already did. Stamp and id-twin validation moves (`rdr229-stamp-`, `rdr229-fkvalidate-`, re-runs included), unbounded moves and moves with no `on_complete` keep the old wait (`VerifyingFinisher.lockTimeoutMs`, `ChunkFamily.isStampOrValidation`).
+- 2026-12-29: wording to reviewed code (grant 3), nexus-qouqu.1.18: *Unsupervised chunk workers* is added (the bound on a `pg_background` chunk worker no CALL supervises, what ends it and what pages), the third route into "needs an operator" with step `prior_worker`, what a cancel leaves running (Pause, which had left it to Step 4), the public reasons for earlier chunk workers and for a worker that exited at its start, and the failure list.

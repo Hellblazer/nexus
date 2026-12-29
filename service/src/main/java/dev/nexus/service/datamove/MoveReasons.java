@@ -229,12 +229,14 @@ final class MoveReasons {
         if (lower.startsWith("waiting for prior workers")) {   // the run label that follows stays in the log
             return "waiting for earlier chunk workers to exit";
         }
-        // a CALL's two launch failures share SQLSTATE 53000 (nexus-qouqu.1.18): no slot given, or a worker that died at its start
+        // a CALL's two launch failures share SQLSTATE 53000 (nexus-qouqu.1.18): no slot given, or a worker that died at its
+        // start. pg_background's messages are untranslated; the severity word before them follows lc_messages, so is not read
+        boolean launch = lower.contains("raised sqlstate=53000:");
         if (lower.contains("waiting for a background worker slot")
-            || lower.contains("raised sqlstate=53000: error: could not register background process")) {
+            || launch && lower.contains("could not register background process")) {
             return "waiting for a background worker slot";
         }
-        if (lower.contains("raised sqlstate=53000: error: could not start background process")) {
+        if (launch && lower.contains("could not start background process")) {
             return "a background worker exited before it started";
         }
         if (role.find()) {

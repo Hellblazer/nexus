@@ -1,0 +1,14 @@
+{
+  "boot_work": [
+    {
+      "id": "data-move:rdr229-swap-chunks",
+      "what": "working: rdr229-swap-chunks, retrying after being blocked since 2026-12-29T16:00:00Z",
+      "done": 4,
+      "total": 20,
+      "unit": "chunks"
+    }
+  ],
+  "data_moves_need_operator": false,
+  "data_moves_need_operator_labels": [],
+  "data_moves_need_operator_moves": []
+}

@@ -286,6 +286,35 @@ def test_a_move_that_needs_an_operator_fails_at_once() -> None:
     assert "rdr229-stamp-chunks" in str(err.value) and "nx doctor" in str(err.value) and w.t == 0.0
 
 
+def _engine_status(name: str) -> dict:
+    """A status body of the shape the engine's own test pins (``PriorWorkerBoundIntegrationTest``), under a closed boot floor."""
+    return {"boot_floor": CLOSED, **json.loads((FIXTURE.parent / name).read_text())}
+
+
+def test_a_chunk_worker_past_its_bound_fails_the_wait_and_says_what_it_is() -> None:
+    """nexus-qouqu.1.18: not a move that "has failed repeatedly": it has one retry and a worker that will not finish."""
+    w = World(lambda w, t: _engine_status("overdue.json"))
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    text = str(err.value)
+    assert "rdr229-swap-chunks" in text and "chunk worker" in text and "nx doctor" in text
+    assert "failed repeatedly" not in text
+
+
+def test_the_wait_proceeds_once_the_engine_no_longer_lists_the_move() -> None:
+    """nexus-qouqu.1.18: a move that is advancing again leaves the need-operator list, and the wait runs on to the end."""
+    def status(w: World, t: float) -> dict:
+        if t < 60.0:
+            body = _engine_status("recovered.json")
+            body["boot_work"][0]["done"] += int(t // 5)
+            return body
+        return {"boot_floor": OPEN, "boot_work": []}
+
+    w = World(status)
+    w.run()
+    assert w.t >= 60.0
+
+
 def test_the_overall_ceiling_ends_a_wait_that_keeps_advancing() -> None:
     w = World(_progressing(duration_s=10**9, chunk_s=4.0, total=10**9))
     with pytest.raises(DataMoveWaitError) as err:

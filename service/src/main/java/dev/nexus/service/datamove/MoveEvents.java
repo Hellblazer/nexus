@@ -32,8 +32,12 @@ import org.slf4j.LoggerFactory;
  *       {@value MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM} after {@link MoveRetryPolicy#AUTOVACUUM_CEILING} of them in a row;</li>
  *   <li>{@code data_move_waiting_for_prior_workers label= run= blockers=}: INFO, each pass that cannot CALL because a
  *       coordinator or background worker of an earlier CALL is still alive; {@code blockers} is their pids, types and ages;</li>
- *   <li>{@code data_move_prior_worker_terminated label= pid= age_s= bound_ms= exited=}: WARN, when a chunk worker of an earlier
- *       CALL outlived its bound and was terminated ({@link PriorWorkers}); the move also needs an operator;</li>
+ *   <li>{@code data_move_prior_worker_found label= pid= lock_waiting=}: INFO, once per background worker the engine finds with
+ *       no CALL supervising it ({@link PriorWorkerSweep}); {@code label} is {@code -} for one that is no registered move's chunk;</li>
+ *   <li>{@code data_move_prior_worker_terminated label= pid= unsupervised_s= bound_ms= paused= exited=}: WARN, when a chunk
+ *       worker waiting on a lock past its bound was terminated;</li>
+ *   <li>{@code data_move_prior_worker_overdue pid= unsupervised_s= bound_ms= lock_waiting=}: WARN, once per background worker
+ *       past the bound that is no registered move's chunk; it is left running;</li>
  *   <li>{@code data_move_failed label= stage= tenant= sqlstate= error=}: the transition to failed, for good;</li>
  *   <li>{@code data_move_completed label= on_complete=}: the move is complete in the registry;</li>
  *   <li>{@code data_move_verification_failed label= found=}: a detail line, not a transition. Every verification ran and
@@ -101,9 +105,19 @@ final class MoveEvents {
             value(run), value(blockers));
     }
 
-    static void priorWorkerTerminated(String label, int pid, long ageSeconds, long boundMs, boolean exited) {
-        log.warn("event=data_move_prior_worker_terminated label=\"{}\" pid={} age_s={} bound_ms={} exited={}", value(label),
-            pid, ageSeconds, boundMs, exited);
+    static void priorWorkerFound(String label, int pid, boolean lockWaiting) {
+        log.info("event=data_move_prior_worker_found label=\"{}\" pid={} lock_waiting={}", value(label), pid, lockWaiting);
+    }
+
+    static void priorWorkerTerminated(String label, int pid, long unsupervisedSeconds, long boundMs, boolean paused,
+                                      boolean exited) {
+        log.warn("event=data_move_prior_worker_terminated label=\"{}\" pid={} unsupervised_s={} bound_ms={} paused={} exited={}",
+            value(label), pid, unsupervisedSeconds, boundMs, paused, exited);
+    }
+
+    static void priorWorkerOverdue(int pid, long unsupervisedSeconds, long boundMs, boolean lockWaiting) {
+        log.warn("event=data_move_prior_worker_overdue pid={} unsupervised_s={} bound_ms={} lock_waiting={}", pid,
+            unsupervisedSeconds, boundMs, lockWaiting);
     }
 
     static void blockedByAutovacuum(String label, String step, String pids, String relations) {

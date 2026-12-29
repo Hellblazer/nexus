@@ -12,8 +12,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * The worker's in-memory view of its moves, fed on the admin connection and read by boot_work and the nx doctor line. One
@@ -50,10 +52,13 @@ public final class MoveStates implements MoveReporter {
     /** The moves whose needs-an-operator page this process has logged, so the worker's and the sampler's never double up. */
     private final java.util.Set<String> announced = ConcurrentHashMap.newKeySet();
     /**
-     * The moves a background worker of an earlier CALL held past its bound, with that bound in ms (nexus-qouqu.1.18). Such a
-     * move needs an operator through its retries, until it is paused, failed, runs complete or is forgotten.
+     * The moves a chunk worker of an earlier CALL held past its bound (nexus-qouqu.1.18). Kept apart from {@link State}, which
+     * says what failed passes mean: this is lifted by the move advancing again, not by a retry count.
      */
-    private final Map<String, Integer> overdueWorkers = new ConcurrentHashMap<>();
+    private final Map<String, Overdue> overdueWorkers = new ConcurrentHashMap<>();
+
+    /** The bound missed, the move's done chunks when first marked, and its overdue workers still alive. */
+    private record Overdue(int boundMs, long doneAtMark, Set<String> live) { }
 
     public MoveStates(Clock clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -63,10 +68,7 @@ public final class MoveStates implements MoveReporter {
         if (kind == Kind.FAILED || kind == Kind.PAUSED || kind == Kind.RUNS_COMPLETE) {
             overdueWorkers.remove(label);
         }
-        Integer overdueBound = overdueWorkers.get(label);
-        String masked = SecretMask.mask(maskable);
-        String reason = overdueBound != null && kind == Kind.BLOCKED && !masked.endsWith(NEEDS_OPERATOR)
-            ? masked + NEEDS_OPERATOR : masked;
+        String reason = SecretMask.mask(maskable);
         State old = byLabel.get(label);
         Instant now = clock.instant();
         // the time moves only when the kind or the reason does: a move that stays blocked keeps the time it first was
@@ -95,31 +97,49 @@ public final class MoveStates implements MoveReporter {
             bound = old.boundMs();
             builds = old.terminatesIndexBuilds();
         }
-        if (overdueBound != null) {
-            needs = true;
-            step = step != null ? step : MoveRetryPolicy.step(FailureHandler.Stage.CALL);
-            bound = bound != FailureHandler.PageInfo.NO_BOUND ? bound : overdueBound;
-        }
         byLabel.put(label, new State(label, kind, reason, pausedBy, since, now, firstBlocked, needs, step, bound, builds));
     }
 
-    private static final String NEEDS_OPERATOR = "; needs an operator";
+    /**
+     * A chunk worker of an earlier CALL of this move is past its bound.
+     *
+     * @param done the move's done chunks now
+     * @return true when the move was not marked already, so the caller logs the page once
+     */
+    boolean workerOverdue(String label, String worker, int boundMs, long done) {
+        boolean[] first = {false};
+        overdueWorkers.compute(label, (k, o) -> {
+            first[0] = o == null;
+            Set<String> live = o == null ? new HashSet<>() : new HashSet<>(o.live());
+            live.add(worker);
+            return new Overdue(boundMs, o == null ? done : o.doneAtMark(), Set.copyOf(live));
+        });
+        return first[0];
+    }
+
+    /** The background workers alive now: any other overdue worker has gone. */
+    void priorWorkersPresent(Set<String> alive) {
+        overdueWorkers.replaceAll((k, o) -> alive.containsAll(o.live()) ? o
+            : new Overdue(o.boundMs(), o.doneAtMark(), o.live().stream().filter(alive::contains).collect(Collectors.toUnmodifiableSet())));
+    }
 
     /**
-     * A background worker of an earlier CALL of this move outlived {@code boundMs}. A blocked state says so at once. Its
-     * times stay: the retry delay runs from {@code updatedAt}, and a page is not a report of a pass.
+     * Lifts the mark of a move whose overdue workers have gone and which has completed a chunk since it was marked, or has
+     * none left to complete.
      */
-    void workerOverdue(String label, int boundMs) {
-        overdueWorkers.put(label, boundMs);
-        byLabel.computeIfPresent(label, (k, s) -> s.kind() != Kind.BLOCKED ? s : new State(label, s.kind(),
-            s.reason().endsWith(NEEDS_OPERATOR) ? s.reason() : s.reason() + NEEDS_OPERATOR, s.pausedBy(), s.since(),
-            s.updatedAt(), s.firstBlockedAt(), true,
-            s.step() != null ? s.step() : MoveRetryPolicy.step(FailureHandler.Stage.CALL),
-            s.boundMs() != FailureHandler.PageInfo.NO_BOUND ? s.boundMs() : boundMs, s.terminatesIndexBuilds()));
+    void recovered(String label, long done, long total) {
+        overdueWorkers.computeIfPresent(label, (k, o) ->
+            o.live().isEmpty() && (done > o.doneAtMark() || total > 0 && done >= total) ? null : o);
     }
 
     boolean hasOverdueWorker(String label) {
         return overdueWorkers.containsKey(label);
+    }
+
+    /** The bound the move's overdue worker missed, if the move is marked. */
+    OptionalInt overdueBoundMs(String label) {
+        Overdue o = overdueWorkers.get(label);
+        return o == null ? OptionalInt.empty() : OptionalInt.of(o.boundMs());
     }
 
     @Override

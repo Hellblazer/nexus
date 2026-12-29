@@ -21,6 +21,10 @@ The engine's move worker reports each open or failed data move as a ``/v1/status
   row whatever state its entry shows, naming the label, the step and bound it missed (a bound only for a lock or statement
   timeout), its last attempt and its next retry (or that a retry is running now). The move keeps retrying; the row says a person should look. An engine without the field shows such a move as the plain
   ``blocked:`` row it always did.
+* The list's third kind has step ``prior_worker``: a background worker running one of the move's chunks, left by an earlier
+  attempt, is past the engine's bound (``PriorWorkerSweep``). The move did not fail again and does not retry while the worker
+  lives, so the row names no failure count, no last or next attempt and no retry reset; the engine ends the worker only if it
+  waits on a lock, and drops the move from the list once the worker is gone and another chunk has committed.
 * ``stalled:``: a CALL that has completed no chunk for a long time; a warning, since a slow chunk looks the same.
 * ``paused:``: an operator holds the move; a note, never red.
 * ``working:``, ``queued:``, ``runs complete:``: no row of their own; the summary row counts them.
@@ -78,6 +82,8 @@ SUMMARY_LABEL = "Data moves"
 WAITING_FOR_BUILDS = "waiting_for_builds"
 #: The same wait once it has gone on past six hours (``MoveReasons.WAITING_FOR_BUILDS_OVERDUE``).
 WAITING_FOR_BUILDS_OVERDUE = "waiting_for_builds_overdue"
+#: ``step`` of a need-operator item that stands for an overdue chunk worker (``PriorWorkerSweep.STEP``).
+PRIOR_WORKER_STEP = "prior_worker"
 #: ``reason_class`` of a ``blocked:`` entry whose move waits for the pg_background extension to be installed (``MoveReasons.MISSING_PREREQUISITE``).
 MISSING_PREREQUISITE = "missing_prerequisite"
 
@@ -141,6 +147,8 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
     """The red row for a move in the needs-an-operator state: the label, the step and bound it missed, when it last ran and
     when it runs next (or that a retry is running now)."""
     retries, bound = _int(info.get("retries")), _int(info.get("bound_ms"))
+    if info.get("step") == PRIOR_WORKER_STEP:
+        return _overdue_worker_row(label, bound, entry)
     sqlstate = info.get("sqlstate") if isinstance(info.get("sqlstate"), str) else None
     step = info.get("step") if isinstance(info.get("step"), str) and info.get("step") else None
     builds = info.get("terminates_index_builds") is True
@@ -196,6 +204,22 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
                 "index builds again, so fix the cause first (raise the bound, or let the builds finish); then: " + reset
                 if builds else reset
             ),
+        ],
+    )
+
+
+def _overdue_worker_row(label: str, bound: int | None, entry: dict[str, Any]) -> HealthResult:
+    """The red row for a move held by a chunk worker past its bound: nothing to reset, and nothing retries while it lives."""
+    past = f"its {bound} ms bound" if bound is not None else "its bound"
+    return HealthResult(
+        label=f"Data move {label}", ok=False,
+        detail=(f"needs an operator: a chunk worker left by an earlier attempt of {label} is still running past {past}; "
+                "the move waits for it" + _counts(entry)),
+        fix_suggestions=[
+            "The engine ends such a worker by itself only when it is waiting on a lock. One that is working is left to "
+            "finish, and the move goes on by itself once it has; nothing committed is lost. The engine log has the worker's "
+            "pid (event=data_move_prior_worker_found) and the page (event=data_move_needs_operator); "
+            "pg_blocking_pids(<pid>) names what it waits for.",
         ],
     )
 

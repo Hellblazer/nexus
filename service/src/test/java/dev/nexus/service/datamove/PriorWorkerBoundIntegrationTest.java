@@ -2,69 +2,38 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
-import dev.nexus.service.BootWorkRegistry;
-import org.jooq.Field;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jooq.impl.DSL;
-import org.jooq.impl.SQLDataType;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
 
-import java.sql.Connection;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.jooq.impl.DSL.table;
 
 /**
- * nexus-qouqu.1.18: the progress deadline cancels the CALL, but the pg_background chunk worker it launched keeps waiting on
- * whatever holds its target (statement_timeout, lock_timeout and worker_timeout are 0 in it) and nothing else starts while it
- * lives. The worker bounds it, says what it waits for, and marks the move as needing an operator. A real chunk worker on the
- * pg_background image, blocked on row locks held by another session.
+ * nexus-qouqu.1.18: the progress deadline cancels the CALL, but the pg_background chunk worker it launched keeps running
+ * (statement_timeout, lock_timeout and worker_timeout are 0 in it) and nothing else starts while it lives. Past the bound,
+ * measured from when no CALL supervises it, the engine pages the move that owns it, and ends it only if it is waiting on a
+ * lock. The page goes once the worker is gone and the move has completed another chunk.
  */
-class PriorWorkerBoundIntegrationTest extends DataMoveIntegrationBase {
+class PriorWorkerBoundIntegrationTest extends PriorWorkerTestBase {
 
-    private static final Field<Integer> PID = DSL.field(DSL.name("pid"), Integer.class);
-    private static final Field<String> QUERY = DSL.field(DSL.name("query"), String.class);
-    private static final Field<String> BACKEND_TYPE = DSL.field(DSL.name("backend_type"), String.class);
-    private static final int ROWS = 100_000;
-
-    private Connection holder;
-    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
-    private Logger root;
-
-    @BeforeEach
-    void captureLog() {
-        root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
-        logs.list.clear();
-        logs.start();
-        root.addAppender(logs);
-    }
-
-    @AfterEach
-    void releaseAndDetach() throws Exception {
-        root.detachAppender(logs);
-        logs.stop();
-        if (holder != null) {
-            holder.rollback();
-            holder.close();
-            holder = null;
-        }
-    }
+    private static final String SLOW = "slow-stamp-template.sql";
 
     @Test
-    void aChunkWorkerTheDeadlineLeftBehindIsEndedWithinItsBound_andTheRunStillCompletesOnce() throws Exception {
+    void aWorkerBlockedPastTheBound_isEnded_andThePageGoesOnceTheMoveAdvances() throws Exception {
         String label = "m-held";
-        register(label, "plain_rows", 25_000, 0);
-        var clock = new DataMoveFailureIntegrationTest.MutableClock();
-        var w = worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock),
-            MoveFinisher.RUNS_ONLY, true, clock);
-        w.progressLimit = Duration.ofSeconds(2);
+        register(label, "plain_rows", 5_000, 0, SLOW);
+        var w = quickDeadlineWorker();
         w.priorWorkerBound = Duration.ofSeconds(25);
         var calls = new AtomicInteger();
         w.beforeCallHook = calls::incrementAndGet;
@@ -72,120 +41,160 @@ class PriorWorkerBoundIntegrationTest extends DataMoveIntegrationBase {
 
         w.runCycle();   // the deadline cancels the CALL
         var survivors = chunkWorkers();
-        assertThat(survivors).as("the chunk worker outlives its cancelled CALL").hasSize(1);
+        assertThat(survivors).as("the chunk worker outlives its cancelled CALL: %s %s", w.states().state(label), events("data_move_failed")).hasSize(1);
         int survivor = survivors.get(0);
 
-        clock.advance(Duration.ofMinutes(1));
-        w.runCycle();   // the worker is still inside its bound: the move waits for it
-        assertThat(chunkWorkers()).containsExactly(survivor);
+        w.runCycle();   // inside its bound: the move waits for it
+        assertThat(alive(survivor)).isTrue();
         assertThat(calls.get()).as("no CALL while a chunk worker lives").isOne();
-        var waiting = w.states().state(label).orElseThrow();
-        assertThat(waiting.kind()).isEqualTo(MoveStates.Kind.BLOCKED);
-        assertThat(MoveReasons.publicForm(waiting.reason())).isEqualTo("waiting for earlier chunk workers to exit");
-        assertThat(waiting.needsOperator()).isFalse();
-        assertThat(events("data_move_waiting_for_prior_workers")).isNotEmpty()
-            .allSatisfy(m -> assertThat(m).contains("label=\"m-held\"").contains("pid=" + survivor));
+        assertThat(listed(status(w, clock))).isEmpty();
 
         awaitWorkerAge(survivor, w.priorWorkerBound);
         clock.advance(Duration.ofMinutes(5));
-        w.runCycle();   // over the bound, with the lock still held: the worker is ended and the next CALL starts
-        assertThat(chunkWorkers()).as("the worker is gone while the lock is still held").doesNotContain(survivor);
+        w.runCycle();   // past the bound and waiting on a lock: ended, and the next CALL starts and blocks the same way
+        assertThat(alive(survivor)).as("the blocked worker is ended while the lock is still held").isFalse();
         assertThat(calls.get()).isEqualTo(2);
         assertThat(events("data_move_prior_worker_terminated")).singleElement()
             .satisfies(m -> assertThat(m).contains("pid=" + survivor).contains("exited=true"));
         assertThat(events("data_move_needs_operator")).singleElement()
-            .satisfies(m -> assertThat(m).contains("label=\"m-held\"").contains("bound_ms=25000"));
-        var escalated = w.states().state(label).orElseThrow();
-        assertThat(escalated.needsOperator()).as("the latch survives the next CALL's own failure").isTrue();
-        assertThat(MoveReasons.publicForm(escalated.reason())).endsWith("; needs an operator");
-        var registry = new BootWorkRegistry(clock);
-        try (var status = new MoveBootWork(registry, w.states(), adminConnection, WORKER_NAME + "-bootwork", clock,
-                Duration.ofMinutes(15))) {
-            assertThat(status.publish()).isOne();   // what /v1/status reads; close withdraws it
-            assertThat(registry.snapshot()).singleElement()
-                .satisfies(e -> assertThat(e.what()).contains("needs an operator"));
-            assertThat(registry.dataMovesNeedOperator()).singleElement()
-                .satisfies(n -> assertThat(n.label()).isEqualTo(label));
-        }
+            .satisfies(m -> assertThat(m).contains("label=\"m-held\"").contains("step=prior_worker"));
+        JsonNode paged = status(w, clock);
+        assertThat(listed(paged)).containsExactly(label);
+        assertThat(what(paged, label)).contains("needs an operator");
 
-        holder.rollback();   // the second CALL's worker, still waiting, commits its chunk after its CALL was retired
+        release();   // the second CALL's worker commits its chunk
+        awaitNoChunkWorkers();
+        w.progressLimit = Duration.ofMinutes(5);
+        clock.advance(Duration.ofMinutes(20));
+        CompletableFuture<Integer> healthy = CompletableFuture.supplyAsync(w::runCycle);
         long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-        while (!chunkWorkers().isEmpty()) {
-            assertThat(System.nanoTime()).as("the released worker never exited").isLessThan(deadline);
-            Thread.sleep(100);
+        while (w.states().call(label).isEmpty() || progress(label).done() < 3) {
+            assertThat(System.nanoTime()).as("the next CALL never completed a chunk").isLessThan(deadline);
+            Thread.sleep(50);
         }
+        JsonNode recovered = status(w, clock);
+        assertThat(DataMoveRuns.activeRun(ctx(), label).completedAt()).as("the move still has chunks left").isNull();
+        assertThat(listed(recovered)).as("a move that is advancing again no longer needs an operator").isEmpty();
+        assertThat(recovered.get("data_moves_need_operator").asBoolean()).isFalse();
+        assertThat(what(recovered, label)).doesNotContain("needs an operator");
+        healthy.get();
+
+        var run = DataMoveRuns.activeRun(ctx(), label);
+        assertThat(run.completedAt()).isNotNull();
+        assertThat(run.done()).isEqualTo(run.total()).isEqualTo(20);
+        assertThat(DataMoveRuns.reconciled(ctx(), run.runId())).as("boundaries and affected rows agree").isTrue();
+        assertEveryRowMovedOnce("plain_rows", ROWS);
+        // the entry the client and nx doctor read is the shape of the fixtures their tests are written against
+        assertShape(paged, "overdue.json");
+        assertThat(recovered.get("data_moves_need_operator_moves")).isEmpty();
+    }
+
+    @Test
+    void aSlowWorkingChunkPastTheBound_isPagedNeverKilled_andOnlyItsOwnMove() throws Exception {
+        register("m-slow", "plain_rows", ROWS, 0, "sleeping-stamp-template.sql");   // one chunk, twenty seconds of work
+        register("m-behind", "tenant_rows", 50, 0);
+        var w = quickDeadlineWorker();
+        w.priorWorkerBound = Duration.ofSeconds(8);
+
+        w.runCycle();
+        var survivors = chunkWorkers();
+        assertThat(survivors).hasSize(1);
+        int survivor = survivors.get(0);
+
+        awaitWorkerAge(survivor, w.priorWorkerBound);   // past it by the database's clock too
+        clock.advance(Duration.ofMinutes(5));
+        w.runCycle();
+        w.runCycle();
+
+        assertThat(alive(survivor)).as("a chunk that is working is never ended").isTrue();
+        assertThat(events("data_move_prior_worker_terminated")).isEmpty();
+        JsonNode paged = status(w, clock);
+        assertThat(listed(paged)).as("the move that owns the worker, not the one waiting behind it").containsExactly("m-slow");
+        assertThat(what(paged, "m-behind")).doesNotContain("needs an operator");
+
+        awaitNoChunkWorkers();   // it commits
         w.progressLimit = Duration.ofMinutes(5);
         clock.advance(Duration.ofMinutes(20));
         w.runCycle();
 
-        var run = DataMoveRuns.activeRun(ctx(), label);
-        assertThat(run.completedAt()).isNotNull();
-        assertThat(run.done()).isEqualTo(run.total()).isEqualTo(4);
-        assertThat(DataMoveRuns.reconciled(ctx(), run.runId())).as("boundaries and affected rows agree").isTrue();
+        assertThat(DataMoveRuns.activeRun(ctx(), "m-slow").completedAt()).isNotNull();
         assertEveryRowMovedOnce("plain_rows", ROWS);
+        assertThat(listed(status(w, clock))).isEmpty();
     }
 
     @Test
-    void anOverdueBackgroundWorkerThatIsNotAChunkOfAMoveIsNeverEnded_butPagesTheWaitingMove() throws Exception {
-        String label = "m-other";
-        register(label, "plain_rows", 50_000, 0);
-        var w = worker(resetInstaller(), 0);
-        w.priorWorkerBound = Duration.ofMillis(1);
+    void afterARestart_theSurvivingWorkerIsFoundBoundedAndLogged() throws Exception {
+        String label = "m-restart";
+        register(label, "plain_rows", 25_000, 0);
+        holdRows();
+        quickDeadlineWorker().runCycle();
+        var survivors = chunkWorkers();
+        assertThat(survivors).hasSize(1);
+        int survivor = survivors.get(0);
+
+        var restarted = quickDeadlineWorker();   // nothing in memory: the row and pg_stat_activity are all it has
         var calls = new AtomicInteger();
-        w.beforeCallHook = calls::incrementAndGet;
-        int free = MovePreflight.freeWorkerSlots(ctx());
-        try (var connection = adminPool.getConnection()) {
-            var admin = DSL.using(connection, org.jooq.SQLDialect.POSTGRES);
-            var lock = admin.select(DSL.function("pg_advisory_xact_lock", Object.class, DSL.val(6721905L)));
-            connection.setAutoCommit(false);
-            try {
-                lock.fetch();
-                admin.select(DSL.function(DSL.name("public", "pg_background_launch"), Object.class,
-                    DSL.val(admin.renderInlined(lock)), DSL.val(0), DSL.val("unrelated"))).fetch();
-                awaitFreeSlots(free - 1);
+        restarted.beforeCallHook = calls::incrementAndGet;
+        clock.advance(Duration.ofMinutes(1));
+        restarted.runCycle();
 
-                w.runCycle();
+        assertThat(events("data_move_prior_worker_found")).anySatisfy(m -> assertThat(m).contains("pid=" + survivor));
+        assertThat(events("data_move_waiting_for_prior_workers")).anySatisfy(m -> assertThat(m).contains("pid=" + survivor));
+        assertThat(what(status(restarted, clock), label)).startsWith("blocked: m-restart: waiting for earlier chunk workers to exit");
+        assertThat(alive(survivor)).as("the bound starts when this engine first sees it").isTrue();
 
-                assertThat(MovePreflight.freeWorkerSlots(ctx())).as("an unrelated worker keeps its slot").isEqualTo(free - 1);
-                assertThat(events("data_move_prior_worker_terminated")).isEmpty();
-                assertThat(calls.get()).isZero();
-                var state = w.states().state(label).orElseThrow();
-                assertThat(state.needsOperator()).isTrue();
-                assertThat(MoveReasons.publicForm(state.reason()))
-                    .isEqualTo("waiting for earlier chunk workers to exit; needs an operator");
-                assertThat(events("data_move_needs_operator")).singleElement();
-            } finally {
-                connection.rollback();
-                awaitFreeSlots(free);
-            }
+        clock.advance(Duration.ofMinutes(11));
+        restarted.runCycle();
+
+        assertThat(alive(survivor)).isFalse();
+        assertThat(events("data_move_prior_worker_terminated")).anySatisfy(m -> assertThat(m).contains("pid=" + survivor));
+    }
+
+    @Test
+    void aBlockedWorkerOfAPausedMoveIsEnded_andThePausedMoveIsNotPaged() throws Exception {
+        String label = "m-paused";
+        register(label, "plain_rows", 25_000, 0);
+        var w = quickDeadlineWorker();
+        holdRows();
+        w.runCycle();
+        var survivors = chunkWorkers();
+        assertThat(survivors).hasSize(1);
+        int survivor = survivors.get(0);
+        ctx().update(table("nexus", "data_moves"))
+            .set(DSL.field(DSL.name("paused_at"), OffsetDateTime.class), OffsetDateTime.now())
+            .set(DSL.field(DSL.name("paused_by"), String.class), "test")
+            .where(DSL.field(DSL.name("label"), String.class).eq(label)).execute();
+
+        clock.advance(Duration.ofMinutes(1));
+        w.runCycle();
+        clock.advance(Duration.ofMinutes(11));
+        w.runCycle();
+
+        assertThat(alive(survivor)).as("its chunk had committed nothing: ending it loses no work").isFalse();
+        assertThat(events("data_move_prior_worker_terminated")).singleElement()
+            .satisfies(m -> assertThat(m).contains("paused=true"));
+        assertThat(listed(status(w, clock))).isEmpty();
+    }
+
+    /** The status body's need-operator entry has the keys and value types of {@code tests/fixtures/.../<fixture>}. */
+    private static void assertShape(JsonNode real, String fixture) throws Exception {
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isDirectory(root.resolve("service/src/main/java"))) {
+            root = root.getParent();
         }
-    }
-
-    /** Locks every row of the driving table from a session of its own, so each chunk's UPDATE waits. */
-    private void holdRows() throws Exception {
-        holder = pg.createConnection("");
-        holder.setAutoCommit(false);
-        DSL.using(holder, org.jooq.SQLDialect.POSTGRES).selectOne().from(table("dm_test", "plain_rows")).forUpdate().fetch();
-    }
-
-    private List<Integer> chunkWorkers() {
-        return ctx().select(PID).from(table("pg_catalog", "pg_stat_activity"))
-            .where(QUERY.contains("dml_utils_lib.process_migration_chunk("))
-            .and(BACKEND_TYPE.eq("pg_background")).fetch(PID);
-    }
-
-    private void awaitWorkerAge(int pid, Duration age) throws InterruptedException {
-        var started = DSL.field(DSL.name("backend_start"), SQLDataType.TIMESTAMPWITHTIMEZONE);
-        var row = ctx().select(started, DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE))
-            .from(table("pg_catalog", "pg_stat_activity")).where(PID.eq(pid)).fetchSingle();
-        long waitMs = age.toMillis() - Duration.between(row.value1(), row.value2()).toMillis();
-        if (waitMs > 0) {
-            Thread.sleep(waitMs + 500);
+        assertThat(root).isNotNull();
+        JsonNode pinned = new ObjectMapper().readTree(Files.readString(
+            root.resolve("tests/fixtures/data_moves_need_operator_status").resolve(fixture)));
+        JsonNode r = real.get("data_moves_need_operator_moves").get(0);
+        JsonNode f = pinned.get("data_moves_need_operator_moves").get(0);
+        List<String> realKeys = new ArrayList<>();
+        r.fieldNames().forEachRemaining(realKeys::add);
+        List<String> pinnedKeys = new ArrayList<>();
+        f.fieldNames().forEachRemaining(pinnedKeys::add);
+        assertThat(realKeys).containsExactlyInAnyOrderElementsOf(pinnedKeys);
+        for (String key : pinnedKeys) {
+            assertThat(r.get(key).getNodeType()).as("the type of " + key).isEqualTo(f.get(key).getNodeType());
         }
-    }
-
-    private List<String> events(String event) {
-        return List.copyOf(logs.list).stream().map(ILoggingEvent::getFormattedMessage)
-            .filter(m -> m.startsWith("event=" + event + " ")).toList();
+        assertThat(r.get("step").asText()).isEqualTo(f.get("step").asText());
     }
 }

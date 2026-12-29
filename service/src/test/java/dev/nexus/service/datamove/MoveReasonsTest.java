@@ -92,6 +92,9 @@ class MoveReasonsTest {
             .isEqualTo("retry 1: waiting for a background worker slot");
         assertThat(MoveReasons.publicForm(raised + "could not start background process Hint: More details may be available"))
             .isEqualTo("retry 1: a background worker exited before it started");
+        // the severity word follows the server's lc_messages; pg_background's own message does not
+        assertThat(MoveReasons.publicForm("retry 1, last x: run m raised sqlstate=53000: FEHLER: could not start background process"))
+            .endsWith("a background worker exited before it started");
     }
 
     // nexus-p2m1x.27 row 23: the name-key drop's deferral reads as a wait, not as an unknown failure

@@ -86,28 +86,40 @@ class MoveStatesNeedsOperatorTest {
         }
     }
 
-    /** nexus-qouqu.1.18: the page of a worker past its bound outlives later reports that carry no page of their own. */
+    /** nexus-qouqu.1.18: the mark of an overdue worker stands until that worker has gone and the move has advanced. */
     @Test
-    void anOverdueWorkersPage_staysThroughRetries_untilTheMoveIsPausedOrForgotten() {
+    void anOverdueWorkersMark_needsTheWorkerGoneAndAChunkDone_andLeavesTheFailurePageAlone() {
         states.blocked(MOVE, "waiting");
-        states.workerOverdue("m", 600_000);
-        assertThat(state().reason()).isEqualTo("waiting; needs an operator");
-        assertThat(state().needsOperator()).isTrue();
-        assertThat(state().step()).isEqualTo("call");
-        assertThat(state().boundMs()).isEqualTo(600_000);
+        assertThat(states.workerOverdue("m", "7@t", 600_000, 3)).isTrue();
+        assertThat(states.workerOverdue("m", "7@t", 600_000, 4)).as("marked once, the first count kept").isFalse();
+        assertThat(state().needsOperator()).as("the failure page is a separate thing").isFalse();
 
+        states.recovered("m", 5, 10);
+        assertThat(states.hasOverdueWorker("m")).as("advancing, but the worker still lives").isTrue();
+        states.priorWorkersPresent(java.util.Set.of("8@t"));
+        states.recovered("m", 3, 10);
+        assertThat(states.hasOverdueWorker("m")).as("gone, but no chunk since").isTrue();
         states.working(MOVE);
         states.blocked(MOVE, "r", BELOW);
-        assertThat(state().needsOperator()).as("the next CALL's own failure does not clear it").isTrue();
-        assertThat(state().reason()).isEqualTo("r; needs an operator");
+        assertThat(states.hasOverdueWorker("m")).as("a failed retry is not an advance").isTrue();
 
-        states.paused(MOVE);
-        states.blocked(MOVE, "r", BELOW);
-        assertThat(state().needsOperator()).as("a pause is the operator taking it").isFalse();
-
-        states.workerOverdue("m", 600_000);
-        states.forget("m");
+        states.recovered("m", 4, 10);
         assertThat(states.hasOverdueWorker("m")).isFalse();
+    }
+
+    @Test
+    void anOverdueWorkersMark_alsoGoesWithNothingLeftToDo_orWhenAnOperatorOrTheEndTakesTheMove() {
+        states.workerOverdue("m", "7@t", 600_000, 10);
+        states.priorWorkersPresent(java.util.Set.of());
+        states.recovered("m", 10, 10);
+        assertThat(states.hasOverdueWorker("m")).isFalse();
+
+        for (Runnable end : List.<Runnable>of(() -> states.failed(MOVE, "r"), () -> states.paused(MOVE),
+            () -> states.runsComplete(MOVE), () -> states.forget("m"))) {
+            states.workerOverdue("m", "7@t", 600_000, 1);
+            end.run();
+            assertThat(states.hasOverdueWorker("m")).isFalse();
+        }
     }
 
     @Test

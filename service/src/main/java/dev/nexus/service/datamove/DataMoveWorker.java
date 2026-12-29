@@ -293,9 +293,10 @@ public final class DataMoveWorker implements AutoCloseable {
     Duration progressLimit = Duration.ofMinutes(5);
     java.util.function.Consumer<CallConnection> stallCancel = CallConnection::cancel;
     /**
-     * How long a pg_background chunk worker no CALL supervises may live, from its start, before the worker ends it
-     * ({@link PriorWorkers}, nexus-qouqu.1.18): twice the progress limit, so a chunk that is slow but alive when the deadline
-     * cancels its CALL has that long again to commit. A test shortens it.
+     * How long a background worker may go on after no CALL supervises it ({@link PriorWorkerSweep}, nexus-qouqu.1.18),
+     * counted from when this process first sees it so: right after the CALL failed, or at the first pass after a restart.
+     * Past it the move that owns a chunk worker needs an operator, and the worker is ended only if it waits on a lock.
+     * Twice the progress limit. A test shortens it.
      */
     Duration priorWorkerBound = Duration.ofMinutes(10);
     /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
@@ -344,6 +345,8 @@ public final class DataMoveWorker implements AutoCloseable {
     private String lastRegistryError;
     // Each repair has its own transaction. A locked swap must never stall the rest of the open list.
     private final Set<String> pendingSwapRepairs = new HashSet<>(List.of("chunks", "taxonomy_centroids"));
+    /** nexus-qouqu.1.18: the background workers no CALL supervises; touched on the worker thread only. */
+    private final PriorWorkerSweep priorWorkers;
     /** Set once the skipped orphan reaping has been logged. */
     private boolean orphansSkipLogged;
 
@@ -359,6 +362,7 @@ public final class DataMoveWorker implements AutoCloseable {
         this.states = Objects.requireNonNull(states, "states");
         this.failures = Objects.requireNonNull(failures, "failures");
         this.finisher = Objects.requireNonNull(finisher, "finisher");
+        this.priorWorkers = new PriorWorkerSweep(clock, states, applicationName + "-call");
     }
 
     /**
@@ -584,7 +588,7 @@ public final class DataMoveWorker implements AutoCloseable {
         }
         failures.retainOnly(labels);
         libraryBlocked.retainAll(labels);   // superseded or no longer open: its wait on the libraries is not the floor's
-        endOverdueChunkWorkers(open);
+        sweepPriorWorkers(open);
         int worked = 0;
         for (DataMove move : open) {
             if (stopped) {
@@ -1184,6 +1188,7 @@ public final class DataMoveWorker implements AutoCloseable {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
                 return stoppedPass(move, "run " + runLabel + " was cancelled by the worker's stop");
             }
+            notePriorWorkers(ctx);
             String busy = slotsBusyReason(ctx, runLabel, existing, errorMark, e);
             if (busy != null) {
                 log.info("event=data_move_slots_busy label={} run={} sqlstate={} reason=\"{}\"", move.label(), runLabel,
@@ -1233,53 +1238,40 @@ public final class DataMoveWorker implements AutoCloseable {
 
     private boolean drained(DataMove move, DSLContext ctx, String label) {
         if (DataMoveRuns.drained(ctx, applicationName + "-call")) {
+            priorWorkers.drained();
             return true;
         }
-        var blockers = PriorWorkers.list(ctx, applicationName + "-call");
-        // what endOverdueChunkWorkers does not end (another kind of worker, or one that would not exit) still pages
-        if (blockers.stream().anyMatch(b -> b.olderThan(priorWorkerBound))) {
-            workerOverdue(move);
-        }
-        MoveEvents.waitingForPriorWorkers(move.label(), label, PriorWorkers.describe(blockers));
+        MoveEvents.waitingForPriorWorkers(move.label(), label,
+            PriorWorkers.describe(PriorWorkers.list(ctx, applicationName + "-call")));
         states.blocked(move, "waiting for prior workers before advancing " + label, keptPage(move));
         return false;
     }
 
     /**
-     * Ends every chunk worker of a registered move that has lived past {@link #priorWorkerBound} (nexus-qouqu.1.18). Called
-     * between CALLs only, so no CALL of this engine supervises one. Without the singleton lock another live engine may own
-     * them, so none is ended, as {@link #terminateOrphans} does. Every pass runs it, whatever the moves' own backoffs.
+     * {@link PriorWorkerSweep#sweep}, between CALLs. Without the singleton lock another live engine may own the workers, so
+     * none is looked at, as {@link #terminateOrphans} ends none. Every pass runs it, whatever the moves' own backoffs.
      */
-    private void endOverdueChunkWorkers(List<DataMove> open) {
+    private void sweepPriorWorkers(List<DataMove> open) {
         if (open.isEmpty() || !singletonLockHeld || stopped) {
             return;
         }
         try {
-            DSLContext ctx = registry().ctx();
-            for (var worker : PriorWorkers.list(ctx, applicationName + "-call")) {
-                if (worker.moveLabel() == null || !worker.olderThan(priorWorkerBound)) {
-                    continue;
-                }
-                open.stream().filter(m -> !m.paused() && m.label().equals(worker.moveLabel())).forEach(this::workerOverdue);
-                boolean exited = PriorWorkers.end(ctx, worker);
-                MoveEvents.priorWorkerTerminated(worker.moveLabel(), worker.pid(), worker.age().toSeconds(),
-                    priorWorkerBound.toMillis(), exited);
-            }
+            priorWorkers.sweep(registry().ctx(), open, priorWorkerBound);
         } catch (DataAccessException e) {   // the fence still holds the moves; the next pass tries again
             closeRegistry();
-            log.warn("event=data_move_prior_worker_not_ended cause=\"{}\"", FailureHandler.oneLine(e.toString()));
+            log.warn("event=data_move_prior_workers_unread cause=\"{}\"", FailureHandler.oneLine(e.toString()));
         }
     }
 
-    /** A background worker of an earlier CALL outlived its bound: the move needs an operator, and says so once. */
-    private void workerOverdue(DataMove move) {
-        int boundMs = Math.toIntExact(priorWorkerBound.toMillis());
-        states.workerOverdue(move.label(), boundMs);
-        if (states.announce(move.label())) {
-            MoveEvents.needsOperator(move.label(), MoveRetryPolicy.step(FailureHandler.Stage.CALL),
-                MoveReasons.sqlstateOf(move.lastTransient()), boundMs, move.transientRetries(), false,
-                "a background worker of an earlier CALL outlived its bound; the engine ends a move's chunk worker and keeps "
-                    + "retrying, and another holder of the wait is in data_move_waiting_for_prior_workers");
+    /** A CALL has failed, so what it launched is unsupervised from now: {@link PriorWorkerSweep} counts from here. */
+    private void notePriorWorkers(DSLContext ctx) {
+        if (!singletonLockHeld) {
+            return;
+        }
+        try {
+            priorWorkers.observe(ctx);
+        } catch (DataAccessException e) {   // the next pass sees them, a few seconds later
+            log.warn("event=data_move_prior_workers_unread cause=\"{}\"", FailureHandler.oneLine(e.toString()));
         }
     }
 

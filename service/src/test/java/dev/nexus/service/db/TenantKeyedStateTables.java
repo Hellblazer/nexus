@@ -224,7 +224,9 @@ final class TenantKeyedStateTables {
         // nexus-f3yqd.2.13 (RDR-246): the data-move worker. The registry it works is global, with no tenant column.
         notKeyed.put("MoveStates.byLabel", DATA_MOVE_STATES);
         notKeyed.put("MoveStates.calls", DATA_MOVE_STATES);   // nexus-f3yqd.2.17: the CALL in flight, by move label
-        notKeyed.put("MoveStates.overdueWorkers", DATA_MOVE_STATES);   // nexus-qouqu.1.18: a bound in ms, by move label
+        notKeyed.put("MoveStates.overdueWorkers", DATA_MOVE_STATES);   // nexus-qouqu.1.18: a bound and worker ids, by move label
+        notKeyed.put("MoveStates.Overdue.live", DATA_MOVE_STATES);   // nexus-qouqu.1.18: pid and start time of a worker
+        notKeyed.put("PriorWorkerSweep.seen", DATA_MOVE_STATES);   // nexus-qouqu.1.18: background workers by pid and start time
         notKeyed.put("MoveBootWork.DbReader.session", DATA_MOVE_REPORT_SESSION);
         notKeyed.put("MoveBootWork.published", DATA_MOVE_REPORT);
         notKeyed.put("MoveBootWork.highestDone", DATA_MOVE_REPORT);

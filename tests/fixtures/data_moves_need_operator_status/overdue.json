@@ -1,0 +1,29 @@
+{
+  "boot_work": [
+    {
+      "id": "data-move:rdr229-swap-chunks",
+      "what": "blocked: rdr229-swap-chunks: waiting for earlier chunk workers to exit (blocked since 2026-12-29T16:00:00Z); needs an operator",
+      "done": 3,
+      "total": 20,
+      "unit": "chunks"
+    }
+  ],
+  "data_moves_need_operator": true,
+  "data_moves_need_operator_labels": [
+    "rdr229-swap-chunks"
+  ],
+  "data_moves_need_operator_moves": [
+    {
+      "label": "rdr229-swap-chunks",
+      "retries": 1,
+      "last_attempt_at": "2026-12-29T16:00:00Z",
+      "next_retry_at": null,
+      "sqlstate": null,
+      "statement_timeout_ms": 60000,
+      "terminates_index_builds": false,
+      "step": "prior_worker",
+      "bound_ms": 600000,
+      "retry_in_progress": false
+    }
+  ]
+}
