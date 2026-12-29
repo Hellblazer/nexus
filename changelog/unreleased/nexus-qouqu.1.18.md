@@ -8,7 +8,8 @@
   is slow but working is left to finish. Either way an open move that owns such a worker, unless it is paused,
   is listed as needing an operator (`step: prior_worker`, then `prior_worker_gone`) until the worker is gone
   and another chunk has committed. `/v1/status` says the moves are waiting for earlier chunk workers, and the
-  engine log names the worker and what held it. The engine does this only while it holds its singleton lock:
+  engine log names the worker and what held it. `nx upgrade` fails on a worker still running past the bound and
+  keeps waiting once the worker is gone. The engine does this only while it holds its singleton lock:
   with the lock opted out or behind a pooler it neither ends nor pages for a worker (nexus-qouqu.1.18).
 - **A data-move worker that exits as it starts is no longer reported as a wait for a worker slot.** Both raise
   SQLSTATE 53000. After a committed chunk the early exit counted no retry and recorded no cause; it now counts
