@@ -1,5 +1,16 @@
 # Changelog
 
+## [8.13.0] - 2026-12-28
+
+Plugin version aligned with conexus 8.13.0. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/hooks/hooks.json`: `continuation-check` runs on a resume as well as a startup, in its own group (nexus-tkk8s.3)
+- `conexus/commands/continuation.md`: resuming the writing session checks the file (nexus-tkk8s.3); the command uses the topic the user gives, and in a cloud session stores the handoff in T2 and answers with the command that reads it, or prints it in full when no other session can reach the service (nexus-7ulf8)
+- `conexus/README.md`: the hook table row for the resume check (nexus-tkk8s.3); the preflight row names the SLOW state (nexus-7ulf8)
+- `conexus/hooks/scripts/compact_checkpoint.py` and the new `_continuation_state.py`: the PreCompact checkpoint keeps the sections that arrived, names the missing ones, passes the continuation command a budget and deadline, and logs per-child timings (nexus-od6ju.3)
+- the new `conexus/hooks/scripts/_run_tree.py`, used by `settings_notice.py`, `version_lockstep_hook.py` and `version_lockstep_action.py`: their nx probes end their whole process tree at the limit, on Windows too (nexus-od6ju.3)
+- `codex/conexus`: the generated Codex mirror of the continuation command (nexus-7ulf8)
+
 ## [8.12.0] - 2026-12-27
 
 Plugin version aligned with conexus 8.12.0. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.

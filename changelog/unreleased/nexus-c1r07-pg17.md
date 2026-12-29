@@ -1,4 +1,0 @@
-### Fixed
-
-- **A PostgreSQL bundle recovery pair that could not be saved is tried again by the next bundle refresh or `nx daemon service install-binary`, before it looks for a newer download.** The retry also finds the archive when a later download has moved it aside in `service/pg-pending/`, and the replaced bundle tree stays until the pair is saved or a later swap puts the tree it replaced there. While a PostgreSQL major upgrade is not finalized, the pair is left as it is (nexus-c1r07, nexus-lyfv5).
-- **`service/pg-previous/` gets the archive that the replaced PostgreSQL bundle was made from.** An archive the old tree's marker does not name may belong to a bundle that never started, so it is copied to `service/pg-unverified/` instead, and the upgrade says so. With no old tree to ask, the archive goes to `pg-previous/` as before. With `NEXUS_PG_BUNDLE` or `NEXUS_PG_BIN` holding the package, the note on going back says to unset it first (nexus-c1r07, nexus-lyfv5).
