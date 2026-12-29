@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-qouqu.1.19: the driving tables BookkeepingWorkerIntegrationTest runs dml_utils over, in dm_test (made by
+    db.changelog-test-datamove-fixtures.xml, whose rebuild drops them), owned by the migration role. Superuser, runAlways.
+
+      bk_rows    100 rows with n = 0, a single-column key: one chunk of 1000
+      bk_parted  RANGE(id) partitioned parent with two leaves of 50 rows each: a partition-wise run has two leaves
+      bk_probe   what a probe worker writes, to show whether its statement ran
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-datamove-bookkeeping-1" author="nexus-qouqu.1.19" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+DROP TABLE IF EXISTS dm_test.bk_rows, dm_test.bk_parted, dm_test.bk_probe;
+
+CREATE TABLE dm_test.bk_rows (id bigint PRIMARY KEY, n integer NOT NULL DEFAULT 0);
+INSERT INTO dm_test.bk_rows (id) SELECT g FROM generate_series(1, 100) g;
+
+CREATE TABLE dm_test.bk_parted (id bigint PRIMARY KEY, n integer NOT NULL DEFAULT 0) PARTITION BY RANGE (id);
+CREATE TABLE dm_test.bk_parted_low PARTITION OF dm_test.bk_parted FOR VALUES FROM (1) TO (51);
+CREATE TABLE dm_test.bk_parted_high PARTITION OF dm_test.bk_parted FOR VALUES FROM (51) TO (101);
+INSERT INTO dm_test.bk_parted (id) SELECT g FROM generate_series(1, 100) g;
+
+CREATE TABLE dm_test.bk_probe (n integer NOT NULL);
+
+ALTER TABLE dm_test.bk_rows OWNER TO nexus_admin_dmlutils;
+ALTER TABLE dm_test.bk_parted OWNER TO nexus_admin_dmlutils;
+ALTER TABLE dm_test.bk_parted_low OWNER TO nexus_admin_dmlutils;
+ALTER TABLE dm_test.bk_parted_high OWNER TO nexus_admin_dmlutils;
+ALTER TABLE dm_test.bk_probe OWNER TO nexus_admin_dmlutils;
+
+-- the library's SECURITY DEFINER helpers read the driving table as their owner, as the move worker grants it
+GRANT USAGE ON SCHEMA dm_test TO dml_utils_owner;
+GRANT SELECT ON dm_test.bk_rows, dm_test.bk_parted, dm_test.bk_parted_low, dm_test.bk_parted_high TO dml_utils_owner;
+        </sql>
+    </changeSet>
+</databaseChangeLog>
