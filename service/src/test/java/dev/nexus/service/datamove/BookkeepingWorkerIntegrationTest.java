@@ -559,6 +559,7 @@ class BookkeepingWorkerIntegrationTest extends DataMoveIntegrationBase {
      * the {@code COMMIT} between passes, which no handler covers. Returns the holding session.
      */
     private Connection holdCoordinatorAtItsStateRead(int coordinator) throws Exception {
+        PgContainerHelper.installTestObjectsAfterProductSchema(su);   // the nexus_test.lock_table helper
         var holder = pg.createConnection("");
         holder.setAutoCommit(false);
         sessions.add(holder);
