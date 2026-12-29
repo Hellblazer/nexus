@@ -69,7 +69,7 @@ def sha(data: bytes | str) -> str:
 
 
 def plpgsql_bytes(version: str) -> bytes:
-    return f"{version} plpgsql module bytes".encode()
+    return f"{version.split('/')[0]} plpgsql module bytes".encode()
 
 
 def short(version: str) -> str:

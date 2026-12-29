@@ -12,11 +12,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pg_candidate_manifest as pg
-from tests.scripts._q4_tree import ARCH, ENGINE, Tree, fixture, plpgsql_bytes, sha, short
+from tests.scripts._q4_tree import ARCH, ENGINE, TAG, Tree, fixture, plpgsql_bytes, sha, short
 
 MAPS = "nexus-qouqu.1.11"
 RESULTS = "nexus-qouqu.1.14"
 JOB = "nexus-qouqu.1.15/prospero-recovery-02"
+
+
+def accepted_rule() -> dict[tuple[str, str, str], str]:
+    """The checker's accept-by-name rule, restated over this tree's plpgsql bytes."""
+    return {(TAG, version.split("/")[0], "plpgsql"): "sha256:" + sha(plpgsql_bytes(version)) for version in pg.PAIRS}
 
 
 def slug(version: str) -> str:
@@ -30,8 +35,8 @@ def chain_path(version: str) -> str:
 class Addendum:
     def __init__(self, tree: Tree, root: Path) -> None:
         self.tree, self.root = tree, root
-        self.doc: dict = {"platform": ARCH, "reviewed_modules": {
-            version: {"plpgsql": "sha256:" + sha(plpgsql_bytes(version))} for version in pg.PAIRS}, "items": []}
+        self.doc: dict = {"platform": ARCH, "items": [], "excluded": {}}
+        self.file = tree.manifest.parent / "addendum.json"
         common = {"engine": "sha256:" + ENGINE, "pairs": list(pg.PAIRS)}
         for version in pg.PAIRS:
             self.write(chain_path(version), self.chain("chain.json", version))
@@ -79,8 +84,22 @@ class Addendum:
         for stem, digest in real.items():
             text = text.replace(digest, clean[stem])
         result = json.loads(text)
+        if name == "chain.json":
+            self._map_vector(result, clean["vector"])
         result.update(pair=version, passed=True, completed=True, failures=[])
         return json.dumps(result, indent=1)
+
+    @staticmethod
+    def _map_vector(result: dict, digest: str) -> None:
+        """The first chain harness never loaded vector.so; splice in the mapping the second one recorded."""
+        second = json.loads(fixture("addendum/chain3.json"))
+        mapping = next(lib for processes in second["stages"].values() for process in processes
+                       for lib in process["libraries"] if lib["path"].endswith("/vector.so"))
+        backend = next(p for p in result["library_inventory"]["backends-replaced"]["processes"]
+                       if "nexus_svc" in p["kind"])
+        server = next(lib["path"] for lib in backend["libraries"] if lib["path"].endswith("/bin/postgres"))
+        backend["libraries"].append({**mapping, "sha256": digest, "deleted": False,
+                                     "path": server.removesuffix("bin/postgres") + "lib/postgresql/vector.so"})
 
     def result(self, name: str, version: str) -> str:
         result = json.loads(fixture(f"addendum/{name}"))
@@ -107,7 +126,7 @@ class Addendum:
 
     def save(self) -> None:
         self.doc["manifest_sha256"] = sha(self.tree.manifest.read_bytes())
-        (self.root / "addendum.json").write_text(json.dumps(self.doc))
+        self.file.write_text(json.dumps(self.doc))
 
     def item(self, directory: str) -> dict:
         return next(item for item in self.doc["items"] if item["dir"] == directory)

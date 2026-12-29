@@ -27,6 +27,7 @@ def build(root: Path, pair: str, *, duplicate: bool = False, omit: str = "") -> 
         "lib/postgresql/vector.so": header + vector.encode(),
         "lib/postgresql/pg_background.so": header + b"worker",
         "lib/postgresql/pg_trgm.so": header + b"trgm",
+        "lib/postgresql/plpgsql.so": header + b"plpgsql",
         "THIRD-PARTY-NOTICES.txt": (
             f"1. PostgreSQL {version}: test\n2. pgvector v{vector}: test\n3. pg_background v2.0.5: test\n"
         ).encode(),
@@ -35,8 +36,8 @@ def build(root: Path, pair: str, *, duplicate: bool = False, omit: str = "") -> 
         files["lib/postgresql/amcheck.so"] = header + b"amcheck"
         for name in ["amcheck.control", "amcheck--1.0.sql", *(f"amcheck--1.{i}--1.{i+1}.sql" for i in range(5))]:
             files["share/postgresql/extension/" + name] = b"default_version = '1.5'" if name.endswith(".control") else b"sql"
-        if omit:
-            del files[omit]
+    if omit:
+        del files[omit]
     with tarfile.open(archive, "w:xz") as tar:
         for name, data in files.items():
             member = tarfile.TarInfo("bundle/" + name)
@@ -193,3 +194,27 @@ def test_no_partial_amcheck_installation(tmp_path: Path, missing: str) -> None:
 def test_amcheck_is_bound_only_on_19(tmp_path: Path, pair: str) -> None:
     inventory = json.loads(pg.inventory(build(tmp_path, pair), ARCH, pair, TAG, SHA))
     assert ("amcheck" in inventory["modules"]) == pair.startswith("19.")
+
+
+@pytest.mark.parametrize("pair", pg.PAIRS)
+@pytest.mark.parametrize(("tag", "bound"), [
+    ("engine-service-v1.0.4", False), ("engine-service-v0.9.9", False),
+    ("engine-service-v1.0.5", True), ("engine-service-v1.1.0", True), ("engine-service-v2.0.0", True),
+])
+def test_plpgsql_joins_the_inventory_after_1_0_4(tmp_path: Path, pair: str, tag: str, bound: bool) -> None:
+    inventory = json.loads(pg.inventory(build(tmp_path, pair), ARCH, pair, tag, SHA))
+    assert ("plpgsql" in inventory["modules"]) == bound
+    assert ("plpgsql" in pg.modules_for(pair, tag)) == bound
+
+
+def test_a_bundle_without_plpgsql_cannot_be_inventoried_after_1_0_4(tmp_path: Path) -> None:
+    pair = "19.0/1.0.0"
+    archive = build(tmp_path, pair, omit="lib/postgresql/plpgsql.so")
+    assert pg.inventory(archive, ARCH, pair, "engine-service-v1.0.4", SHA)
+    with pytest.raises(ValueError, match="incomplete bundle"):
+        pg.inventory(archive, ARCH, pair, "engine-service-v1.0.5", SHA)
+
+
+def test_modules_for_refuses_a_name_that_is_no_tag() -> None:
+    with pytest.raises(ValueError, match="tag"):
+        pg.modules_for("19.0/1.0.0", "v1.0.5")
