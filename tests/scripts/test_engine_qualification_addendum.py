@@ -720,3 +720,110 @@ def test_the_checker_mode_exits_zero_only_when_nothing_holds(
          "--addendum", str(addendum.root)], capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode != 0 and "Release held: " in result.stderr and "plpgsql" in result.stderr
     assert not json.loads(result.stdout)["addendum"]["maps_runs"]
+
+
+# Job items: every run they hold, not only the ones their lines name.
+
+RUN = f"{JOB}/evidence/run.extra/17-0.8.7"
+
+
+@pytest.mark.parametrize("pairs", [[PG19], [FIRST]])
+def test_narrowing_a_jobs_pairs_cannot_drop_its_runs(addendum: Addendum, pairs: list[str]) -> None:
+    addendum.item(JOB)["pairs"] = pairs
+    addendum.save()
+    _held(addendum, "its runs name a pair the item does not: 17.12/1.0.0")
+
+
+def test_a_pair_that_only_ran_the_baseline_is_declared_and_checked(addendum: Addendum) -> None:
+    item = addendum.item(JOB)
+    item.update(pairs=list(pg.PAIRS[:2]), baseline_only=[PG19])
+    del item["verdicts"][_job_log(PG19).removeprefix(JOB + "/")]
+    addendum.pin()
+    _held(addendum, f"no baseline.log passed {PG19}")
+    addendum.write(f"{JOB}/baseline.log", f"PASS {PG19}\\n")
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == [] and summary["addendum"]["baseline_only"] == {JOB: [PG19]}
+
+
+@pytest.mark.parametrize("marker", ["engine.log", "engine-1.log", "version.json"])
+def test_every_run_that_booted_an_engine_records_it(addendum: Addendum, marker: str) -> None:
+    addendum.write(f"{RUN}/{marker}", '{"release_version": "1.0.4"}')
+    addendum.pin()
+    _held(addendum, "evidence/run.extra/17-0.8.7 booted an engine and records no engine.loaded")
+
+
+def test_a_declared_unbound_item_still_names_a_run_without_its_engine(addendum: Addendum) -> None:
+    addendum.item(JOB)["engine_bound"] = False
+    addendum.write(f"{RUN}/engine.log", "started\\n")
+    addendum.pin()
+    _held(addendum, "booted an engine and records no engine.loaded")
+
+
+def _job_chain(addendum: Addendum, change) -> None:
+    chain = json.loads(addendum.chain("chain.json", FIRST))
+    change(chain)
+    addendum.write(f"{JOB}/evidence/extra/out/chain.json", json.dumps(chain))
+    addendum.pin()
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    (lambda d: d.update(passed=False, failures=["lost"]), "did not pass: lost"),
+    (lambda d: _libs(d, "preload")[0].append({"path": "/opt/x/hook.so", "deleted": False, "origin": "other"}),
+     "/opt/x/hook.so"),
+    (lambda d: d.update(engine_sha256="sha256:" + "a" * 64), "ran another engine"),
+])
+def test_a_chain_file_in_a_job_item_is_judged(addendum: Addendum, change, message: str) -> None:
+    _job_chain(addendum, change)
+    _held(addendum, message)
+
+
+@pytest.mark.parametrize("field", ["completed", "passed", "failures"])
+def test_a_job_result_with_a_verdict_field_is_judged(addendum: Addendum, field: str) -> None:
+    red = {"completed": False, "passed": False, "failures": ["x"]}[field]
+    addendum.write(f"{JOB}/evidence/extra/out/probe.json",
+                   json.dumps({"pair": FIRST, "started": "2026-12-29T00:00:00Z", field: red}))
+    addendum.pin()
+    _held(addendum, "did not pass")
+
+
+def test_a_job_measurement_without_a_verdict_field_is_named_not_judged(addendum: Addendum) -> None:
+    path = f"{JOB}/evidence/extra/out/cell.json"
+    addendum.write(path, json.dumps({"pair": FIRST, "started": "2026-12-29T00:00:00Z", "recall": 1.0}))
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == [] and summary["addendum"]["no_verdict_field"] == [path]
+
+
+@pytest.mark.parametrize("text", ["", "{}", "[]", '{"pair": "17.12/0.8.7"}', '{"started": "2026-12-29T00:00:00Z"}'])
+@pytest.mark.parametrize("path", [f"{JOB}/evidence/extra/out/probe.json",
+                                  f"{RESULTS}/round2/runs/x-17.12-0.8.7/out/race2.json",
+                                  f"{RESULTS}/round2/runs/chain.json"])
+def test_a_listed_result_file_must_say_which_run_it_is(addendum: Addendum, path: str, text: str) -> None:
+    addendum.write(path, text)
+    addendum.pin()
+    _held(addendum, "is empty or lacks pair and started")
+
+
+def test_error_lines_are_counted_and_do_not_hold(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/evidence/extra/pg.log", "ERROR:  cookie mismatch\\nLOG: ok\\n2026 ERROR [main] x\\n")
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == [] and summary["addendum"]["error_lines"] == {JOB: 2}
+
+
+# System directories are not a way in.
+
+
+@pytest.mark.parametrize(("name", "deleted", "message"), [
+    ("libz.so.1", True, "libz.so.1 is mapped deleted"),
+    ("plpgsql.so", False, "plpgsql.so is mapped outside the run's bundle"),
+    ("pgaudit.so", False, "pgaudit.so is mapped outside the run's bundle"),
+    ("vector.so", True, "vector.so is mapped deleted"),
+])
+def test_a_system_directory_does_not_excuse_a_mapping(
+    addendum: Addendum, name: str, deleted: bool, message: str
+) -> None:
+    addendum.change(chain_path(FIRST), lambda d: _libs(d, "preload")[0].append(
+        {"path": "/usr/lib/aarch64-linux-gnu/" + name, "deleted": deleted, "origin": "system", "sha256": "x"}))
+    _held(addendum, message)
