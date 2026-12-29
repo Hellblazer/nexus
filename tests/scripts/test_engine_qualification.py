@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+import engine_qualification
 import pg_candidate_manifest as pg
 
 from tests.scripts.test_promote_engine_release_sh import SCRIPT, WINDOWS_ASSETS, _all_assets, _stub_gh
@@ -261,3 +262,52 @@ def _checkout(tmp_path: Path, files: list[str], tag: str) -> tuple[Path, str]:
     assert git(work, "rev-list", "--count", "HEAD") == "1"
     assert not (work / ".github").exists()
     return work, git(work, "rev-parse", "HEAD")
+
+
+# The module set follows the tag: every release after v1.0.4 also records plpgsql (nexus-qouqu.1.12).
+
+LATER = "engine-service-v1.0.5"
+SERVER_AND_17 = ("vector", "pg_background", "pg_trgm")
+
+
+def _platforms(tag: str, modules: tuple[str, ...]) -> dict:
+    """Rows and assets for ``tag``; each pair records ``modules``, plus amcheck on PostgreSQL 19."""
+    manifest: dict = {"assets": {}}
+    assets = manifest["assets"]
+    for arch in pg.SUFFIX:
+        engine = engine_qualification.engine_asset(arch)
+        assets[engine] = DIGEST
+        rows = manifest.setdefault(arch, {})
+        for pair in pg.PAIRS:
+            asset = pg.filename(arch, pair)
+            names = (*modules, "amcheck") if pair.startswith("19.") else modules
+            inventory = {"asset": asset, "digest": DIGEST, "postgres": DIGEST, "modules": dict.fromkeys(names, DIGEST),
+                         "arch": arch, "pair": pair, "tag": tag, "commit": SHA, "pg_background": "2.0.5"}
+            encoded = json.dumps(inventory, sort_keys=True, separators=(",", ":")) + "\n"
+            assets[asset] = DIGEST
+            assets[asset + ".manifest.json"] = "sha256:" + hashlib.sha256(encoded.encode()).hexdigest()
+            label = pair.replace("17.12/", "17/").replace("19.0/", "19/")
+            rows[label] = {"result": "pass", "engine": DIGEST, "inventory": inventory,
+                           "loaded": {"postgres": DIGEST, **inventory["modules"]},
+                           "evidence": dict.fromkeys(
+                               ("database", "modules", "recovery", "service", "search", "indexes"), "reviewed")}
+        assets[f"nexus-pg-{arch}.txz"] = DIGEST
+    return manifest
+
+
+@pytest.mark.parametrize(("tag", "modules"), [(SUCCESSOR, SERVER_AND_17), ("engine-service-v1.0.4", SERVER_AND_17),
+                                              (LATER, (*SERVER_AND_17, "plpgsql"))])
+def test_the_platform_rows_record_the_tags_module_set(tag: str, modules: tuple[str, ...]) -> None:
+    engine_qualification.check_platforms(_platforms(tag, modules), SHA, tag)
+
+
+@pytest.mark.parametrize(("tag", "modules", "message"), [
+    (LATER, SERVER_AND_17, "incomplete runtime probes: missing plpgsql"),
+    (LATER, ("vector", "plpgsql"), "incomplete runtime probes: missing pg_background, pg_trgm"),
+    ("engine-service-v1.0.4", (*SERVER_AND_17, "plpgsql"), "incomplete runtime probes: unexpected plpgsql"),
+])
+def test_a_row_with_another_tags_module_set_is_refused_by_name(
+    tag: str, modules: tuple[str, ...], message: str
+) -> None:
+    with pytest.raises(SystemExit, match=message):
+        engine_qualification.check_platforms(_platforms(tag, modules), SHA, tag)

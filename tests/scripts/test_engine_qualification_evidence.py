@@ -187,6 +187,58 @@ def test_without_an_inventory_the_archive_must_be_there(tree: Tree) -> None:
     _refused(tree, "release archive")
 
 
+# The module set follows the tag: every release after v1.0.4 also records plpgsql (nexus-qouqu.1.12).
+
+LATER = "engine-service-v1.0.5"
+
+
+class _Record:
+    """The one signed inventory and release archive ``_check_claims`` reads."""
+
+    def __init__(self, root: Path, inventory: dict | None) -> None:
+        self.root, self.inventory = root, inventory
+
+    def read(self, relative: str) -> str:
+        return json.dumps(self.inventory)
+
+
+def _claims(tmp_path: Path, version: str, names: tuple[str, ...], tag: str = LATER) -> None:
+    """One row of ``tag`` recording ``names``; 19.0 without an inventory is decided by the archive."""
+    blobs = {name: f"{name} bytes".encode() for name in (*names, "postgres", "plpgsql")}
+    loaded = {name: "sha256:" + hashlib.sha256(blobs[name]).hexdigest() for name in ("postgres", *names)}
+    archive = tmp_path / ARCH / "assets" / f"nexus-pg-{ARCH}.txz"
+    archive.parent.mkdir(parents=True)
+    with tarfile.open(archive, "w:xz") as tar:
+        for name, blob in blobs.items():
+            member = tarfile.TarInfo(
+                "bundle/bin/postgres" if name == "postgres" else f"bundle/lib/postgresql/{name}.so")
+            member.size = len(blob)
+            tar.addfile(member, io.BytesIO(blob))
+    engine = "sha256:" + ENGINE
+    measured = version == "19.0/1.0.0"
+    inventory = None if measured else {"pair": version, "postgres": loaded["postgres"],
+                                       "modules": {name: loaded[name] for name in names}}
+    manifest = {"tag": tag, "known_findings": [{"id": "K1", "finding": "19/1.0.0 pair is measured only"}],
+                "assets": {"nexus-service-linux-arm64": engine,
+                           archive.name: "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()}}
+    recorded = {"result": "measured-only" if measured else "pass", "engine": engine, "inventory": inventory,
+                "loaded": loaded}
+    contents._check_claims("row", ARCH, version, recorded, manifest, _Record(tmp_path, inventory))
+
+
+@pytest.mark.parametrize("version", ["17.12/0.8.7", "19.0/1.0.0"])
+def test_a_later_tags_row_records_plpgsql(tmp_path: Path, version: str) -> None:
+    extra = ("amcheck",) if version.startswith("19") else ()
+    _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra, "plpgsql"))
+
+
+@pytest.mark.parametrize("version", ["17.12/0.8.7", "19.0/1.0.0"])
+def test_a_later_tags_row_without_plpgsql_is_refused_by_name(tmp_path: Path, version: str) -> None:
+    extra = ("amcheck",) if version.startswith("19") else ()
+    with pytest.raises(SystemExit, match="incomplete runtime probes: missing plpgsql"):
+        _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra))
+
+
 # The record's own shape: references, digests, pairs.
 
 

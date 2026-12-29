@@ -941,3 +941,112 @@ def test_only_a_maps_item_must_have_mapped_vector(addendum: Addendum) -> None:
 
     _job_chain(addendum, change)
     assert _run(addendum)["held"] == []
+
+
+# A superseded chain run is not held, and what its mappings show is still listed.
+
+OLD_CHAIN = f"{MAPS}/runs/chain1-17.12-0.8.7/out/chain.json"
+
+
+def _old_chain(addendum: Addendum, change) -> dict:
+    chain = json.loads(addendum.chain("chain.json", FIRST))
+    chain["started"] = "2000-01-01T00:00:00Z"
+    change(chain)
+    addendum.write(OLD_CHAIN, json.dumps(chain))
+    addendum.pin()
+    return _run(addendum)
+
+
+@pytest.mark.parametrize(("change", "problem"), [
+    (lambda d: _libs(d, "preload")[0].append({"path": "/opt/x/hook.so", "deleted": False, "origin": "other"}),
+     "unknown loaded module outside the run's bundle: /opt/x/hook.so"),
+    (lambda d: _libs(d, "preload")[0].append(
+        {"path": "/usr/lib/x/libz.so.1", "deleted": True, "origin": "system"}), "libz.so.1 is mapped deleted"),
+    (lambda d: d.pop("library_inventory"), "malformed or unreadable"),
+])
+def test_a_superseded_chain_runs_mappings_are_listed(addendum: Addendum, change, problem: str) -> None:
+    summary = _old_chain(addendum, change)
+    assert summary["held"] == []
+    listed = [line for line in summary["addendum"]["superseded_red"] if line.startswith(OLD_CHAIN)]
+    assert listed and problem in " ".join(listed), summary["addendum"]["superseded_red"]
+
+
+def test_a_clean_superseded_chain_run_is_not_listed_and_examines_nothing(addendum: Addendum) -> None:
+    before = _run(addendum)["addendum"]["modules_never_mapped"]
+
+    def change(data: dict) -> None:
+        libraries = _libs(data, "preload")[0]
+        server = next(lib["path"] for lib in libraries if lib["path"].endswith("/bin/postgres"))
+        libraries.append({"path": server.removesuffix("bin/postgres") + "lib/postgresql/pg_trgm.so",
+                          "deleted": False, "origin": "bundle", "sha256": addendum.loaded(FIRST)["pg_trgm"]})
+
+    summary = _old_chain(addendum, change)
+    assert summary["addendum"]["superseded_red"] == []
+    assert summary["addendum"]["modules_never_mapped"] == before
+
+
+def test_pg_background_seen_only_in_fault_stages_was_not_mapped(addendum: Addendum) -> None:
+    def change(data: dict) -> None:
+        for stage in data["library_inventory"]:
+            if stage not in supplement.FAULT_STAGES:
+                for libraries in _libs(data, stage):
+                    libraries[:] = [lib for lib in libraries if not lib["path"].endswith("/pg_background.so")]
+
+    addendum.change(chain_path(FIRST), change)
+    _held(addendum, "the maps run never mapped pg_background")
+
+
+@pytest.mark.parametrize("name", ["evidence/extra/late.log", "evidence/extra/late.status"])
+def test_an_unlisted_log_or_status_in_a_job_item_holds(addendum: Addendum, name: str) -> None:
+    addendum.write(f"{JOB}/{name}", "fail\n")
+    _held(addendum, f"{name} is in the item and no digest list names it")
+
+
+def test_a_result_with_no_verdict_field_still_names_one_of_the_jobs_pairs(addendum: Addendum) -> None:
+    addendum.write(f"{JOB}/evidence/extra/out/cell.json",
+                   json.dumps({"pair": "18.0/1.0.0", "started": "2026-12-29T00:00:00Z"}))
+    addendum.pin()
+    _held(addendum, "a result for a pair the item does not name: 18.0/1.0.0")
+
+
+# A job may bind its engine in the result file of the run that booted it.
+
+CELL_RUN = f"{JOB}/cells/matrix-17.12-0.8.7/out"
+
+
+def _boot(**over: object) -> dict:
+    return {"engine_sha256": "sha256:" + ENGINE, "live_sha256": "sha256:" + ENGINE,
+            "version": {"release_version": "1.0.4"}, **over}
+
+
+def _cells(addendum: Addendum, boots: dict, logs: tuple[str, ...] = ("engine-base.log",)) -> None:
+    """A job whose only record of its engine is the boots its cell files name."""
+    for name in ("engine.loaded", "version.json"):
+        for path in (addendum.root / JOB).rglob(name):
+            path.unlink()
+    for log in logs:
+        addendum.write(f"{CELL_RUN}/{log}", "started\n")
+    addendum.write(f"{CELL_RUN}/cell.json",
+                   json.dumps({"pair": FIRST, "started": "2026-12-29T00:00:00Z", "boots": boots}))
+    addendum.pin()
+
+
+def test_a_cells_boots_bind_the_jobs_engine(addendum: Addendum) -> None:
+    _cells(addendum, {"base": _boot(), "activated": _boot()}, ("engine-base.log", "engine-activated.log"))
+    summary = _run(addendum)
+    assert summary["held"] == [], summary["held"]
+    assert summary["addendum"]["no_engine_binding"] == [] and summary["addendum"]["unbound_runs"] == {}
+
+
+@pytest.mark.parametrize("over", [
+    {"engine_sha256": "sha256:" + "a" * 64}, {"live_sha256": "sha256:" + "a" * 64},
+    {"version": {"release_version": "1.0.3"}}, {"version": {}},
+])
+def test_a_boot_of_another_engine_holds(addendum: Addendum, over: dict) -> None:
+    _cells(addendum, {"base": _boot(), "activated": _boot(**over)})
+    _held(addendum, "boot activated is not the row's engine and release")
+
+
+def test_an_engine_log_no_boot_names_is_an_unbound_run(addendum: Addendum) -> None:
+    _cells(addendum, {"base": _boot()}, ("engine-base.log", "engine-activated.log"))
+    _held(addendum, "cells/matrix-17.12-0.8.7/out booted an engine and records no engine.loaded")
