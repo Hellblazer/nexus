@@ -14,7 +14,8 @@ It is the trust root for them, as the manifest is for the published evidence; AD
                 "controls": [result file], "verdicts": {log: [line]}, "engine_bound": false}]}
 
 Every directory under ADDENDUM_ROOT is an item or is excluded with a reason. ``sums`` names each digest list of
-the item and its own digest; every file a list names is checked, and only listed files are read.
+the item and its own digest; every file a list names is checked, and only listed files are read. A result file
+is any ``out/*.json`` or ``chain*.json``: it names its ``pair`` and ``started``, and its pair is one of the item's.
 
 ``results`` items judge the newest result file of each pair and harness: it must have completed and passed on
 the record's engine and release. Older red ones are listed in ``superseded_red``. A ``controls`` run is left
@@ -26,8 +27,10 @@ deleted or differ.
 
 ``job`` items end with ``job.rc`` 0 and the verdict lines the item names, cover each pair with a line that is
 not one ``baseline.log`` printed, have no failure line in any listed log and ``pass`` in every listed status
-file, and their runs load the row's engine, release and modules. A job whose files record no engine holds
-unless the item declares ``"engine_bound": false``; it is then named in ``no_engine_binding``.
+file, and their runs load the row's engine, release and modules. Every run directory that booted an engine
+records it. A pair a run directory names is one of ``pairs``, or one of ``baseline_only``, which ``baseline.log``
+must have passed. Result files that carry a verdict are judged as above. A job whose files record no engine
+holds unless the item declares ``"engine_bound": false``; it is then named in ``no_engine_binding``.
 
 Every problem is collected, not only the first; the record stays held while any remains.
 """
@@ -36,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pg_candidate_manifest as pg
@@ -50,6 +53,8 @@ FAULT_STAGES = frozenset({"file-replaced-retained", "file-replaced-new-backends"
                           "restored-no-restart"})
 SWAPPED = "pg_background"
 VERDICT_LINE = re.compile(r"\bPASS\b|\bcomplete\b")
+ENGINE_LOG = re.compile(r"engine(-\w+)?\.log")  # with version.json, what a run that booted an engine leaves
+VERDICT_FIELDS = frozenset({"completed", "passed", "failures"})
 PAIR_DIRECTORIES = {f"{version.split('.')[0]}-{version.split('/')[1]}": version for version in pg.PAIRS}
 # Modules no signed inventory or row records, accepted because the released archive holds these bytes. Each
 # entry is a named decision; the addendum cannot add one. (tag, PostgreSQL version, module) -> digest.
@@ -65,7 +70,7 @@ ACCEPTED_ARCHIVE_MEMBERS = {
 MAPS_MUST_MAP = ("vector", "pg_background")
 TOP_KEYS = frozenset({"manifest_sha256", "platform", "items", "excluded"})
 ITEM_KEYS = frozenset({"dir", "kind", "supplements", "engine", "pairs", "sums", "controls", "verdicts",
-                       "engine_bound"})
+                       "engine_bound", "baseline_only"})
 NOT_CHECKED = (
     "the addendum's trust root is the committed addendum.json: nothing signs it, and whoever edits it can exclude "
     "a directory, re-pin changed files, choose a job's pairs and verdict lines or declare engine_bound false",
@@ -78,7 +83,8 @@ NOT_CHECKED = (
     "maps runs: the processes their harness sampled, not the published stages' processes; anonymous and "
     "system-library mappings are not inventoried; a row is supplemented even when a recorded module other than "
     "vector and pg_background was never mapped (modules_never_mapped)",
-    "job items: engine binding only where the files record it",
+    "job items: a result file with no verdict field (no_verdict_field) is not judged; ERROR lines are counted "
+    "(error_lines) and not held, since expected refusals print them; FAIL and Traceback lines are held",
     "which runs and items an addendum must carry",
 )
 
@@ -107,6 +113,10 @@ class Addendum:
         self.no_pass_flag: list[str] = []
         self.superseded_red: list[str] = []
         self.unbound: list[str] = []
+        self.unbound_runs: dict[str, list[str]] = {}
+        self.no_verdict_field: list[str] = []
+        self.error_lines: dict[str, int] = {}
+        self.baseline_only: dict[str, list[str]] = {}
         self.runs_used: list[str] = []
         self.members: dict[tuple[str, str], str] = {}
         self.accepted_used: set[str] = set()
@@ -145,9 +155,8 @@ class Addendum:
         base = self.root / item["dir"]
         self.items[item["dir"]] = {"kind": item["kind"], "supplements": item["supplements"], "files": len(listed)}
         if item["kind"] == "job":
-            self._job(item, base, listed)
-        else:
-            self._results(item, base, listed)
+            self._try(item["dir"], self._job, item, base, listed)
+        self._results(item, base, listed)
 
     # -- result files -------------------------------------------------------------------------------------
     @staticmethod
@@ -155,16 +164,36 @@ class Addendum:
         """The harness a result file came from, whatever round wrote it: chain3.json -> chain."""
         return Path(relative).stem.rstrip("0123456789")
 
-    def _results(self, item: dict, base: Path, listed: dict[str, str]) -> None:
+    def _result_files(self, item: dict, base: Path, listed: dict[str, str]) -> dict[str, dict]:
+        """The result files of an item: every ``out/*.json`` and ``chain*.json``, and any other JSON naming a run."""
         results: dict[str, dict] = {}
         for path in sorted(base.rglob("*.json")):
             relative = str(path.relative_to(base))
+            named = path.parent.name == "out" or path.name.startswith("chain")
             data = json.loads(path.read_text()) if path.stat().st_size else None
-            if isinstance(data, dict) and {"pair", "started"} <= set(data):
-                require(relative in listed, f"unpinned result {relative}: its digest list does not name it")
+            complete = isinstance(data, dict) and {"pair", "started"} <= set(data)
+            if not (named or complete):
+                continue
+            require(relative in listed, f"unpinned result {relative}: its digest list does not name it")
+            if complete:
                 results[relative] = data
+            else:
+                self.held.append(f"{item['dir']}/{relative}: a result file that is empty or lacks pair and started")
+        return results
+
+    def _results(self, item: dict, base: Path, listed: dict[str, str]) -> None:
+        """Judge the newest result of each pair and harness; in a job, only the files that carry a verdict."""
+        job = item["kind"] == "job"
+        require(job or "baseline_only" not in item, "baseline_only is for job items")
+        results = self._result_files(item, base, listed)
+        if job:
+            judged = {path: data for path, data in results.items()
+                      if VERDICT_FIELDS & set(data) or Path(path).name.startswith("chain")}
+            self.no_verdict_field += [f"{item['dir']}/{path}" for path in results if path not in judged]
+            results = judged
+        judged_pairs = [*item["pairs"], *item.get("baseline_only", ())]
         self.held += [f"{item['dir']}: a result for a pair the item does not name: {pair}"
-                      for pair in sorted({data["pair"] for data in results.values()} - set(item["pairs"]))]
+                      for pair in sorted({data["pair"] for data in results.values()} - set(judged_pairs))]
         controls = self._controls(item, results)
         chosen: dict[tuple[str, str], str] = {}
         for relative, data in results.items():
@@ -176,9 +205,9 @@ class Addendum:
         for relative, data in results.items():
             if relative not in controls and relative not in chosen.values() and (reason := self._red(data)):
                 self.superseded_red.append(f"{item['dir']}/{relative} ({data['pair']}): {reason}")
-        for version in item["pairs"]:
+        for version in judged_pairs:
             runs = sorted(path for (pair, _), path in chosen.items() if pair == version)
-            require(bool(runs), f"{version}: no result for the pair")
+            require(job or bool(runs), f"{version}: no result for the pair")
             maps = [path for path in runs if Path(path).name.startswith("chain")]
             require(item["kind"] != "maps" or bool(maps), f"{version}: no maps run")
             for relative in runs:
@@ -291,10 +320,12 @@ class Addendum:
                 path, name = library["path"], Path(library["path"]).name
                 stem = name.removesuffix(".so")
                 if not path.startswith(root):
+                    if library["deleted"]:
+                        problems[f"{name} is mapped deleted: {path}"] = None
                     system = path.startswith(files.SYSTEM_LIBRARIES) and "/postgresql/" not in path
                     if not system:
                         problems[f"unknown loaded module outside the run's bundle: {path}"] = None
-                    elif stem in loaded:
+                    elif stem in loaded or stem in files.UNRECORDED:
                         problems[f"{name} is mapped outside the run's bundle: {path}"] = None
                     continue
                 wanted = root + ("bin/postgres" if stem == "postgres" else f"lib/postgresql/{stem}.so")
@@ -324,15 +355,27 @@ class Addendum:
         self.held += [f"{where}: {problem}" for problem in problems]
 
     # -- jobs ---------------------------------------------------------------------------------------------
+    @staticmethod
+    def _names(version: str, line: str) -> bool:
+        """Whether a verdict line names the pair, by its name or its PostgreSQL major."""
+        return version in line or re.search(rf"\bPG{version.split('.')[0]}\b", line) is not None
+
     def _job(self, item: dict, base: Path, listed: dict[str, str]) -> None:
         def read(relative: str) -> str:
             require(relative in listed, f"{relative} is not in its digest list")
             return (base / relative).read_text(errors="replace")
 
+        self._job_pairs(item, listed, read)
+        booted = {Path(relative).parent for relative in listed
+                  if Path(relative).name == "version.json" or ENGINE_LOG.fullmatch(Path(relative).name)}
+        without = sorted(str(run) for run in booted if str(run / "engine.loaded") not in listed)
         require(read("job.rc").strip() == "0", "job.rc is not 0")
         for relative in sorted(listed):
             if relative.endswith(".log"):
-                files.clean(relative, read(relative))
+                text = read(relative)
+                files.clean(relative, text)
+                if errors := len(re.findall(r"^.*\bERROR\b.*$", text, re.M)):
+                    self.error_lines[item["dir"]] = self.error_lines.get(item["dir"], 0) + errors
             elif relative.endswith(".status"):
                 require(read(relative).strip() == "pass", f"{relative} does not read pass")
         baseline = {line for relative in listed if Path(relative).name == "baseline.log"
@@ -347,9 +390,7 @@ class Addendum:
                 if line not in baseline:  # a baseline pass is not the job's own check of the pair
                     named.append(line)
         for version in item["pairs"]:
-            major = f"PG{version.split('.')[0]}"
-            require(any(version in line or re.search(rf"\b{major}\b", line) for line in named),
-                    f"names no verdict line for {version}")
+            require(any(self._names(version, line) for line in named), f"names no verdict line for {version}")
         engines = 0
         for relative in sorted(listed):
             path = Path(relative)
@@ -369,9 +410,34 @@ class Addendum:
                 measured = json.loads(read(relative), object_pairs_hook=_unique)
                 require(any(measured == _row(self.manifest, self.platform, v)["loaded"] for v in pairs),
                         f"{relative} differs from the recorded module digests")
+        wholly_unbound = not engines and item.get("engine_bound", True) is False
+        if not wholly_unbound:
+            self.held += [f"{item['dir']}: {run} booted an engine and records no engine.loaded" for run in without]
         if not engines:
-            require(item.get("engine_bound", True) is False, "binds no engine: no engine.loaded is listed")
+            require(wholly_unbound, "binds no engine: no engine.loaded is listed")
             self.unbound.append(item["dir"])
+            self.unbound_runs[item["dir"]] = without
+
+    def _job_pairs(self, item: dict, listed: dict[str, str], read: Callable[[str], str]) -> None:
+        """Every pair a run directory names is one of the item's, judged or declared as run for the baseline only."""
+        alone = list(item.get("baseline_only", ()))
+        require(set(alone) <= set(pg.PAIRS) and not set(alone) & set(item["pairs"]),
+                "baseline_only names a judged pair or none of the record's")
+        ran = {PAIR_DIRECTORIES[part] for relative in listed for part in Path(relative).parts[:-1]
+               if part in PAIR_DIRECTORIES}
+        self.held += [f"{item['dir']}: its runs name a pair the item does not: {pair}"
+                      for pair in sorted(ran - set(item["pairs"]) - set(alone))]
+        passed = {line for relative in listed if Path(relative).name == "baseline.log"
+                  for line in read(relative).splitlines()}
+        beyond = [line for relative in listed
+                  if relative.endswith(".log") and Path(relative).name != "baseline.log"
+                  for line in read(relative).splitlines() if VERDICT_LINE.search(line) and line not in passed]
+        for version in alone:
+            require(f"PASS {version}" in passed, f"no baseline.log passed {version}")
+            require(not any(self._names(version, line) for line in beyond),
+                    f"{version} is not baseline_only: a log other than baseline.log passed it")
+        if alone:
+            self.baseline_only[item["dir"]] = alone
 
     # -- the whole addendum -------------------------------------------------------------------------------
     def directories(self) -> dict[str, str]:
@@ -420,5 +486,8 @@ def check(record: Path, root: Path, manifest: dict, manifest_raw: bytes, evidenc
     return {"held": addendum.held, "sha256": addendum.sha256, "items": addendum.items, "maps_runs": runs,
             "modules_never_mapped": never, "controls": addendum.controls,
             "no_pass_flag": sorted(set(addendum.no_pass_flag)), "superseded_red": addendum.superseded_red,
-            "no_engine_binding": addendum.unbound, "accepted_by_rule": sorted(addendum.accepted_used),
+            "no_engine_binding": addendum.unbound,
+            "unbound_runs": addendum.unbound_runs, "accepted_by_rule": sorted(addendum.accepted_used),
+            "no_verdict_field": addendum.no_verdict_field, "error_lines": addendum.error_lines,
+            "baseline_only": addendum.baseline_only,
             "runs_used": sorted(addendum.runs_used), "excluded": excluded}

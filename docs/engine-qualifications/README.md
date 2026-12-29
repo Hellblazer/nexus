@@ -144,7 +144,8 @@ one remains.
   them and `superseded_red` the older ones that did not pass. A run declared in
   `controls` is left out only if it ran other engine bytes. A result file the
   digest lists do not name refuses the item, and a result for a pair the item
-  does not name is held.
+  does not name is held. A result file is any `out/*.json` or `chain*.json`,
+  and one that is empty or lacks `pair` or `started` is held.
 - `maps` items must have a `chain` run for each pair, and each must have mapped
   `vector` and `pg_background`. A `chain` run in any item is held to this: its
   unfiltered maps hold only modules the row records, or ones the checker
@@ -153,11 +154,17 @@ one remains.
   purpose. A row whose maps run passes leaves `examined_nothing`;
   `modules_never_mapped` names the recorded modules no sampled process loaded.
 - `job` items: `job.rc` is 0; the named verdict lines are present; each pair is
-  named by one that `baseline.log` did not print; no listed log has a failure
-  line and every listed status file reads `pass`; and every listed
-  `engine.loaded`, `version.json` and `loaded.json` matches the row. A job whose
-  files record no engine is held unless its item says `"engine_bound": false`;
-  the summary then names it in `no_engine_binding`.
+  named by one that `baseline.log` did not print; no listed log has a `FAIL` or
+  `Traceback` line and every listed status file reads `pass`; and every listed
+  `engine.loaded`, `version.json` and `loaded.json` matches the row. Every run
+  directory with an engine log or `version.json` has an `engine.loaded`. A pair
+  a run directory names is one of the item's `pairs`, or one of
+  `baseline_only`, which `baseline.log` must have passed and no other listed log
+  may have passed. Result and `chain`
+  files that carry a verdict are judged as in the other kinds. A job whose files
+  record no engine is held unless its item says `"engine_bound": false`; the
+  summary then names it in `no_engine_binding`, and its run directories that
+  booted an engine in `unbound_runs`.
 
 `plpgsql.so` is in no inventory or row of v1.0.4. The checker accepts its two
 release-archive digests by name, for that tag only
@@ -184,7 +191,10 @@ inventory. Whoever can change them can:
 - declare as a control any run of other engine bytes, whether or not it failed
   as a control should.
 
-The checker also does not recompute what a result file or a job measured;
+The checker also does not recompute what a result file or a job measured, nor
+judge a job's result file that carries no verdict field (`no_verdict_field`);
+counts `ERROR` lines in job logs (`error_lines`) without holding them, since
+the refusals the harnesses expect print them;
 takes a run's age from its own `started` field and cannot see a run that wrote
 no result; does not read files that lie beside item directories; inventories
 only the processes the addendum's harness sampled, not those of the published
@@ -265,8 +275,11 @@ confirm the signature checks and the fresh-session measurement provenance.
 After relocation, use a fresh backend for each pair. Verify the runtime
 versions and identify its mapped files before hashing them. Keep the
 measurements independent of the manifests. In a JSON object keyed by pair,
-give both PG 17 pairs exactly four keys, `postgres`, `vector`, `pg_background`
-and `pg_trgm`. PG 19 requires a fifth key, `amcheck`. In a disposable PG 19
+give both PG 17 pairs the keys `postgres`, `vector`, `pg_background` and
+`pg_trgm`, and no others. PG 19 also requires `amcheck`. For tags after
+engine-service-v1.0.4 every pair also requires `plpgsql`: run a PL/pgSQL
+function or `DO` block in the measured backend and hash the mapped module.
+In a disposable PG 19
 backend with `pg_trgm` installed, run `scripts/pg19_gin_probe.sql` with
 `psql -X -v ON_ERROR_STOP=1`. Measure the mapped library in that same
 backend before disconnecting. The probe must print `gin_index_check passed`

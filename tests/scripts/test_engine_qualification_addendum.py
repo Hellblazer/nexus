@@ -441,9 +441,10 @@ def test_a_verdict_log_must_be_in_the_digest_list(addendum: Addendum) -> None:
 
 
 def test_a_verdict_line_may_name_the_postgresql_major(addendum: Addendum) -> None:
-    item = addendum.item(JOB)
+    verdicts = addendum.item(JOB)["verdicts"]
+    del verdicts[_job_log(PG19).removeprefix(JOB + "/")]
     addendum.write(f"{JOB}/job.log", "K11 PASS PG19 1 refused\n")
-    item.update(pairs=[PG19], verdicts={"job.log": ["K11 PASS PG19 1 refused"]})
+    verdicts["job.log"] = ["K11 PASS PG19 1 refused"]
     addendum.pin()
     assert _run(addendum)["held"] == []
 
@@ -474,8 +475,9 @@ def test_unreadable_input_refuses_instead_of_raising(
 
 
 def test_an_item_declared_without_engine_binding_is_named_not_held(addendum: Addendum) -> None:
-    for path in (addendum.root / JOB).rglob("engine.loaded"):
-        path.unlink()
+    for name in ("engine.loaded", "version.json"):  # a harness that recorded neither
+        for path in (addendum.root / JOB).rglob(name):
+            path.unlink()
     addendum.item(JOB)["engine_bound"] = False
     addendum.pin()
     summary = _run(addendum)
@@ -735,18 +737,27 @@ def test_narrowing_a_jobs_pairs_cannot_drop_its_runs(addendum: Addendum, pairs: 
 
 
 def test_a_pair_that_only_ran_the_baseline_is_declared_and_checked(addendum: Addendum) -> None:
-    item = addendum.item(JOB)
-    item.update(pairs=list(pg.PAIRS[:2]), baseline_only=[PG19])
-    del item["verdicts"][_job_log(PG19).removeprefix(JOB + "/")]
-    addendum.pin()
-    _held(addendum, f"no baseline.log passed {PG19}")
-    addendum.write(f"{JOB}/baseline.log", f"PASS {PG19}\\n")
-    addendum.pin()
+    _baseline_only(addendum)
     summary = _run(addendum)
     assert summary["held"] == [] and summary["addendum"]["baseline_only"] == {JOB: [PG19]}
+    addendum.write(f"{JOB}/baseline.log", "PASS\n")
+    addendum.pin()
+    _held(addendum, f"no baseline.log passed {PG19}")
 
 
-@pytest.mark.parametrize("marker", ["engine.log", "engine-1.log", "version.json"])
+def test_a_wholly_unbound_job_lists_the_runs_that_booted_an_engine(addendum: Addendum) -> None:
+    for name in ("engine.loaded", "version.json"):
+        for path in (addendum.root / JOB).rglob(name):
+            path.unlink()
+    addendum.write(f"{RUN}/engine-base.log", "started\n")
+    addendum.item(JOB)["engine_bound"] = False
+    addendum.pin()
+    summary = _run(addendum)
+    assert summary["held"] == []
+    assert summary["addendum"]["unbound_runs"] == {JOB: ["evidence/run.extra/17-0.8.7"]}
+
+
+@pytest.mark.parametrize("marker", ["engine.log", "engine-1.log", "engine-base.log", "version.json"])
 def test_every_run_that_booted_an_engine_records_it(addendum: Addendum, marker: str) -> None:
     addendum.write(f"{RUN}/{marker}", '{"release_version": "1.0.4"}')
     addendum.pin()
@@ -755,7 +766,7 @@ def test_every_run_that_booted_an_engine_records_it(addendum: Addendum, marker: 
 
 def test_a_declared_unbound_item_still_names_a_run_without_its_engine(addendum: Addendum) -> None:
     addendum.item(JOB)["engine_bound"] = False
-    addendum.write(f"{RUN}/engine.log", "started\\n")
+    addendum.write(f"{RUN}/engine.log", "started\n")
     addendum.pin()
     _held(addendum, "booted an engine and records no engine.loaded")
 
@@ -806,7 +817,7 @@ def test_a_listed_result_file_must_say_which_run_it_is(addendum: Addendum, path:
 
 
 def test_error_lines_are_counted_and_do_not_hold(addendum: Addendum) -> None:
-    addendum.write(f"{JOB}/evidence/extra/pg.log", "ERROR:  cookie mismatch\\nLOG: ok\\n2026 ERROR [main] x\\n")
+    addendum.write(f"{JOB}/evidence/extra/pg.log", "ERROR:  cookie mismatch\nLOG: ok\n2026 ERROR [main] x\n")
     addendum.pin()
     summary = _run(addendum)
     assert summary["held"] == [] and summary["addendum"]["error_lines"] == {JOB: 2}
@@ -827,3 +838,33 @@ def test_a_system_directory_does_not_excuse_a_mapping(
     addendum.change(chain_path(FIRST), lambda d: _libs(d, "preload")[0].append(
         {"path": "/usr/lib/aarch64-linux-gnu/" + name, "deleted": deleted, "origin": "system", "sha256": "x"}))
     _held(addendum, message)
+
+
+def _baseline_only(addendum: Addendum) -> None:
+    item = addendum.item(JOB)
+    item.update(pairs=list(pg.PAIRS[:2]), baseline_only=[PG19])
+    del item["verdicts"][_job_log(PG19).removeprefix(JOB + "/")]
+    addendum.write(f"{JOB}/{_job_log(PG19).removeprefix(JOB + '/')}", f"started {PG19}\n")
+    addendum.write(f"{JOB}/baseline.log", f"PASS {PG19}\n")
+    addendum.pin()
+
+
+def test_a_pair_another_log_passed_is_not_baseline_only(addendum: Addendum) -> None:
+    _baseline_only(addendum)
+    addendum.write(f"{JOB}/evidence/extra/worker.log", f"extra PASS {PG19}\n")
+    addendum.pin()
+    _held(addendum, f"{PG19} is not baseline_only: a log other than baseline.log passed it")
+
+
+def test_a_failed_result_for_a_baseline_only_pair_is_judged(addendum: Addendum) -> None:
+    _baseline_only(addendum)
+    addendum.write(f"{JOB}/evidence/extra/out/probe.json",
+                   json.dumps({"pair": PG19, "started": "2026-12-29T00:00:00Z", "passed": False, "failures": ["x"]}))
+    addendum.pin()
+    _held(addendum, f"({PG19}): did not pass: x")
+
+
+def test_only_a_job_may_declare_a_pair_baseline_only(addendum: Addendum) -> None:
+    addendum.item(RESULTS).update(pairs=list(pg.PAIRS[:2]), baseline_only=[PG19])
+    addendum.save()
+    _held(addendum, "baseline_only is for job items")

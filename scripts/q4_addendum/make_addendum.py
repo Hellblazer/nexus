@@ -71,7 +71,8 @@ def build(root: Path, manifest: dict) -> list[dict]:
         job("nexus-qouqu.1.17/prospero-strict-01", "search area: K8 strict recall and K12 with iterative scan off",
             _per_pair("strict-strict", "extra PASS {}", "Q4 strict PASS {}")),
         job("nexus-qouqu.1.17/prospero-amcheck17-01", "indexes area: physical index check on PostgreSQL 17",
-            _per_pair("damage-damage", "extra PASS {}", damage, pairs=PAIRS[:2]), pairs=PAIRS[:2]),
+            _per_pair("damage-damage", "extra PASS {}", damage, pairs=PAIRS[:2]), pairs=PAIRS[:2],
+            baseline_only=["19.0/1.0.0"]),
         item("nexus-qouqu.1.17/halcyon-k12-01", "job", "search area: K12", ["SHA256SUMS"],
              verdicts=_per_pair("k12-k12", "extra PASS {}", "Q4 k12 PASS {}")),
         # The isolation harness asserts the engine sha itself and records no engine.loaded.

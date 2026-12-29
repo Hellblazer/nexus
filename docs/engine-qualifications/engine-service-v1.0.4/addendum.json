@@ -249,7 +249,10 @@
      "extra PASS 17.12/1.0.0",
      "Q4 damage PASS 17.12/1.0.0 tenants=2 indexes=2 plans=12 comparisons=24 skipped=0"
     ]
-   }
+   },
+   "baseline_only": [
+    "19.0/1.0.0"
+   ]
   },
   {
    "dir": "nexus-qouqu.1.17/halcyon-k12-01",
