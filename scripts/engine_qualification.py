@@ -96,9 +96,11 @@ def check_platforms(manifest: dict, sha: str, tag: str) -> None:
                     f"{arch} {pair} failed or used different engine bytes")
             loaded = row["loaded"]
             modules = pg.modules_for(version, tag)
-            require(set(loaded) == {"postgres", *modules}
-                    and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in loaded.values()),
-                    f"{arch} {pair} incomplete runtime probes")
+            wanted = {"postgres", *modules}
+            differs = "".join(f": {word} {', '.join(sorted(names))}" for word, names in
+                              (("missing", wanted - set(loaded)), ("unexpected", set(loaded) - wanted)) if names)
+            require(not differs and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in loaded.values()),
+                    f"{arch} {pair} incomplete runtime probes{differs}")
             inventory = {"tag": tag, "commit": sha, "arch": arch, "pair": version, "pg_background": "2.0.5",
                          "asset": asset, "digest": assets[asset], "postgres": loaded["postgres"],
                          "modules": {name: loaded[name] for name in modules}}

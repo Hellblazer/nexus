@@ -132,7 +132,9 @@ made after publication. `<addendum-root>` holds only the files; an
 digest, the platform, the excluded directories with a reason each, and one item
 per directory of later runs: its digest lists and their digests, the engine,
 the pairs and the published check it supplements. A key it does not define is
-held. Every file a list names is verified, and only listed files are read.
+held. Every file a list names is verified. Files in an item that its lists do
+not name are not read; an unlisted result file holds, and so does an unlisted
+`.log` or `.status` in a `job` item.
 Every problem is collected into `held`, and the command exits non-zero while
 one remains.
 
@@ -141,23 +143,28 @@ one remains.
 - `results` items: the newest result file of each pair and harness (the file
   name without its round number, so `chain3.json` supersedes `chain.json`)
   completed and passed on the record's engine and release. `runs_used` names
-  them and `superseded_red` the older ones that did not pass. A run declared in
-  `controls` is left out only if it ran other engine bytes. A result file the
-  digest lists do not name refuses the item, and a result for a pair the item
-  does not name is held. A result file is any `out/*.json` or `chain*.json`,
-  and one that is empty or lacks `pair` or `started` is held.
+  them. An older run is not held: `superseded_red` lists each one that was no
+  pass, and for an older `chain` run whatever its mappings show. A run declared
+  in `controls` is left out only if it ran other engine bytes. A result for a
+  pair the item does not name is held. A result file is any `out/*.json` or `chain*.json`,
+  and one that is empty or lacks `pair` or `started` is held. The logs and
+  status files of `results` items, and of `maps` items, are not judged.
 - `maps` items must have a `chain` run for each pair, and each must have mapped
-  `vector` and `pg_background`. A `chain` run in any item is held to this: its
-  unfiltered maps hold only modules the row records, or ones the checker
-  accepts by name, with those digests, from one bundle, plus system libraries.
+  `vector` and `pg_background`, the latter outside the stages that replace it.
+  Every `chain` run the checker judges, in any item, has unfiltered maps that
+  hold only modules the row records, or ones the checker accepts by name, with
+  those digests, from one bundle, plus system libraries.
   `pg_background` may be deleted or differ in the stages that replace it on
   purpose. A row whose maps run passes leaves `examined_nothing`;
   `modules_never_mapped` names the recorded modules no sampled process loaded.
 - `job` items: `job.rc` is 0; the named verdict lines are present; each pair is
   named by one that `baseline.log` did not print; no listed log has a `FAIL` or
   `Traceback` line and every listed status file reads `pass`; and every listed
-  `engine.loaded`, `version.json` and `loaded.json` matches the row. Every run
-  directory with an engine log or `version.json` has an `engine.loaded`. A pair
+  `engine.loaded`, `version.json`, `loaded.json` and result-file `boots` entry
+  matches the row. Every run directory with an engine log or `version.json` has
+  an `engine.loaded`, or a result file there whose `boots` names each of its
+  engine logs. A run's release is checked only where `version.json` or `boots`
+  record it, and its modules only where `loaded.json` records them. A pair
   a run directory names is one of the item's `pairs`, or one of
   `baseline_only`, which `baseline.log` must have passed and no other listed log
   may have passed. Result and `chain`
@@ -191,16 +198,29 @@ inventory. Whoever can change them can:
 - declare as a control any run of other engine bytes, whether or not it failed
   as a control should.
 
-The checker also does not recompute what a result file or a job measured, nor
-judge a job's result file that carries no verdict field (`no_verdict_field`);
-counts `ERROR` lines in job logs (`error_lines`) without holding them, since
-the refusals the harnesses expect print them;
-takes a run's age from its own `started` field and cannot see a run that wrote
-no result; does not read files that lie beside item directories; inventories
-only the processes the addendum's harness sampled, not those of the published
-stages, and no anonymous or system-library mapping; and supplements a row even
-when a recorded module other than `vector` and `pg_background` was never
-mapped. `not_checked` prints this list.
+The checker also does not:
+
+- recompute what a result file or a job measured, or judge a job's result file
+  that carries no verdict field (`no_verdict_field`);
+- judge the logs and status files of `maps` and `results` items;
+- read files an item's lists do not name (an unlisted result file holds, and so
+  does an unlisted `.log` or `.status` in a `job` item), or files beside item
+  directories;
+- check a job run's release or modules where it recorded no `version.json`,
+  `boots` or `loaded.json`;
+- hold `ERROR` lines in job logs, which it counts (`error_lines`): the refusals
+  the harnesses expect print them;
+- see a run that wrote no result file (a run's age is its own `started` field);
+- inventory the published stages' processes (only those the addendum's harness
+  sampled), or anonymous and system-library mappings;
+- require a recorded module other than `vector` and `pg_background` to have
+  been mapped before it supplements a row (`modules_never_mapped`).
+
+`not_checked` prints this list.
+
+A newer green run or a re-pinned file shows in the `addendum.json` diff only as
+a changed digest. Whoever reviews a change to that file runs the checker and
+reads `superseded_red`, `excluded` and `no_engine_binding` in its output.
 
 The file names, markers and formats are those of the v1.0.4 linux-arm64
 harness. Another layout, including the T2 record references of v1.0.2, is

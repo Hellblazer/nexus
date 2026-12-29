@@ -962,7 +962,8 @@ def _old_chain(addendum: Addendum, change) -> dict:
      "unknown loaded module outside the run's bundle: /opt/x/hook.so"),
     (lambda d: _libs(d, "preload")[0].append(
         {"path": "/usr/lib/x/libz.so.1", "deleted": True, "origin": "system"}), "libz.so.1 is mapped deleted"),
-    (lambda d: d.pop("library_inventory"), "malformed or unreadable"),
+    (lambda d: d.pop("library_inventory"), "no unfiltered maps"),
+    (lambda d: d.update(library_inventory={"preload": 5}), "mappings malformed or unreadable"),
 ])
 def test_a_superseded_chain_runs_mappings_are_listed(addendum: Addendum, change, problem: str) -> None:
     summary = _old_chain(addendum, change)

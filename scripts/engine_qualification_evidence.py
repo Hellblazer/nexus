@@ -153,7 +153,8 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
     require(isinstance(loaded, dict), f"{label} incomplete runtime probes")
     expected = {"postgres", *pg.modules_for(version, manifest["tag"])}
     files.refuse_unknown(label, set(loaded), expected)
-    require(set(loaded) == expected, f"{label} incomplete runtime probes")
+    require(set(loaded) == expected,
+            f"{label} incomplete runtime probes: missing {', '.join(sorted(expected - set(loaded)))}")
     full, vector = version.split("/")
     if inventory is not None:
         signed = f"{arch}/assets/nexus-pg-{arch}-pg{full}-vector{vector}-pgbg2.0.5.txz.manifest.json"

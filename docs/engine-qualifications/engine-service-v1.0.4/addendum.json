@@ -3,7 +3,7 @@
  "platform": "linux-arm64",
  "excluded": {
   "nexus-qouqu.1.12": "the checker's own run records, not evidence for the record",
-  "nexus-qouqu.1.17/prospero-historical-01": "F16 historical damage, not reproduced; closed on current evidence by T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29. No engine ran and no verdict line exists",
+  "nexus-qouqu.1.17/prospero-historical-01": "F16 historical damage, not reproduced: job.rc is 0 and evidence/historical-out/verdict.txt reads 'no drift observed ... 248 executed plans', but it has no PASS line and binds no engine. Closed on current evidence by T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29",
   "red-1.0.1": "the 1.0.1 engine binary the red mint control ran, not a result"
  },
  "items": [
@@ -304,8 +304,7 @@
      "ISOLATION PASS 17.12/1.0.0 bge-base-en-v15-768 88 skipped=0",
      "ISOLATION PASS 19.0/1.0.0 bge-base-en-v15-768 88 skipped=0"
     ]
-   },
-   "engine_bound": false
+   }
   }
  ]
 }

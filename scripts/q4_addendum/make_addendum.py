@@ -21,8 +21,9 @@ PAIRS = ("17.12/0.8.7", "17.12/1.0.0", "19.0/1.0.0")
 EXCLUDED = {
     "nexus-qouqu.1.12": "the checker's own run records, not evidence for the record",
     "nexus-qouqu.1.17/prospero-historical-01":
-        "F16 historical damage, not reproduced; closed on current evidence by T2 "
-        "nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29. No engine ran and no verdict line exists",
+        "F16 historical damage, not reproduced: job.rc is 0 and evidence/historical-out/verdict.txt reads 'no drift "
+        "observed ... 248 executed plans', but it has no PASS line and binds no engine. Closed on current evidence "
+        "by T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29",
     "red-1.0.1": "the 1.0.1 engine binary the red mint control ran, not a result",
 }
 
@@ -75,9 +76,9 @@ def build(root: Path, manifest: dict) -> list[dict]:
             baseline_only=["19.0/1.0.0"]),
         item("nexus-qouqu.1.17/halcyon-k12-01", "job", "search area: K12", ["SHA256SUMS"],
              verdicts=_per_pair("k12-k12", "extra PASS {}", "Q4 k12 PASS {}")),
-        # The isolation harness asserts the engine sha itself and records no engine.loaded.
+        # The isolation harness records its engine per boot, in each run's cell.json.
         job("nexus-qouqu.1.17/prospero-isolation-01", "search area: two-tenant isolation",
-            {"job.log": [line for line in isolation if line.startswith("ISOLATION PASS ")]}, engine_bound=False),
+            {"job.log": [line for line in isolation if line.startswith("ISOLATION PASS ")]}),
     ]
 
 
