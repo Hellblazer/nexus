@@ -118,4 +118,16 @@ class MoveReasonsTest {
         assertThat(MoveReasons.classOf("run m/acme raised sqlstate=55P03: " + BuildWait.REASON_PREFIX))
             .as("anchored: text that merely mentions the phrase is not a deferral").isNull();
     }
+
+    // nexus-qouqu.1.19: a chunk worker that sent no result has a phrase; a run error of another state does not take it
+
+    @Test
+    void aWorkerThatSentNoResult_hasAPhraseOfItsOwn() {
+        String said = "chunk 0 for run 5 failed: the worker of boundary 0 ended without completing it; see the server log";
+
+        assertThat(MoveReasons.publicForm("retry 2, last 2026-12-29T16:46:11Z: run m raised sqlstate=08006: ERROR: " + said))
+            .isEqualTo("retry 2: a background worker ended without doing its work (see the server log)");
+        assertThat(MoveReasons.publicForm("run m raised sqlstate=25P04: ERROR: " + said))
+            .isEqualTo("a CALL raised an error sqlstate=25P04");
+    }
 }

@@ -265,6 +265,10 @@ final class MoveReasons {
         if (lower.contains("a preflight check on")) {
             return "a preflight check failed" + state;
         }
+        // dml_utils: a chunk worker that left its boundary pending and sent no result (nexus-qouqu.1.19)
+        if (lower.contains("raised sqlstate=08006:") && lower.contains("ended without completing it")) {
+            return "a background worker ended without doing its work (see the server log)";
+        }
         if (lower.contains("raised sqlstate=")) {
             return "a CALL raised an error" + state;
         }

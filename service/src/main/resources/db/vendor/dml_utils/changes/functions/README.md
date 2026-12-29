@@ -2256,7 +2256,10 @@ RETURNS void
 `SECURITY INVOKER`. Finalizes a partition-wise run after every leaf is
 calculated: rejects a pending leaf with `55000`, re-checks the live tree against
 the manifest and writes the terminal boundary and totals in an autonomous worker
-transaction. A cancelled or already finalized run is left untouched.
+transaction. A cancelled or already finalized run is left untouched. A worker
+error is raised with its own SQLSTATE; a worker that did not run raises `08006`,
+or `53000` from the launch when it stopped before its start was checked. A cancel
+is forwarded to the worker.
 
 ### `dml_utils_lib.terminal_leaf_for_run(i_run_id)`
 
@@ -2508,8 +2511,8 @@ RETURNS void
 `dml_utils_data.migration_error` through an autonomous `pg_background`
 transaction. A NULL or blank (any ASCII whitespace) sqlstate/message is replaced
 with a generic value so the record is never lost, and a recording failure (launch
-or worker) is reported as a `WARNING` rather than raised, so the caller can still
-re-raise the worker error.
+or worker), or a cancel arriving while it records, is reported as a `WARNING`
+rather than raised, so the caller can still re-raise the worker error.
 
 ### `dml_utils_lib.sleep_between_migration_chunks(i_run_id, i_sleep_ms)`
 

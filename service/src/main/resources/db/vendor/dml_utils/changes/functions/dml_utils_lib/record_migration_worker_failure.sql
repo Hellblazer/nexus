@@ -33,14 +33,16 @@ BEGIN
         PERFORM worker.tag
         FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
     EXCEPTION
-        WHEN OTHERS THEN
+        -- QUERY_CANCELED is not caught by WHEN OTHERS; the chunk error the caller
+        -- re-raises must survive a cancel that arrives here.
+        WHEN QUERY_CANCELED OR OTHERS THEN
             RAISE WARNING
                 'recording the failure of run % boundary % failed: % (%)',
                 i_run_id, i_boundary_no, SQLERRM, SQLSTATE;
             BEGIN
                 PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
             EXCEPTION
-                WHEN OTHERS THEN
+                WHEN QUERY_CANCELED OR OTHERS THEN
                     NULL;
             END;
     END;

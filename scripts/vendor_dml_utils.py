@@ -72,7 +72,7 @@ _KEY_SEPARATOR = "|"
 BACKPORT_NOTES = {
     ("dml_utils", "338202ba5f7552f76b3d818e59026209c378100d"):
         "# nexus-bba1d: reviewed worker recovery backport on the v1.26 baseline.",
-    ("dml_utils", "d3900de52926b261094e5800e0e00ef8c0731445"):
+    ("dml_utils", "4773a86945fb2a13cb706f059ff976ddec3c0af8"):
         "# nexus-qouqu.1.19: workers that ran nothing are detected, on the nexus-bba1d backport.",
 }
 

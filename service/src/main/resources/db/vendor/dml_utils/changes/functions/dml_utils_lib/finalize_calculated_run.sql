@@ -46,7 +46,11 @@ BEGIN
     -- consumed: pg_background_run and pg_background_outcome report a worker that
     -- ran nothing (it could not load the library) as completed without error,
     -- while pg_background_result re-raises the worker's own error and raises
-    -- 08006 for a worker that sent no result.
+    -- 08006 for a worker that sent no result. Such a worker can also stop before
+    -- the launch has checked its start, and then pg_background_launch itself
+    -- raises 53000 'could not start background process'. The wait comes first
+    -- because a cancel that interrupts pg_background_result releases the handle
+    -- with the block's subtransaction, leaving nothing to forward the cancel to.
     BEGIN
         l_handle := public.pg_background_launch(pg_catalog.format(
                 'DO $finalizer$ BEGIN '
@@ -54,12 +58,19 @@ BEGIN
                     'PERFORM dml_utils_lib.finalize_migration_boundaries(%L); '
                     'END $finalizer$',
                 i_run_id, i_run_id));
+        PERFORM public.pg_background_wait(l_handle.pid, l_handle.cookie);
         PERFORM worker.tag
         FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
     EXCEPTION
-        -- QUERY_CANCELED is not caught by WHEN OTHERS; either way the handle is
-        -- detached before the error leaves.
+        -- QUERY_CANCELED is not caught by WHEN OTHERS; either way the worker is
+        -- cancelled and the handle detached before the error leaves.
         WHEN QUERY_CANCELED OR OTHERS THEN
+            BEGIN
+                PERFORM public.pg_background_cancel(l_handle.pid, l_handle.cookie, 1000);
+            EXCEPTION
+                WHEN QUERY_CANCELED OR OTHERS THEN
+                    NULL;
+            END;
             BEGIN
                 PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
             EXCEPTION

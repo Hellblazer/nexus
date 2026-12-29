@@ -66,8 +66,10 @@ DECLARE
     l_candidate                  public.pg_background_handle;
     l_checking_handles           boolean                       := false;
     l_outcome                    record;
-    -- The settled worker did no work and reported no error.
-    l_ran_nothing                boolean;
+    -- The settled worker left its boundary pending and reported no error, so its
+    -- result is read; l_no_result says it sent none.
+    l_read_result                boolean;
+    l_no_result                  boolean;
     -- The coordinator is a small state machine, one step per loop pass, so that
     -- the only place a pass can end is the COMMIT after the block (see the loop):
     --   launch  poll cancellation and pause, fill the free worker slots
@@ -321,10 +323,12 @@ BEGIN
                                     -- pg_background has no USING, so the run id,
                                     -- boundary number and chunk SQL are inlined: the
                                     -- first two are bigint (%s), the chunk SQL is a
-                                    -- literal (%L).
+                                    -- literal (%L). The ::text cast gives the worker's
+                                    -- result a type the settle step can name when it
+                                    -- reads a worker's error from it.
                                     l_handle := public.pg_background_launch(
                                             pg_catalog.format(
-                                                    'SELECT dml_utils_lib.process_migration_chunk(%s, %s, %L)',
+                                                    'SELECT dml_utils_lib.process_migration_chunk(%s, %s, %L)::text',
                                                     l_run_id, l_boundary_no, l_chunk_sql),
                                             0,
                                             pg_catalog.format('run %s chunk %s', l_run_id, l_boundary_no));
@@ -409,7 +413,51 @@ BEGIN
                            outcome.error_message
                     INTO l_outcome
                     FROM public.pg_background_outcome(l_handle.pid, l_handle.cookie) AS outcome;
-                    PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+                    -- pg_background_outcome reports only an ERROR exit. A worker
+                    -- that could not load the library, and one that exited FATAL
+                    -- (a transaction_timeout, say), both read as finished without
+                    -- error. A chunk that worked left its boundary completed or
+                    -- cancelled, so a still-pending boundary means this worker did
+                    -- neither, and relaunching it unbounded would never end.
+                    l_read_result := NOT COALESCE(l_outcome.has_error, false)
+                        AND EXISTS (SELECT 1
+                                    FROM dml_utils_data.migration_boundary AS b
+                                    WHERE b.run_id = l_run_id
+                                      AND b.boundary_no = l_boundary_no
+                                      AND b.completed_at IS NULL
+                                      AND b.cancelled_at IS NULL);
+                    l_no_result := l_read_result;
+
+                    -- Only the result tells the two apart: it re-raises a FATAL
+                    -- exit's own error, which is then an ordinary chunk failure,
+                    -- and raises 08006 when the worker sent nothing. (A worker
+                    -- that could not load can also stop before the launch checked
+                    -- its start; pg_background_launch then raises 53000 and this
+                    -- step is never reached.)
+                    IF l_read_result THEN
+                        l_outcome.has_error := true;
+                        BEGIN
+                            PERFORM worker.tag
+                            FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
+                        EXCEPTION
+                            WHEN OTHERS THEN
+                                IF SQLSTATE <> '08006' THEN
+                                    l_no_result := false;
+                                    l_outcome.sqlstate := SQLSTATE;
+                                    l_outcome.error_message := SQLERRM;
+                                END IF;
+                        END;
+                    END IF;
+
+                    -- A result that was read has already released the handle.
+                    BEGIN
+                        PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+                    EXCEPTION
+                        WHEN undefined_object THEN
+                            IF NOT l_read_result THEN
+                                RAISE;
+                            END IF;
+                    END;
 
                     l_in_flight := l_in_flight[1:l_worker_index - 1]
                         || l_in_flight[l_worker_index + 1:];
@@ -422,26 +470,14 @@ BEGIN
                     l_benign_claim := false;
                     l_retrying := false;
 
-                    -- pg_background_outcome reports a worker that ran nothing (it
-                    -- could not load the library, for example) as finished
-                    -- without error. A chunk that worked left its boundary
-                    -- completed or cancelled; a still-pending boundary means the
-                    -- worker did nothing, and relaunching it unbounded would
-                    -- never end. It is a transient connection-class failure,
-                    -- retried within the run's budget and never recorded: a
-                    -- recorded error describes the chunk SQL.
-                    l_ran_nothing := NOT COALESCE(l_outcome.has_error, false)
-                        AND EXISTS (SELECT 1
-                                    FROM dml_utils_data.migration_boundary AS b
-                                    WHERE b.run_id = l_run_id
-                                      AND b.boundary_no = l_boundary_no
-                                      AND b.completed_at IS NULL
-                                      AND b.cancelled_at IS NULL);
-                    IF l_ran_nothing THEN
-                        l_outcome.has_error := true;
+                    -- A worker that sent no result is a transient connection-class
+                    -- failure, retried within the run's budget and never
+                    -- recorded: a recorded error describes the chunk SQL.
+                    IF l_no_result THEN
                         l_outcome.sqlstate := '08006';
                         l_outcome.error_message := pg_catalog.format(
-                                'the worker of boundary %s ran nothing', l_boundary_no);
+                                'the worker of boundary %s ended without completing it; see the server log',
+                                l_boundary_no);
                     END IF;
 
                     IF l_outcome.has_error THEN
@@ -465,7 +501,7 @@ BEGIN
                             -- budget, unless an earlier failure has already latched
                             -- the abort.
                             IF NOT l_aborting
-                                AND (l_ran_nothing
+                                AND (l_no_result
                                     OR l_outcome.sqlstate IN ('40001', '40P01', '55P03'))
                             THEN
                                 l_worker_index := pg_catalog.array_position(
@@ -495,7 +531,7 @@ BEGIN
                                 -- Record the failure first, in its own
                                 -- worker/transaction, so the row commits
                                 -- autonomously and survives the re-raise.
-                                IF NOT l_ran_nothing THEN
+                                IF NOT l_no_result THEN
                                     PERFORM dml_utils_lib.record_migration_worker_failure(
                                             i_run_id => l_run_id,
                                             i_boundary_no => l_boundary_no,
@@ -574,7 +610,7 @@ BEGIN
 
                             l_handle := public.pg_background_launch(
                                     pg_catalog.format(
-                                            'SELECT dml_utils_lib.process_migration_chunk(%s, %s, %L)',
+                                            'SELECT dml_utils_lib.process_migration_chunk(%s, %s, %L)::text',
                                             l_run_id, l_retry_boundary_no, l_retry_sql),
                                     0,
                                     pg_catalog.format('run %s chunk %s retry %s',
@@ -605,15 +641,28 @@ BEGIN
                     -- marks survive a caller rollback. completed_at wins for a chunk
                     -- that finished before the cancel reached it. A mark that did
                     -- not happen is an error: the result raises for a worker error
-                    -- and for a worker that ran nothing.
+                    -- and for a worker that ran nothing (or the launch does, when
+                    -- that worker stopped before its start was checked). The wait
+                    -- comes first so that a cancel arriving during it still finds
+                    -- the handle to forward itself to.
                     BEGIN
+                        -- A failed launch must not leave the handler holding the
+                        -- handle of an earlier worker.
+                        l_handle := NULL;
                         l_handle := public.pg_background_launch(pg_catalog.format(
                                 'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)::text',
                                 l_run_id));
+                        PERFORM public.pg_background_wait(l_handle.pid, l_handle.cookie);
                         PERFORM worker.tag
                         FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
                     EXCEPTION
                         WHEN QUERY_CANCELED OR OTHERS THEN
+                            BEGIN
+                                PERFORM public.pg_background_cancel(l_handle.pid, l_handle.cookie, 1000);
+                            EXCEPTION
+                                WHEN QUERY_CANCELED OR OTHERS THEN
+                                    NULL;
+                            END;
                             BEGIN
                                 PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
                             EXCEPTION
@@ -655,11 +704,13 @@ BEGIN
                 WHEN 'finish' THEN EXIT;
                 END CASE;
         EXCEPTION
-            WHEN OTHERS THEN
+            WHEN QUERY_CANCELED OR OTHERS THEN
                 -- An unexpected error (a failed launch, a render error, ...) would
                 -- otherwise abandon the workers already in flight. Wait for each to
                 -- finish and detach it, so it commits/finishes and its handle does
-                -- not leak, then re-raise the original error.
+                -- not leak, then re-raise the original error. A cancel of the
+                -- coordinator (57014, which WHEN OTHERS does not catch) is
+                -- forwarded to the workers instead of waiting for them.
                 l_pids := ARRAY(SELECT (h).pid FROM pg_catalog.unnest(l_in_flight) AS h);
                 l_cookies := ARRAY(SELECT (h).cookie FROM pg_catalog.unnest(l_in_flight) AS h);
                 -- A lost handle leaves the coordinator unable to supervise
@@ -670,8 +721,9 @@ BEGIN
                 PERFORM dml_utils_lib.stop_migration_workers(
                         i_pids => l_pids,
                         i_cookies => l_cookies,
-                        i_cancel => l_checking_handles,
-                        i_wait_ms => CASE WHEN l_checking_handles THEN 5000 ELSE 30000 END);
+                        i_cancel => l_checking_handles OR SQLSTATE = '57014',
+                        i_wait_ms => CASE WHEN l_checking_handles OR SQLSTATE = '57014'
+                                          THEN 5000 ELSE 30000 END);
                 RAISE;
         END;
 

@@ -48,16 +48,28 @@ BEGIN
             -- boundaries pending; mark them cancelled in an autonomous worker,
             -- exactly as the processing-phase cancellation handler does.
             -- A mark that did not happen is an error: the result raises for a
-            -- worker error and for a worker that ran nothing.
+            -- worker error and for a worker that ran nothing (or the launch
+            -- does, when that worker stopped before its start was checked). The
+            -- wait comes first so that a cancel arriving during it still finds
+            -- the handle to forward itself to.
             BEGIN
                 l_mark_handle := public.pg_background_launch(pg_catalog.format(
                         'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)::text',
                         i_run_id));
+                PERFORM public.pg_background_wait(
+                        l_mark_handle.pid, l_mark_handle.cookie);
                 PERFORM worker.tag
                 FROM public.pg_background_result(
                              l_mark_handle.pid, l_mark_handle.cookie) AS worker(tag text);
             EXCEPTION
                 WHEN QUERY_CANCELED OR OTHERS THEN
+                    BEGIN
+                        PERFORM public.pg_background_cancel(
+                                l_mark_handle.pid, l_mark_handle.cookie, 1000);
+                    EXCEPTION
+                        WHEN QUERY_CANCELED OR OTHERS THEN
+                            NULL;
+                    END;
                     BEGIN
                         PERFORM public.pg_background_detach(
                                 l_mark_handle.pid, l_mark_handle.cookie);

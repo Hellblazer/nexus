@@ -132,10 +132,15 @@ archive it and create a new run instead of treating the call as a successful
 no-op. A run cancelled with `cancel_migration_run` while this call is running
 stops launching, cancels the in-flight workers, marks the run and its remaining
 boundaries cancelled and returns; a cancellation mark that fails raises its
-error. A chunk worker that ends without a result and leaves its boundary pending
-(it could not load `pg_background`, for example) is a `08006` failure: it is
-retried within `i_max_retries`, then raised, and no `migration_error` row is
-written for it. Requires `READ COMMITTED` (`assert_read_committed`
+error. A chunk worker that leaves its boundary pending without reporting an
+error is read for its result: one that exited `FATAL` (`transaction_timeout`,
+say) fails the chunk with its own SQLSTATE, and one that sent no result (it
+could not load `pg_background`, for example) is a `08006` failure, retried
+within `i_max_retries`, then raised, with no `migration_error` row. A worker
+that could not load can also stop before the launch has checked its start, and
+then the launch itself raises `53000` `could not start background process`, on
+this and every other worker launch. A cancel of the coordinator (`57014`) is
+forwarded to its in-flight workers. Requires `READ COMMITTED` (`assert_read_committed`
 raises `0A000` otherwise), because the coordinator observes workers' autonomous
 commits and polls the run row; do not hold locks on the driving table across the
 call. `i_poll_timeout_ms` defaults to 1. Each sweep checks every handle with
