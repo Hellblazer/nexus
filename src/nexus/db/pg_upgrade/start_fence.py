@@ -26,6 +26,7 @@ from pathlib import Path
 
 import structlog
 
+from nexus._install import winproc_core
 from nexus._install.layout_core import exe_name
 from nexus._mineru_health import inspect_process_cwd
 from nexus.bounded_subprocess import run_bounded
@@ -44,6 +45,7 @@ from nexus.daemon.service_registry import (
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import state as st
 from nexus.util.process_group import group_member_pids, leads_own_group, safe_killpg_group
+from nexus.util.win_job import IS_WINDOWS as WINDOWS
 
 _log = structlog.get_logger(__name__)
 
@@ -174,7 +176,14 @@ def stop_job_processes(config_dir: Path) -> None:
 
 
 def _stop_recorded(config_dir: Path) -> None:
-    for row in _job_processes(config_dir):
+    rows = _job_processes(config_dir)
+    if WINDOWS:
+        # The dead CLI held the only job handles. Windows closes them on exit and
+        # terminates each entire tree. Never signal a possibly recycled launcher PID.
+        if survivors := wait_for_exit([r["pid"] for r in rows], timeout_s=_STOP_GRACE_S):
+            raise st.MigrationStateError(f"cannot verify Windows upgrade processes have exited: {survivors}")
+        return
+    for row in rows:
         pid, cwd = row["pid"], Path(row["cwd"])
         if _works_in(pid, cwd):
             _stop_job_process(pid)
@@ -259,6 +268,8 @@ def _abandon_dead_run(config_dir: Path) -> None:
 
 
 def _discard(path: Path) -> None:
+    if path.is_junction():
+        raise st.MigrationStateError(f"cannot discard a directory junction: {path}")
     if path.is_symlink() or not path.is_dir():
         path.unlink(missing_ok=True)
     else:
@@ -277,8 +288,35 @@ def live_server(data: Path) -> int | None:
     """The pid of the PostgreSQL running on *data*, or ``None``: the one ``postmaster.pid`` names, while it is a
     live process of this user working there. Raises :class:`~nexus.db.pg_upgrade.state.MigrationStateError` when the
     file names no process, or a live process's directory cannot be read."""
+    if data.is_junction():
+        raise st.MigrationStateError(f"cannot inspect PostgreSQL through a directory junction: {data}")
     pid = _postmaster_pid(data)
+    if WINDOWS and pid is not None:
+        return _windows_postmaster(pid, data)
     return pid if pid is not None and _works_in(pid, data) else None
+
+
+def _windows_postmaster(pid: int, data: Path) -> int | None:
+    """Windows has no cwd probe. Check postgres.exe and pg_ctl's explicit -D on one process handle."""
+    if not pid_running(pid):
+        return None
+    api = winproc_core.ctypes_win_info_api()
+    handle, _ = api.open_process(pid)
+    if handle:
+        try:
+            image = api.image_path(handle)
+            argv = winproc_core.split_command_line(api.command_line(handle) or "")
+            if image and Path(image).name.lower() == "postgres.exe" and argv.count("-D") == 1:
+                index = argv.index("-D") + 1
+                if index < len(argv):
+                    directory = Path(argv[index])
+                    if directory.is_absolute() and directory.resolve() == data.resolve():
+                        return pid
+        finally:
+            api.close(handle)
+    if not pid_running(pid):
+        return None
+    raise st.MigrationStateError(f"cannot verify process {pid} as the PostgreSQL server for {data}")
 
 
 def _works_in(pid: int, directory: Path) -> bool:
@@ -334,6 +372,8 @@ def _stop_server(tree: Path, data: Path, pid: int) -> None:
     from nexus.db.pg_provision import _bundle_lib_env  # noqa: PLC0415 - deferred, heavy
 
     _log.warning("pg_major_stopping_server", pid=pid, data=str(data))
+    if tree.is_junction():
+        raise st.MigrationStateError(f"cannot run pg_ctl through a directory junction: {tree}")
     pg_ctl = str(pg_bundle.bundle_bin_dir(tree) / exe_name("pg_ctl"))
     for mode in ("fast", "immediate"):
         argv = [pg_ctl, "-D", str(data), "-m", mode, "-w", "-t", str(_PG_STOP_WAIT_S), "stop"]

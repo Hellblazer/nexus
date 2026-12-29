@@ -567,7 +567,7 @@ def extract_bundle(
     *,
     quiesce: AbstractContextManager[object] | None = None,
     platform: str | None = None,
-    on_in_place: Callable[[], None] | None = None,
+    on_in_place: Callable[[], object] | None = None,
 ) -> Path:
     """Idempotently extract *archive* to *extract_root*; return the ``bin/`` dir.
 
@@ -783,7 +783,7 @@ def settle_unproven_swap(
     *,
     quiesce: AbstractContextManager[object] | None = None,
     platform: str | None = None,
-    on_in_place: Callable[[], None] | None = None,
+    on_in_place: Callable[[], object] | None = None,
 ) -> None:
     """Stop the stack and give an unproven tree (:func:`swap_is_unproven`) the proof its swap owed it: it is kept when
     PostgreSQL starts on it, and the displaced one is put back when it does not."""
@@ -799,7 +799,7 @@ def settle_unproven_swap(
 
 
 def _hand_over_swap(
-    state: object, extract_root: Path, backup: Path, in_place: Callable[[], None], platform: str | None,
+    state: object, extract_root: Path, backup: Path, in_place: Callable[[], object], platform: str | None,
 ) -> None:
     """Give the quiesce that made room for a swap the two ways to end it. With no quiesce that restarts a server
     (*state* is not a ``QuiesceState``) the swap is kept at once."""
@@ -814,8 +814,10 @@ def _hand_over_swap(
             # the recovery pair still to be the previous one.
             _log.warning("pg_bundle_unproven_flag_kept", extract_root=str(extract_root), error=str(exc))
             return
-        shutil.rmtree(backup, ignore_errors=True)
-        in_place()
+        # False: what belongs to the new tree could not be saved. The previous tree then stays, so the run that does
+        # save it can still ask which archive that tree was made from (nexus-lyfv5).
+        if in_place() is not False:
+            shutil.rmtree(backup, ignore_errors=True)
 
     def restore() -> None:
         if not backup.is_dir():  # before the tree in place is moved: with no previous one it is all there is

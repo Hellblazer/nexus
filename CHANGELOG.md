@@ -6,6 +6,69 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.13.0] - 2026-12-28
+
+Pairs with engine-service-v1.0.4, the same engine identity 8.12.0 pinned; this release cuts no engine. It brings the local PostgreSQL 17 to 19 migration of 8.12.0 to Windows x64 (RDR-272).
+
+### Added
+
+- Windows x64 users can [migrate a local PostgreSQL 17 cluster to 19](docs/runbooks/local-pg17-to-19.md) with `nx upgrade` or `nx daemon service pg-upgrade`. The copy requires downtime and explicit consent. PostgreSQL 17 stays on disk until you finalize with a restore-verified PostgreSQL 19 backup.
+
+### Fixed
+
+- **`claude-restart-sessions` no longer loses a long launch command.** The pane is typed a short line that sources
+  a private file holding the command. Typed whole into a shell that was still starting, a command over 1,024 bytes
+  was cut on macOS and claude never started (nexus-qu0om). The restart log, which records each command, is now readable by its owner only.
+- **The index git hooks run `nx index repo` on an account that has no `~/.config/nexus` yet.** The log redirect failed, so the indexer never started; the hook now makes the directory first. When it cannot write the log it says so in one line on stderr and indexes without one (nexus-c1r07). Run `nx hooks update <repo>` or `nx upgrade` to refresh installed hooks.
+- **The index git hooks write their log under `NEXUS_CONFIG_DIR` when it is set**, which is where `nx doctor` reads it. A big log that cannot be written is still rotated away (nexus-c1r07).
+- **The index git hooks no longer print `disown: not found` on Linux.** `/bin/sh` is dash on Debian and Ubuntu, which has no `disown`, so every commit printed the error and the hook exited 127 (nexus-c1r07).
+- **A PostgreSQL bundle recovery pair that could not be saved is tried again by the next bundle refresh or `nx daemon service install-binary`, before it looks for a newer download.** The retry also finds the archive when a later download has moved it aside in `service/pg-pending/`, and the replaced bundle tree stays until the pair is saved or a later swap puts the tree it replaced there. While a PostgreSQL major upgrade is not finalized, the pair is left as it is (nexus-c1r07, nexus-lyfv5).
+- **`service/pg-previous/` gets the archive that the replaced PostgreSQL bundle was made from.** An archive the old tree's marker does not name may belong to a bundle that never started, so it is copied to `service/pg-unverified/` instead, and the upgrade says so. With no old tree to ask, the archive goes to `pg-previous/` as before. With `NEXUS_PG_BUNDLE` or `NEXUS_PG_BIN` holding the package, the note on going back says to unset it first (nexus-c1r07, nexus-lyfv5).
+- **`nx command-context continuation` keeps what it finished and can be given a time budget** (nexus-od6ju.2). git, gh and
+  bd run side by side. With `NX_CONTINUATION_BUDGET_S` set (and `NX_CONTINUATION_DEADLINE`, the wall-clock moment the
+  output is wanted by, so that a slow startup comes out of the budget), a child is started only if the budget can pay for
+  it, a section that ran out of time says so, the command exits inside the budget, and stderr records when it began, each
+  child and each section's time (command names and numbers only). With `NX_CONTINUATION_FOR=checkpoint` it computes only
+  what the compaction checkpoint keeps, prints each section as soon as it finishes, lets `bd` have the rest of the budget,
+  and writes nothing under `continuations/`. Its git reads take no optional lock, so one cut off for time leaves no
+  `index.lock`. A cut-off git, gh or bd is killed without first reading the process table, which on a loaded Mac could
+  take longer than the bound it had just passed. Without the variables the output is unchanged.
+- **A `nx command-context continuation` that starts late still reports the working state** (nexus-od6ju.2). Its git reads
+  take milliseconds, so they now get a short bound of their own (1.5 s each, 3 s in all) that the caller's deadline does
+  not take away.
+- **The compaction checkpoint keeps the working state that arrived when `nx command-context continuation` is cut off**
+  (nexus-od6ju.3). `nx` already line-buffered what the command printed, but the checkpoint only said the working state was
+  incomplete; the note now names the sections present and missing. The hook also gives the command a time budget, a
+  deadline and checkpoint mode. The PreCompact probe line in `hook.log` records the load, how long the command took to
+  start and to run, the time it was given, what the hook had already spent, its per-section timings and each command it
+  ran with its exit code. The background-work read moved alongside the other checks so that it stays inside the hook's
+  budget.
+- **On Windows the compaction hook gets control back when its time limit on `nx` expires** (nexus-od6ju.3). Ending an
+  installed `nx` there ended its launcher only, and the hook then waited for the `python.exe` behind it, which still held
+  the output pipes. The hook now ends the whole process tree and bounds the read that follows.
+- **The other hook probes of `nx` end at their time limit on Windows too** (nexus-od6ju.3): the settings-command check,
+  and the version checks of the version-lockstep hook and its action. Ending the tree now happens inside the limit the
+  hook asked for, and what a command had written is kept when something still holds its output.
+- **A resumed session is given the handoff it wrote and never read.** With `restart_continuation_check` on,
+  `claude --resume` now applies an unconsumed continuation after the restart check's rules and a transcript check,
+  and records it as used (nexus-tkk8s.3). Only the session that wrote the file gets it, a `cat` of it after `/clear`
+  counts as read, a newer handoff replaces an older one even when it has expired or changed, and one that cannot be
+  applied is reported once. A fresh start with no restart prompt is told, after its identity is bound, that the file is
+  there. Before, only a restart launched with a nonce read it, so a reboot followed by a resume left it to expire.
+- **The restart scorer no longer counts a resume as a restart.** A receipt written by a resume is skipped.
+- **A slow `nx` at session start is no longer reported as missing.** `nx-hook preflight` gave nx 3 seconds and then said
+  every Nexus tool would fail and conexus skills must not be used, which a cold cloud container hit while nx worked. It now
+  reports no answer in time as `## nx Preflight: SLOW` and no longer claims that the MCP tools it never tested will fail.
+  In a cloud session on macOS or Linux it starts no probe for an `nx` that is the running hook's own install (a link, the
+  generated shim, or a wrapper that names it); a local session still probes it (nexus-7ulf8).
+- **A handoff written in a cloud session can be read from another one.** In a cloud session whose memory service another
+  session can reach, `nx command-context continuation` also prints the `nx memory` commands that store the file in T2 and
+  read it back; unread, the copy expires from reads after 7 days. With a service inside the container, or none, it asks
+  for the whole handoff in the reply (nexus-7ulf8).
+- **`/conexus:continuation` uses the topic it is given.** The topic was dropped and the handoff named the branch. In a cloud
+  session the command also stores the handoff in Nexus memory and answers with the command that reads it, or prints the
+  handoff in full when no other session can reach the memory service (nexus-7ulf8).
+
 ## [8.12.0] - 2026-12-27
 
 Pairs with engine-service-v1.0.4 (8.11.0 shipped on engine-service-v1.0.3 in the pin it replaces), which is the engine identity this release pins. The PostgreSQL 17 bundle still comes from engine-service-v1.0.2. This release adds the path that 8.11.0's finding F14 said was missing: on Linux and macOS, `nx upgrade` and `nx daemon service pg-upgrade` copy a local PostgreSQL 17 cluster to PostgreSQL 19 (RDR-272).

@@ -64,6 +64,9 @@ class TokenFile:
     #: one; a cross-seat switch starts the list again). A Bash child whose ``CLAUDE_CODE_SESSION_ID`` is in the list
     #: needs no engine lookup to be known to belong to the identity.
     session_ids: tuple[str, ...] = ()
+    #: The session of a ``/resume`` whose bind kept this identity instead of the resumed one, so that a hook waiting to
+    #: see its session here stops waiting. The next bind that writes the file drops it.
+    declined_session_id: str | None = None
 
 
 def identity_dir(config_dir: Path) -> Path:
@@ -176,6 +179,7 @@ def read_token_file(path: Path) -> TokenFile | None:
         written_at=_opt_num(data.get("written_at")) or 0.0, registry_dir=_opt_str(data.get("registry_dir")),
         session_ids=tuple(x for x in (data.get("session_ids") or ()) if isinstance(x, str) and x)
         if isinstance(data.get("session_ids"), list) else (),
+        declined_session_id=_opt_str(data.get("declined_session_id")),
     )
 
 

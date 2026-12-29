@@ -949,11 +949,12 @@ def board_at_end(receipt: dict, projects: Path, extract: Extract) -> Board:
 
 def pending(root: Path, *, now: float, min_age_s: float = MIN_AGE_S) -> list[dict]:
     """The consumed records written at least *min_age_s* ago, oldest first, each with its ``new_session_id``.
-    Whether one is already scored is the store's to say."""
+    Whether one is already scored is the store's to say. A resume's receipt is no restart: that session kept its
+    history."""
     due: list[dict] = []
     for path in Path(root).glob("*/consumed-*.json"):
         record = _CONT.read_record(path)
-        if (record is None or not isinstance(record.get("written_at"), (int, float))
+        if (record is None or record.get("via") == "resume" or not isinstance(record.get("written_at"), (int, float))
                 or not record.get("nonce") or now - record["written_at"] < min_age_s):
             continue
         due.append({**record, "new_session_id": _CONT.consumed_by(path)})
@@ -964,6 +965,7 @@ def _next_restart(root: Path, session_id: str) -> float | None:
     """When *session_id* was itself restarted, or None."""
     times = [r["written_at"] for path in Path(root).glob("*/consumed-*.json")
              if (r := _CONT.read_record(path)) is not None and r.get("old_session_id") == session_id
+             and r.get("via") != "resume"
              and isinstance(r.get("written_at"), (int, float))]
     return min(times) if times else None
 

@@ -54,7 +54,7 @@ from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, S
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, source_check, start_fence, state, validate
-from nexus.db.pg_upgrade.local_steps import VALIDATION_FILE, LocalSteps
+from nexus.db.pg_upgrade.local_steps import VALIDATION_FILE, CheckStopFailed, LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
 from nexus.db.pg_upgrade.status import Observation
@@ -395,6 +395,9 @@ class UpgradeJob:
                 self._publish("check")
                 try:
                     output = self.steps.live_check()
+                except CheckStopFailed as exc:
+                    self._made_tree = None  # The next sweep needs this exact pg_ctl.
+                    return JobResult("checked", False, str(exc))
                 except Exception as exc:  # noqa: BLE001 - every failure of the check is its answer
                     return JobResult("checked", False, f"pg_upgrade --check failed; nothing was changed.\n{exc}")
                 return JobResult("checked", True, f"Every check passed. Nothing was changed.\n{output}")
@@ -453,8 +456,9 @@ class UpgradeJob:
                 )
             self.say("staging the PostgreSQL 19 bundle")
             self._publish("staging")
-            self._made_tree = not self.steps.next_tree().is_dir()
+            made_tree = not self.steps.next_tree().is_dir()
             staged = self.steps.stage()
+            self._made_tree = made_tree
         except (BinaryVerificationError, RuntimeError, OSError) as exc:
             raise PgUpgradeRefused("staging", str(exc)) from None
         self.say("running the prechecks")
@@ -901,6 +905,8 @@ class UpgradeJob:
 
     def _discard(self, *paths: Path) -> None:
         for path in paths:
+            if path.is_junction():
+                raise PgUpgradeRefused("unsafe_path", f"refusing to discard a junction: {path}")
             if path.is_symlink() or (path.exists() and not path.is_dir()):
                 path.unlink()
             elif path.is_dir():

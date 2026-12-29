@@ -6,6 +6,8 @@ runs a real PostgreSQL 19 and a real engine is ``test_pg_major_engine_smoke.py``
 """
 from __future__ import annotations
 
+import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -22,7 +24,6 @@ from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import engine_smoke
 from nexus.db.pg_upgrade import validate as v
 from tests._child_process import java_executable
-from tests._module_seam import setattr_in
 from tests.db.test_pg_major_engine_requests import _STATS, _Engine, engine  # noqa: F401 - engine is a fixture
 
 _BGE = "bge-base-en-v15-768"
@@ -108,7 +109,7 @@ class _Launch:
             )
 
         monkeypatch.setattr(engine_smoke, "PrivateServer", Server)
-        setattr_in(monkeypatch, engine_smoke, "subprocess.Popen", popen)
+        monkeypatch.setattr(engine_smoke, "spawn_program", lambda *a, **kw: (popen(*a, **kw), None))
 
 
 @pytest.fixture
@@ -213,6 +214,8 @@ def test_the_private_engine_is_launched_as_the_supervisor_would_launch_it(
     java.parent.mkdir(parents=True)
     java.write_text("#!/bin/sh\n")
     java.chmod(0o700)
+    if sys.platform == "win32":
+        monkeypatch.setenv("PATH", str(java.parent) + os.pathsep + os.environ["PATH"])
     if opted_in:
         monkeypatch.setenv("NEXUS_SERVICE_JAR", str(jar))
     smoke()
@@ -223,7 +226,7 @@ def test_the_private_engine_is_launched_as_the_supervisor_would_launch_it(
     assert launch.argv == ssd.engine_launch_argv(
         artifact.resolve(), kind, config_dir=config_dir, jvm_properties=(f"-Djava.io.tmpdir={scratch}",),
     )
-    assert launch.argv[0] == str(java if opted_in else artifact.resolve())
+    assert Path(launch.argv[0]) == (java if opted_in else artifact.resolve())
     assert "-Xmx1g" in launch.argv and "-Djava.net.preferIPv4Stack=true" in launch.argv
 
 
@@ -400,7 +403,6 @@ def test_the_live_smoke_sends_a_stored_service_token_ahead_of_the_leases(
     assert asked == {f"Bearer {_LIVE_TOKEN}"}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 def test_the_live_smoke_refuses_a_nexus_pg_bin_of_another_major(
     config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -412,11 +414,15 @@ def test_the_live_smoke_refuses_a_nexus_pg_bin_of_another_major(
     override = tmp_path / "override"
     override.mkdir()
     for name in ("initdb", "pg_ctl", "psql", "createdb"):
+        if sys.platform == "win32":
+            name += ".exe"
         (override / name).write_text('#!/bin/sh\necho "pg_ctl (PostgreSQL) 17.12"\n')
         (override / name).chmod(0o700)
+    if sys.platform == "win32":
+        monkeypatch.setattr(pg_bundle, "bundle_major", lambda found: 17 if found == override else None)
     monkeypatch.setenv("NEXUS_PG_BIN", str(override))
 
-    with pytest.raises(RuntimeError, match=f"{override} are not PostgreSQL 19"):
+    with pytest.raises(RuntimeError, match=re.escape(f"{override} are not PostgreSQL 19")):
         engine_smoke.smoke_live(19, config_dir=config_dir, expected_version="1.0.3")
 
 

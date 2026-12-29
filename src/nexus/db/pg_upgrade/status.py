@@ -15,7 +15,9 @@ from pathlib import Path
 
 import structlog
 
+from nexus import _winsec
 from nexus.daemon import service_registry
+from nexus.daemon.replace_guard import replace_with_retry
 
 _FILE: str = "pg-upgrade-status.json"
 _INTERVAL: int = 10
@@ -110,9 +112,10 @@ class Observation:
             with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
                 temp = Path(stream.name)
                 try:
+                    _winsec.restrict_to_owner(temp)
                     stream.write(json.dumps(self.fields).encode())
                     stream.close()
-                    os.replace(temp, self.path)
+                    replace_with_retry(temp, self.path, replace=os.replace, raise_original=True)
                 finally:
                     with contextlib.suppress(OSError):
                         temp.unlink()
@@ -130,9 +133,19 @@ def read_status(directory: Path, *, now: int | None = None) -> dict:
     unknown = dict(state="unknown", writer_fence="unknown", selection="unknown", next_action=_RECONCILE)
     try:
         path = directory / _FILE
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or path.is_junction():
+            return unknown
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or str(info.st_uid) != service_registry.service_identity():
+            if not os.path.samestat(before, info) or _winsec.owner_only_problem(path, info.st_mode):
+                return unknown
+            if os.name == "nt":
+                # Windows reports a synthetic uid and mode. Check the ACL and file identity instead.
+                if not os.path.samestat(path.lstat(), info):
+                    return unknown
+            elif str(info.st_uid) != service_registry.service_identity():
                 return unknown
             row = json.loads(stream.read(16385)) if info.st_size <= 16384 else None
         if not isinstance(row, dict) or not re.fullmatch("[0-9a-f]{32}", row["operation"]):

@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import stat
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +60,6 @@ _UPGRADE_TOOLS: tuple[str, ...] = (
 #: rollback's source check also runs (``postgres``, ``pg_controldata``). pg_upgrade and vacuumdb run from the 19 tree.
 _SOURCE_TOOLS: tuple[str, ...] = ("postgres", "pg_controldata", "pg_resetwal")
 _QUERY_TIMEOUT_S: float = 60.0
-_MOUNTINFO = Path("/proc/self/mountinfo")
 _MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 _PREPARED_SQL = "SELECT gid || ' (database ' || database || ')' FROM pg_catalog.pg_prepared_xacts ORDER BY 1"
@@ -107,7 +107,9 @@ def tree_bytes(root: Path) -> int:
 
 def read_mountinfo() -> str:
     """This process's mount table (Linux)."""
-    return os.fsdecode(_MOUNTINFO.read_bytes())
+    if sys.platform == "win32":
+        raise OSError("Windows has no Linux mount table")
+    return os.fsdecode(Path("/proc/self/mountinfo").read_bytes())
 
 
 def mount_targets(mountinfo: str) -> frozenset[str]:
@@ -187,15 +189,6 @@ def _gib(count: int) -> str:
     return f"{count / 1024**3:.2f} GiB"
 
 
-def _platform(inputs: PrecheckInputs) -> Refusal | None:
-    if inputs.platform != "win32":
-        return None
-    return Refusal(
-        "platform", "this migration does not run on Windows yet",
-        f"Windows support comes in a later release; until then keep using the PostgreSQL {SOURCE_MAJOR} cluster.",
-    )
-
-
 def _root(inputs: PrecheckInputs) -> Refusal | None:
     if inputs.euid != 0:
         return None
@@ -268,10 +261,10 @@ def _movable(inputs: PrecheckInputs, check: str, what: str, path: Path) -> Refus
     real = os.path.realpath(path)
     stop = "stop the service with `nx daemon service stop`"
     again = "then start the service and run this again."
-    if stat.S_ISLNK(info.st_mode):
+    if stat.S_ISLNK(info.st_mode) or path.is_junction():
         return Refusal(
             check,
-            f"{what} {path} is a symlink to {real}, and the upgrade renames it: the link would move, and the new "
+            f"{what} {path} is a symlink or junction to {real}, and the upgrade renames it: the link would move, and the new "
             f"directory would be written on the filesystem of {path.parent}",
             f"{stop}, remove the link {path}, move {real} to {path}, {again}",
         )
@@ -491,7 +484,7 @@ def _recovery_pair(inputs: PrecheckInputs) -> Refusal | None:
         f"`nx daemon service install-binary {inputs.pinned_tag or '<engine tag>'} "
         f"--config-dir {shlex.quote(str(inputs.config_dir))}`"
     )
-    if inputs.config_dir.is_symlink():
+    if inputs.config_dir.is_symlink() or inputs.config_dir.is_junction():
         remedy = (
             f"replace the link {inputs.config_dir} with the directory it points to, "
             f"{os.path.realpath(inputs.config_dir)}, then run this again."
@@ -594,7 +587,6 @@ _START = "start the local service with `nx daemon service start` so PostgreSQL i
 
 #: ``(name, check, what it reads, what to do when it cannot be read)``, in the order reported.
 _CHECKS: tuple[tuple[str, _Check, str, str], ...] = (
-    ("platform", _platform, "the platform", _AGAIN),
     ("root", _root, "the user", _AGAIN),
     ("override", _override, "the environment", _AGAIN),
     ("engine_pin", _engine_pin, "the pinned engine", _AGAIN),

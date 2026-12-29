@@ -132,10 +132,10 @@ def _nx_has_settings() -> bool:
     if exe is None:
         return False
     try:
-        proc = subprocess.run(  # noqa: S603 -- the resolved CLI, a fixed argv, no shell
-            [exe, "settings", "--help"], stdin=subprocess.DEVNULL, capture_output=True, timeout=PROBE_TIMEOUT_S, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        import _run_tree  # noqa: PLC0415 -- with _cli_lookup above: only a session with a problem pays for it
+
+        proc = _run_tree.run([exe, "settings", "--help"], timeout=PROBE_TIMEOUT_S)
+    except (ImportError, OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0
 

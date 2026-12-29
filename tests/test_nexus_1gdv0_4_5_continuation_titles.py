@@ -19,6 +19,7 @@ from click.testing import CliRunner
 
 from nexus.cli import main
 from nexus.commands import command_context as cc
+from nexus.commands import continuation_context
 
 PLACEHOLDER = "(no active-project memory)"
 
@@ -55,7 +56,7 @@ def test_block_lists_both_titles_via_nx_memory_list(monkeypatch: pytest.MonkeyPa
     fake, seen = _run_nx_in_process(_entries("MyRepo_active", 2))
     monkeypatch.setattr(cc, "_check_output", fake)
 
-    block = cc._nx_memory_titles_block("MyRepo")
+    block = continuation_context._nx_memory_titles_block("MyRepo")
 
     assert block[0] == "### nx memory (MyRepo_active) titles"
     assert len(block) == 3
@@ -68,7 +69,7 @@ def test_block_keeps_at_most_fifteen_rows(monkeypatch: pytest.MonkeyPatch) -> No
     fake, _ = _run_nx_in_process(_entries("MyRepo_active", 20))
     monkeypatch.setattr(cc, "_check_output", fake)
 
-    block = cc._nx_memory_titles_block("MyRepo")
+    block = continuation_context._nx_memory_titles_block("MyRepo")
 
     assert len(block) == 1 + 15
     assert "title-14" in block[-1]
@@ -78,7 +79,7 @@ def test_empty_project_gives_the_placeholder(monkeypatch: pytest.MonkeyPatch) ->
     fake, _ = _run_nx_in_process([])
     monkeypatch.setattr(cc, "_check_output", fake)
 
-    block = cc._nx_memory_titles_block("MyRepo")
+    block = continuation_context._nx_memory_titles_block("MyRepo")
 
     assert block == ["### nx memory (MyRepo_active) titles", PLACEHOLDER]
 
@@ -102,7 +103,7 @@ def test_empty_output_and_failures_give_the_placeholder(
 
     monkeypatch.setattr(cc, "_check_output", fake)
 
-    assert cc._nx_memory_titles_block("MyRepo") == [
+    assert continuation_context._nx_memory_titles_block("MyRepo") == [
         "### nx memory (MyRepo_active) titles",
         PLACEHOLDER,
     ]

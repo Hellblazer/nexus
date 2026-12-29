@@ -170,6 +170,8 @@ SAMPLES: list[tuple[str, str, "str | Spawn"]] = [
      'a headless LLM subprocess, headless LLM planner, headless LLM call'),
     ('llm-backend-bare', 'runs `claude -p` once, or claude -p twice',
      'runs headless LLM once, or headless LLM twice'),
+    ('continuation-resume-check', 'The new session resumes. With the `restart_continuation_check` setting on, a resume checks it.',
+     'The new session resumes.'),
     ('claude-code-in-claude-code', 'in Claude Code its full name is `mcp__x__y`',
      'its full name is `mcp__x__y`'),
     ('claude-code-mcp', 'in Claude Code look at `/mcp`',
@@ -242,3 +244,10 @@ def test_every_rule_rewrites_something_in_the_sources_the_build_reads(monkeypatc
         builder.build(Path(out), verify_ref=False)
     assert sum(hits.values()) > 300  # the build ran the table over the real sources
     assert [name for name, _, _ in builder.RULES if not hits[name]] == []
+
+
+def test_the_codex_continuation_skill_claims_no_resume_check() -> None:
+    """Codex has no ``continuation-check`` hook, so its copy of the command must not say a resume checks the file."""
+    skill = ROOT / "codex" / "conexus" / "skills" / "continuation"
+    text = "".join(path.read_text(encoding="utf-8") for path in sorted(skill.glob("*.md")))
+    assert "Target file" in text and "restart_continuation_check" not in text

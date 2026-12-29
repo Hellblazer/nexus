@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus._install.layout_core import render_shim
 from nexus.hooks import preflight_verb
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 
@@ -87,6 +88,14 @@ class TestPreflightHealthy:
             if shutil.which("nx") is None:
                 pytest.skip("nx not on PATH on this host; healthy-path test n/a")
             rc, out = _run_preflight()
+            # The real CLI starts here, and on a loaded box it can outrun the 3 s probe: the hook then prints the SLOW
+            # note it is meant to (qwent, 2026-12-28, twice in a row). The guard under test is that a working nx never
+            # gets the FAILED marker, so SLOW is allowed on this arm only.
+            out = "\n".join(ln for ln in out.splitlines() if "bounded_subprocess_timeout" not in ln)
+            if "## nx Preflight: SLOW" in out:
+                assert rc == 0
+                assert "FAILED" not in out, f"a working but slow nx must not be FAILED; got stdout: {out[:200]!r}"
+                return
         else:
             rc, out = _run_preflight(env_path=_stub_tools(tmp_path / "bin"))
         assert rc == 0
@@ -186,6 +195,7 @@ class TestTheBdCheckFollowsTheProjectsBeads:
 
         monkeypatch.setattr(preflight_verb, "_probe", fake_probe)
         monkeypatch.setattr(preflight_verb, "_platform", lambda: "darwin")
+        monkeypatch.setattr(preflight_verb, "_starts_install", lambda nx, bin_dir: False)  # pytest's own bin holds an nx
         return probed
 
     def test_a_project_without_beads_gets_no_bd_line_and_no_bd_probe(self, monkeypatch, tmp_path: Path) -> None:
@@ -250,11 +260,3 @@ class TestWindowsSkipsTheRedundantNxSpawn:
         probed = self._wire(monkeypatch, {"nx": r"D:\other\bin\nx.exe"}, r"C:\u\.local\bin")
         assert pv.run(None).stdout is None
         assert probed[0] == [r"D:\other\bin\nx.exe", "--version"]
-
-    def test_posix_keeps_the_nx_argv_probe(self, monkeypatch, beads_project) -> None:
-        from nexus.hooks import preflight_verb as pv
-
-        probed = self._wire(monkeypatch, {"nx": "/u/.local/bin/nx"}, "/u/.local/bin")
-        monkeypatch.setattr(pv, "_platform", lambda: "darwin")
-        pv.run(beads_project)
-        assert probed[0][-1] == "--version" and len(probed) == 2

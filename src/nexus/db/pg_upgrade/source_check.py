@@ -11,10 +11,12 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from nexus._winsec import grant_user_tree_access
 from nexus.bounded_subprocess import run_bounded
 from nexus.db import pg_bundle, pg_provision
 from nexus.db.admin_sql import AdminCredentials, resolve_admin_credentials
 from nexus.db.pg_bundle import bundle_major as _bundle_major
+from nexus.db.pg_upgrade.private_server import PrivateServerError, private_port, server_lifetime, windows_start
 from nexus.db.pg_upgrade.state import IllegalTransition, MigrationState, MigrationStateError
 
 _SOURCE_MAJOR: int = 17
@@ -42,8 +44,8 @@ def verify_source(config_dir: Path, record: MigrationState) -> None:
     The caller holds the service spawn lock and has already restored the source
     directory names. Failures contain only the verification step that failed.
     """
-    if os.name == "nt" or record.source_major != _SOURCE_MAJOR:
-        raise SourceVerificationError("private rollback verification requires PostgreSQL 17 on POSIX")
+    if record.source_major != _SOURCE_MAJOR:
+        raise SourceVerificationError("private rollback verification requires PostgreSQL 17")
     bins = _verify_bundle(record)
     pgdata = record.data_path
     status = _ctl(bins, pgdata, "status", timeout=30)
@@ -58,16 +60,21 @@ def verify_source(config_dir: Path, record: MigrationState) -> None:
         raise SourceVerificationError("the rollback source needs the saved PostgreSQL administrator credentials")
 
     try:
-        # Use a short path for the Unix socket and make the whole directory private.
-        with tempfile.TemporaryDirectory(prefix="nx-pg17-", dir="/tmp") as scratch:
+        windows = bins.pg_ctl.suffix == ".exe"
+        port = private_port({credentials.port}) if windows else _PORT
+        with tempfile.TemporaryDirectory(prefix="nx-pg17-", dir=None if windows else "/tmp") as scratch:
             socket_dir = Path(scratch)
+            grant_user_tree_access(socket_dir)
             hba = socket_dir / "pg_hba.conf"
-            hba.write_text("local nexus all scram-sha-256\n", encoding="ascii")
-            try:
-                _start_source(bins, pgdata, socket_dir, hba)
-                _verify_connection(bins, socket_dir, credentials, record)
-            finally:
-                _stop_source(bins, pgdata)
+            rule = "host nexus all 127.0.0.1/32" if windows else "local nexus all"
+            hba.write_text(f"{rule} scram-sha-256\n", encoding="ascii")
+            host = "127.0.0.1" if windows else str(socket_dir)
+            with server_lifetime(
+                lambda: _start_source(bins, pgdata, hba, port), lambda: _stop_source(bins, pgdata),
+            ):
+                _verify_connection(bins, host, port, credentials, record)
+    except PrivateServerError as exc:
+        raise SourceVerificationError(str(exc)) from None
     except OSError:
         raise SourceVerificationError("could not prepare or clean up private PostgreSQL verification files") from None
 
@@ -88,7 +95,7 @@ def _verify_bundle(record: MigrationState) -> pg_provision.PgBinaries:
         raise SourceVerificationError("the restored PostgreSQL bundle digest differs from the migration record")
     bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(tree))
     if not bins.all_present() or any(
-        not (bins.bin_dir / name).is_file() for name in ("postgres", "pg_controldata")
+        not (bins.bin_dir / f"{name}{bins.pg_ctl.suffix}").is_file() for name in ("postgres", "pg_controldata")
     ):
         raise SourceVerificationError("the restored PostgreSQL bundle is incomplete")
     if _bundle_major(bins.bin_dir) != _SOURCE_MAJOR:
@@ -105,7 +112,8 @@ def target_identifier(tree: Path, data: Path) -> str:
     """The system identifier of the PostgreSQL 19 cluster at *data*, read with the bundle extracted at *tree*, under
     the same C locale as rollback. Raises :class:`IllegalTransition` when the control data cannot be trusted."""
     failure = "could not read trustworthy PostgreSQL 19 control data"
-    tool = pg_bundle.bundle_bin_dir(tree) / "pg_controldata"
+    bins = pg_provision.PgBinaries.from_dir(pg_bundle.bundle_bin_dir(tree))
+    tool = bins.bin_dir / f"pg_controldata{bins.pg_ctl.suffix}"
     try:
         result = _run([str(tool), str(data)], failure=failure)
     except (SourceVerificationError, UnicodeError):
@@ -129,7 +137,7 @@ def _verify_control_data(bins: pg_provision.PgBinaries, record: MigrationState) 
     if pg_bundle._data_major(record.data_path) != _SOURCE_MAJOR:  # noqa: SLF001 - use the provisioning version reader
         raise SourceVerificationError("the restored PostgreSQL data directory did not report major version 17")
     result = _run(
-        [str(bins.bin_dir / "pg_controldata"), str(record.data_path)],
+        [str(bins.bin_dir / f"pg_controldata{bins.pg_ctl.suffix}"), str(record.data_path)],
         failure="could not read PostgreSQL 17 control data",
     )
     # pg_controldata reports a bad CRC on stderr and can still print the fields.
@@ -145,14 +153,15 @@ def _verify_control_data(bins: pg_provision.PgBinaries, record: MigrationState) 
         raise SourceVerificationError("the restored PostgreSQL data checksums differ from the migration record")
 
 
-def _start_source(bins: pg_provision.PgBinaries, pgdata: Path, socket_dir: Path, hba: Path) -> None:
+def _start_source(bins: pg_provision.PgBinaries, pgdata: Path, hba: Path, port: int) -> None:
     # Override endpoint and side-effect settings even if the retained configuration named production values.
+    windows = bins.pg_ctl.suffix == ".exe"
     settings = (
-        f"data_directory={pgdata}",
-        "listen_addresses=",
-        f"unix_socket_directories={socket_dir}",
+        f"data_directory={pgdata.as_posix()}",
+        "listen_addresses=127.0.0.1" if windows else "listen_addresses=",
+        "unix_socket_directories=" if windows else f"unix_socket_directories={hba.parent}",
         "unix_socket_permissions=0700",
-        f"hba_file={hba}",
+        f"hba_file={hba.as_posix()}",
         "autovacuum=off",
         "archive_mode=off",
         "primary_conninfo=",
@@ -162,9 +171,10 @@ def _start_source(bins: pg_provision.PgBinaries, pgdata: Path, socket_dir: Path,
         "log_destination=stderr",
         "default_transaction_read_only=on",
     )
-    options = shlex.join(["-p", str(_PORT), *(arg for setting in settings for arg in ("-c", setting))])
+    join = subprocess.list2cmdline if windows else shlex.join
+    options = join(["-p", str(port), *(arg for setting in settings for arg in ("-c", setting))])
     result = _ctl(
-        bins, pgdata, "-p", str(bins.bin_dir / "postgres"), "-l", os.devnull, "-o", options,
+        bins, pgdata, "-p", str(bins.bin_dir / f"postgres{bins.pg_ctl.suffix}"), "-l", os.devnull, "-o", options,
         "-w", "-t", str(_CTL_WAIT), "start",
     )
     if result.returncode:
@@ -172,12 +182,12 @@ def _start_source(bins: pg_provision.PgBinaries, pgdata: Path, socket_dir: Path,
 
 
 def _verify_connection(
-    bins: pg_provision.PgBinaries, socket_dir: Path, credentials: AdminCredentials, record: MigrationState,
+    bins: pg_provision.PgBinaries, host: str, port: int, credentials: AdminCredentials, record: MigrationState,
 ) -> None:
     failure = "the authenticated PostgreSQL query against the private rollback source failed"
     result = _run(
-        [str(bins.psql), "-X", "-w", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", str(socket_dir),
-         "-p", str(_PORT), "-U", credentials.user, "-d", pg_provision.NEXUS_DB_NAME, "-c", _QUERY],
+        [str(bins.psql), "-X", "-w", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", host,
+         "-p", str(port), "-U", credentials.user, "-d", pg_provision.NEXUS_DB_NAME, "-c", _QUERY],
         failure=failure,
         env={"PGPASSWORD": credentials.password, "PGCONNECT_TIMEOUT": "10", "PGREQUIREAUTH": "scram-sha-256"},
     )
@@ -231,9 +241,9 @@ def _run(
     clean_env.update(env or {})
     clean_env["LC_ALL"] = "C"
     try:
-        return run_bounded(
-            argv, env=pg_provision._bundle_lib_env(argv, clean_env),  # noqa: SLF001 - relocatable bundle libraries
-            timeout=timeout, kill_on_interrupt=True,
-        )
+        child_env = pg_provision._bundle_lib_env(argv, clean_env)  # noqa: SLF001 - relocatable bundle libraries
+        if Path(argv[0]).name == "pg_ctl.exe" and argv[-1] == "start":
+            return windows_start(argv, env=child_env, timeout=timeout)
+        return run_bounded(argv, env=child_env, timeout=timeout, kill_on_interrupt=True)
     except (OSError, subprocess.SubprocessError):
         raise SourceVerificationError(failure) from None

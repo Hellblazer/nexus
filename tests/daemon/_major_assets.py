@@ -107,9 +107,9 @@ def released_engine() -> Path:
 
 
 def assets() -> MajorAssets:
-    """The three exact verified release pairs for this POSIX host, fetched into the substrate cache if absent."""
+    """The three exact verified release pairs for this host, fetched into the substrate cache if absent."""
     platform = current_platform_tag()
-    if platform not in {"mac-arm64", "linux-amd64", "linux-arm64"}:
+    if platform not in {"mac-arm64", "linux-amd64", "linux-arm64", "windows-x64"}:
         raise RuntimeError(
             f"The PostgreSQL major-upgrade rehearsal has no bundle target for {platform}."
         )

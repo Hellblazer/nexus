@@ -30,7 +30,6 @@ reproduce production behavior.
 """
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -307,8 +306,6 @@ def _pg_major_report(config_dir: Path) -> PreconditionReport:
             return PreconditionReport("pg-major", False, True)
     except (OSError, ValueError, PgBundleSwapRefused, state.MigrationStateError) as exc:
         return PreconditionReport("pg-major", False, False, f"{exc}. Check {command} --status.")
-    if sys.platform == "win32":
-        return PreconditionReport("pg-major", False, False, "Keep using PostgreSQL 17 until Windows support arrives.")
     return PreconditionReport("pg-major", True, False, f"PostgreSQL 17 to 19. Preview with {command}.")
 
 

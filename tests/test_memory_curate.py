@@ -30,7 +30,7 @@ from nexus import memory_curate as mc
 from nexus._hook_runtime import memory_dir as md
 from nexus._hook_runtime import memory_scan as ms
 from nexus.cli import main
-from nexus.commands import command_context
+from nexus.commands import continuation_context
 from nexus.db.t2 import T2Database
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._t2_fixture_ops import backdate_memory
@@ -71,8 +71,8 @@ def test_mangle_replaces_every_non_alphanumeric_character_with_a_dash() -> None:
 
 
 def test_the_session_context_block_uses_the_one_directory_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``command_context`` asks :func:`memory_dir`, not its own cwd and ``~/.claude`` (one rule, one place)."""
-    src = inspect.getsource(command_context._feedback_memories_block)
+    """``continuation_context`` asks :func:`memory_dir`, not its own cwd and ``~/.claude`` (one rule, one place)."""
+    src = inspect.getsource(continuation_context._feedback_memories_block)
     assert "memory_dir(" in src and "Path.home()" not in src and "re.sub(" not in src
     # behaviour: a linked worktree and a relocated config dir find the PRIMARY's directory
     repo = _make_repo(tmp_path)
@@ -85,10 +85,10 @@ def test_the_session_context_block_uses_the_one_directory_rule(tmp_path: Path, m
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     monkeypatch.delenv("GIT_DIR", raising=False)
     monkeypatch.delenv("GIT_COMMON_DIR", raising=False)
-    got = command_context._feedback_memories_block(wt)
+    got = continuation_context._feedback_memories_block(wt)
     assert got[1:] == ["- feedback_one.md"], got
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))  # no directory there
-    assert "(none" in command_context._feedback_memories_block(wt)[1]
+    assert "(none" in continuation_context._feedback_memories_block(wt)[1]
 
 
 def test_primary_checkout_maps_to_its_projects_directory(tmp_path: Path) -> None:

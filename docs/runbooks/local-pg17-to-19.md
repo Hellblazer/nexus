@@ -1,11 +1,14 @@
 # Upgrade a local PostgreSQL 17 cluster to 19
 
-Use this procedure for a Nexus-managed local cluster on Linux or macOS.
+Use this procedure for a Nexus-managed local cluster on Linux, macOS or Windows x64.
 **Schedule downtime for the copy and validation.** The storage service is
 down during the migration, so search, indexing, memory, scratch and tuples
 all stop. You can postpone it and keep working on PostgreSQL 17.
 
-On Windows, keep the current cluster until the Windows migration ships.
+On Windows, use the same Windows account that created the cluster. Close
+Explorer windows and terminals inside the data and bundle directories.
+If another process keeps a file open, the swap may stop after several
+retries. Check `--status` before resuming. Keep both clusters in place.
 For an older source, follow [A local cluster older than PostgreSQL 17](local-cluster-older-than-pg17.md).
 Managed service operators use a separate deployment procedure.
 

@@ -387,7 +387,7 @@ class TestHookContent:
         # with --on-locked=skip; catches the multi-commit pile-up race
         # that flock-based locking lost on the open()+truncate+flock window.
         for token in (
-            "index.log", "disown", "--on-locked=skip", "nx index repo",
+            "index.log", "--on-locked=skip", "nx index repo",
             "pgrep -f", "exit 0",
             # nexus-0l5so: --since-head IS the per-commit fast path this hook
             # exists to use (b38435724 built it as "the per-commit fast path

@@ -15,7 +15,7 @@ import tokenize
 import pytest
 
 from tests.scripts.test_score_continuations import (
-    HANDOFF, NONCE, SCRIPTS, T0, FakeModel, FakeStore, Home, _classes, _extract, _judged, _record, _rows, _rows_of, _run,
+    HANDOFF, NEW, NONCE, SCRIPTS, T0, FakeModel, FakeStore, Home, _classes, _extract, _judged, _record, _rows, _rows_of, _run,
     _say, _tool, _user, sc)
 
 S = "Zq9SecretZq9"
@@ -250,3 +250,16 @@ def test_a_newer_scorers_partial_record_is_not_retried(home) -> None:
     store.records[f"marginalia-{NONCE}"] = json.dumps(newer)
     assert _run(home, store, FakeModel(), now=T0 + 7200) == []
     assert _record(store) == newer
+
+
+# --- receipts that are no restart -------------------------------------------------------------------------------------
+
+
+def test_a_resume_receipt_is_not_a_restart(home) -> None:
+    """A resumed session kept its history: it started on no handoff, and it did not end the session it resumed."""
+    home.restart(rows=_rows())
+    (home.root / "i5" / f"consumed-{NEW}-{'d' * 32}.json").write_text(json.dumps({
+        "version": 1, "identity": "i5", "generation": 37, "nonce": "d" * 32, "written_at": T0 + 60,
+        "old_session_id": NEW, "session_id": NEW, "via": "resume", "seat": "marginalia"}), encoding="utf-8")
+    assert [r["nonce"] for r in sc.pending(home.root, now=T0 + 7200)] == [NONCE]
+    assert sc._next_restart(home.root, NEW) is None

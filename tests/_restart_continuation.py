@@ -16,6 +16,7 @@ import pytest
 
 from tests._restart_fake_clock import fake_clock
 from tests._restart_identity import continuation_doc
+from tests._restart_launch import launched_command
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "claude-restart-sessions"
 
@@ -90,7 +91,7 @@ def _restart_env(crs, monkeypatch, tmp_path) -> list[str]:
 
     def fake_tmux(*a) -> None:
         if "-l" in a:
-            typed.append(a[-1])
+            typed.append(launched_command(crs, a[-1]))
             (tmp_path / "sessions" / "new.json").write_text(json.dumps(new), encoding="utf-8")
 
     monkeypatch.setattr(crs, "tmux", fake_tmux)

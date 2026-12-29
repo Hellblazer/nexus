@@ -22,7 +22,7 @@ import signal
 
 import pytest
 
-from nexus.util import win_job
+from nexus.util import win_console, win_job
 
 
 class _FakeKernel32:
@@ -210,8 +210,6 @@ class TestWin32ConstantsArePinnedAsLiterals:
         assert win_job._PROCESS_TERMINATE == 0x0001
 
     def test_the_console_module_agrees_with_the_headers_too(self) -> None:
-        from nexus.util import win_console
-
         assert win_console.CTRL_BREAK_EVENT == 1
         assert win_console.DETACHED_PROCESS == 0x00000008
         assert win_console.ATTACH_PARENT_PROCESS == 0xFFFFFFFF
@@ -386,3 +384,18 @@ def test_structures_have_consistent_sizes() -> None:
     io = ctypes.sizeof(win_job._IoCounters)
     extended = ctypes.sizeof(win_job._JobObjectExtendedLimitInformation)
     assert extended >= basic + io
+
+
+@pytest.mark.parametrize("failure", ["none", "refused", "exception"])
+def test_clear_kill_on_close_only_changes_the_named_job(windows_shaped, failure):
+    kernel = windows_shaped
+    job = win_job.create_job()
+    assert job and kernel.set_info_limit_flags == 0x2000
+    kernel.set_info_ok = failure != "refused"
+    if failure == "exception":
+        kernel.raise_from.add("SetInformationJobObject")
+    assert win_job.clear_kill_on_close(job) is (failure == "none")
+    assert kernel.calls[-1][:3] == ("SetInformationJobObject", job, 9)
+    assert kernel.set_info_limit_flags == (0 if failure == "none" else 0x2000)
+    assert not kernel.closed_handles
+    assert win_job.close_job(job)

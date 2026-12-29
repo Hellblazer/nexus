@@ -1,0 +1,854 @@
+{
+ "tag": "engine-service-v1.0.4",
+ "commit": "a57892b03df6d99ab11100e352716458bdb8e54f",
+ "draft": 497821581,
+ "release_id": 497821581,
+ "release_state": "published",
+ "assets": {
+  "nexus-pg-linux-amd64.txz": "sha256:1688d7569100b404db00c124671d9c1ed158b67e4e24d330db7677e5c3f58720",
+  "nexus-pg-linux-amd64.txz.sha256": "sha256:206524441a8a1c32b1812b4d6d65c146c515e5df4085d042533ab4a47341a0ba",
+  "nexus-pg-linux-amd64.txz.sigstore.json": "sha256:d2eed9e04c78fad2bf71b01e45659d75197bf3176c2ae87fad3dc38bfdeef4a1",
+  "nexus-pg-linux-arm64.txz": "sha256:561d9a7867fe1f3a0390ea50e3a586a81bfb07467e6b5eb5767b4166c00d638a",
+  "nexus-pg-linux-arm64.txz.sha256": "sha256:532e393553424372c5a14781330b646174744778576c29814444dbe3e0761d4d",
+  "nexus-pg-linux-arm64.txz.sigstore.json": "sha256:15cd950806db4ff9812abe361f8d77bb48230aea1acc43585c99d479db4b6f40",
+  "nexus-pg-mac-arm64.txz": "sha256:78e095290753137ddd400c67f99cc1e6ad5552066925cf2b98519735a55dbd38",
+  "nexus-pg-mac-arm64.txz.sha256": "sha256:5d010b580e5a6fd6d208a795387f8a36c1ccb3e8440755769e35f0572eb50d49",
+  "nexus-pg-mac-arm64.txz.sigstore.json": "sha256:fdbe22eede2b60c29726aa45edb42bdfbc430bcbbc526e20ff0105e93604804d",
+  "nexus-pg-windows-x64.txz": "sha256:20c91718c6135940a1e9d9f2435d3f7dd5bceeaea77b9a064d0179eab2556731",
+  "nexus-pg-windows-x64.txz.sha256": "sha256:68870bc6a9c2b5df15a3e0ded0815aae82fe0c330a0b3940b5375b12144a8bc9",
+  "nexus-pg-windows-x64.txz.sigstore.json": "sha256:f4e963a763aaa2ef23265b184dc4ee64cceb2d727425417573b7eca6e9a2c801",
+  "nexus-service-linux-amd64": "sha256:9965768991e6333e3483e4504aba6069135438d926fd13dcccefc2fe0c997280",
+  "nexus-service-linux-amd64.cosign.bundle": "sha256:2fc1c0d94e8767ab81d763019884e71dc2a2a7049324f97e54439ef98b303338",
+  "nexus-service-linux-amd64.sha256": "sha256:65db227ff4516570f5b9963bb97fc0024f2c97739272ad0c2c087762a891a5bc",
+  "nexus-service-linux-amd64.sigstore.json": "sha256:7816b6b128a4d8b66198cc248fa672a808b80c7bb1e0111c3e94fe17a8b09490",
+  "nexus-service-linux-amd64.txz": "sha256:93d47a3df03cf06d1fa51ae9cb8844fba96852a6c784cd950fc95cdffb180218",
+  "nexus-service-linux-amd64.txz.sha256": "sha256:1d4d3d27f3769579b91788e6674a94e5662990249ca08a422b085b430d76f24d",
+  "nexus-service-linux-amd64.txz.sigstore.json": "sha256:9e44fd557d327ce6435ae40d8d56bc1cde2ae8a90ea180e7426e281b337566e4",
+  "nexus-service-linux-arm64": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+  "nexus-service-linux-arm64.cosign.bundle": "sha256:269e7fbebb7149426ed2985f779be99efd373dfed11834dc76f291fddac17ecc",
+  "nexus-service-linux-arm64.sha256": "sha256:30d32f380f9e8f51e912731a7f9a50d64c13819b72c69cf615dd288a89fc99ec",
+  "nexus-service-linux-arm64.sigstore.json": "sha256:5921043f229aef7dc039f2462d8edfb8190ef6766cdf7e5e592d54187d6f5fd3",
+  "nexus-service-linux-arm64.txz": "sha256:53651d451be57e2eaefabc7f33b4b678891264651e0ba0abaa174f84b0eec960",
+  "nexus-service-linux-arm64.txz.sha256": "sha256:4d908b5bc43727c8a3f8d2cef69a696b56c8f5960402f14c9445727d90fbbae9",
+  "nexus-service-linux-arm64.txz.sigstore.json": "sha256:679ec1a3c634f812b6e522a5641d98241121b138c9ab4d6247f76bc9a9dcaa17",
+  "nexus-service-mac-arm64": "sha256:8a94aa8b26bfed80eb4320a7b4f22f05da6affcc6bd0e8508323a29ffa117fbf",
+  "nexus-service-mac-arm64.cosign.bundle": "sha256:a69263a425b9b529a9125acd0a47a67560f55a5f54656c7d15ad2a911d56079b",
+  "nexus-service-mac-arm64.sha256": "sha256:9eda5d4bca409d007348e95867d13c8a91117ee7826cabae6a5df33093c06c52",
+  "nexus-service-mac-arm64.sigstore.json": "sha256:ff68191d5efd2036aae27ec2d602edd80d32c429c2a81df1faf2c037d7dad4c3",
+  "nexus-service-mac-arm64.txz": "sha256:d2c9611ccb6c9ff8dbaa01fd8d4f4a6796335d8d85e37d3a50dfbf9abb11a7cc",
+  "nexus-service-mac-arm64.txz.sha256": "sha256:b4656042a7d9160fbe53f595696b4760c36c6874d9c7a67333702b8ca011285e",
+  "nexus-service-mac-arm64.txz.sigstore.json": "sha256:49d70aacccd5a5174ecb4808225c2d520a241b8869e624806f27fc8652f2e63e",
+  "nexus-service-windows-x64.txz": "sha256:bca224a7dcd1946aa41b7569d08b0674fe0fd4b71a34438b25f1e748c6a86531",
+  "nexus-service-windows-x64.txz.sha256": "sha256:a05afa8dbfc34195347fe1369c051b94bcd21c9fcae609814e357316a611b9ef",
+  "nexus-service-windows-x64.txz.sigstore.json": "sha256:a798ddfa6a6a48e04b3a3409308490e0c82160d9a1f694e8e7b152d4a3943e28"
+ },
+ "linux-arm64": {
+  "17/0.8.7": {
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "inventory": {
+    "arch": "linux-arm64",
+    "asset": "nexus-pg-linux-arm64-pg17.12-vector0.8.7-pgbg2.0.5.txz",
+    "commit": "9eeaa2278016817983296c89ea85b819382608ee",
+    "digest": "sha256:ad918eaa13cd30de38fabbd2cf2bbb1f48b8e3478b72e78cbb652047f203647e",
+    "modules": {
+     "pg_background": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+     "pg_trgm": "sha256:9c072813aac967cff212d608a37a669236a1088e275c511a255f407c652b53d8",
+     "vector": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6"
+    },
+    "pair": "17.12/0.8.7",
+    "pg_background": "2.0.5",
+    "postgres": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+    "tag": "engine-service-v1.0.2"
+   },
+   "loaded": {
+    "pg_background": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+    "pg_trgm": "sha256:9c072813aac967cff212d608a37a669236a1088e275c511a255f407c652b53d8",
+    "postgres": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+    "vector": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6"
+   },
+   "result": "pass",
+   "evidence": {
+    "database": "file linux-arm64/evidence/run.bfrKQc/17-0.8.7/database.log sha256:58a8cc33becc0e0a7bc59f37adc186597068f86f4a321a1da0ee2c35cfb4fdeb ; file linux-arm64/evidence/run.bfrKQc/17-0.8.7/recovery.log sha256:817aea3bab47bf61ce1bebeca56a1d01c458354769b349b1253a3f53cd035446 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/backup.log sha256:13c8481fc23c207899f6bf6b84efbdb48337dbbc80851f21525d0e825e022cab ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/databases.txt sha256:15a1d2cccd22e230a9f324ba4e4312dbd7cad7f72128f6825bc260b565309a7e ; file linux-arm64/audit-move.log sha256:790942bd2c03cc263a67e5e378ded05304b325a28f0361ee6d10a28a51920b69",
+    "modules": "file linux-arm64/evidence/run.bfrKQc/17-0.8.7/loaded.json sha256:6bbf6030e652bea1699637cee7880d786a4573e468151afbc4dd10983311ef33 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/modules.log sha256:16e12bca6dcc2cd48222b97984fb35121451f6a0fc64e2403bed82267c11b752 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/align.log sha256:7be20210e38175f048adbbc0ca8af7f18c18b80852c59ff6f556e23b9049b162",
+    "recovery": "file linux-arm64/evidence/run.bfrKQc/17-0.8.7/worker.log sha256:222626d6b8f6db3e8db4318623b9b924a461d270dbbd2e566e0b5b2414609185 ; file linux-arm64/evidence/run.pddO7Y/17-0.8.7/exit.log sha256:0b7e435921fdf3cee0573602ad97b1d479cf519bc63e0cb747f5719be815e332 ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/late.log sha256:874f9e4510f0d32983ec1a2651fc2c1f14c813152e6008f867725a0670945cc7 ; file linux-arm64/evidence/run.OrGfdt/17-0.8.7/pause.log sha256:d29e70c1e9cdcd87f078c98f7c07de39cd7c20433d4dbdbe65f538a9efac8491 ; file linux-arm64/evidence/run.OrGfdt/17-0.8.7/success.log sha256:11ed25595461398626f69176527901b7c322affe34da5b41d3306d64a2c1fcf9 ; file linux-arm64/evidence/run.kBsfNI/17-0.8.7/sibling.log sha256:ae063c0b54dd42f135adf4a47230f9b345218cf5ca9afa0886dc7f3aacf5378e ; file linux-arm64/evidence/run.iAOzQl/17-0.8.7/busy.log sha256:ef9d99c05f42bbc3d9a3c8e3914047ed418a198eaf5ec20cf1db182e34b9a276 ; file linux-arm64/evidence/run.Jfkrfl/17-0.8.7/archive.log sha256:7aa348975fc33458f106edabe44ce7f532520b482a9f2beae4618bc50b4a4068 ; file linux-arm64/evidence/run.Bn3P5o/17-0.8.7/finish.log sha256:61abc412bf600d12184a683ea7d4e601e30e037cc563d5cf2f8489f829ba0a49 ; file linux-arm64/evidence/run.tA5Do0/17-0.8.7/unknown.log sha256:f41a9c44fd3ddf01899d1c0e0cf76c67fa3dac334b41fd8f9601e30ea4921de7",
+    "service": "file linux-arm64/evidence/run.bNAoCS/17-0.8.7/contracts.log sha256:b08193817a4e197773212c6a81de54c57f9929351e5ca45d2aefe8ea3418fd36 ; file linux-arm64/evidence/run.kBsfNI/17-0.8.7/pool.log sha256:570f9b65cc6f7c08f297621c0b8f1f09066a074f5d3ebf942a4607aca00c335b ; file linux-arm64/evidence/run.kBsfNI/17-0.8.7/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.PsDlSd/17-0.8.7/dangling.log sha256:e911365667c0b2d092b54041acfdccf853fa2c8abb6a7a9ba6875dbdbe1221c3 ; file linux-arm64/evidence/run.PsDlSd/17-0.8.7/grace.log sha256:6822f5a3897c3b6805368d55eb44d4ffc7ca89b4f3ca8bd0403221e495efde7f ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/engine.loaded sha256:70505b5d27ca80b3d2bdd9e501ca00e857b4f607f14ae720c3c560b54d55b2fb",
+    "indexes": "file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/indexes.log sha256:4245fab9e71b4f5db05e2c77db7c5d834e5239e2fcc8b96c7e56d331f9372d28 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/nexus.csv sha256:7888febaa914e4481dfec6f99f8f0646f95bbd99f71f9d3ba38bdc3a8d985ed1 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/postgres.csv sha256:1634d2e5a8ef93f8b82ba0f23fbad5156ccc2be5542ec1e9ef0297fdfceedbe9 ; file linux-arm64/evidence/run.Tjg8sM/17-0.8.7/template1.csv sha256:7abee0e8580121401a824934856523bfaeb009bb667fbc7f652ad79e49376279",
+    "search": "file linux-arm64/evidence/run.bNAoCS/17-0.8.7/cases.log sha256:a19d2b5ae3e342df61b26c8870319b9b6fb4b9d313f2a4d2fd6bf4eb9702e055 ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/http.log sha256:a30ff823e8749a1a162088cc05de6a6d272a33fca7a59040aac88b851bc9aff3 ; file linux-arm64/evidence/run.PsDlSd/17-0.8.7/cohort.log sha256:353490a99da0be2726e50e0b2b720ea833ba300950e0cd0c720fd02b356e321a ; file linux-arm64/evidence/run.kBsfNI/17-0.8.7/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/initial.explain sha256:787bd2aa94e89ff5f6fd4da2c2b3c4ed7509c41a829c81cf0d183bdb0667cf49 ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/changed.explain sha256:effcd624c1324df6ae31d00d3091ce69152b0cf5a72f51ddd0fe91ef6f1a7698 ; file linux-arm64/evidence/run.bNAoCS/17-0.8.7/rebuilt.explain sha256:bd66b53c7107b93c0ac607301977b3db60bfd030e2b1fa5f25d809f2d94f9e33 ; file hnsw-matrix/results/cell-17.12-0.8.7/cell.json sha256:29b1211d4b2c673beb2388fda08045b7c2c0f6b06a54a5f58211fff836476f02 ; file hnsw-matrix/results/cell-17.12-0.8.7/plans.txt sha256:8a64b988754c7de252286e14187cb57a8ee11106bc9405f329178ecdc8eabe9b"
+   },
+   "matrix": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "default": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 75.836,
+     "max_p95_ms": 103.324,
+     "max_p99_ms": 111.735,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "off": {
+     "min_recall_mean": 0.984,
+     "max_p50_ms": 76.517,
+     "max_p95_ms": 108.057,
+     "max_p99_ms": 113.44,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 150,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "churned": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 73.002,
+     "max_p95_ms": 100.182,
+     "max_p99_ms": 108.991,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   }
+  },
+  "17/1.0.0": {
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "inventory": {
+    "arch": "linux-arm64",
+    "asset": "nexus-pg-linux-arm64-pg17.12-vector1.0.0-pgbg2.0.5.txz",
+    "commit": "9eeaa2278016817983296c89ea85b819382608ee",
+    "digest": "sha256:8e282799d80925dec949d5d3523864360f1da9b6cf371516cee087e38e609850",
+    "modules": {
+     "pg_background": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+     "pg_trgm": "sha256:9c072813aac967cff212d608a37a669236a1088e275c511a255f407c652b53d8",
+     "vector": "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+    },
+    "pair": "17.12/1.0.0",
+    "pg_background": "2.0.5",
+    "postgres": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+    "tag": "engine-service-v1.0.2"
+   },
+   "loaded": {
+    "pg_background": "sha256:bf26db4191870b31144468224fb6128c4895043d0694a5e7b94c21ad085facf2",
+    "pg_trgm": "sha256:9c072813aac967cff212d608a37a669236a1088e275c511a255f407c652b53d8",
+    "postgres": "sha256:9f9e8ac4c07bc72bd70d2ea1f901374e29eadc75a00c600dbb44414a3723f652",
+    "vector": "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+   },
+   "result": "pass",
+   "evidence": {
+    "database": "file linux-arm64/evidence/run.bfrKQc/17-1.0.0/database.log sha256:58a8cc33becc0e0a7bc59f37adc186597068f86f4a321a1da0ee2c35cfb4fdeb ; file linux-arm64/evidence/run.bfrKQc/17-1.0.0/recovery.log sha256:7975d7489e667383c7c1c7c096732debbc7073bae29069d7788cb5036f39a1a5 ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/backup.log sha256:29bfbb916501d9782689451f43de670f5d9cae70e96c853a20c4e22728650086 ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/databases.txt sha256:15a1d2cccd22e230a9f324ba4e4312dbd7cad7f72128f6825bc260b565309a7e ; file linux-arm64/audit-move.log sha256:790942bd2c03cc263a67e5e378ded05304b325a28f0361ee6d10a28a51920b69",
+    "modules": "file linux-arm64/evidence/run.bfrKQc/17-1.0.0/loaded.json sha256:74eb6fbb64b564429a8bddabd9a1ee2755be213dd9b25f924b99ab3454b4cf3a ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/modules.log sha256:e1679a7ee2adf53e4b9738ba178dcef9b3373fa0190097054ffafc73a6228837 ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/align.log sha256:1662ef06783ab43d16049327e71f13d4fd0b4e12cdefdef6211edfb3f09e75d5",
+    "recovery": "file linux-arm64/evidence/run.bfrKQc/17-1.0.0/worker.log sha256:8c800596e2f9b2852c8fc5719f85b713a1e77125031dece1a9e8dc74061ce456 ; file linux-arm64/evidence/run.SHzOhG/17-1.0.0/repeat.log sha256:7a92ad5f71805687b68556264ebf3ebec69608b1622d332f7d02cafc298b6c41 ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/late.log sha256:832c6ee64df861866a13a2139e68830ef3282bc97d8706c69b0ba1b4b42acd50 ; file linux-arm64/evidence/run.0eEKKN/17-1.0.0/pause.log sha256:c2f88f662010a481ce70cd9cdcf23f1424faf3c823a08d22f63ef17503d2f7c6 ; file linux-arm64/evidence/run.0eEKKN/17-1.0.0/success.log sha256:11ed25595461398626f69176527901b7c322affe34da5b41d3306d64a2c1fcf9 ; file linux-arm64/evidence/run.OvZxzp/17-1.0.0/sibling.log sha256:ac71cc8632ce9e2e272e224162f41aabf1c0e039f4e42d0dc284b5e6ef94aa58 ; file linux-arm64/evidence/run.0Fr47R/17-1.0.0/busy.log sha256:eaefb16ebc29f85c63a7f10f89c5c6a6d9d1b5925bf1ff569e72c1bc618fa228 ; file linux-arm64/evidence/run.5MgVAO/17-1.0.0/archive.log sha256:1c5e5fb40bdb60c9033c378eaacf47766a9dafaecb5a91b92b14a048044a0585 ; file linux-arm64/evidence/run.HT0TOh/17-1.0.0/finish.log sha256:71fb0ed58d828e6c6269de5ffd7518203c20c0a956a3b0079508a3a70e756656 ; file linux-arm64/evidence/run.7PDsvC/17-1.0.0/unknown.log sha256:f41a9c44fd3ddf01899d1c0e0cf76c67fa3dac334b41fd8f9601e30ea4921de7",
+    "service": "file linux-arm64/evidence/run.GR1kZT/17-1.0.0/contracts.log sha256:b08193817a4e197773212c6a81de54c57f9929351e5ca45d2aefe8ea3418fd36 ; file linux-arm64/evidence/run.OvZxzp/17-1.0.0/pool.log sha256:570f9b65cc6f7c08f297621c0b8f1f09066a074f5d3ebf942a4607aca00c335b ; file linux-arm64/evidence/run.OvZxzp/17-1.0.0/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.ghg4B9/17-1.0.0/dangling.log sha256:e911365667c0b2d092b54041acfdccf853fa2c8abb6a7a9ba6875dbdbe1221c3 ; file linux-arm64/evidence/run.ghg4B9/17-1.0.0/grace.log sha256:6822f5a3897c3b6805368d55eb44d4ffc7ca89b4f3ca8bd0403221e495efde7f ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/engine.loaded sha256:571469a04f0d9ce763a1c11b34d0a43afd7d7725b51cc158d32e64f2a5d2fd06",
+    "indexes": "file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/indexes.log sha256:2c23efa5e2358ebd47c63b9aa29b4d1967a48d266ed340c14071f7a01756edf7 ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/nexus.csv sha256:338ce6daa6433bf185e478ce25ebaae702a519971fedd8c4ae2bf2f06bcdac4e ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/postgres.csv sha256:1634d2e5a8ef93f8b82ba0f23fbad5156ccc2be5542ec1e9ef0297fdfceedbe9 ; file linux-arm64/evidence/run.Tjg8sM/17-1.0.0/template1.csv sha256:7abee0e8580121401a824934856523bfaeb009bb667fbc7f652ad79e49376279",
+    "search": "file linux-arm64/evidence/run.GR1kZT/17-1.0.0/cases.log sha256:6007fe7de2043558068a73fcb7cc9b84e57366c50be1a26a38d38191ded88833 ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/http.log sha256:46e70acd03301ca36c02eaa65f9067b42663116f71f6b8d07fda443a158de939 ; file linux-arm64/evidence/run.ghg4B9/17-1.0.0/cohort.log sha256:5acdad1099472d6b994236a61114778e499813a2f2c8d773db9aad6de3f36321 ; file linux-arm64/evidence/run.OvZxzp/17-1.0.0/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/initial.explain sha256:7b5df33eabed8d6a51ea580b372d0616a0a80caf707faca053115449152b5ded ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/changed.explain sha256:61574677754be37f4a63303099a5c85a55b8d972dccdbbe2181ba1077d7bd293 ; file linux-arm64/evidence/run.GR1kZT/17-1.0.0/rebuilt.explain sha256:52b9981d1009fdf04ee7bfdc1e9d4449ce591b047e8e9b1df0cf0ff29dc6439d ; file hnsw-matrix/results/cell-17.12-1.0.0/cell.json sha256:2fc2e6e0b1d2037170361a4f83824104738e4670737fab47d68f94c099b42795 ; file hnsw-matrix/results/cell-17.12-1.0.0/plans.txt sha256:db8373b939606177b15685dea37b8d0c8e5eea8e57c819b045dfb3ffc2bd6649"
+   },
+   "matrix": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "default": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 76.234,
+     "max_p95_ms": 106.903,
+     "max_p99_ms": 114.483,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "off": {
+     "min_recall_mean": 0.984,
+     "max_p50_ms": 76.695,
+     "max_p95_ms": 108.384,
+     "max_p99_ms": 266.646,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 150,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "churned": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 74.516,
+     "max_p95_ms": 100.38,
+     "max_p99_ms": 109.072,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   }
+  },
+  "19/1.0.0": {
+   "engine": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+   "inventory": null,
+   "loaded": {
+    "amcheck": "sha256:75772365dea4e3e570b413ef318101d9d4dbf671a85d2be151eee115d6e5eb7f",
+    "pg_background": "sha256:24621f95de01d91318f4a3ecbb6acf30dd75210d4bdeea805c9779d0261a04c0",
+    "pg_trgm": "sha256:a256511925b02e93e4bd9705c0aff716ca4d78e0afdc912747040a40dcf584ec",
+    "postgres": "sha256:4096a38173ebc1f4e4fef7e811e774887bc52fb22ab3da11856f9b174a13bf8b",
+    "vector": "sha256:c2d81a7b0df7f4f9f3b7f089b767ff78318420aa609c00aa3b93fd596335628c"
+   },
+   "result": "measured-only",
+   "evidence": {
+    "database": "file linux-arm64/evidence/run.bfrKQc/19-1.0.0/database.log sha256:58a8cc33becc0e0a7bc59f37adc186597068f86f4a321a1da0ee2c35cfb4fdeb ; file linux-arm64/evidence/run.bfrKQc/19-1.0.0/recovery.log sha256:160ad17e031f61173cae12bc563ae583c976301dd942e5b318946a0b60ab3424 ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/backup.log sha256:978e0167439db19a8755959dfefa07f4d70e75b02baeecb5c05133f9ae455cd0 ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/databases.txt sha256:bf61e285f500a848c3f7dce231dd827707cb4ef577e3e32f09a45af4cefc80d3 ; file linux-arm64/audit-move.log sha256:790942bd2c03cc263a67e5e378ded05304b325a28f0361ee6d10a28a51920b69",
+    "modules": "file linux-arm64/evidence/run.bfrKQc/19-1.0.0/loaded.json sha256:5226a5f6f7f08f3403e12f0d08a147b3f763f58c8b583760ef244e42c0515d7d ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/modules.log sha256:c307f3f3efa5690e9b7ae22d08fd89bf74069c6eaf2d24bf74686be52bc8b59b ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/align.log sha256:89b81fdc2f9b52bd87b5608d7422407d0f9bd9d6be81c579f1c21fe637acb6e6",
+    "recovery": "file linux-arm64/evidence/run.bfrKQc/19-1.0.0/worker.log sha256:0a9d505a085914c6e72c326a83a4f8ed31454253d89bbfae01a21d009f4e53cd ; file linux-arm64/evidence/run.7OJXg0/19-1.0.0/exit.log sha256:c436a726a0a3cace58940b4ed64954cd286c3fb011a5d18afb565cb3972ef233 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/late.log sha256:54bcb7740e01278048e1b879809ea3ed10a021ce64647e40e7b70536afa27d97 ; file linux-arm64/evidence/run.3KwsBK/19-1.0.0/pause.log sha256:f32e5244a8fa652ab5bc141f3dd8211e1ea40a5a72fd11d716082b8fce0e5d57 ; file linux-arm64/evidence/run.3KwsBK/19-1.0.0/success.log sha256:11ed25595461398626f69176527901b7c322affe34da5b41d3306d64a2c1fcf9 ; file linux-arm64/evidence/run.87aWyd/19-1.0.0/sibling.log sha256:7a5a828678ee991dcd23119f228ff317b982029aba542c79391e3efaa425150b ; file linux-arm64/evidence/run.2K8vaK/19-1.0.0/busy.log sha256:061df62d8001c3d0f243c1f62b558dfd3bf8563324ea39dbdef4f404eaa860f4 ; file linux-arm64/evidence/run.lc4qOR/19-1.0.0/archive.log sha256:c759b1305e5a26efc24a134451201086f04a1da3318e9ade3b415301343c719c ; file linux-arm64/evidence/run.nVEI4K/19-1.0.0/finish.log sha256:144508efdc4de64c4835cfe90150b7f3a46404ed1f64b575df0460eeca429a9b ; file linux-arm64/evidence/run.6tAarH/19-1.0.0/unknown.log sha256:f41a9c44fd3ddf01899d1c0e0cf76c67fa3dac334b41fd8f9601e30ea4921de7",
+    "service": "file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/contracts.log sha256:630d8bb0d9d896a6ab5c7765ac896d11ee6972671f303f7af9bca24cbf88af03 ; file linux-arm64/evidence/run.87aWyd/19-1.0.0/pool.log sha256:570f9b65cc6f7c08f297621c0b8f1f09066a074f5d3ebf942a4607aca00c335b ; file linux-arm64/evidence/run.87aWyd/19-1.0.0/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.FyQDBl/19-1.0.0/dangling.log sha256:e911365667c0b2d092b54041acfdccf853fa2c8abb6a7a9ba6875dbdbe1221c3 ; file linux-arm64/evidence/run.FyQDBl/19-1.0.0/grace.log sha256:0138ff78f930d9d80e8232185e9b863a70f64a62bd5f8e1b9776d6fab2ee15d4 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/engine.loaded sha256:dd271d9d4b011448ff62cea6e791137e4f296cc5bee21795a766454e6c6beeed",
+    "indexes": "file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/indexes.log sha256:32456832b30899ec1f470a380536350f93493f679c8922f59059574ee2e6e0b3 ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/nexus.csv sha256:07b28e298267bb06185e1b5d8a7252a3fff30ae33b6d676659daf8604bd84d5e ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/postgres.csv sha256:0d67cd82ee0836c837e26d61ce6fa0dd839ab89c6c8497a965bcaa88267f84e6 ; file linux-arm64/evidence/run.Tjg8sM/19-1.0.0/template1.csv sha256:677ea7e8c3867d25f451dde75d055330848e3aed2c2dce525b9fa475bc8b523e",
+    "search": "file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/cases.log sha256:47f5b6ea9c42a90674a394915f64297454e553eb1c189ef128a7316d03f01b39 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/http.log sha256:29a801b988bd7f4eb5f2f0d8243aa14831228a3f80c9135aa9ac12feac0b59fc ; file linux-arm64/evidence/run.FyQDBl/19-1.0.0/cohort.log sha256:2a339a363f639dadc6d698db5d7e2f7b909b17841f65aef6b14af4ff3e46eb2e ; file linux-arm64/evidence/run.87aWyd/19-1.0.0/supplement.log sha256:df2c4bbc35989293327b250a64667c95a8d5a74352aa0bd259e54cc429e6b430 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/initial.explain sha256:fc2d1901a75030e8a039ce64e702ad628d8badf8b2773f3fcd44be1d7a5aba26 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/changed.explain sha256:51521d009204fc3d0b1a053371b6ab39cc0a12219e96a836ede04f4251021880 ; file linux-arm64/evidence/run.Xh5VBM/19-1.0.0/rebuilt.explain sha256:da75f536982b49ff9ba7c9f598e08fd680316ee8a18485b7e8c097bcd6c83d22 ; file hnsw-matrix/results/cell-19.0-1.0.0/cell.json sha256:9dfcc52f57a9811c27811896428fc3706cd782d15cb4c7e52cf8b750924a19f1 ; file hnsw-matrix/results/cell-19.0-1.0.0/plans.txt sha256:8e57ef3060be18181dc236b506e50067316756f90459aefd82ca3fe3e26cd256"
+   },
+   "matrix": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "default": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 75.995,
+     "max_p95_ms": 103.102,
+     "max_p99_ms": 111.653,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "off": {
+     "min_recall_mean": 0.984,
+     "max_p50_ms": 76.318,
+     "max_p95_ms": 113.241,
+     "max_p99_ms": 264.892,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 150,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "churned": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 74.445,
+     "max_p95_ms": 100.285,
+     "max_p99_ms": 109.151,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   },
+   "inventory_note": "No signed 1.0.4 inventory exists for 19/1.0.0. The loaded values equal the module bytes of the released 1.0.4 archive and the signed 1.0.2 19/1.0.0 manifest (report.json S1). The 1.0.4 archive digest differs from the signed 1.0.2 archive digest."
+  }
+ },
+ "matrix_extra": {
+  "cell_1024_17.12-0.8.7": {
+   "completed": true,
+   "failures": [],
+   "refs": [
+    {
+     "path": "hnsw-matrix/results/cell-1024-17.12-0.8.7/cell.json",
+     "sha256": "sha256:0239e8f39acf662b34d2f798cfd89c6e0b2efe3e5a355166ee036e91b982a303"
+    },
+    {
+     "path": "hnsw-matrix/results/cell-1024-17.12-0.8.7/plans.txt",
+     "sha256": "sha256:bb14d32cb25f11bece227c194823b581458cc886cb547692be5e366935d7deb2"
+    }
+   ],
+   "summary": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "default": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 74.273,
+     "max_p95_ms": 79.841,
+     "max_p99_ms": 82.522,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "off": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 77.398,
+     "max_p95_ms": 81.223,
+     "max_p99_ms": 497.179,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 150,
+      "u_L2": 50,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "churned": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 74.638,
+     "max_p95_ms": 78.901,
+     "max_p99_ms": 85.53,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "forced": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 82.669,
+     "max_p95_ms": 87.722,
+     "max_p99_ms": 129.569,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   }
+  },
+  "activation_1024_17.12-0.8.7-to-1.0.0": {
+   "completed": true,
+   "failures": [],
+   "script": "harness-1024/matrix_activate1024.py",
+   "harness_sha256": {
+    "matrix_activate1024.py": "sha256:ea73b73c6500c81df95b68b34bdc7c3969185b5541af838fe55fe44e3dbb7db4",
+    "activation.py": "sha256:43c91d8eb94466d45e0c40fa9a2bee6e282af76119382fa86a5c8f736bf1fd4f",
+    "eqlib.py": "sha256:28c242070507e67a9860032b990ca044c7b32f280fca5a88c52f06ed768e7358",
+    "voyage_stub.py": "sha256:dea0aba18b5dd5bd62019d29d9a07716334dbf21e9bc32c70c80aee89a0fdba5"
+   },
+   "refs": [
+    {
+     "path": "hnsw-matrix/results/cell-activate1024-17.12-0.8.7/cell.json",
+     "sha256": "sha256:31b256b43c5cfc4619f3cfe69626a95a1ed49bded8a6f9f576c4d18d99bb73a9"
+    },
+    {
+     "path": "hnsw-matrix/results/cell-activate1024-17.12-0.8.7/plans.txt",
+     "sha256": "sha256:c7282b61a272068db97077a2a8384f06d2fb4c542e4351f1d9dfd2ad6f56adc9"
+    }
+   ],
+   "pre_upgrade_vector": "0.8.7",
+   "post_upgrade_vector": "1.0.0",
+   "hnsw_indexes_before": 80,
+   "hnsw_indexes_after": 80,
+   "predeclared_sha256": "sha256:d0babfd7345362f85586e195a7de1b9f8b24ff2bf94d095cf3709adc7cb65f74",
+   "mapped_vector_before": [
+    "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6"
+   ],
+   "mapped_vector_after": [
+    "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+   ],
+   "signed_modules": {
+    "0.8.7": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6",
+    "1.0.0": "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+   },
+   "indexes_rewritten_since_build": {
+    "upgraded_default": 0,
+    "upgraded_off": 0,
+    "upgraded_forced": 0,
+    "written_default": 0,
+    "written_off": 0,
+    "written_forced": 0,
+    "reindexed": 5
+   },
+   "churn": {
+    "deleted": 3429,
+    "inserted": 2000,
+    "l1_rows": 22571
+   },
+   "engine_statements_naming_relaxed_order": 5,
+   "summary": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "upgraded_default": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 73.969,
+     "max_p95_ms": 79.919,
+     "max_p99_ms": 83.14,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "upgraded_off": {
+     "min_recall_mean": 0.996,
+     "max_p50_ms": 77.643,
+     "max_p95_ms": 79.743,
+     "max_p99_ms": 488.814,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 150,
+      "u_L2": 50,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "upgraded_forced": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 86.283,
+     "max_p95_ms": 93.158,
+     "max_p99_ms": 137.523,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "written_default": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 74.134,
+     "max_p95_ms": 80.672,
+     "max_p99_ms": 81.603,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "written_off": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 76.91,
+     "max_p95_ms": 82.001,
+     "max_p99_ms": 498.721,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 100,
+      "u_L2": 100,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "written_forced": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 80.131,
+     "max_p95_ms": 86.126,
+     "max_p99_ms": 130.171,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "reindexed": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 74.939,
+     "max_p95_ms": 81.608,
+     "max_p99_ms": 84.202,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   }
+  },
+  "activation_768_17.12-0.8.7-to-1.0.0": {
+   "completed": true,
+   "failures": [],
+   "script": "harness/matrix_activate2.py",
+   "harness_sha256": {
+    "matrix_activate2.py": "sha256:066864340aecdd273e333d8f8d848a3a3f77372a5cbae7f9f99543b93fff3dc3",
+    "activation.py": "sha256:43c91d8eb94466d45e0c40fa9a2bee6e282af76119382fa86a5c8f736bf1fd4f",
+    "eqlib.py": "sha256:e3c1b84afe01a33b24c12d8853282eaff58e63bbdba8638b373888280fc4c067"
+   },
+   "refs": [
+    {
+     "path": "hnsw-matrix/results/cell-activate2-17.12-0.8.7/cell.json",
+     "sha256": "sha256:ee0445ca467b1307dfe50140a7c3b783912cb27f94f0989f80b767077bcad633"
+    },
+    {
+     "path": "hnsw-matrix/results/cell-activate2-17.12-0.8.7/plans.txt",
+     "sha256": "sha256:ec62dc2014a3db8ec0f79dd42061c45d98204e96657722740b91e03cce1404ce"
+    }
+   ],
+   "pre_upgrade_vector": "0.8.7",
+   "post_upgrade_vector": "1.0.0",
+   "hnsw_indexes_before": 80,
+   "hnsw_indexes_after": 80,
+   "predeclared_sha256": "sha256:d0babfd7345362f85586e195a7de1b9f8b24ff2bf94d095cf3709adc7cb65f74",
+   "mapped_vector_before": [
+    "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6"
+   ],
+   "mapped_vector_after": [
+    "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+   ],
+   "signed_modules": {
+    "0.8.7": "sha256:a8e85720ea34bc2a4a3bd37471c7c2910190f7f27f7667b9818f3ac0e0c213a6",
+    "1.0.0": "sha256:6f1ea6506ee99cff34f5ec9403c18d56646f63afadd182d743ed0b7c0255b523"
+   },
+   "indexes_rewritten_since_build": {
+    "upgraded_default": 0,
+    "upgraded_off": 0,
+    "written_default": 0,
+    "written_off": 0,
+    "reindexed": 5
+   },
+   "churn": {
+    "deleted": 3429,
+    "inserted": 2000,
+    "l1_rows": 22571
+   },
+   "engine_statements_naming_relaxed_order": 5,
+   "summary": {
+    "completed": true,
+    "failures": [],
+    "engine_sha256": "sha256:65430a7bbb7267687ab9f59378433d0b13f0aa91d5f898238dab3a3afa1dbe7e",
+    "upgraded_default": {
+     "min_recall_mean": 0.998,
+     "max_p50_ms": 76.497,
+     "max_p95_ms": 104.377,
+     "max_p99_ms": 112.949,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "upgraded_off": {
+     "min_recall_mean": 0.984,
+     "max_p50_ms": 76.604,
+     "max_p95_ms": 109.248,
+     "max_p99_ms": 112.305,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 150,
+      "u_multi": 50,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": []
+    },
+    "written_default": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 45.175,
+     "max_p95_ms": 72.525,
+     "max_p99_ms": 82.459,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "written_off": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 49.396,
+     "max_p95_ms": 78.332,
+     "max_p99_ms": 263.651,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 110,
+      "u_multi": 90,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "reindexed": {
+     "min_recall_mean": 1.0,
+     "max_p50_ms": 45.04,
+     "max_p95_ms": 72.277,
+     "max_p99_ms": 81.689,
+     "unfiltered_hnsw_scans": {
+      "u_L1": 50,
+      "u_L2": 50,
+      "u_multi": 100,
+      "pc_u_multi": 100
+     },
+     "scopes_without_hnsw_scan": [
+      "absent_L1",
+      "f01_L1",
+      "f10_L1",
+      "f10_multi",
+      "f1_L1",
+      "f1_multi",
+      "pc_f1_multi"
+     ]
+    },
+    "oracle_hnsw_scans": 0,
+    "oracle_sql_mismatch_queries": 0
+   }
+  },
+  "activation_768_first_run": {
+   "completed": true,
+   "failures": [],
+   "script": "harness/matrix_activate.py",
+   "harness_sha256": {
+    "matrix.py": "sha256:8590767193fcd00d40d84723636ff7cc3b52d5a0782dfe371e4801c3312b2dfc",
+    "eqlib.py": "sha256:e3c1b84afe01a33b24c12d8853282eaff58e63bbdba8638b373888280fc4c067"
+   },
+   "refs": [
+    {
+     "path": "hnsw-matrix/results/cell-activate-17.12-0.8.7/cell.json",
+     "sha256": "sha256:c8d21f2820e60e010eb537728f55ac0acb50400125e5675704af9caeebabd376"
+    },
+    {
+     "path": "hnsw-matrix/results/cell-activate-17.12-0.8.7/plans.txt",
+     "sha256": "sha256:db2828bdb6ae7f6e443856e17721f9900c5fb12d8c04add086466eccfd82700a"
+    }
+   ],
+   "pre_upgrade_vector": "0.8.7",
+   "post_upgrade_vector": "1.0.0",
+   "hnsw_indexes_before": 80,
+   "hnsw_indexes_after": 80,
+   "superseded_by": "activation_768_17.12-0.8.7-to-1.0.0",
+   "note": "Its cell.json records matrix.py's hash; the script that ran was harness/matrix_activate.py sha256:c49c0d28f969615519f2b85165d42a5ec842075b6bcd0f1b0a08c32af13787fa. It hashed the extracted vector.so, not the loaded one, and searched after churn only once REINDEX had run."
+  }
+ },
+ "not_recorded": {
+  "nexus-qouqu.1.1": "Not recorded. Scope is one linux-arm64 SHA on the three pairs with pgAudit active, the pg_background image matched after preload and backend replacement, and worker, service, index and search results. Covered here: the three pairs, pgAudit, search and indexes. Not run on 1.0.4: the pg_background preload match and the native mint control.",
+  "nexus-qouqu.1.9": "Not recorded. Phase review and test validation for this candidate has not been run. Its gate needs nexus-test-validator and the phase review walk, which were not part of this round."
+ },
+ "provenance_notes": [
+  "Tag engine-service-v1.0.4 peels to commit a57892b03df6d99ab11100e352716458bdb8e54f (tag object d0eeee3a). Release id 497821581, published, 36 assets; every asset digest equals release-1.0.4.json (checked at fetch).",
+  "The v1.0.2 commit is 9eeaa2278016817983296c89ea85b819382608ee. Earlier drafts wrote a 41-character string that is not a commit.",
+  "17/0.8.7 and 17/1.0.0: the archives, manifests and sigstore bundles are the signed engine-service-v1.0.2 assets (commit 9eeaa227...). They match GitHub digests ad918eaa... and 8e282799... and are byte-identical to the v1.0.2 linux-arm64 release. Ruling 69431 applies. The signed manifests are parsed into inventory. report.py asserts that archive module bytes equal the signed modules.",
+  "19/1.0.0: the release asset is nexus-pg-linux-arm64.txz (sha256:561d9a78...). The release has no asset named nexus-pg-linux-arm64-pg19.0-vector1.0.0-pgbg2.0.5.txz; the harness staged a copy of the default archive under that name (same bytes). There is no signed 1.0.4 inventory. report.py (19 branch) hashes the module files inside the released archive and requires them to equal the measured values. S1 requires them to equal the signed 1.0.2 19 manifest. Modules equal; the archive digest differs from the signed 1.0.2 19 archive (sha256:7d2f6f9d...).",
+  "Leg history for linux-arm64 (linux-arm64.leg.log): the leg exited rc=1 at report.py. Its first run failed with FileNotFoundError on assets/nexus-pg-linux-arm64.txz (line 9). The file exists on hellmini now; the cause is not established. The second run (tail104.out, run by hand) failed with StopIteration at report.py line 23. The hand script is hand/tail104.sh. Its first report.py runs under set -e with no fallback, so it cannot produce hand/tail104b.out as written. The invocation that produced tail104b.out is not recorded. tail104b.out holds the restore report lines and HOST PASS linux-arm64.",
+  "The report.py and restore/report.py corrections were run locally after the leg (report.fix.log). Changes: the 19 branch compares archive module bytes (not measured values against themselves); S1 added; restore/report.py no longer records the 17/1.0.0 inventory for 19/1.0.0 (stale sig variable). Regenerated: report.json, references.json, restore/report.json. Pre-fix copies kept as *.pre-fix.",
+  "Harness deviations from v1.0.2: run.sh files restored into the copy; release_version pin 1.0.4 in service and pool scripts and in report.py; the launcher has no check_loaded gate, and report.py runs no cosign check. The signatures on the two 17 archives and their two inventories were verified separately with cosign (verify-pg17-102.log, four Verified OK). The first attempts failed on stale baseline.log and missing run.sh and their results were discarded.",
+  "HNSW matrix: the v1.0.2 hnsw-matrix harness with the engine version pin changed to 1.0.4 and an asset table built from v1.0.4/linux-arm64/assets. predeclared.json and predeclared-s1.json are unchanged from v1.0.2. The 1024-d cell uses the 1.0.2 S1 corpus (see known findings). Its voyage_stub.py keytool step was first replaced with openssl; the arm64 container has no JDK. The identity is now built on the host with the same openssl and keytool steps and placed in harness-1024/stub-identity. Original kept as voyage_stub.py.keytool-original.",
+  "Activation cells: the 17/0.8.7 cluster was built and indexed, stopped, the 1.0.0 vector.so, vector.control, vector--1.0.0.sql and vector--0.8.7--1.0.0.sql were copied from the 17/1.0.0 archive into the same install, the server restarted, and ALTER EXTENSION vector UPDATE TO '1.0.0' run. The file copy stands in for a package upgrade. Fix round 2 ran two cells under predeclared-activate.json (declared before either ran): 1024-d (harness-1024/matrix_activate1024.py) and 768-d (harness/matrix_activate2.py). Each hashes vector.so as mapped by the engine's backends (/proc/<pid>/maps) and records the oid and relfilenode of every HNSW index, before and after churn. The first 768-d activation run (harness/matrix_activate.py) is kept and marked superseded.",
+  "Hosts: all HNSW cells ran on hellmini under lab-run -c lab-mac-m inside an arm64 container with --network none (arm104.sh). Engine binary sha256:65430a7b... on every cell. Harness inputs: corpus.f32 sha256:e44e647d... (768-d, same as v1.0.2) and the 1024-d corpus from the 1.0.2 S1 round.",
+  "CI on the tag commit (linux-arm64/ci-checks.json holds the runs and jobs as GitHub returned them, every head_sha a57892b03d): Java tests and jOOQ codegen drift guard, job 160289652885 in run 51846583880; jOOQ codegen (linux, Docker), job 160342795516 in run 51863210581; Build + sign + publish PG bundle default (linux-arm64), job 160342963584; Build + smoke + publish native nexus-service (linux-arm64), job 160343163774; Smoke the native data-move boot (linux-arm64), job 160348830065; Promote GitHub Release, job 160349474396; CA-3 live (PG from source + pgvector, linux-arm64), job 160289419128 in run 51846584015. All success.",
+  "Pair keys are 17/0.8.7, 17/1.0.0 and 19/1.0.0, as in the README and the engine-service-v1.0.2 manifest; evidence paths keep the full version names. Each evidence area is one string (file <path> sha256:<digest>, joined by ' ; '), the shape of the 1.0.2 manifest. commit is the commit the tag peels to; release-1.0.4.json's target_commitish is the branch name main."
+ ],
+ "known_findings": [
+  {
+   "id": "K1",
+   "finding": "The 19/1.0.0 pair is measured only. There is no signed 1.0.4 inventory, so its inventory is null. Its module bytes equal the released archive and the signed 1.0.2 19 manifest (S1). The 1.0.4 19 archive digest (561d9a78...) differs from the signed 1.0.2 19 archive digest (7d2f6f9d...).",
+   "disposition": "awaiting Sam: accept or refuse 19/1.0.0 as measured-only."
+  },
+  {
+   "id": "K2",
+   "finding": "The 17/0.8.7 and 17/1.0.0 pairs are the signed v1.0.2 archives, not archives built for 1.0.4 (ruling 69431).",
+   "disposition": "awaiting Sam: accept the cross-tag 17 pairs."
+  },
+  {
+   "id": "K3",
+   "finding": "Only linux-arm64 is in this record. linux-amd64, mac-arm64 and windows-x64 are not qualified here.",
+   "disposition": "scope of this record; no action unless Sam wants them covered."
+  },
+  {
+   "id": "K4",
+   "finding": "Production runs PGDG packages (PostgreSQL 17.12-1, pgvector 0.8.7-1.pgdg24.04+2 and 1.0.0-1, pg_background 2.0.5, pgAudit 17.1). The matrix and leg run nexus bundle builds: the same upstream versions, different binaries, so module hashes on the host will not match the released bundles. Two outside records give partial cover and are not pinned in this evidence set: RDR-009 R1 ran 1.0.4 on PGDG packages over production copies, and engine-service-v1.0.4 has been live on the managed PostgreSQL 17 service since 2026-12-26 00:30Z (conexus commit 7baee38d).",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K5",
+   "finding": "No TLS to the database: it listens on 127.0.0.1 only. The HNSW matrix and activation cells use trust auth; the leg clusters use scram-sha-256 on host connections (initdb --auth-host=scram-sha-256). Production uses sslmode=verify-full, and that path is not exercised here.",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K6",
+   "finding": "Embeddings. The only Voyage-shaped call exercised is voyage-context-3 through POST /v1/contextualizedembeddings, answered by a local stub (none refused). No rerank request was made; voyage-code-3, /v1/embeddings and Voyage rerank were not run, and the real Voyage service was not called. The 1024-d vectors are the 768-d corpus through a seeded orthonormal map plus noise (the 1.0.2 S1 generator), so recall on real Voyage vectors is not measured. In both 1024-d cells every metadata-filtered scope of the default and off arms ran without an HNSW scan, before and after the upgrade: recall met the bar, a hand-run mirror of the statement shows a sequential scan and sort (plans.txt), and why the planner prefers that is not established. Filtered traversal of the HNSW index was reached only with a forced plan.",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K7",
+   "finding": "Partition search: the engine default is on. The HNSW matrix and activation cells run a default (on) arm and an off arm, and the default-on arms passed. The leg harness sets NX_SEARCH_PARTITION=off on every boot (42 logged boots). D4 (the RDR-270 acceptance measurement) has no run for this candidate (carried F11).",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K8",
+   "finding": "Carried from v1.0.2, F1 (sparse and filtered under-return with hnsw.iterative_scan off): not re-run on 1.0.4. The 1.0.2 arm64 probe (arm64-f1) stands for the 1.0.2 bytes only.",
+   "disposition": "awaiting Sam at publication (F1 as on 1.0.2)."
+  },
+  {
+   "id": "K9",
+   "finding": "Carried from v1.0.2, F2 (dangling-parent delete SQLSTATE: 23001 on PostgreSQL 19, 23503 on 17). Re-observed on the 1.0.4 linux-arm64 evidence (main-*.log and cohort-*.log).",
+   "disposition": "awaiting Sam at publication (F2 as on 1.0.2)."
+  },
+  {
+   "id": "K10",
+   "finding": "Carried from v1.0.2, F5 (upstream pg_background startup fault-injection races): not run on the 1.0.4 released bytes, which lack injection points.",
+   "disposition": "awaiting Sam at publication (F5 waives Step 1 for the released bytes)."
+  },
+  {
+   "id": "K11",
+   "finding": "Carried from v1.0.2, F13 (PostgreSQL 19 lock-table capacity). Sam's acceptance (T2 65618, 2026-12-24) was given for engine-service-v1.0.2, and it is not re-run on 1.0.4. 14 files under service/src/main differ between engine-service-v1.0.2 and v1.0.4: seven in datamove (AutovacuumBlockers, DataMoveFailureHandler, DataMoveWorker, FailureHandler, MoveEvents, MoveRetryPolicy, VerifyingFinisher), five for identity (IdentityRepository, IdentityRetention, IdentityRows, IdentityFence, IdentityHandler), db/WalkLockPreflight (the check this finding concerns, changed and not exercised here) and NexusService. None is in the vectors package.",
+   "disposition": "accepted by Sam for 1.0.2 only; whether it covers 1.0.4 is Sam's call."
+  },
+  {
+   "id": "K12",
+   "finding": "Carried from v1.0.2, F15 (pgvector 1.0.0 turns iterative scan on by default, strict_order). The engine sets hnsw.iterative_scan=relaxed_order (PgVectorRepository.java:1795 and :4381 at a57892b03d), and both activation cells observed it: with log_statement=all for one boot, the engine's own set_config statements carry relaxed_order. The earlier probe logs that name relaxed_order are psql on an 8-d table that set it themselves. The SQL function enumeration was not repeated.",
+   "disposition": "carried from 1.0.2, where Sam accepted it (T2 65618); the engine search path is observed, the function list is not re-enumerated."
+  },
+  {
+   "id": "K13",
+   "finding": "Carried from v1.0.2, F16 (existing indexes damaged by bugs that 1.0.2 does not repair). Sam's acceptance (T2 65618) was given for engine-service-v1.0.2. Not tested on 1.0.4; see K11 for what changed in service/src/main.",
+   "disposition": "accepted by Sam for 1.0.2 only; whether it covers 1.0.4 is Sam's call."
+  },
+  {
+   "id": "K14",
+   "finding": "Carried from v1.0.2, F12 (p50 target under 100 ms): on arm64 the largest scope p50 is under 87 ms in every HNSW cell and arm, forced arms included. No miss on arm64.",
+   "disposition": "none on arm64."
+  },
+  {
+   "id": "K15",
+   "finding": "The native mint mid-write control (the 1.0.2 service evidence, nexus-lyfv5) was not run on 1.0.4.",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K16",
+   "finding": "The leg run is not clean. report.py failed twice (line 9 and line 23), and the restore and HOST PASS steps were then run by hand. The script saved at linux-arm64/hand/tail104.sh stops at its first report.py under set -e, so it cannot have produced tail104b.out as written, and the invocation that did is not recorded. The corrected report.py and restore/report.py regenerate the result files locally (report.fix.log).",
+   "disposition": "fixed for the records; the leg itself was not re-run."
+  },
+  {
+   "id": "K17",
+   "finding": "Activation (RDR-009 Step 3 state) was measured on nexus bundles as a file-copy upgrade: HNSW indexes built under pgvector 0.8.7 on PostgreSQL 17, server and engine stopped, the 1.0.0 files copied in, server started, ALTER EXTENSION vector UPDATE TO '1.0.0'. Searched through the engine's own search route, 1024-d (stub voyage): right after the upgrade, recall@10 scope means were 0.996 or higher, p50 under 87 ms, p99 under 489 ms. After 3429 deletes, 2000 inserts and VACUUM ANALYZE with no REINDEX, scope means were 0.998 or higher, p50 under 81 ms, p99 under 499 ms. The p99 figures near 490 ms are one filtered per-collection scope in the partition-off arm; in the default (partition on) arm p99 was under 84 ms in both states. In both states every HNSW index was still the object and file built under 0.8.7, unfiltered scopes scanned it, and the engine's database backends had mapped the signed 1.0.0 vector.so. Both cells passed their predeclared lines; the 768-d cell had scope means of 0.984 or higher and p99 under 264 ms. In the 768-d cell the metadata-filtered scopes used HNSW right after the upgrade and ran without an HNSW scan after the churn (recall 1.0); why is not established. Not exercised: a package upgrade, ALTER EXTENSION on a running server with the old module still loaded, the engine running across the upgrade, more than this one round of writes (2000 inserts into a 24000-row collection) on an un-rebuilt index, real Voyage vectors (K6) and PGDG binaries (K4).",
+   "disposition": "awaiting Sam."
+  },
+  {
+   "id": "K18",
+   "finding": "Not run on 1.0.4: the pg_background preload and backend-replacement match (part of nexus-qouqu.1.1), the native mint mid-write control (K15), and the phase review and test validation (nexus-qouqu.1.9). Neither nexus-qouqu key is recorded as pass. By docs/engine-qualifications/README.md this is not an all-pass record unless Sam accepts K1, K2 and K18.",
+   "disposition": "awaiting Sam: accept or refuse the unrun checks."
+  },
+  {
+   "id": "K19",
+   "finding": "The critic's Step 3 suggestion (the serving container's executable sha256 equals 65430a7b... before writes) is a recommendation for RDR-009, not a 1.0.4 finding. It is not checked here.",
+   "disposition": "not a 1.0.4 finding; recommended for RDR-009."
+  },
+  {
+   "id": "K20",
+   "finding": "Carried from v1.0.2, F14 (no nx path takes a PostgreSQL 17 install to 19). Sam's acceptance (T2 65618) was given for engine-service-v1.0.2. It is a client finding and was not re-tested here.",
+   "disposition": "accepted by Sam for 1.0.2 only; whether it covers 1.0.4 is Sam's call."
+  }
+ ],
+ "evidence_sha256": {
+  "path": "evidence.sha256",
+  "sha256": "sha256:7e4f3964bc2a14b0e7b570a94da8782a926479ed9965b7af2e1fb40fb8e8b9b3",
+  "files": 1323
+ }
+}

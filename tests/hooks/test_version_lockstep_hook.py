@@ -356,7 +356,7 @@ class TestReadCliVersion:
                 raise result
             return result
 
-        setattr_in(monkeypatch, mod, "subprocess.run", fake_run)
+        setattr_in(monkeypatch, mod, "_run_tree.run", fake_run)
         return seen
 
     def test_parses_click_version_output(self, mod, monkeypatch) -> None:

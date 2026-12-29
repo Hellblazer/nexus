@@ -21,10 +21,11 @@ from nexus.daemon.service_registry import (
 from nexus.db import pg_bundle
 from nexus.db import pg_provision as pp
 from nexus.db.pg_upgrade import cutover as job
-from nexus.db.pg_upgrade import engine_smoke, recovery_pair, source_check, state
+from nexus.db.pg_upgrade import engine_smoke, recovery_pair, source_check, start_fence, state
 from nexus.db.pg_upgrade.state import IllegalTransition, Phase
 from tests.db._pg_major_fakes import child, job_lock
 
+_CONTROL = "pg_controldata.exe" if sys.platform == "win32" else "pg_controldata"
 OK = SimpleNamespace(ok=True)
 
 
@@ -87,7 +88,7 @@ def site(tmp_path, monkeypatch, held):
     monkeypatch.setattr(job, "verify_source", lambda root, record: None)
     def probe(argv, *, env, timeout, kill_on_interrupt):
         # The staged target before the swap, the promoted one after it, each with its own tree.
-        assert argv in [[str(root / tree / "bundle/bin/pg_controldata"), str(root / data)]
+        assert argv in [[str(root / tree / "bundle/bin" / _CONTROL), str(root / data)]
                         for tree, data in (("pg-bundle", "postgres"), ("pg-bundle.next", "postgres.next"))]
         assert env["LC_ALL"] == "C" and 0 < timeout <= 60
         return SimpleNamespace(returncode=0, stderr="", stdout=control("456"))
@@ -178,11 +179,22 @@ def test_no_swap_of_a_staged_cluster_the_smoke_did_not_pass_on(site, monkeypatch
     with pytest.raises(IllegalTransition, match="not the one the engine check passed on"):
         job.cutover(site, OK)
 
-    assert read == [[str(site / "pg-bundle.next/bundle/bin/pg_controldata"), str(site / "postgres.next")]]
+    assert read == [[str(site / "pg-bundle.next/bundle/bin" / _CONTROL), str(site / "postgres.next")]]
     assert live(site) == original
     assert (site / "postgres.next/PG_VERSION").read_text() == "19"
     assert state.read_state(site).phase is Phase.ROLLED_BACK
     assert state.read_state(site).renames == ()
+
+
+def _identify_server(monkeypatch, data):
+    # On Windows the process working directory is unavailable. Model only
+    # the image and arguments of the real, running test child.
+    if sys.platform == "win32":
+        api = SimpleNamespace(
+            open_process=lambda pid: (pid, 0), image_path=lambda h: "postgres.exe",
+            command_line=lambda h: f'postgres -D "{data}"', close=lambda h: None,
+        )
+        monkeypatch.setattr(start_fence.winproc_core, "ctypes_win_info_api", lambda: api)
 
 
 def real_live_smoke(site, monkeypatch):
@@ -191,8 +203,12 @@ def real_live_smoke(site, monkeypatch):
     bin_dir = pg_bundle.bundle_bin_dir(site / "pg-bundle")
     bin_dir.mkdir(parents=True)
     for name in ("initdb", "pg_ctl", "psql", "createdb"):
+        if sys.platform == "win32":
+            name += ".exe"
         (bin_dir / name).write_text('#!/bin/sh\necho "pg_ctl (PostgreSQL) 19.0"\n')
         (bin_dir / name).chmod(0o700)
+    if sys.platform == "win32":
+        monkeypatch.setattr(pg_bundle, "bundle_major", lambda found: 19 if found == bin_dir else None)
     (site / "pg-bundle/.nx_bundle_extracted").write_text("size=1\n")
     (site / "pg_credentials").write_text(
         f"PG_DATA={site / 'postgres'}\nPG_PORT=5433\n{pp.SUPERUSER_PASS_KEY}=super\n")
@@ -222,7 +238,6 @@ def real_live_smoke(site, monkeypatch):
     return partial(engine_smoke.smoke_live, config_dir=site, expected_version="1.0.3"), asked
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 @pytest.mark.parametrize("number", range(1, 5))
 def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, held, monkeypatch, number):
     """``smoke_live`` runs after the lock is released and takes the omitted groups from the record."""
@@ -236,7 +251,6 @@ def test_the_smoke_record_reaches_the_live_check_after_a_crash(site, held, monke
     assert state.read_state(site).target_system_identifier == "456"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 def test_the_real_live_smoke_is_complete_as_the_job_passes_it(site, held, monkeypatch):
     """``partial(smoke_live, config_dir=..., expected_version=...)`` and nothing else: the omitted groups come from
     the record, the programs from this install's bundle and the token from this install's lease. Only the engine's
@@ -670,14 +684,14 @@ _RUNNING = [("cutover", "postgres"), ("cutover", "postgres.next"), ("rollback", 
             ("rollback_admitted", "postgres"), ("rollback_admitted", "postgres.pg17")]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 @pytest.mark.parametrize(("step", "data"), _RUNNING, ids=["-".join(case) for case in _RUNNING])
-def test_a_running_server_on_any_data_directory_stops_the_job(site, step, data):
+def test_a_running_server_on_any_data_directory_stops_the_job(site, step, data, monkeypatch):
     """A rollback under a live 19 would record ``rolled_back`` while 19 went on serving from ``.next``."""
     if step == "rollback_admitted":
         job.cutover(site, OK)
     record = state.read_state(site)
     with child(site / data) as server:
+        _identify_server(monkeypatch, site / data)
         (site / data / "postmaster.pid").write_text(f"{server.pid}\n{site / data}\n")
         before = live(site)
         with pytest.raises(IllegalTransition, match="still running"):
@@ -689,13 +703,20 @@ def test_a_running_server_on_any_data_directory_stops_the_job(site, step, data):
         assert live(site) == before and state.read_state(site) == record
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 def test_a_stale_postmaster_pid_does_not_stop_the_job(site, tmp_path):
     """The pid a dead server left is another process's by now, working somewhere else."""
     with child(tmp_path) as stranger:
         (site / "postgres/postmaster.pid").write_text(f"{stranger.pid}\n")
 
-        assert job.cutover(site, OK).phase is Phase.ADMITTED
+        if sys.platform == "win32":
+            before = live(site)
+            with pytest.raises(state.MigrationStateError, match="cannot verify process"):
+                job.cutover(site, OK)
+            assert stranger.poll() is None and live(site) == before
+        else:
+            assert job.cutover(site, OK).phase is Phase.ADMITTED
+            return
+    assert job.cutover(site, OK).phase is Phase.ADMITTED
 
 
 def test_finalize_reads_the_live_cluster_and_deletes_under_the_spawn_lock(site, held, monkeypatch):
@@ -742,7 +763,6 @@ def test_finalize_refuses_an_upgrade_that_moved_during_the_restore_check(site, h
     assert (site / "postgres.pg17").is_dir()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the PostgreSQL major migration is POSIX-only")
 @pytest.mark.parametrize("resumed", [False, True], ids=["first_run", "resumed"])
 def test_finalize_refuses_to_delete_the_retained_data_under_a_running_server(site, held, monkeypatch, resumed):
     retain(site, held)
@@ -756,6 +776,7 @@ def test_finalize_refuses_to_delete_the_retained_data_under_a_running_server(sit
     record = state.read_state(site)
     data = site / "postgres.pg17"
     with child(data) as server:
+        _identify_server(monkeypatch, data)
         (data / "postmaster.pid").write_text(f"{server.pid}\n{data}\n")
 
         with pytest.raises(IllegalTransition, match="still running"):

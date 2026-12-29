@@ -157,6 +157,7 @@ def install_pg_bundle(
     checker: _SignatureChecker | None = None,
     download_dir: Path | None = None,
     platform_tag: str | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[Path, dict]:
     """Download, verify, and atomically place the PG bundle for *tag* (:func:`bundle_source` says which asset).
 
@@ -170,7 +171,7 @@ def install_pg_bundle(
 
     An archive already in place with the same bytes is left alone (nexus-86aaz):
     a fresh copy of identical bytes would carry a new mtime for no reason. The
-    sidecar is written either way.
+    sidecar is written either way. *notes* gets what was kept of a pair written over.
     """
     # Module attributes, read at call time: tests replace these seams on binary_install.
     from nexus.daemon import binary_install  # noqa: PLC0415 - binary_install re-exports from here
@@ -186,7 +187,7 @@ def install_pg_bundle(
         asset, digest, asset_url = binary_install._fetch_verified(source.tag, source.asset, Path(td), checker, **pinned)  # noqa: SLF001
         dest = binary_install.pg_bundle_dest(config_dir, platform_tag=platform_tag)
         provenance = binary_install._provenance(source.tag, dest.name, digest, asset_url, installed_by)  # noqa: SLF001
-        placed = place_verified_archive(config_dir, asset, dest, provenance)
+        placed = place_verified_archive(config_dir, asset, dest, provenance, notes)
 
     _log.info(
         "service_pg_bundle_installed",

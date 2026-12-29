@@ -1208,9 +1208,9 @@ def pytest_sessionfinish(session, exitstatus):
 #:
 #: ``index.log``: git's own post-commit hook (``.git/hooks/post-commit``,
 #: ``nexus managed`` block) fires on every commit made from this box,
-#: hardcodes ``"$HOME/.config/nexus/index.log"`` (bypasses NEXUS_CONFIG_DIR
-#: entirely, same as this hook script's ``nx index repo ...
-#: --on-locked=skip`` background dispatch), and appends a dated header line
+#: writes ``index.log`` under ``$HOME/.config/nexus`` (or the committing
+#: shell's NEXUS_CONFIG_DIR, never the one a test sets; a hook installed before
+#: nexus-c1r07 ignores the variable), and appends a dated header line
 #: + indexer output on each run -- a commit landing during a test run (this
 #: session's own orchestrator committing pathspec-limited diffs) touches
 #: this file independent of pytest. This is the ONLY set that governs it

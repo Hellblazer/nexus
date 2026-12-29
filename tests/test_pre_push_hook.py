@@ -31,6 +31,7 @@ from nexus.groups import GroupRecord
 from nexus.health import _check_git_hooks
 from nexus.pre_push_hook import serving, stanza
 from nexus._git_hooks_meta import SENTINEL_BEGIN, SENTINEL_END
+from tests._settle import settle
 
 _ID = ["-c", "user.email=t@t", "-c", "user.name=t"]
 ZERO = "0" * 40
@@ -78,10 +79,22 @@ def _commit(work: Path, name: str) -> str:
 
 class Rig:
     """A work repo, its bare remote (``<tmp>/acme/<name>.git``, so the base derives as ``<name>-develop``), the nx
-    stand-in, and the environment a push runs in."""
+    stand-in, and the environment a push runs in. Building one also pins the test process itself (:meth:`_pin_process`);
+    ``monkeypatch`` is required so a Rig cannot exist without that pin."""
 
-    def __init__(self, tmp: Path, name: str = "rig") -> None:
+    def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch, name: str = "rig") -> None:
         self.tmp = tmp
+        self.nx_dir = tmp / f"{name}-bin"
+        self.nx_dir.mkdir()
+        (self.nx_dir / "nx").write_text(FAKE_NX)
+        (self.nx_dir / "nx").chmod(0o755)
+        #: What the test process's OWN steps see as the account home, its nexus config dir and the stand-in's log. The log
+        #: is not :attr:`log`, so ``calls()`` still counts only what a push ran.
+        self.home = tmp / f"{name}-home"
+        self.home_config = self.home / ".config" / "nexus"
+        self.home_config.mkdir(parents=True)
+        self.home_log = tmp / f"{name}-in-process-nx.log"
+        self._pin_process(monkeypatch)
         self.origin = tmp / "acme" / f"{name}.git"
         self.origin.mkdir(parents=True)
         _git("init", "-q", "--bare", "--initial-branch=develop", cwd=self.origin)
@@ -91,13 +104,50 @@ class Rig:
         _git("remote", "add", "origin", str(self.origin), cwd=self.work)
         self.base = _commit(self.work, "base")
         _git("push", "-q", "-u", "origin", "develop", cwd=self.work)
-        self.nx_dir = tmp / f"{name}-bin"
-        self.nx_dir.mkdir()
-        (self.nx_dir / "nx").write_text(FAKE_NX)
-        (self.nx_dir / "nx").chmod(0o755)
         self.log = tmp / f"{name}-nx.log"
         self.config = tmp / f"{name}-config"
         self.config.mkdir()
+
+    def _pin_process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every step a test runs IN-PROCESS resolves ``nx``, git's config, ``$HOME`` and the config dir inside ``tmp``.
+
+        :meth:`env` hands the pushes a stand-in ``nx`` and a config dir, but a ``git commit`` the test itself makes, or a
+        ``CliRunner`` call, runs in the test process's own environment. Once an index hook is in a repo (``nx hooks
+        install`` without ``--pre-push``), that commit runs the stanza, which runs ``nx index repo <repo>``: with no pin,
+        the operator's real ``nx``. Throwaway repos became "dead owners" in ``nx doctor`` that way (2026-11-24,
+        nexus-c3y18.12).
+
+        The suite already moves ``HOME`` to an empty fence and ``NEXUS_CONFIG_DIR`` under ``tmp_path``
+        (tests/conftest.py, ``install_fence`` and ``_isolate_config_dir``). This pin adds the ``nx`` stand-in on PATH,
+        and holds when the fence is off (``NX_NO_HOME_FENCE=1``) or the operator's environment points git or a shell
+        somewhere else: ``XDG_CONFIG_HOME``, any ``GIT_*`` variable, the system git config, ``ZDOTDIR``, ``BASH_ENV``
+        and exported bash functions (nexus-c1r07).
+        """
+        for key in [k for k in os.environ if k.startswith(("GIT_", "BASH_FUNC_"))]:
+            monkeypatch.delenv(key)
+        for key in ("ZDOTDIR", "BASH_ENV"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("HOME", str(self.home))
+        monkeypatch.setenv("USERPROFILE", str(self.home))   # what ``Path.home()`` reads on Windows
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(self.home / ".config"))
+        monkeypatch.setenv("NEXUS_CONFIG_DIR", str(self.home_config))
+        monkeypatch.setenv("PATH", f"{self.nx_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("FAKE_NX_LOG", str(self.home_log))
+
+    def in_process_index_calls(self) -> list[list[str]]:
+        """The ``nx index repo`` argv lists the stand-in got from steps the test process ran itself."""
+        lines = self.home_log.read_text().splitlines() if self.home_log.exists() else []
+        return [argv for ln in lines if (argv := json.loads(ln)["argv"])[:2] == ["index", "repo"]]
+
+    def wait_for_index_call(self) -> list[str]:
+        settle(
+            lambda: not self.in_process_index_calls()
+            and "no `index repo` call in the pinned log: the hook ran some other nx, or its log redirect failed "
+            "($HOME/.config/nexus missing) so nx never ran",
+            20.0, what="the commit's detached index hook",
+        )
+        return self.in_process_index_calls()[0]
 
     @property
     def hooks_dir(self) -> Path:
@@ -132,8 +182,8 @@ class Rig:
 
 
 @pytest.fixture()
-def rig(tmp_path: Path) -> Rig:
-    return Rig(tmp_path)
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
+    return Rig(tmp_path, monkeypatch)
 
 
 def _opt(call: dict, flag: str) -> list[str]:
@@ -354,8 +404,8 @@ def test_a_real_script_push_through_an_installed_hook_records_once(rig: Rig) -> 
 # ── which repositories get the hook: nx upgrade's refresh and the explicit verb ─────────────────────────────────────
 
 
-def _repos(tmp_path: Path) -> tuple[Rig, Rig]:
-    return Rig(tmp_path, "served"), Rig(tmp_path, "unserved")
+def _repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Rig, Rig]:
+    return Rig(tmp_path, monkeypatch, "served"), Rig(tmp_path, monkeypatch, "unserved")
 
 
 def _sweep(monkeypatch: pytest.MonkeyPatch, repos: list[Rig], served: frozenset[str] | None, why: str = "") -> dict:
@@ -367,7 +417,7 @@ def _sweep(monkeypatch: pytest.MonkeyPatch, repos: list[Rig], served: frozenset[
 def test_upgrade_installs_only_where_a_group_the_identity_belongs_to_serves_the_base(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    served, unserved = _repos(tmp_path)
+    served, unserved = _repos(tmp_path, monkeypatch)
     summary = _sweep(monkeypatch, [served, unserved], frozenset({"served-develop"}))
     assert (served.hooks_dir / "pre-push").exists() and SENTINEL_BEGIN in (served.hooks_dir / "pre-push").read_text()
     assert not (unserved.hooks_dir / "pre-push").exists(), "a hook that can refuse pushes stays out of an unserved repo"
@@ -379,20 +429,20 @@ def test_upgrade_installs_only_where_a_group_the_identity_belongs_to_serves_the_
 def test_upgrade_installs_nothing_when_the_serving_groups_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    served, _unserved = _repos(tmp_path)
+    served, _unserved = _repos(tmp_path, monkeypatch)
     summary = _sweep(monkeypatch, [served], None)
     assert not (served.hooks_dir / "pre-push").exists()
     assert summary["installed"] == 0
 
 
 def test_a_served_base_on_another_branch_of_the_repo_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    served, _unserved = _repos(tmp_path)
+    served, _unserved = _repos(tmp_path, monkeypatch)
     _sweep(monkeypatch, [served], frozenset({"served-main"}))
     assert (served.hooks_dir / "pre-push").exists()
 
 
 def test_a_repo_with_no_origin_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    served, _unserved = _repos(tmp_path)
+    served, _unserved = _repos(tmp_path, monkeypatch)
     _git("remote", "remove", "origin", cwd=served.work)
     summary = _sweep(monkeypatch, [served], frozenset({"served-develop"}))
     assert not (served.hooks_dir / "pre-push").exists() and summary["installed"] == 0
@@ -401,7 +451,7 @@ def test_a_repo_with_no_origin_is_left_alone(tmp_path: Path, monkeypatch: pytest
 def test_upgrade_installs_beside_an_existing_hook_in_a_served_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    served, _unserved = _repos(tmp_path)
+    served, _unserved = _repos(tmp_path, monkeypatch)
     body, _s, _r = _existing_body(tmp_path)
     (served.hooks_dir / "pre-push").write_text(body)
     _sweep(monkeypatch, [served], frozenset({"served-develop"}))
@@ -413,7 +463,7 @@ def test_upgrade_rewrites_an_existing_stale_stanza_in_an_unserved_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Refresh keeps its rule: a stanza already there is rewritten, whoever serves the base."""
-    _served, unserved = _repos(tmp_path)
+    _served, unserved = _repos(tmp_path, monkeypatch)
     unserved.install()
     hook = unserved.hooks_dir / "pre-push"
     hook.write_text(hook.read_text().replace("check-hold", "check-hold --old"))
@@ -431,6 +481,117 @@ def test_the_explicit_install_verb_installs_the_pre_push_hook_with_the_flag_only
     flagged = runner.invoke(main, ["hooks", "install", "--pre-push", str(rig.work)])
     assert flagged.exit_code == 0, flagged.output
     assert "pre-push" in flagged.output and SENTINEL_BEGIN in (rig.hooks_dir / "pre-push").read_text()
+
+
+def test_a_commit_in_a_repo_with_index_hooks_runs_the_pinned_nx_and_logs_in_the_pinned_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The leak, end to end: the index hooks installed through the verb, then the test's OWN (in-process) commit. The
+    stanza's ``nx index repo`` must reach the Rig's stand-in and its log line the Rig's home, never the operator's."""
+    rig = Rig(tmp_path, monkeypatch, "guard")
+    result = CliRunner().invoke(main, ["hooks", "install", str(rig.work)])
+    assert result.exit_code == 0, result.output
+    assert SENTINEL_BEGIN in (rig.hooks_dir / "post-commit").read_text()
+    _commit(rig.work, "a")
+
+    assert rig.wait_for_index_call()[2] == str(rig.work.resolve())
+    assert str(rig.work.resolve()) in (rig.home_config / "index.log").read_text()
+    assert rig.home.is_relative_to(tmp_path)
+    assert "system\t" not in _git("config", "--list", "--show-scope", cwd=rig.work).stdout, "system git config is read"
+
+
+# Each case is one way the OPERATOR'S environment can reach a rig commit. ``arm`` sets it up before the Rig exists, as an
+# operator's shell would have; anything of theirs that runs writes ``fired``.
+
+
+def _spy_hooks_dir(root: Path, fired: Path) -> Path:
+    hooks = root / "spy-hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-commit").write_text(f"#!/bin/sh\necho spy >> '{fired}'\n")
+    (hooks / "post-commit").chmod(0o755)
+    return hooks
+
+
+def _spy_git_config(path: Path, fired: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"[core]\n\thooksPath = {_spy_hooks_dir(path.parent, fired)}\n")
+    return path
+
+
+def _arm_xdg(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    _spy_git_config(root / "git" / "config", fired)
+    mp.setenv("XDG_CONFIG_HOME", str(root))
+
+
+def _arm_global(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    mp.setenv("GIT_CONFIG_GLOBAL", str(_spy_git_config(root / "gitconfig", fired)))
+
+
+def _arm_system(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    mp.setenv("GIT_CONFIG_SYSTEM", str(_spy_git_config(root / "gitconfig", fired)))
+    mp.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+
+
+def _arm_injected(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    mp.setenv("GIT_CONFIG_COUNT", "1")
+    mp.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+    mp.setenv("GIT_CONFIG_VALUE_0", str(_spy_hooks_dir(root, fired)))
+
+
+def _arm_template(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    _spy_hooks_dir(root, fired).rename(root / "hooks")   # git init copies <template>/hooks into the new repo
+    mp.setenv("GIT_TEMPLATE_DIR", str(root))
+
+
+def _arm_zdotdir(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    root.mkdir(parents=True)
+    (root / ".zshenv").write_text(f"echo spy >> '{fired}'\n")
+    mp.setenv("ZDOTDIR", str(root))
+
+
+def _arm_bash_env(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    root.mkdir(parents=True)
+    (root / "env.sh").write_text(f"echo spy >> '{fired}'\n")
+    mp.setenv("BASH_ENV", str(root / "env.sh"))
+
+
+def _arm_bash_function(mp: pytest.MonkeyPatch, root: Path, fired: Path) -> None:
+    mp.setenv("BASH_FUNC_nx%%", f"() {{ echo spy >> '{fired}'; }}")
+
+
+@pytest.mark.parametrize(
+    ("arm", "shell"),
+    [
+        (_arm_xdg, "/bin/sh"),
+        (_arm_global, "/bin/sh"),
+        (_arm_system, "/bin/sh"),
+        (_arm_injected, "/bin/sh"),
+        (_arm_template, "/bin/sh"),
+        (_arm_zdotdir, "/bin/zsh"),
+        (_arm_bash_env, "/bin/bash"),
+        (_arm_bash_function, "/bin/bash"),
+    ],
+    ids=["xdg-config-home", "git-config-global", "git-config-system", "git-config-count", "git-template-dir",
+         "zdotdir", "bash-env", "bash-exported-function"],
+)
+def test_nothing_in_the_operators_environment_runs_on_a_rig_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm, shell: str,
+) -> None:
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is not installed")
+    fired = tmp_path / "operator-fired"
+    arm(monkeypatch, tmp_path / "operator", fired)
+    rig = Rig(tmp_path, monkeypatch)
+    post_commit = rig.hooks_dir / "post-commit"
+    post_commit.parent.mkdir(exist_ok=True)
+    post_commit.write_text(f"#!{shell}\n")   # the stanza is appended to a hook that names this shell
+    post_commit.chmod(0o755)
+    result = CliRunner().invoke(main, ["hooks", "install", str(rig.work)])
+    assert result.exit_code == 0, result.output
+    _commit(rig.work, "a")
+
+    rig.wait_for_index_call()
+    assert not fired.exists(), "the operator's hook, shell startup file or function ran on the rig's commit"
 
 
 def test_update_and_uninstall_and_status_cover_the_pre_push_hook(rig: Rig) -> None:

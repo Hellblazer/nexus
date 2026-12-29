@@ -1410,7 +1410,9 @@ def _install_binary_steps(
         install_binary,
     )
     from nexus.daemon.pg_bundle_source import bundle_source  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
-    from nexus.daemon.pg_bundle_refresh import install_and_extract_pg_bundle, kept_pg17, kept_text  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+    from nexus.daemon.pg_bundle_refresh import (  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
+        install_and_extract_pg_bundle, kept_pg17, kept_text, save_unsaved_pair,
+    )
     from nexus.db.pg_bundle import PgBundleSwapRefused  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     from nexus.daemon.replace_guard import ReplaceBlockedError  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
     import lzma  # noqa: PLC0415 — deferred import — CLI startup cost, only needed in this subcommand path
@@ -1440,6 +1442,7 @@ def _install_binary_steps(
     click.echo(f"  signature: verified (keyless Sigstore, {prov['source_url']})")
 
     if want_pg_bundle and retained:
+        save_unsaved_pair(config_dir, notes)  # a kept tree can still have a pair an earlier run could not save
         click.echo(kept_text(config_dir, retained))
         return
     if want_pg_bundle:

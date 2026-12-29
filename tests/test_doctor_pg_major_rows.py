@@ -6,7 +6,6 @@ import shlex
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +22,6 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     store.bundle(store.tree, 17)
     (store.cfg / "pg_credentials").write_text(f"PG_DATA={store.data}\n")
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(store.cfg))
-    monkeypatch.setattr(pg_major_health, "sys", SimpleNamespace(platform="linux"))
     with ServiceRegistry(dir=store.cfg, tier="storage_service").try_hold_spawn_lock():
         yield store
 
@@ -60,10 +58,9 @@ def test_empty_install_is_untouched(tmp_path: Path) -> None:
     assert not directory.exists()
 
 
-def test_windows_keeps_17(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pg_major_health, "sys", SimpleNamespace(platform="win32"))
+def test_pending_migration_suggests_preview_before_apply(world: World) -> None:
     text = _render()
-    assert "Windows" in text and "17" in text and "--apply" not in text
+    assert "pg-upgrade" in text and "17" in text and "--apply" not in text
 
 
 @pytest.mark.parametrize("phase, command", [

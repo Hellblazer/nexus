@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The SessionStart hook that gives a restarted session its verified continuation (nexus-7t5q1). The rules themselves
-are tests/test_restart_continuation.py; here: the setting, the start source, the wait for the identity bind, the
-registration, and one run of the real hook entry point with nothing stubbed."""
+are tests/test_restart_continuation.py and, for a resume, tests/identity/test_continuation_resume.py; here: the setting,
+the start source, the wait for the identity bind, the registration. The runs of the real hook entry point
+with nothing stubbed are POSIX-only and live in tests/hooks/test_continuation_verify_posix.py."""
 from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -18,7 +17,6 @@ from nexus._hook_runtime import entry
 from nexus.hooks import continuation_verify as leg
 from nexus.hooks import session_start_verb
 from nexus.identity import continuation as c
-from nexus.identity.token_file import TokenFile, write_token_file
 from tests.hooks.test_identity_launch_command_line import _launched
 
 NONCE = "0123456789abcdef0123456789abcdef"
@@ -85,21 +83,26 @@ def test_off_by_default_nothing_is_read_or_said(pending, monkeypatch) -> None:
     assert (pending / "i5" / c.PENDING).exists()
 
 
-@pytest.mark.parametrize("payload", [_payload("resume"), _payload("clear"), _payload("compact"), {},
-                                     {"source": "startup"}],
-                         ids=["resume", "clear", "compact", "empty", "no-session-id"])
-def test_only_a_startup_start_is_checked(pending, src_user_settings, payload) -> None:
+@pytest.mark.parametrize("payload", [_payload("clear"), _payload("compact"), _payload("fork"), {},
+                                     {"source": "startup"}, {"source": "resume"}],
+                         ids=["clear", "compact", "fork", "empty", "startup-no-session-id", "resume-no-session-id"])
+def test_only_a_startup_or_a_resume_is_checked(pending, src_user_settings, payload) -> None:
     src_user_settings(restart_continuation_check=True)
     assert leg.run(payload).stdout is None and leg.run(None).stdout is None
     assert (pending / "i5" / c.PENDING).exists()
 
 
-def test_a_session_launched_on_no_continuation_is_told_nothing_and_waits_for_nothing(
-        pending, src_user_settings, monkeypatch) -> None:
+@pytest.mark.parametrize("source", ["startup", "resume"])
+def test_with_no_handoff_waiting_a_start_is_told_nothing_and_waits_for_nothing(
+        pending, src_user_settings, monkeypatch, source: str) -> None:
     src_user_settings(restart_continuation_check=True)
+    for path in (pending / "i5").iterdir():
+        path.unlink()
     monkeypatch.setattr(leg, "_launch_args", lambda: "claude -n wren")
-    monkeypatch.setattr(leg, "_held_identity", lambda: pytest.fail("waited for an identity nothing needs"))
-    assert _said() is None
+    now = _fake_time(monkeypatch)
+    monkeypatch.setattr(leg, "_token_record", lambda: pytest.fail("waited for an identity nothing needs"))
+    assert leg.run(_payload(source)).stdout is None
+    assert now[0] == 0.0
 
 
 def test_a_launch_by_the_restart_script_is_checked_with_the_setting_off(pending, monkeypatch) -> None:
@@ -144,81 +147,13 @@ def test_a_check_that_raises_on_a_continuation_launch_says_refused(pending, monk
     assert _said() is None
 
 
-def test_the_hook_is_its_own_startup_entry_and_session_start_no_longer_carries_it() -> None:
+def test_the_hook_is_its_own_startup_and_resume_entry_and_session_start_no_longer_carries_it() -> None:
     """Its own output: the file and the session guidance together would pass the cap on one hook's context."""
     groups = json.loads((REPO / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
     [group] = [g for g in groups for h in g["hooks"] if h["args"][-1] == "continuation-check"]
-    assert group["matcher"] == "startup"
-    [hook] = [h for h in group["hooks"] if h["args"][-1] == "continuation-check"]
+    assert group["matcher"] == "startup|resume"
+    [hook] = group["hooks"]  # alone: a resume must not run the startup-only version and connect hooks
     assert hook["args"][-2].endswith("hooks/scripts/nx_hook_shim.py")
     assert hook["timeout"] >= 30 + leg.BIND_WAIT_S
     assert entry.VERB_TABLE["continuation-check"] == "nexus.hooks.continuation_verify"
     assert not hasattr(session_start_verb, "with_continuation")
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
-@pytest.mark.parametrize("bound_after", [0.0, 1.5], ids=["already-bound", "bound-while-it-waits"])
-def test_the_real_hook_entry_point_end_to_end(tmp_path, bound_after: float) -> None:
-    """``nx-hook continuation-check`` as Claude Code runs it: a process under one named ``claude`` whose command line
-    carries the prompt, the SessionStart payload on stdin, the identity read from a token file, the files on disk."""
-    cfg = tmp_path / "cfg"
-    path = _armed(c.continuations_root(cfg))
-    token = tmp_path / "identity.token"
-    staged = tmp_path / "staged.token"
-    write_token_file(staged, TokenFile(identity="i5", generation=4, token=None, expires_at=None,
-                                       session_id="new-sid", pid=1, started_at=1, proc_start=None))
-    claude = tmp_path / "claude"
-    claude.symlink_to("/bin/bash")
-    # bash stays alive as the parent (no exec), so its pid is the hook's claude ancestor
-    script = (f'(sleep {bound_after}; mv "{staged}" "{token}") &\n'
-              f'[ {bound_after} = 0.0 ] && wait\n'
-              f'"{sys.executable}" -m nexus._hook_runtime.entry continuation-check\n'
-              f'rc=$?; wait; exit $rc')
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "NEXUS_CONFIG_DIR": str(cfg),
-           "NX_IDENTITY_TOKEN": str(token), c.CHECK_ENV: "1"}
-    done = subprocess.run([str(claude), "-c", script, "claude", "-n", "wren", "--", c.first_prompt(NONCE)],
-                          input=json.dumps(_payload()), env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith(f"continuation verified: {path} nonce {NONCE} identity i5 generation 3 -> 4"), (
-        done.stdout, done.stderr)
-    assert done.stdout.rstrip().endswith(c.completion_line("i5", NONCE))
-    assert (cfg / "continuations" / "i5" / "consumed-new-sid.json").exists()
-
-
-#: The bind as SessionStart runs it, against a stand-in engine holding the seat "wren" (identity i1) at generation 3.
-_BIND = """
-import os, sys
-from pathlib import Path
-from nexus.hooks.identity_bind import bind_at_session_start
-from tests.identity.fake_engine import FakeEngine
-engine = FakeEngine()
-assert engine.stage(kind="seat", name="wren", state="unheld", generation=3) == "i1"
-said = bind_at_session_start("new-sid", "startup", env={"NX_SEAT": "wren"}, claude_pid=int(sys.argv[1]),
-                             client=engine, config_dir=Path(os.environ["NEXUS_CONFIG_DIR"]))
-print(said.notices, file=sys.stderr)
-"""
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the fake claude is a symlink to bash, found by ps")
-def test_the_check_finds_the_identity_the_bind_beside_it_wrote_under_the_registry_named_token_file(tmp_path) -> None:
-    """No NX_IDENTITY_TOKEN: the bind names the token file from the Claude process's registry entry, and the check has
-    to arrive at the same name by walking to that process itself."""
-    cfg, home = tmp_path / "cfg", tmp_path / "home"
-    (home / ".claude" / "sessions").mkdir(parents=True)
-    path = _armed(c.continuations_root(cfg), "i1")
-    driver = tmp_path / "bind.py"
-    driver.write_text(_BIND, encoding="utf-8")
-    claude = tmp_path / "claude"
-    claude.symlink_to("/bin/bash")
-    script = (f'printf \'{{"pid": %s, "startedAt": 123000, "sessionId": "new-sid"}}\' $$ > "{home}/.claude/sessions/$$.json"\n'
-              f'(sleep 1; "{sys.executable}" "{driver}" $$) &\n'
-              f'"{sys.executable}" -m nexus._hook_runtime.entry continuation-check\n'
-              f'rc=$?; wait; exit $rc')
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "NEXUS_CONFIG_DIR": str(cfg), c.CHECK_ENV: "1",
-           "PYTHONPATH": str(REPO)}
-    done = subprocess.run([str(claude), "-c", script, "claude", "-n", "wren", "--", c.first_prompt(NONCE)],
-                          input=json.dumps(_payload()), env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.startswith(f"continuation verified: {path} nonce {NONCE} identity i1 generation 3 -> 4"), (
-        done.stdout, done.stderr)
-    assert [p.name.split(".", 1)[1] for p in (cfg / "identity").glob("*.token")] == ["123000.token"]

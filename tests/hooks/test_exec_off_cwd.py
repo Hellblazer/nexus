@@ -185,6 +185,8 @@ def _record(mod: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[list
         return _Done()
 
     _fake_subprocess(mod, monkeypatch, run=fake)
+    if hasattr(mod, "_run_tree"):  # the script's bounded spawns go through its sibling
+        monkeypatch.setattr(mod, "_run_tree", types.SimpleNamespace(run=fake))
     return seen
 
 

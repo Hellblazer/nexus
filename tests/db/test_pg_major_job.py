@@ -34,8 +34,6 @@ from tests.db._pg_major_job_fakes import (
     upgrade,
 )
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the upgrade does not run on Windows")
-
 
 class Crash(BaseException):
     """Stands for a failure no handler catches."""

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests._restart_identity import hand_over_unverified
+from tests._restart_launch import read_call
 from tests._module_seam import setattr_in
 from tests._restart_fake_clock import fake_clock
 
@@ -74,6 +75,7 @@ def test_a_resume_restarts_in_place_through_slash_restart(crs, monkeypatch, tmp_
     typed: list[tuple] = []
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         typed.append(a)
         if a[-1] == "Enter":  # the same process comes back with a later startedAt
             s["file"].write_text(json.dumps({**json.loads(s["file"].read_text()), "startedAt": 2000}),
@@ -96,6 +98,7 @@ def test_an_unknown_command_falls_through_to_exit_and_resume(crs, monkeypatch, t
     typed: list[tuple] = []
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         typed.append(a)
         if a[-1] == "Enter" and "/restart" in str(typed[-2]):
             _transcript(tmp_path, "Unknown command: /restart")
@@ -164,6 +167,7 @@ def test_a_restart_that_has_started_anew_is_never_exited_as_well(crs, monkeypatc
     typed: list[tuple] = []
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         typed.append(a)
         if a[-1] == "Enter":
             s["file"].write_text(json.dumps({**json.loads(s["file"].read_text()), "startedAt": 2000,
@@ -188,6 +192,7 @@ def test_a_new_process_that_exits_before_it_settles_is_relaunched_by_the_exit_pa
     typed: list[tuple] = []
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         typed.append(a)
         if a[-1] == "Enter" and "/restart" in str(typed[-2]):
             (tmp_path / "sessions" / "12.json").write_text(json.dumps(
@@ -222,6 +227,7 @@ def test_a_session_busy_when_the_wait_ends_is_skipped_not_exited(crs, monkeypatc
     typed: list[tuple] = []
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         typed.append(a)
         if a[-1] == "Enter":
             s["file"].write_text(json.dumps({**json.loads(s["file"].read_text()), "status": "busy"}), encoding="utf-8")
@@ -286,6 +292,7 @@ def test_a_draft_is_saved_and_the_session_left_to_the_exit_path(crs, monkeypatch
     state = {"exited": False}
 
     def fake_tmux(*a) -> None:
+        a = read_call(crs, a)
         order.append(" ".join(a))
         if a[-1] == "C-c":
             state["exited"] = True

@@ -13,11 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from nexus.daemon.service_registry import pid_running
 from nexus.db.pg_upgrade import runner
 from nexus.db.pg_upgrade.runner import ProgramFailed, pg_env, run_program, unix_socket_to_tcp
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets and process groups")
-
 
 def python(code: str) -> list[str]:
     return [sys.executable, "-I", "-c", code]
@@ -31,7 +29,7 @@ def test_output_is_streamed_logged_and_scrubbed_of_the_password(tmp_path):
     )
 
     assert out == "pw=***\ndone" and seen == ["pw=***", "done"]
-    assert (tmp_path / "log/run.log").read_text() == "pw=***\ndone\n"
+    assert (tmp_path / "log/run.log").read_text(encoding="utf-8") == "pw=***\ndone\n"
 
 
 def test_a_failure_carries_the_tail(tmp_path):
@@ -49,6 +47,9 @@ def test_a_program_past_its_timeout_is_killed(tmp_path):
             python("import time; time.sleep(120)"), cwd=tmp_path, password=None, timeout=1,
             log_path=tmp_path / "run.log", on_spawn=pids.append,
         )
+    if sys.platform == "win32":
+        assert not pid_running(pids[0])
+        return
     with pytest.raises(ChildProcessError):  # already reaped
         os.waitpid(pids[0], os.WNOHANG)
 
@@ -64,6 +65,8 @@ def test_no_inherited_pg_variable_reaches_the_program(monkeypatch):
 
 @pytest.fixture
 def short_dir() -> Iterator[Path]:
+    if sys.platform == "win32":
+        pytest.skip("The migration uses Unix sockets only on POSIX")
     with tempfile.TemporaryDirectory(prefix="nxs.", dir="/tmp") as path:
         yield Path(path)
 

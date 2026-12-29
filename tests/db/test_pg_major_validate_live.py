@@ -20,7 +20,6 @@ from __future__ import annotations
 import contextlib
 import re
 import shutil
-import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from nexus._locking import lock_file, unlock_file
+from nexus._winsec import grant_user_tree_access
 from nexus.bounded_subprocess import run_bounded
 from nexus.daemon import binary_install
 from nexus.daemon.binary_install import PINNED_SERVICE_TAG
@@ -40,11 +40,7 @@ from nexus.db.pg_upgrade.private_server import PrivateServer, PsqlRunner
 from tests._child_process import integration_pg_conf, pg_data_tempdir
 from tests.db._service_fixture import _install_pg_bundle_with_tuf_retry, substrate_cache_root
 
-pytestmark = [
-    pytest.mark.no_service_jar,
-    # The private server's process control is POSIX-only; Windows is nexus-3rc7t.32.
-    pytest.mark.skipif(sys.platform == "win32", reason="the migration runner for Windows is nexus-3rc7t.32"),
-]
+pytestmark = pytest.mark.no_service_jar
 
 #: A published engine tag whose default bundle is PostgreSQL 19, for as long as the pin's is 17.
 PG19_TAG = "engine-service-v1.0.3"
@@ -217,17 +213,25 @@ def _new_cluster(bins: pp.PgBinaries, user: str, prefix: str) -> Iterator[tuple[
 
 
 @pytest.fixture(scope="module")
-def source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Source]:
+def source() -> Iterator[Source]:
     bins = _bins()
     user = pp.bootstrap_superuser()
     with _new_cluster(bins, user, "nexus_pg_validate_") as (root, pgdata):
-        with PrivateServer(bins, pgdata, tmp_path_factory.mktemp("source-server")) as server:
+        with PrivateServer(bins, pgdata, root / "source-server") as server:
             runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
             runner.execute("postgres", "CREATE DATABASE nexus")
             runner.execute("nexus", _SCHEMA)
             manifest = v.take_manifest(runner)
         # What the migration does with it: written to disk and read back.
         yield Source(bins, root, pgdata, user, v.SourceManifest.from_dict(manifest.to_dict()))
+
+
+@pytest.fixture
+def server_work(tmp_path: Path) -> Path:
+    # The restricted Windows postmaster must be able to create its log.
+    # pytest's private temp directory can be owned by Administrators.
+    grant_user_tree_access(tmp_path)
+    return tmp_path
 
 
 def _checks(verdict: v.ValidationVerdict) -> set[str]:
@@ -249,10 +253,10 @@ def test_the_manifest_holds_what_the_source_holds(source: Source) -> None:
     assert len(db.recall) == 3 and all(r >= v.HNSW_RECALL_THRESHOLD for r in db.recall.values())
 
 
-def test_a_faithful_copy_passes_every_check(source: Source, tmp_path: Path) -> None:
+def test_a_faithful_copy_passes_every_check(source: Source, server_work: Path) -> None:
     target = source.copy("faithful")
 
-    verdict = source.validate(target, tmp_path / "work")
+    verdict = source.validate(target, server_work / "work")
 
     assert (target / "PG_VERSION").read_text().strip() == "19"
     assert verdict.ok, verdict.failures
@@ -269,34 +273,34 @@ def test_a_faithful_copy_passes_every_check(source: Source, tmp_path: Path) -> N
     assert {p.rows for p in verdict.probes} == {LEAF_ROWS, ROWS_PER_COLLECTION}
     assert {p.index: p.baseline for p in verdict.probes} == source.manifest.databases["nexus"].recall
     assert Path(verdict.server_log).is_file()
-    assert source.ask(target, tmp_path / "ask", "SELECT extname FROM pg_extension WHERE extname = 'amcheck'") == []
+    assert source.ask(target, server_work / "ask", "SELECT extname FROM pg_extension WHERE extname = 'amcheck'") == []
 
 
-def test_a_corrupt_btree_is_reindexed_and_the_copy_then_passes(source: Source, tmp_path: Path) -> None:
+def test_a_corrupt_btree_is_reindexed_and_the_copy_then_passes(source: Source, server_work: Path) -> None:
     target = source.copy("corrupt")
     # The index was built on n; the function now says -n, so no row has the entry it should. bt_index_check finds
     # that with heapallindexed, and a REINDEX repairs it.
     source.change(
-        target, tmp_path / "change",
+        target, server_work / "change",
         "CREATE OR REPLACE FUNCTION nexus.order_key(n integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT -n'",
     )
 
-    verdict = source.validate(target, tmp_path / "work")
+    verdict = source.validate(target, server_work / "work")
 
     assert verdict.ok, verdict.failures
     assert [(r.database, r.index) for r in verdict.repaired] == [("nexus", ORDER_INDEX)]
 
 
-def test_a_lost_row_and_a_lost_index_are_each_named(source: Source, tmp_path: Path) -> None:
+def test_a_lost_row_and_a_lost_index_are_each_named(source: Source, server_work: Path) -> None:
     target = source.copy("lossy")
     lost = source.manifest.databases["nexus"].queries[0]
     source.change(
-        target, tmp_path / "change",
+        target, server_work / "change",
         f"DELETE FROM nexus.chunks WHERE embedding_384 OPERATOR(nexus.=) '{lost.query}'::nexus.vector;\n"
         f"DROP INDEX {PCI}",
     )
 
-    verdict = source.validate(target, tmp_path / "work")
+    verdict = source.validate(target, server_work / "work")
 
     assert not verdict.ok
     assert {"counts", "indexes", "exact_search"} <= _checks(verdict)
@@ -305,10 +309,10 @@ def test_a_lost_row_and_a_lost_index_are_each_named(source: Source, tmp_path: Pa
     assert f"nexus.chunks_{lost.tenant}" in counted and "nexus.chunks by tenant and collection" in counted
 
 
-def test_a_cluster_with_a_running_server_is_refused_and_left_running(source: Source, tmp_path: Path) -> None:
+def test_a_cluster_with_a_running_server_is_refused_and_left_running(source: Source, server_work: Path) -> None:
     target = source.copy("busy")
-    with PrivateServer(source.bins, target, tmp_path / "first") as server:
-        verdict = source.validate(target, tmp_path / "second")
+    with PrivateServer(source.bins, target, server_work / "first") as server:
+        verdict = source.validate(target, server_work / "second")
 
         assert _checks(verdict) == {"server"} and "already running" in verdict.failures[0].detail
         assert source.runner(server.port).rows("nexus", "SELECT 1 AS one") == [{"one": 1}]
@@ -335,40 +339,40 @@ ANALYZE nexus.chunks;
 """
 
 
-def test_every_embedding_model_of_the_default_tenant_has_exact_evidence(source: Source, tmp_path: Path) -> None:
+def test_every_embedding_model_of_the_default_tenant_has_exact_evidence(source: Source, server_work: Path) -> None:
     target = source.copy("two-models")
-    source.change(target, tmp_path / "change", _TWO_MODELS)
-    manifest = source.manifest_of(target, tmp_path / "manifest")
+    source.change(target, server_work / "change", _TWO_MODELS)
+    manifest = source.manifest_of(target, server_work / "manifest")
 
     verdict = v.validate_target(
-        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
+        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=server_work / "work",
     )
 
     assert verdict.ok, verdict.failures
     sampled = {q.collection for q in manifest.databases["nexus"].queries if q.tenant == "default"}
     assert "112" in sampled and "113" not in sampled, "model-b is sampled from the collection the engine serves"
-    with PrivateServer(source.bins, target, tmp_path / "ask") as server:
+    with PrivateServer(source.bins, target, server_work / "ask") as server:
         groups = verified_sql_groups(manifest, verdict, source.runner(server.port))
     assert groups == {"model-a", "model-b"}
 
 
-def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, tmp_path: Path) -> None:
+def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, server_work: Path) -> None:
     """Two identical partial indexes: the planner takes one, so the other is measured with its siblings dropped,
     the leaf's partition of the parent index among them, in a transaction that is rolled back."""
     target = source.copy("twin")
     twin = PCI + "_twin"
     source.change(
-        target, tmp_path / "change",
+        target, server_work / "change",
         f"CREATE INDEX {twin.removeprefix('nexus.')} ON nexus.chunks_t1 USING hnsw"
         " (embedding_384 nexus.vector_cosine_ops) WITH (m = 16, ef_construction = 200) WHERE collection_id = 1;\n"
         "ANALYZE nexus.chunks;",
     )
-    manifest = source.manifest_of(target, tmp_path / "manifest")
+    manifest = source.manifest_of(target, server_work / "manifest")
     baselines = manifest.databases["nexus"].recall
     assert len({PCI, twin} & baselines.keys()) <= 1, "the source drops nothing, so a passed-over twin has no figure"
 
     verdict = v.validate_target(
-        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=tmp_path / "work",
+        source.bins, target, manifest, user=source.user, password=PASSWORD, workdir=server_work / "work",
     )
 
     assert verdict.ok, verdict.failures
@@ -379,7 +383,7 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
     assert any("rolled-back" in note for note in verdict.notes), "one of the twins had to be measured alone"
     assert {p.index: p.baseline for p in verdict.probes} == {p.index: baselines.get(p.index) for p in verdict.probes}
     assert source.ask(
-        target, tmp_path / "ask",
+        target, server_work / "ask",
         "SELECT count(*) AS n FROM pg_class WHERE relname IN"
         " ('pci_chunks_t1_1', 'pci_chunks_t1_1_twin', 'idx_chunks_embedding_384')",
     ) == [{"n": 3}]
@@ -389,13 +393,13 @@ def test_an_index_the_planner_passes_over_is_measured_and_kept(source: Source, t
 _NEXT_XID = "SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS xid"
 
 
-def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(tmp_path: Path) -> None:
+def test_a_manifest_is_taken_on_a_postgresql_17_source_without_writing_to_it(server_work: Path) -> None:
     bins = _checked_bins(_pg17_bin_dir(), "17.12")
     user = pp.bootstrap_superuser()
     with _new_cluster(bins, user, "nexus_pg17_manifest_") as (_, pgdata):
         with (pgdata / "postgresql.conf").open("a", encoding="utf-8") as conf:
             conf.write("autovacuum = off\n")  # its ANALYZE takes transaction ids of its own
-        with PrivateServer(bins, pgdata, tmp_path / "server") as server:
+        with PrivateServer(bins, pgdata, server_work / "server") as server:
             runner = PsqlRunner(bins.psql, port=server.port, user=user, password=PASSWORD)
             runner.execute("postgres", "CREATE DATABASE nexus")
             runner.execute("nexus", _SCHEMA)

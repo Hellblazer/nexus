@@ -9,6 +9,7 @@ Tenant-free: an httpx MockTransport stands for the engine, and the lease runs on
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ from nexus.identity.bind_client import (
     SCOPE_DATA, SCOPE_TENANT, IdentityApiError, IdentityClient, IdentityUnavailableError, seat_refusal_message,
 )
 from nexus.identity.ops import CallerFacts, IdentityEnv
-from nexus.identity.token_file import TokenFile, read_token_file, token_path, write_token_file
+from nexus.identity.token_file import TokenFile, read_token_file, token_path, update_token_file, write_token_file
 from nexus.mcp.identity_lease import HEARTBEAT_S, TOKEN_LAPSED_NOTICE, WAKE_RETRY_S, IdentityLease
 from nexus.operators.delegated_identity import DelegatedIdentity
 from tests.identity.fake_engine import FakeEngine
@@ -273,6 +274,20 @@ def test_an_unknown_session_id_gets_one_renewal_of_grace_before_its_fork_row(tmp
     assert not lease.tick().forked
     clocks.advance(HEARTBEAT_S)
     assert lease.tick().forked and engine.count("fork") == 1, "still unknown at the next renewal: the fork row"
+
+
+def test_a_lease_refresh_drops_the_note_of_a_resume_that_kept_the_identity(tmp_path: Path) -> None:
+    """The refresh stamps the file anew, so a note kept through it would answer a later ``/resume`` of that session
+    before its bind had run."""
+    clocks = _Clocks()
+    lease, engine, procs = _lease(tmp_path, clocks)
+    engine.session = lambda sid: {"session_id": sid}   # type: ignore[method-assign]
+    _file(tmp_path, "tok-0", expires_at=clocks.wall + 1_000)           # under half of the hour left: a refresh is due
+    update_token_file(_path(tmp_path), lambda current: replace(current, declined_session_id="their-sid"))
+    clocks.advance(HEARTBEAT_S)
+    lease.tick()
+    record = read_token_file(_path(tmp_path))
+    assert record.token != "tok-0" and record.declined_session_id is None, record
 
 
 def test_the_lease_refresh_and_fork_carry_the_token_being_refreshed(tmp_path: Path) -> None:

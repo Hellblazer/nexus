@@ -139,7 +139,7 @@ KillReach = Literal["group", "process", "none"]
 
 
 def kill_child_and_descendants(
-    proc: subprocess.Popen[Any], job: int | None = None,
+    proc: subprocess.Popen[Any], job: int | None = None, *, spare_tracker: bool = True,
 ) -> KillReach:
     """SIGKILL ``proc``'s whole process group, returning the reach achieved.
 
@@ -159,6 +159,10 @@ def kill_child_and_descendants(
     (Windows, *job* not ``None``) was signalled/closed, ``"process"`` when
     only the direct child could be killed (Windows with no job — the
     pre-nexus-6y4e0 reach), and ``"none"`` when the child was already gone.
+
+    *spare_tracker* (POSIX) is :func:`nexus.util.process_group.safe_killpg`'s:
+    ``False`` only for a child that cannot have a ``multiprocessing`` resource
+    tracker in its group.
 
     CALLER CONTRACT: ``proc`` was spawned with ``start_new_session=True``,
     which is what :func:`run_bounded` does. That makes the child a session
@@ -202,14 +206,14 @@ def kill_child_and_descendants(
     from nexus.util.process_group import safe_killpg, safe_killpg_group  # noqa: PLC0415 — deferred: avoids import-time cost on the common path
 
     # Ask the OS for the group while the child is still alive to be asked.
-    if safe_killpg(proc):
+    if safe_killpg(proc, spare_tracker=spare_tracker):
         return "group"
 
     # The child is a zombie (macOS) or otherwise unlookupable. Under the
     # caller contract above its pid IS its pgid, and the group can still
     # hold live grandchildren, so signal it directly rather than giving up
     # on the group.
-    if safe_killpg_group(proc.pid):
+    if safe_killpg_group(proc.pid, spare_tracker=spare_tracker):
         return "group"
 
     try:
@@ -245,6 +249,7 @@ def run_bounded(
     contained: bool = True,
     kill_on_interrupt: bool = False,
     reap_group_on_return: bool = False,
+    spare_resource_tracker: bool = True,
 ) -> subprocess.CompletedProcess[Any]:
     """``subprocess.run(capture_output=True, timeout=...)`` that is actually bounded.
 
@@ -312,6 +317,12 @@ def run_bounded(
     ``communicate()`` waiting until the timeout path, so redirect to a file or ``DEVNULL`` (the
     doctor probe does). On Windows with ``contained=False`` there is no job and it does nothing.
 
+    *spare_resource_tracker* (default True) keeps a ``multiprocessing`` resource tracker in the
+    child's group alive through a hard kill, which takes a read of the process table: seconds on a
+    loaded macOS box (2.6 s measured for one ``ps``), after ``timeout`` has already run out. A caller
+    with a deadline whose child is not a Python program using ``multiprocessing`` (git, gh, bd) passes
+    False and the group is killed at once (nexus-od6ju.2). Nothing changes on Windows.
+
     Raises ``subprocess.TimeoutExpired`` on timeout, after the kill and the
     reap, so callers that already handle it keep working unchanged.
     """
@@ -357,7 +368,7 @@ def run_bounded(
         try:
             out, err = proc.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:
-            reach = kill_child_and_descendants(proc, job)
+            reach = kill_child_and_descendants(proc, job, spare_tracker=spare_resource_tracker)
             # Already closed (or its close was already attempted) by the
             # call above -- the finally below must never touch it again.
             job = None

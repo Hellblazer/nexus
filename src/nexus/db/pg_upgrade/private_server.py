@@ -6,7 +6,7 @@ port 0 and never the live cluster's, a private socket directory, no autovacuum, 
 be running. :class:`PrivateServer` starts and stops it and keeps its log. :class:`PsqlRunner` is the
 :class:`QueryRunner` over it; the same runner reads the source cluster when the manifest is taken.
 
-**No server left behind.** A SIGTERM or SIGHUP stops the server and removes its socket directory before the signal
+**No server left behind.** A SIGINT, SIGTERM or SIGHUP stops the server and removes its socket directory before the signal
 is passed on (main thread only: elsewhere no handler can be set).
 """
 from __future__ import annotations
@@ -30,6 +30,8 @@ import structlog
 
 from nexus.bounded_subprocess import run_bounded
 from nexus.db import pg_provision
+from nexus.db.pg_upgrade import runner
+from nexus.util import win_job
 
 _log = structlog.get_logger(__name__)
 
@@ -187,11 +189,11 @@ class PsqlRunner:
 
 
 class _Terminated(KeyboardInterrupt):
-    """A SIGTERM or SIGHUP, raised so the private server is stopped on the way out."""
+    """A SIGINT, SIGTERM or SIGHUP, raised so the private server is stopped on the way out."""
 
 
 class _StopSignals:
-    """SIGTERM and SIGHUP while a private server is up: raised as :class:`_Terminated`, or only noted inside
+    """SIGINT, SIGTERM and SIGHUP while a private server is up: raised as :class:`_Terminated`, or only noted inside
     :meth:`held`. :meth:`release` puts the earlier handlers back and sends the signal again, so the process ends, or
     its own handler runs, as it would have. An ignored signal stays ignored (``nohup``)."""
 
@@ -203,7 +205,7 @@ class _StopSignals:
     def install(self) -> None:
         if threading.current_thread() is not threading.main_thread():
             return
-        for name in ("SIGTERM", "SIGHUP"):
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
             signum = getattr(signal, name, None)
             if signum is not None and signal.getsignal(signum) != signal.SIG_IGN:
                 self._previous[signum] = signal.signal(signum, self._handle)
@@ -235,7 +237,65 @@ class _StopSignals:
         received, self.received = self.received, None
         if received is not None:
             _log.warning("pg_validate_server_terminated", signum=received)
-            signal.raise_signal(received)
+            handler = previous[received]
+            if received == signal.SIGINT and callable(handler):
+                # On Windows raise_signal(SIGINT) can deliver Ctrl-C asynchronously.
+                handler(received, None)
+            else:
+                signal.raise_signal(received)
+
+
+def private_port(avoid: Iterable[int], find: Callable[[], int] | None = None) -> int:
+    """Get a spare loopback port, excluding even a stopped cluster's reserved port."""
+    excluded = frozenset(avoid)
+    find = find or pg_provision._find_free_port
+    for _ in range(50):
+        port = find()
+        if port not in excluded:
+            return port
+    raise PrivateServerError(f"no free port outside {sorted(excluded)}")
+
+
+@contextlib.contextmanager
+def server_lifetime(start: Callable[[], None], stop: Callable[[], None]) -> Iterator[None]:
+    """Defer interrupts during startup and shutdown. Always stop before passing a signal on."""
+    signals = _StopSignals()
+    signals.install()
+    try:
+        try:
+            with signals.held():
+                start()
+            signals.deliver()
+            yield
+        finally:
+            with signals.held():
+                stop()
+    finally:
+        signals.release()
+
+
+def windows_start(
+    argv: list[str], *, env: dict[str, str], timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Contain pg_ctl and its postmaster until pg_ctl -w confirms readiness.
+
+    Before the PID file exists, status cannot tell a late start from a stopped
+    cluster. The gated launcher puts the whole tree in the job before pg_ctl
+    runs. After readiness the ordinary stop and crash recovery own the server.
+    """
+    try:
+        proc, job = runner.spawn_program(argv, cwd=Path.cwd(), env=env, stdout=subprocess.DEVNULL)
+    except runner.ProgramFailed as exc:
+        raise subprocess.SubprocessError(str(exc)) from None
+    try:
+        code = proc.wait(timeout=timeout)
+        if code == 0 and not win_job.clear_kill_on_close(job):
+            raise subprocess.SubprocessError("could not release the private PostgreSQL server from its startup job")
+        return subprocess.CompletedProcess(argv, code, "", "")
+    finally:
+        if not win_job.close_job(job):
+            raise subprocess.SubprocessError("could not close the private PostgreSQL startup job")
+        proc.wait(timeout=30)
 
 
 class PrivateServer:
@@ -265,7 +325,6 @@ class PrivateServer:
         self.log_path = workdir / LOG_NAME
         self.port = 0
         self.socket_dir: Path | None = None
-        self._signals = _StopSignals()
 
     def __enter__(self) -> PrivateServer:
         if not (self._pgdata / "PG_VERSION").is_file():
@@ -276,18 +335,9 @@ class PrivateServer:
             raise PrivateServerError(f"a server is already running in {self._pgdata}; it is not this one to use")
         if state != _NOT_RUNNING:
             raise PrivateServerError(f"pg_ctl status on {self._pgdata} returned {state}")
-        self.port = self._free_port()
-        self._signals.install()
-        try:
-            self._start()
-        except BaseException:
-            try:
-                with self._signals.held():
-                    self.stop()
-            finally:
-                self._signals.release()
-            raise
-        _log.info("pg_validate_server_started", port=self.port, pgdata=str(self._pgdata))
+        self.port = private_port(self._avoid, self._find_port)
+        self._lifetime = server_lifetime(self._start, self.stop)
+        self._lifetime.__enter__()
         return self
 
     def _start(self) -> None:
@@ -298,22 +348,17 @@ class PrivateServer:
             options += f" -c unix_socket_directories={shlex.quote(str(self.socket_dir))}"
         else:
             options += " -c unix_socket_directories="
-        # Held: a start cut off part way can leave a postmaster that a stop does not yet see.
-        with self._signals.held():
-            done = self._ctl("-l", str(self.log_path), "-o", options, "-w", "-t", str(_CTL_WAIT_S), "start")
-        self._signals.deliver()
+        done = self._ctl("-l", str(self.log_path), "-o", options, "-w", "-t", str(_CTL_WAIT_S), "start")
         if done.returncode != 0:
             raise PrivateServerError(
                 f"the private server did not start (pg_ctl exit {done.returncode}): "
                 f"{(done.stderr or '').strip()[-300:]}\nLog {self.log_path}:\n{self._log_tail()}"
             )
 
-    def __exit__(self, *_exc: object) -> None:
-        try:
-            with self._signals.held():
-                self.stop()
-        finally:
-            self._signals.release()
+        _log.info("pg_validate_server_started", port=self.port, pgdata=str(self._pgdata))
+
+    def __exit__(self, *exc: Any) -> None:
+        self._lifetime.__exit__(*exc)
 
     def stop(self) -> None:
         """Stop the server this object started: ``fast``, then ``immediate``. Raises when it is still running."""
@@ -330,13 +375,6 @@ class PrivateServer:
             if self.socket_dir is not None:
                 shutil.rmtree(self.socket_dir, ignore_errors=True)
 
-    def _free_port(self) -> int:
-        for _ in range(50):
-            port = self._find_port()
-            if port not in self._avoid:
-                return port
-        raise PrivateServerError(f"no free port outside {sorted(self._avoid)}")
-
     def _status(self) -> int:
         return self._ctl("status").returncode
 
@@ -344,9 +382,10 @@ class PrivateServer:
         argv = [str(self._pg_ctl), "-D", str(self._pgdata), *args]
         env = pg_provision._bundle_lib_env(argv, _clean_env())
         try:
-            # contained=False: on Windows a contained child takes the server it started down with it.
-            return self._run(argv, env=env, timeout=_CTL_WAIT_S + 60, contained=False)
-        except (subprocess.TimeoutExpired, OSError) as exc:
+            if sys.platform == "win32" and args[-1] == "start" and self._run is run_bounded:
+                return windows_start(argv, env=env, timeout=_CTL_WAIT_S + 60)
+            return self._run(argv, env=env, timeout=_CTL_WAIT_S + 60)
+        except (subprocess.SubprocessError, OSError) as exc:
             raise PrivateServerError(f"pg_ctl {args[-1]} could not finish: {type(exc).__name__}") from None
 
     def _log_tail(self, lines: int = 20) -> str:

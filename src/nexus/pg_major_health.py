@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shlex
 import stat
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -68,9 +67,6 @@ def check_pg_major(config_dir: Path | None = None) -> list[HealthResult]:
         if record is None or record.phase in (state.Phase.ROLLED_BACK, state.Phase.FINALIZED):
             if pg_bundle.cluster_major(root) != 17:
                 return []
-            if sys.platform == "win32":
-                return warn("PostgreSQL 19 migration is not available on Windows yet.",
-                            "Keep using PostgreSQL 17 until Windows support arrives.")
             return warn(f"The local cluster still uses PostgreSQL 17. PostgreSQL 19 is available.{_earlier_copy(root)}",
                         f"Run `nx upgrade` when the engine is idle or preview the plan with `{pg_upgrade_command(17, root)}`.")
 

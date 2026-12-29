@@ -16,10 +16,12 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 import structlog
 
 from nexus.db import pg_provision as pp
+from nexus.util import process_group
 
 _log = structlog.get_logger(__name__)
 
@@ -52,16 +54,13 @@ def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
             pp._init_cluster(bins, pgdata, user, superuser_password=password)  # noqa: SLF001
             port = pp._find_free_port()  # noqa: SLF001
             pp._configure_cluster(pgdata, port)  # noqa: SLF001
-            try:
-                pp._start_cluster(bins, pgdata, port)  # noqa: SLF001
+            with _trial_server(bins, pgdata, port):
                 for name in _EXTENSIONS:
                     if name == "vector" or any(
                         (d / f"{name}.control").is_file()
                         for d in (share / "postgresql" / "extension", share / "extension")
                     ):
                         pp._psql(bins, port, "postgres", user, f"CREATE EXTENSION {name}")  # noqa: SLF001
-            finally:
-                _stop(bins, pgdata)
     except Exception as exc:
         said = str(exc)
         if isinstance(exc, subprocess.CalledProcessError):  # its own text is the argument list, not the reason
@@ -74,6 +73,30 @@ def probe_bundle(bins: pp.PgBinaries, work_dir: Path) -> None:
         raise RuntimeError(said) from exc
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _trial_server(bins: pp.PgBinaries, pgdata: Path, port: int) -> Iterator[None]:
+    """On Windows, keep the trial postmaster in the caller's job even after pg_ctl exits.
+
+    Only the Windows start path calls the popen hook. Its launcher waits for job assignment
+    before starting pg_ctl. A crash closes the handle, as does unwinding after a failed stop.
+    """
+    with contextlib.ExitStack() as owner:
+        def spawn(
+            cmd: list[str], *, env: dict[str, str], stdout: BinaryIO, **kwargs: object,
+        ) -> subprocess.Popen[bytes]:
+            from nexus.db.pg_upgrade import runner  # noqa: PLC0415 - Windows only
+
+            proc, job = runner.spawn_program(cmd, cwd=Path.cwd(), env=env, stdout=stdout)
+            owner.callback(process_group.release, job)
+            return proc
+
+        try:
+            pp._start_cluster(bins, pgdata, port, popen=spawn)  # noqa: SLF001
+            yield
+        finally:
+            _stop(bins, pgdata)
 
 
 def _stop(bins: pp.PgBinaries, pgdata: Path) -> None:

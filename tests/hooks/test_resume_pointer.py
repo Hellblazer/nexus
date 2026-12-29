@@ -307,7 +307,7 @@ class TestRunPre:
         if clock is not None:
             setattr_in(monkeypatch, mod, "time.monotonic", clock)
 
-        def runner(args, cwd, timeout):
+        def runner(args, cwd, timeout, **_capture):
             if args[:2] == ["command-context", "continuation"]:
                 return ("## Working state\n\n- **branch:** `f`\n\n### In-progress beads\n◐ nexus-abc12 ● P2 the bead\n\n", None)
             return nx(args, cwd, timeout)

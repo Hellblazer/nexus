@@ -28,7 +28,6 @@ from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_bea
 from nexus.bounded_subprocess import run_bounded
 from nexus.commands.claude_md_language import detect_language
 from nexus.commands.preflight_doctor import nx_doctor_block
-from nexus.util.nx_argv import nx_argv
 
 
 # ---------------------------------------------------------------------------
@@ -99,22 +98,30 @@ def _check_output(cmd: list[str], **kwargs: object) -> str:
     return run_bounded(cmd, check=True, **kwargs).stdout  # type: ignore[arg-type,no-any-return]
 
 
-def _run_bd(args: list[str], root: Path) -> tuple[str, str]:
-    """Run ``bd <args>`` in *root* and return ``(stdout, note)``.
+def _run_bd(args: list[str], root: Path, timeout: float = _PREAMBLE_TIMEOUT,
+            status: Callable[[int | str], None] | None = None) -> tuple[str, str]:
+    """Run ``bd <args>`` in *root*, for at most *timeout* seconds, and return ``(stdout, note)``.
 
     *note* is empty when ``bd`` ran and exited 0 (*stdout* may still be empty: a database with no rows).  Otherwise it
     says why there is no list: ``bd`` is not installed, it timed out, it has no database here (the one detector,
     :mod:`nexus.beads_state`, that the console shares), or it failed with its own first line.  A false
     "unavailable or no results" is what GH #1689 removed: the preamble used to drop the exit code and stderr.
+
+    *status*, when given, is told how ``bd`` ended: its exit code, ``"timeout"``, ``"missing"`` or ``"error"``.
     """
+    ended = status or (lambda _how: None)
     try:
-        proc = run_bounded(["bd", *args], cwd=str(root), timeout=_PREAMBLE_TIMEOUT)
+        proc = run_bounded(["bd", *args], cwd=str(root), timeout=timeout, spare_resource_tracker=False)  # bd is not Python
     except FileNotFoundError:
+        ended("missing")
         return "", "bd is not installed"
     except subprocess.TimeoutExpired:
-        return "", f"bd timed out after {_PREAMBLE_TIMEOUT}s"
+        ended("timeout")
+        return "", f"bd timed out after {timeout:g}s"
     except OSError as exc:
+        ended("error")
         return "", f"bd could not run: {exc}"
+    ended(proc.returncode)
     if proc.returncode != 0:
         if is_no_beads_database(proc.stderr, proc.stdout):
             return "", NO_BEADS_DATABASE_NOTE
@@ -198,7 +205,8 @@ def git_branch_block(root: Path) -> list[str]:
         return []
 
 
-def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
+def beads_block(root: Path, args: list[str], heading: str | None, timeout: float | None = None,
+                status: Callable[[int | str], None] | None = None) -> list[str]:
     """Return bead-list lines under *heading* by shelling to ``bd list <args>``.
 
     Degrades gracefully when ``bd`` is absent or exits non-zero, and says which: not installed, timed out, no beads
@@ -211,13 +219,15 @@ def beads_block(root: Path, args: list[str], heading: str | None) -> list[str]:
             Pass ``None`` to append the bead lines under a preceding section
             without emitting a second heading (avoids a blank-line artifact when
             two ``bd list`` calls share one section).
+        timeout: Seconds ``bd`` may take; ``None`` is the preambles' own bound.
+        status: Told how ``bd`` ended.
 
     Returns:
         List of strings: the optional heading, followed by bd output lines or a
         fallback.
     """
     prefix = [heading] if heading is not None else []
-    output, note = _run_bd(["list"] + args, root)
+    output, note = _run_bd(["list"] + args, root, _PREAMBLE_TIMEOUT if timeout is None else timeout, status)
     if note:
         return prefix + [f"- ({note})"]
     if output:
@@ -556,270 +566,6 @@ def render_nx_preflight(cwd: Path) -> str:
     parts += claude_md_block(cwd)
 
     return "\n".join(parts)
-
-
-# ---------------------------------------------------------------------------
-# P2.4: continuation context helpers (the target file: continuation_target.py)
-# ---------------------------------------------------------------------------
-
-
-def _git_working_state(cwd: Path) -> list[str]:
-    """Return working-state bullet lines for the continuation block.
-
-    Emits cwd, and -- when inside a git repo -- branch, HEAD, upstream, and
-    ahead/behind counts.  Degrades gracefully when git is absent or cwd is
-    not a repo.
-
-    Args:
-        cwd: The working directory to probe.
-
-    Returns:
-        List of markdown bullet lines for the ``## Working state`` section.
-    """
-    lines: list[str] = [f"- **cwd:** `{cwd}`"]
-    # Check if git repo
-    try:
-        _check_output(
-            ["git", "-C", str(cwd), "rev-parse", "--git-dir"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        lines.append("- **branch:** (not a git repo)")
-        return lines
-
-    # Branch
-    try:
-        branch = _check_output(
-            ["git", "-C", str(cwd), "branch", "--show-current"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        branch = "(unknown)"
-    lines.append(f"- **branch:** `{branch}`")
-
-    # HEAD
-    try:
-        head = _check_output(
-            ["git", "-C", str(cwd), "log", "--oneline", "-1"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines.append(f"- **HEAD:** `{head}`")
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        lines.append("- **HEAD:** (no commits)")
-
-    # Upstream
-    try:
-        upstream = _check_output(
-            ["git", "-C", str(cwd), "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        upstream = "(no upstream)"
-    lines.append(f"- **upstream:** {upstream}")
-
-    # Ahead / behind
-    try:
-        ahead = _check_output(
-            ["git", "-C", str(cwd), "rev-list", "--count", "@{u}..HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        behind = _check_output(
-            ["git", "-C", str(cwd), "rev-list", "--count", "HEAD..@{u}"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines.append(f"- **ahead/behind:** {ahead} / {behind}")
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        lines.append("- **ahead/behind:** ? / ?")
-
-    return lines
-
-
-def _git_uncommitted_block(cwd: Path) -> list[str]:
-    """Return the ### Uncommitted block lines (git status --short, head 20).
-
-    Args:
-        cwd: The working directory to probe.
-
-    Returns:
-        List starting with ``"### Uncommitted"`` followed by status lines or
-        a fallback.
-    """
-    header = "### Uncommitted"
-    try:
-        output = _check_output(
-            ["git", "-C", str(cwd), "status", "--short"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines = output.splitlines()[:20] if output else []
-        return [header] + lines if lines else [header, "(clean)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "(no git status)"]
-
-
-def _git_recent_commits_block(cwd: Path) -> list[str]:
-    """Return the ### Recent commits block lines (git log --oneline -10).
-
-    Args:
-        cwd: The working directory to probe.
-
-    Returns:
-        List starting with ``"### Recent commits (last 10 on this branch)"``
-        followed by commit lines or a fallback.
-    """
-    header = "### Recent commits (last 10 on this branch)"
-    try:
-        output = _check_output(
-            ["git", "-C", str(cwd), "log", "--oneline", "-10"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines = output.splitlines() if output else []
-        return [header] + lines if lines else [header, "(no log)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "(no log)"]
-
-
-def _git_open_prs_block(cwd: Path, branch: str) -> list[str]:
-    """Return open-PR lines for *branch* via ``gh pr list``.
-
-    Falls back to ``(gh not installed)`` when gh is absent.
-
-    Args:
-        cwd: Working directory for the gh subprocess.
-        branch: Branch name to query.
-
-    Returns:
-        List starting with ``"### Open PRs from this branch"``.
-    """
-    header = "### Open PRs from this branch"
-    try:
-        _check_output(["gh", "--version"], stderr=subprocess.DEVNULL, text=True)
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "(gh not installed)"]
-
-    try:
-        output = _check_output(
-            [
-                "gh", "pr", "list",
-                "--head", branch,
-                "--state", "open",
-                "--json", "number,title,baseRefName",
-                "--jq", '.[] | "PR #\\(.number) -> \\(.baseRefName): \\(.title)"',
-            ],
-            cwd=str(cwd),
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines = output.splitlines()[:5] if output else []
-        return [header] + lines if lines else [header, "(none)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "(none)"]
-
-
-def _ready_beads_block(cwd: Path) -> list[str]:
-    """Return ready-beads lines via ``bd ready --limit=10`` (head 25).
-
-    Args:
-        cwd: Working directory for the bd subprocess.
-
-    Returns:
-        List starting with ``"### Ready beads (top 10)"``.
-    """
-    header = "### Ready beads (top 10)"
-    output, note = _run_bd(["ready", "--limit=10"], cwd)
-    if note:
-        return [header, f"- ({note})"]
-    lines = output.splitlines()[:25] if output else []
-    return [header] + lines if lines else [header, "- (none)"]
-
-
-def _nx_memory_titles_block(repo: str) -> list[str]:
-    """Return nx-memory title lines for the ``<repo>_active`` project.
-
-    Shells to ``nx memory list --project <repo>_active``.
-
-    Args:
-        repo: The RAW repo basename (``cwd.name``), matching the
-            ``<basename>_active`` convention that ``session_start_hook`` uses
-            (``os.path.basename(os.path.realpath(cwd))``).  NOT the sanitized
-            slug: the sanitized form is only for the on-disk handoff filename.
-            (The original continuation shell left ``$REPO`` unset, so it
-            queried the prefixless ``_active`` project; routing the real
-            basename here is the intended fix.)
-
-    Returns:
-        List starting with the heading.
-    """
-    proj_active = f"{repo}_active"
-    header = f"### nx memory ({proj_active}) titles"
-    try:
-        output = _check_output(
-            nx_argv("memory", "list", "--project", proj_active),
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        lines = output.splitlines()[:15] if output != "No entries found." else []
-        return [header] + lines if lines else [header, "(no active-project memory)"]
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return [header, "(no active-project memory)"]
-
-
-def _feedback_memories_block(cwd: Path) -> list[str]:
-    """Return feedback-memory filenames from the Claude Code auto-memory dir.
-
-    The directory is the one ``nexus._hook_runtime.memory_dir.memory_dir`` finds (RDR-238 S-10):
-    ``autoMemoryDirectory`` when set, else ``<config dir>/projects/<key>/memory`` keyed on the
-    PRIMARY checkout, with ``$CLAUDE_CONFIG_DIR`` honoured.  Lists ``feedback_*`` files in it, head 10.
-
-    Args:
-        cwd: The working directory (absolute path).
-
-    Returns:
-        List starting with ``"### Feedback memories (auto-memory dir, if present)"``.
-    """
-    header = "### Feedback memories (auto-memory dir, if present)"
-    from nexus._hook_runtime.memory_dir import memory_dir  # noqa: PLC0415 — deferred: the one directory rule lives in the stdlib-only hook module, shared with `nx memory curate` (RDR-238 S-10)
-
-    try:
-        proj_dir = memory_dir(cwd)
-        if proj_dir is not None:
-            files = sorted(
-                p.name
-                for p in proj_dir.iterdir()
-                if p.name.startswith("feedback_")
-            )[:10]
-            if files:
-                return [header] + [f"- {f}" for f in files]
-        return [header, "(none; auto-memory not configured for this repo)"]
-    except OSError:
-        return [header, "(none; auto-memory not configured for this repo)"]
-
-
-def _current_branch(cwd: Path) -> str:
-    """Return current git branch name, or ``"no-branch"`` on failure.
-
-    Args:
-        cwd: Directory to probe.
-
-    Returns:
-        Branch string or ``"no-branch"``.
-    """
-    try:
-        branch = _check_output(
-            ["git", "-C", str(cwd), "branch", "--show-current"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return branch if branch else "no-branch"
-    except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
-        return "no-branch"
 
 
 # ---------------------------------------------------------------------------
@@ -1394,76 +1140,6 @@ def continuation(args: tuple[str, ...], requested: Path | None) -> None:
 
     Output mirrors the shell block in ``continuation.md`` lines 11-124.
     """
-    cwd = Path.cwd()
-    topic = " ".join(args).strip()
+    from nexus.commands.continuation_context import run_continuation  # noqa: PLC0415 — command-local import (it imports this module)
 
-    # ---- Topic ---------------------------------------------------------------
-    branch = _current_branch(cwd)
-    title_topic = topic or f"current branch {branch}"
-
-    # ---- Target file --------------------------------------------------------
-    from nexus.commands.commit_scope_block import commit_scope_audit_block  # noqa: PLC0415 — command-local import (the project's audit text)
-    from nexus.commands.continuation_target import continuation_target  # noqa: PLC0415 — command-local import
-
-    target = continuation_target(requested)
-
-    # ---- Emit header lines --------------------------------------------------
-    print(f"**Target file:** `{target.path}`")
-    print("")
-    print(f"**Topic:** {title_topic}")
-    print("")
-
-    # ---- Working state ------------------------------------------------------
-    print("## Working state")
-    print("")
-    for line in _git_working_state(cwd):
-        print(line)
-    print("")
-
-    # ---- The project's commit-scope audit (only when its settings name one) --
-    # After the working state: the compaction checkpoint keeps the lines before the first ``###`` heading first.
-    for line in commit_scope_audit_block(cwd):
-        print(line)
-
-    # ---- Uncommitted --------------------------------------------------------
-    for line in _git_uncommitted_block(cwd):
-        print(line)
-    print("")
-
-    # ---- Recent commits -----------------------------------------------------
-    for line in _git_recent_commits_block(cwd):
-        print(line)
-    print("")
-
-    # ---- Open PRs -----------------------------------------------------------
-    for line in _git_open_prs_block(cwd, branch):
-        print(line)
-    print("")
-
-    # ---- In-progress beads --------------------------------------------------
-    for line in beads_block(cwd, ["--status=in_progress", "--limit=10"], "### In-progress beads"):
-        print(line)
-    print("")
-
-    # ---- Ready beads --------------------------------------------------------
-    for line in _ready_beads_block(cwd):
-        print(line)
-    print("")
-
-    # ---- nx memory titles ---------------------------------------------------
-    # Raw basename, not repo_safe: the <basename>_active memory project follows
-    # session_start_hook's unsanitized basename convention (repo_safe is only
-    # for the handoff filename).
-    for line in _nx_memory_titles_block(cwd.name):
-        print(line)
-    print("")
-
-    # ---- Feedback memories --------------------------------------------------
-    for line in _feedback_memories_block(cwd):
-        print(line)
-    print("")
-
-    # ---- How to write the target file ---------------------------------------
-    # Last, under its own heading: the compaction checkpoint omits it.
-    for line in target.lines:
-        print(line)
+    run_continuation(args, requested)
