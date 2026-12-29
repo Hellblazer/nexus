@@ -12,7 +12,7 @@ DECLARE
     l_leaf_ordinal   integer;
     l_info           public.pg_background_result_info;
     l_error          public.pg_background_error;
-    l_record_outcome record;
+    l_record_handle  public.pg_background_handle;
 BEGIN
     -- One leaf per worker transaction: calculate_migration_leaf claims the first
     -- pending/failed leaf, appends its starts and marks it calculated. A NULL
@@ -94,34 +94,31 @@ BEGIN
         LIMIT 1;
         IF FOUND THEN
             BEGIN
-                SELECT outcome.completed,
-                       outcome.has_error,
-                       outcome.sqlstate,
-                       outcome.error_message
-                INTO l_record_outcome
-                FROM public.pg_background_run(pg_catalog.format(
-                        'SELECT dml_utils_lib.record_migration_leaf_error(%L, %L, %L, %L)',
+                l_record_handle := public.pg_background_launch(pg_catalog.format(
+                        'SELECT dml_utils_lib.record_migration_leaf_error(%L, %L, %L, %L)::text',
                         i_run_id, l_leaf_ordinal,
                         COALESCE(l_error.sqlstate, 'XX000'),
-                        COALESCE(l_error.message, 'worker failed'))
-                     ) AS outcome;
-
-                -- Do not raise: the original worker SQLSTATE is re-raised below.
-                IF NOT COALESCE(l_record_outcome.completed, false)
-                    OR COALESCE(l_record_outcome.has_error, false)
-                THEN
-                    RAISE WARNING
-                        'could not record the failure of leaf % of run %: % (%)',
-                        l_leaf_ordinal, i_run_id,
-                        l_record_outcome.error_message, l_record_outcome.sqlstate;
-                END IF;
+                        COALESCE(l_error.message, 'worker failed')));
+                -- The result raises for a worker error and for a worker that ran
+                -- nothing, which pg_background_run reports as completed.
+                PERFORM worker.tag
+                FROM public.pg_background_result(
+                             l_record_handle.pid, l_record_handle.cookie) AS worker(tag text);
             EXCEPTION
                 -- Recording is best-effort; a cancel must not replace the
                 -- original worker error re-raised below.
                 WHEN QUERY_CANCELED OR OTHERS THEN
+                    -- Do not raise: the original worker SQLSTATE is re-raised below.
                     RAISE WARNING
-                        'could not launch the failure-recording worker for leaf % of run %: % (%)',
+                        'could not record the failure of leaf % of run %: % (%)',
                         l_leaf_ordinal, i_run_id, SQLERRM, SQLSTATE;
+                    BEGIN
+                        PERFORM public.pg_background_detach(
+                                l_record_handle.pid, l_record_handle.cookie);
+                    EXCEPTION
+                        WHEN QUERY_CANCELED OR OTHERS THEN
+                            NULL;
+                    END;
             END;
         END IF;
     END IF;

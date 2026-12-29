@@ -68,6 +68,15 @@ _BREAK_LINE = re.compile(r"^([a-z_]+)\.([0-9a-f]{40})=([0-9a-f]{40}) changesets=
 _KEY_SEPARATOR = "|"
 
 
+#: The review reference a manifest carries when its pin is a backport Nexus made itself, by (library, revision).
+BACKPORT_NOTES = {
+    ("dml_utils", "338202ba5f7552f76b3d818e59026209c378100d"):
+        "# nexus-bba1d: reviewed worker recovery backport on the v1.26 baseline.",
+    ("dml_utils", "d3900de52926b261094e5800e0e00ef8c0731445"):
+        "# nexus-qouqu.1.19: workers that ran nothing are detected, on the nexus-bba1d backport.",
+}
+
+
 @dataclass(frozen=True)
 class Library:
     name: str
@@ -193,8 +202,9 @@ def render_manifest(lib: Library, manifest: Manifest) -> str:
         "# <git blob id> <path under this directory>, as git ls-tree -r reports them at the revision.",
         f"revision {manifest.revision}",
     ]
-    if lib.name == "dml_utils" and manifest.revision == "338202ba5f7552f76b3d818e59026209c378100d":
-        lines.append("# nexus-bba1d: reviewed worker recovery backport on the v1.26 baseline.")
+    note = BACKPORT_NOTES.get((lib.name, manifest.revision))
+    if note:
+        lines.append(note)
     lines += [f"{blob} {path}" for path, blob in sorted(manifest.files.items())]
     return "\n".join(lines) + "\n"
 

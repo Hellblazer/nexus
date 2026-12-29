@@ -11,46 +11,38 @@ CREATE OR REPLACE FUNCTION dml_utils_lib.record_migration_worker_failure(
 AS
 $$
 DECLARE
-    l_outcome record;
+    l_handle public.pg_background_handle;
 BEGIN
     -- Record the failure in its own worker/transaction, so the row commits
     -- autonomously and survives the coordinator's re-raise. Best effort: a
     -- recording failure must not mask the original worker error, but it must not
-    -- be silent either. The worker outcome is inspected for exactly that reason.
+    -- be silent either. The worker's result is consumed for exactly that reason:
+    -- it raises for a worker error and for a worker that ran nothing.
     BEGIN
-        SELECT outcome.completed,
-               outcome.has_error,
-               outcome.sqlstate,
-               outcome.error_message
-        INTO l_outcome
-        FROM public.pg_background_run(pg_catalog.format(
-                'SELECT dml_utils_lib.record_migration_error(%L, %L, %L, %L)',
+        -- A NULL *or blank* value would be rejected by record_migration_error's
+        -- non-null domain in the worker, losing the record; blank means the same
+        -- ASCII whitespace set the domain trims.
+        l_handle := public.pg_background_launch(pg_catalog.format(
+                'SELECT dml_utils_lib.record_migration_error(%L, %L, %L, %L)::text',
                 i_run_id,
                 i_boundary_no,
-            -- A NULL *or blank* value would be rejected by
-            -- record_migration_error's non-null domain in the worker, losing
-            -- the record; blank means the same ASCII whitespace set the domain
-            -- trims.
                 COALESCE(NULLIF(pg_catalog.btrim(i_sqlstate, E' \t\n\r\f\013'), ''), '55000'),
                 COALESCE(
                         NULLIF(pg_catalog.btrim(i_error_message, E' \t\n\r\f\013'), ''),
-                        'chunk failed without an error message'))
-             ) AS outcome;
-
-        -- A worker that never ran its payload reports completed = false (and
-        -- has_error = false); that is still a lost record.
-        IF NOT COALESCE(l_outcome.completed, false)
-            OR COALESCE(l_outcome.has_error, false)
-        THEN
-            RAISE WARNING
-                'recording the failure of run % boundary % failed: % (%)',
-                i_run_id, i_boundary_no, l_outcome.error_message, l_outcome.sqlstate;
-        END IF;
+                        'chunk failed without an error message')));
+        PERFORM worker.tag
+        FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
     EXCEPTION
         WHEN OTHERS THEN
             RAISE WARNING
-                'could not launch the failure-recording worker for run % boundary %: % (%)',
+                'recording the failure of run % boundary % failed: % (%)',
                 i_run_id, i_boundary_no, SQLERRM, SQLSTATE;
+            BEGIN
+                PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+            EXCEPTION
+                WHEN OTHERS THEN
+                    NULL;
+            END;
     END;
 END;
 $$;

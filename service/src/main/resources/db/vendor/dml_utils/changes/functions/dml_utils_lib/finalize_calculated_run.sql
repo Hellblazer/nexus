@@ -9,7 +9,7 @@ $$
 DECLARE
     l_cancelled_at  timestamptz;
     l_calculated_at timestamptz;
-    l_outcome       public.pg_background_run_result;
+    l_handle        public.pg_background_handle;
 BEGIN
     SELECT run.cancelled_at, run.boundaries_calculated_at
     INTO l_cancelled_at, l_calculated_at
@@ -42,22 +42,36 @@ BEGIN
     -- its own snapshot under READ COMMITTED, so a tree change committed between
     -- the assertion and the write remains possible; the write re-validates the
     -- cancelled state and leaf states under the run lock, and a stale range is
-    -- rejected on the next calculation attempt. The worker outcome must be
-    -- observed: pg_background_run only returns metadata, it does not re-raise, so
-    -- a failed finalizer would otherwise be reported as success with
-    -- boundaries_calculated_at still NULL.
-    l_outcome := public.pg_background_run(pg_catalog.format(
-            'DO $finalizer$ BEGIN '
-                'PERFORM dml_utils_lib.assert_migration_tree_unchanged(%L); '
-                'PERFORM dml_utils_lib.finalize_migration_boundaries(%L); '
-                'END $finalizer$',
-            i_run_id, i_run_id));
-
-    IF NOT l_outcome.completed OR l_outcome.has_error THEN
-        RAISE EXCEPTION 'finalizing run % failed: %', i_run_id,
-            COALESCE(l_outcome.error_message, 'the finalizer worker did not complete')
-            USING ERRCODE = COALESCE(l_outcome.sqlstate, '55000');
-    END IF;
+    -- rejected on the next calculation attempt. The worker's result must be
+    -- consumed: pg_background_run and pg_background_outcome report a worker that
+    -- ran nothing (it could not load the library) as completed without error,
+    -- while pg_background_result re-raises the worker's own error and raises
+    -- 08006 for a worker that sent no result.
+    BEGIN
+        l_handle := public.pg_background_launch(pg_catalog.format(
+                'DO $finalizer$ BEGIN '
+                    'PERFORM dml_utils_lib.assert_migration_tree_unchanged(%L); '
+                    'PERFORM dml_utils_lib.finalize_migration_boundaries(%L); '
+                    'END $finalizer$',
+                i_run_id, i_run_id));
+        PERFORM worker.tag
+        FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
+    EXCEPTION
+        -- QUERY_CANCELED is not caught by WHEN OTHERS; either way the handle is
+        -- detached before the error leaves.
+        WHEN QUERY_CANCELED OR OTHERS THEN
+            BEGIN
+                PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+            EXCEPTION
+                WHEN QUERY_CANCELED OR OTHERS THEN
+                    NULL;
+            END;
+            IF SQLSTATE = '57014' THEN
+                RAISE;
+            END IF;
+            RAISE EXCEPTION 'finalizing run % failed: %', i_run_id, SQLERRM
+                USING ERRCODE = SQLSTATE;
+    END;
 END;
 $$;
 

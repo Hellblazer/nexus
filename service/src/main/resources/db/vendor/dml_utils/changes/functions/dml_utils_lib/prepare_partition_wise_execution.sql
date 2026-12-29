@@ -12,7 +12,7 @@ DECLARE
     l_boundaries_calculated_at timestamptz;
     l_cancelled_at             timestamptz;
     l_paused_at                timestamptz;
-    l_mark_outcome             record;
+    l_mark_handle              public.pg_background_handle;
 BEGIN
     SELECT run.boundaries_calculated_at, run.paused_at
     INTO l_boundaries_calculated_at, l_paused_at
@@ -47,28 +47,30 @@ BEGIN
             -- A leaf worker that committed after the canceller ran leaves its
             -- boundaries pending; mark them cancelled in an autonomous worker,
             -- exactly as the processing-phase cancellation handler does.
+            -- A mark that did not happen is an error: the result raises for a
+            -- worker error and for a worker that ran nothing.
             BEGIN
-                SELECT outcome.completed,
-                       outcome.has_error,
-                       outcome.sqlstate,
-                       outcome.error_message
-                INTO l_mark_outcome
-                FROM public.pg_background_run(pg_catalog.format(
-                        'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)',
-                        i_run_id)
-                     ) AS outcome;
-
-                IF NOT COALESCE(l_mark_outcome.completed, false)
-                    OR COALESCE(l_mark_outcome.has_error, false)
-                THEN
-                    RAISE WARNING
-                        'could not mark the boundaries of cancelled run % cancelled: % (%)',
-                        i_run_id, l_mark_outcome.error_message, l_mark_outcome.sqlstate;
-                END IF;
+                l_mark_handle := public.pg_background_launch(pg_catalog.format(
+                        'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)::text',
+                        i_run_id));
+                PERFORM worker.tag
+                FROM public.pg_background_result(
+                             l_mark_handle.pid, l_mark_handle.cookie) AS worker(tag text);
             EXCEPTION
-                WHEN OTHERS THEN
-                    RAISE WARNING 'could not mark the boundaries of cancelled run % cancelled: %',
-                        i_run_id, SQLERRM;
+                WHEN QUERY_CANCELED OR OTHERS THEN
+                    BEGIN
+                        PERFORM public.pg_background_detach(
+                                l_mark_handle.pid, l_mark_handle.cookie);
+                    EXCEPTION
+                        WHEN QUERY_CANCELED OR OTHERS THEN
+                            NULL;
+                    END;
+                    IF SQLSTATE = '57014' THEN
+                        RAISE;
+                    END IF;
+                    RAISE EXCEPTION 'could not mark the boundaries of cancelled run % cancelled: %',
+                        i_run_id, SQLERRM
+                        USING ERRCODE = SQLSTATE;
             END;
             RAISE NOTICE 'run for label % was cancelled during boundary calculation', i_label;
             RETURN false;
@@ -99,7 +101,7 @@ $$;
 COMMENT ON FUNCTION dml_utils_lib.prepare_partition_wise_execution IS
     'Prepares a partition-wise run for processing: finishes any pending one-leaf-'
         'per-transaction boundary calculation, returns false after marking a run '
-        'that was cancelled during calculation, returns false without processing '
+        'that was cancelled during calculation (a mark that fails raises), returns false without processing '
         'while the run is paused, and compares the live tree with the manifest. A '
         'calculation that neither finishes nor cancels raises 55000. Returns true '
         'when the run is ready to process.';

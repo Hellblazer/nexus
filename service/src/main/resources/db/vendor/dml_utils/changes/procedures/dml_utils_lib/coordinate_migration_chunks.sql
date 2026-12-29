@@ -66,7 +66,8 @@ DECLARE
     l_candidate                  public.pg_background_handle;
     l_checking_handles           boolean                       := false;
     l_outcome                    record;
-    l_mark_outcome               record;
+    -- The settled worker did no work and reported no error.
+    l_ran_nothing                boolean;
     -- The coordinator is a small state machine, one step per loop pass, so that
     -- the only place a pass can end is the COMMIT after the block (see the loop):
     --   launch  poll cancellation and pause, fill the free worker slots
@@ -421,6 +422,28 @@ BEGIN
                     l_benign_claim := false;
                     l_retrying := false;
 
+                    -- pg_background_outcome reports a worker that ran nothing (it
+                    -- could not load the library, for example) as finished
+                    -- without error. A chunk that worked left its boundary
+                    -- completed or cancelled; a still-pending boundary means the
+                    -- worker did nothing, and relaunching it unbounded would
+                    -- never end. It is a transient connection-class failure,
+                    -- retried within the run's budget and never recorded: a
+                    -- recorded error describes the chunk SQL.
+                    l_ran_nothing := NOT COALESCE(l_outcome.has_error, false)
+                        AND EXISTS (SELECT 1
+                                    FROM dml_utils_data.migration_boundary AS b
+                                    WHERE b.run_id = l_run_id
+                                      AND b.boundary_no = l_boundary_no
+                                      AND b.completed_at IS NULL
+                                      AND b.cancelled_at IS NULL);
+                    IF l_ran_nothing THEN
+                        l_outcome.has_error := true;
+                        l_outcome.sqlstate := '08006';
+                        l_outcome.error_message := pg_catalog.format(
+                                'the worker of boundary %s ran nothing', l_boundary_no);
+                    END IF;
+
                     IF l_outcome.has_error THEN
                         -- P0C01 is the claim protocol's dedicated code. Treat it as
                         -- benign only if the boundary is now completed or cancelled;
@@ -442,7 +465,8 @@ BEGIN
                             -- budget, unless an earlier failure has already latched
                             -- the abort.
                             IF NOT l_aborting
-                                AND l_outcome.sqlstate IN ('40001', '40P01', '55P03')
+                                AND (l_ran_nothing
+                                    OR l_outcome.sqlstate IN ('40001', '40P01', '55P03'))
                             THEN
                                 l_worker_index := pg_catalog.array_position(
                                         l_retry_boundaries, l_boundary_no);
@@ -471,11 +495,13 @@ BEGIN
                                 -- Record the failure first, in its own
                                 -- worker/transaction, so the row commits
                                 -- autonomously and survives the re-raise.
-                                PERFORM dml_utils_lib.record_migration_worker_failure(
-                                        i_run_id => l_run_id,
-                                        i_boundary_no => l_boundary_no,
-                                        i_sqlstate => l_outcome.sqlstate,
-                                        i_error_message => l_outcome.error_message);
+                                IF NOT l_ran_nothing THEN
+                                    PERFORM dml_utils_lib.record_migration_worker_failure(
+                                            i_run_id => l_run_id,
+                                            i_boundary_no => l_boundary_no,
+                                            i_sqlstate => l_outcome.sqlstate,
+                                            i_error_message => l_outcome.error_message);
+                                END IF;
 
                                 -- Remember the first failure and stop launching
                                 -- new chunks: the workers already in flight finish
@@ -569,34 +595,37 @@ BEGIN
                             i_cancel => true,
                             i_wait_ms => 5000);
 
+                    -- The handles are detached: the handler below must not stop
+                    -- them a second time.
+                    l_in_flight := ARRAY []::public.pg_background_handle[];
+
                     -- Record the cancellation on the run (if the caller's cancel
                     -- transaction is not the one that already did) and on every
                     -- boundary that did not complete, in an autonomous worker so the
                     -- marks survive a caller rollback. completed_at wins for a chunk
-                    -- that finished before the cancel reached it.
+                    -- that finished before the cancel reached it. A mark that did
+                    -- not happen is an error: the result raises for a worker error
+                    -- and for a worker that ran nothing.
                     BEGIN
-                        SELECT outcome.completed,
-                               outcome.has_error,
-                               outcome.sqlstate,
-                               outcome.error_message
-                        INTO l_mark_outcome
-                        FROM public.pg_background_run(pg_catalog.format(
-                                'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)',
-                                l_run_id)
-                             ) AS outcome;
-
-                        IF NOT COALESCE(l_mark_outcome.completed, false)
-                            OR COALESCE(l_mark_outcome.has_error, false)
-                        THEN
-                            RAISE WARNING
-                                'could not mark the boundaries of cancelled run % cancelled: % (%)',
-                                l_run_id, l_mark_outcome.error_message, l_mark_outcome.sqlstate;
-                        END IF;
+                        l_handle := public.pg_background_launch(pg_catalog.format(
+                                'SELECT dml_utils_lib.mark_migration_run_cancelled(%L)::text',
+                                l_run_id));
+                        PERFORM worker.tag
+                        FROM public.pg_background_result(l_handle.pid, l_handle.cookie) AS worker(tag text);
                     EXCEPTION
-                        WHEN OTHERS THEN
-                            RAISE WARNING
-                                'could not launch the cancellation worker for run %: % (%)',
-                                l_run_id, SQLERRM, SQLSTATE;
+                        WHEN QUERY_CANCELED OR OTHERS THEN
+                            BEGIN
+                                PERFORM public.pg_background_detach(l_handle.pid, l_handle.cookie);
+                            EXCEPTION
+                                WHEN QUERY_CANCELED OR OTHERS THEN
+                                    NULL;
+                            END;
+                            IF SQLSTATE = '57014' THEN
+                                RAISE;
+                            END IF;
+                            RAISE EXCEPTION 'could not mark the boundaries of cancelled run % cancelled: %',
+                                l_run_id, SQLERRM
+                                USING ERRCODE = SQLSTATE;
                     END;
 
                     RAISE NOTICE 'migration run % for label % cancelled', l_run_id, i_label;

@@ -131,7 +131,11 @@ complete. A run that is already cancelled when the call starts raises
 archive it and create a new run instead of treating the call as a successful
 no-op. A run cancelled with `cancel_migration_run` while this call is running
 stops launching, cancels the in-flight workers, marks the run and its remaining
-boundaries cancelled and returns. Requires `READ COMMITTED` (`assert_read_committed`
+boundaries cancelled and returns; a cancellation mark that fails raises its
+error. A chunk worker that ends without a result and leaves its boundary pending
+(it could not load `pg_background`, for example) is a `08006` failure: it is
+retried within `i_max_retries`, then raised, and no `migration_error` row is
+written for it. Requires `READ COMMITTED` (`assert_read_committed`
 raises `0A000` otherwise), because the coordinator observes workers' autonomous
 commits and polls the run row; do not hold locks on the driving table across the
 call. `i_poll_timeout_ms` defaults to 1. Each sweep checks every handle with
