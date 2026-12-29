@@ -154,7 +154,7 @@ to start. Wait for a running job to finish before issuing another command.
 | `admitted` | Use `--apply` to finish starting and checking 19. Assume writes are possible even if the previous start reported an error. |
 | `retained` | Keep running 19 while you verify it. If finalization already started, resume with `--finalize`. If part of the kept 17 copy is missing, rollback and finalization both refuse it; `nx upgrade` names the paths it belongs at. |
 | `rolling_back` | Resume with `--rollback`. |
-| `rolled_back` | Verify 17 with `nx doctor` before trying again. |
+| `rolled_back` | Verify 17 with `nx doctor` before trying again or [reclaiming space on 17](#reclaim-space-on-postgresql-17). |
 | `finalized` | The migration is complete. The retained 17 copy is gone. |
 
 If the record is unreadable or conflicts with the directories, stop.
@@ -191,6 +191,43 @@ does a run that refuses before that point. The unpacked binaries at
 `pg-bundle.next` and the downloaded archive in `service/pg19-pending` take
 disk as well, and the next run uses them again when they are of the pinned
 release. Do not rely on the kept copy as a backup.
+
+## Reclaim space on PostgreSQL 17
+
+If you decide to stay on 17, first check that `nx daemon service pg-upgrade
+--status` shows `job.phase` as `rolled_back`. Verify the restored service
+with `nx doctor` and a search. **Discarding the 19 copy permanently deletes
+any writes stored only there.** Preserve any data you still need first.
+If you kept 19 and want to remove the 17 recovery copy, use
+[`--finalize`](#verify-a-backup-and-reclaim-space) instead.
+
+Schedule downtime and pause writers. Run these commands in an interactive
+terminal. The stop disconnects PostgreSQL clients. The discard command
+stops nothing and requires the service, PostgreSQL 17 and the staged 19
+cluster all to be stopped.
+
+```bash
+nx daemon service stop --with-pg
+nx daemon service pg-upgrade --discard-kept
+```
+
+Review each path and byte count. The list can include `postgres.next`,
+`pg-bundle.next` and `service/pg19-pending`. Press Enter to cancel or
+answer **y** to remove the listed files. If interrupted, rerun
+`--discard-kept` and check the remaining paths before confirming again.
+The command reads the files to verify their contents, so allow time for
+large clusters. Keep writers paused throughout cleanup. While cleanup is
+incomplete, both `--check-only` and `--apply` refuse to restage the files.
+The command refuses cleanup if a path changes or the PostgreSQL 17 data
+directory contains links, junctions or external tablespaces. Preserve the files and the cleanup receipt for diagnosis.
+
+After cancellation or successful cleanup, restart the service on 17 and
+verify it.
+
+```bash
+nx daemon service start
+nx doctor
+```
 
 ## Verify a backup and reclaim space
 

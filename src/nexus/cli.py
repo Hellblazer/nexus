@@ -107,7 +107,8 @@ class _StorageBackendGuardGroup(click.Group):
         # version-transition hook can try to start the fenced service.
         legacy = any(arg.partition("=")[0] == "--old-bin" for arg in route[2:])
         ctx.meta["offline_pg_upgrade"] = (
-            route[:2] == ["service", "pg-upgrade"] and ("--status" in route[2:] or not legacy)
+            route[:2] == ["service", "pg-upgrade"]
+            and (not legacy or "--status" in route[2:] or "--discard-kept" in route[2:])
         )
         return name, command, rest
 

@@ -46,7 +46,7 @@ def _job() -> ModuleType:
 
 
 def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback: bool,
-           discard: bool, finalize: bool, backup: Path | None) -> None:
+           discard: bool, discard_kept: bool, finalize: bool, backup: Path | None) -> None:
     from nexus.daemon.pg_bundle_source import pg_upgrade_command  # noqa: PLC0415 — defer until invocation
     from nexus.db.pg_upgrade.status import read_status  # noqa: PLC0415 — defer until invocation
 
@@ -60,6 +60,12 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
             return
         if rollback:
             result = job.rollback(root, discard_writes=discard, progress=click.echo)
+        elif discard_kept:
+            from nexus.upgrade_ladder.unattended import env_unattended, is_unattended  # noqa: PLC0415
+
+            if env_unattended() or is_unattended() or not _attended():
+                raise click.ClickException("--discard-kept requires an interactive terminal and confirmation.")
+            result = job.discard_kept(root, confirm=_confirm_discard_kept)
         elif finalize:
             result = job.finalize(root, backup=backup, progress=click.echo)
         elif apply or check_only:
@@ -78,6 +84,16 @@ def _major(root: Path, *, status: bool, check_only: bool, apply: bool, rollback:
     except job.PgUpgradeRefused as exc:
         raise click.ClickException(f"{exc.code}: {exc.message}") from None
     _show_result(result, job, root)
+
+
+def _confirm_discard_kept(targets: tuple[tuple[Path, int], ...]) -> bool:
+    click.echo("--discard-kept leaves PostgreSQL 17 in place after rollback. "
+               "--finalize removes the retained PostgreSQL 17 copy after a move to 19.")
+    for path, size in targets:
+        click.echo(f"  {path}  ({size} bytes)")
+    click.echo("You will permanently lose any writes stored only in the PostgreSQL 19 copy.")
+    with heartbeat_paused():
+        return click.confirm("Delete the listed files?", default=False)
 
 
 def _show_plan(plan: Any) -> None:
@@ -106,8 +122,8 @@ def _kept_copy_line(job: ModuleType, root: Path) -> str:
 
     if not (size := job.status(root).reclaimable_bytes):
         return ""
-    return (f"The PostgreSQL 19 copy holds {_human_bytes(size)} of disk; the next --apply removes it just before "
-            "it copies.")
+    return (f"The PostgreSQL 19 copy holds {_human_bytes(size)} of disk. The next --apply removes it just before "
+            "it copies. To stay on 17 and reclaim space, stop the service and both clusters before using --discard-kept.")
 
 
 def _show_result(result: Any, job: ModuleType, root: Path) -> None:
@@ -234,11 +250,14 @@ def _name_apply_as_remedy(exc: BaseException, root: Path) -> None:
 @click.option("--rollback", is_flag=True, help="Restore the retained PostgreSQL 17 cluster.")
 @click.option("--discard-writes-since-upgrade", "discard", is_flag=True,
               help="Allow rollback to discard writes made after PostgreSQL 19 admission.")
+@click.option("--discard-kept", is_flag=True,
+              help="After rollback to 17, permanently delete the kept PostgreSQL 19 files with confirmation. "
+                   "Stop the service and both clusters first.")
 @click.option("--finalize", is_flag=True, help="Verify a backup and remove the retained PostgreSQL 17 copy.")
 @click.option("--backup", type=click.Path(path_type=Path, dir_okay=False), help="Archive to verify with --finalize.")
 @click.option("--config-dir", "config_dir_str", default=None, help="Config directory override.")
 def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_apply: bool, config_dir_str: str | None,
-                   rollback: bool, discard: bool, finalize: bool, backup: Path | None) -> None:
+                   rollback: bool, discard: bool, discard_kept: bool, finalize: bool, backup: Path | None) -> None:
     """Upgrade PostgreSQL 17 to 19 on Linux, macOS or Windows x64. By default print a dry run.
 
     Below 17, supply --old-bin for the separate upgrade to 17. That path
@@ -247,13 +266,13 @@ def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_appl
     stops neither. Run once against a real pre-17 cluster on Linux, not yet
     with the service start; copy the data directory first.
     """
-    if sum((status, check_only, do_apply, rollback, finalize)) > 1:
-        raise click.UsageError("--status, --check-only, --apply, --rollback and --finalize are separate modes: give one")
+    if sum((status, check_only, do_apply, rollback, discard_kept, finalize)) > 1:
+        raise click.UsageError("Choose one of --status, --check-only, --apply, --rollback, --discard-kept or --finalize")
     if discard and not rollback:
         raise click.UsageError("--discard-writes-since-upgrade requires --rollback")
     if backup is not None and not finalize:
         raise click.UsageError("--backup requires --finalize")
-    if old_bin is not None and (status or rollback or finalize):
+    if old_bin is not None and (status or rollback or discard_kept or finalize):
         raise click.UsageError("--old-bin is only for a pre-17 dry run, --check-only or --apply")
 
     from nexus.db.pg_bundle import PgBundleSwapRefused, cluster_major  # noqa: PLC0415 — defer until invocation
@@ -262,7 +281,7 @@ def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_appl
     config_dir = Path(config_dir_str) if config_dir_str else _config.nexus_config_dir()
     recorded = os.path.lexists(state_path(config_dir))
     if old_bin is None:
-        if not (recorded or rollback or finalize or status):
+        if not (recorded or rollback or discard_kept or finalize or status):
             try:
                 major = cluster_major(config_dir)
             except PgBundleSwapRefused as exc:
@@ -270,7 +289,7 @@ def pg_upgrade_cmd(old_bin: Path | None, status: bool, check_only: bool, do_appl
             if major is None or major < 17:
                 raise click.UsageError("Missing option '--old-bin'.")
         _major(config_dir, status=status, check_only=check_only, apply=do_apply, rollback=rollback,
-               discard=discard, finalize=finalize, backup=backup)
+               discard=discard, discard_kept=discard_kept, finalize=finalize, backup=backup)
         return
     if recorded:
         raise click.ClickException("A major upgrade record exists. Inspect --status before using --old-bin.")

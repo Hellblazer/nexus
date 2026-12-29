@@ -38,6 +38,14 @@ class SourceVerificationError(MigrationStateError):
     """The source pair did not pass verification and must remain fenced."""
 
 
+def verify_stopped_source(record: MigrationState) -> None:
+    """Verify the restored 17 identity offline, without starting a private server."""
+    bins = _verify_bundle(record)
+    if not _is_stopped(bins, record.data_path):
+        raise SourceVerificationError("cannot confirm that the restored PostgreSQL 17 cluster is stopped")
+    _verify_control_data(bins, record)
+
+
 def verify_source(config_dir: Path, record: MigrationState) -> None:
     """Verify 17 at its restored data and bundle paths, then leave it stopped.
 

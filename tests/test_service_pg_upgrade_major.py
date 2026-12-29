@@ -15,12 +15,8 @@ from nexus.daemon.pg_bundle_source import pg_upgrade_command, pg_upgrade_text
 from nexus.db.pg_upgrade import job as pg_job
 from nexus.db.pg_upgrade.state import Phase, read_state, state_path
 from nexus.health import _human_bytes
+from nexus.upgrade_ladder.unattended import UNATTENDED_ENV, unattended_run
 from tests.db._pg_major_job_fakes import TARGET_ID, FakeSteps, make_install, patch_controldata
-
-
-class Refused(Exception):
-    code = "busy"
-    message = "service busy"
 
 
 @pytest.fixture
@@ -47,8 +43,17 @@ def job(tmp_path, monkeypatch):
         progress("restoring the backup")
         return result
 
+    def discard_kept(root, *, confirm):
+        calls.append((root, "preview"))
+        if not confirm(((root / "postgres.next", 111), (root / "pg-bundle.next", 222),
+                        (root / "service/pg19-pending", 333))):
+            raise pg_job.PgUpgradeRefused("cancelled", "Nothing removed")
+        calls.append((root, "discard"))
+        return pg_job.JobResult("rolled_back", True, "Discarded the kept files")
+
     api = SimpleNamespace(
-        PgUpgradeRefused=Refused, run=run, rollback=rollback, finalize=finalize,
+        PgUpgradeRefused=pg_job.PgUpgradeRefused, run=run, rollback=rollback, finalize=finalize,
+        discard_kept=discard_kept,
         plan=lambda root: SimpleNamespace(current_major=17, target_major=19, state=None,
             prechecks=[("disk", True, "enough space")], next_action="apply", last_check_failure=None,
             sizes=SimpleNamespace(data_bytes=918000000, free_bytes=2000000000, copy_peak_bytes=1440000000,
@@ -60,8 +65,8 @@ def job(tmp_path, monkeypatch):
     return api, calls
 
 
-def invoke(root, *args):
-    return CliRunner().invoke(command.pg_upgrade_cmd, ["--config-dir", str(root), *args])
+def invoke(root, *args, answer=None):
+    return CliRunner().invoke(command.pg_upgrade_cmd, ["--config-dir", str(root), *args], input=answer)
 
 
 @pytest.mark.parametrize("windows", [False, True])
@@ -97,7 +102,7 @@ def test_dispatch(tmp_path, job, args, expected, windows, monkeypatch):
     assert progress in result.output
 
 
-@pytest.mark.parametrize("name", ["run", "rollback", "finalize", "plan", "status"])
+@pytest.mark.parametrize("name", ["run", "rollback", "discard_kept", "finalize", "plan", "status"])
 def test_the_fakes_take_what_the_job_takes(tmp_path, job, name):
     real = inspect.signature(getattr(pg_job, name)).parameters
     fake = inspect.signature(getattr(job[0], name)).parameters
@@ -118,6 +123,7 @@ def test_a_kept_copy_is_said_with_its_size(tmp_path, job, args):
     out = invoke(tmp_path, *args)
     assert out.exit_code == (0 if args == ["--rollback"] else 1), out.output
     assert "3.0 GiB" in out.output and "next --apply removes it" in out.output
+    assert "--discard-kept" in out.output
 
 
 def test_no_kept_copy_is_said_when_there_is_none(tmp_path, job):
@@ -181,6 +187,50 @@ def test_conflict(tmp_path, job, args):
     assert not job[1]
 
 
+@pytest.mark.parametrize("args", [
+    ["--status"], ["--apply"], ["--check-only"], ["--rollback"], ["--finalize"],
+    ["--discard-writes-since-upgrade"], ["--backup", "dump"], ["--old-bin", "."], ["--yes"],
+])
+def test_discard_kept_is_exclusive(tmp_path, job, args):
+    result = invoke(tmp_path, "--discard-kept", *args)
+    assert result.exit_code == 2, result.output
+    assert args[0] in result.output
+    assert not job[1]
+
+
+@pytest.mark.parametrize("answer", ["\n", "n\n", "y\n"])
+def test_discard_kept_previews_all_paths_and_requires_consent(tmp_path, job, monkeypatch, answer):
+    monkeypatch.setattr(command, "_attended", lambda: True)
+    monkeypatch.delenv(UNATTENDED_ENV, raising=False)
+    monkeypatch.setattr("nexus.upgrade_finish.check_version_transition",
+                        lambda *a, **kw: pytest.fail("discard must not trigger upgrade finish"))
+    result = CliRunner().invoke(main, ["daemon", "service", "pg-upgrade", "--config-dir", str(tmp_path),
+                                       "--discard-kept"], input=answer)
+    assert "[y/N]" in result.output, result.output
+    preview = result.output.split("[y/N]")[0]
+    for path, size in (("postgres.next", 111), ("pg-bundle.next", 222), ("service/pg19-pending", 333)):
+        assert any(str(tmp_path / path) in line and f"{size} bytes" in line for line in preview.splitlines())
+    assert "permanently" in preview and "PostgreSQL 19" in preview and "writes" in preview
+    assert "--finalize" in preview and "PostgreSQL 17" in preview
+    if answer == "y\n":
+        assert result.exit_code == 0 and "Discarded the kept files" in result.output
+        assert job[1] == [(tmp_path, "preview"), (tmp_path, "discard")]
+    else:
+        assert result.exit_code == 1 and "cancelled" in result.output
+        assert job[1] == [(tmp_path, "preview")]
+
+
+@pytest.mark.parametrize("mode", ["pipe", "environment", "context"])
+def test_discard_kept_refuses_unattended_even_with_yes_on_stdin(tmp_path, job, monkeypatch, mode):
+    if mode != "pipe":
+        monkeypatch.setattr(command, "_attended", lambda: True)
+    monkeypatch.setenv(UNATTENDED_ENV, "1" if mode == "environment" else "0")
+    with unattended_run(mode == "context"):
+        result = invoke(tmp_path, "--discard-kept", answer="y\n")
+    assert result.exit_code == 1 and "interactive" in result.output
+    assert "[y/N]" not in result.output and not job[1]
+
+
 def test_status(tmp_path, job):
     assert json.loads(invoke(tmp_path, "--status").stdout)["job"]["phase"] is None
     state = job[0].status(tmp_path)
@@ -194,17 +244,18 @@ def test_status(tmp_path, job):
 
 def test_refusal(tmp_path, job):
     def refuse(*args, **kwargs):
-        raise Refused()
+        raise pg_job.PgUpgradeRefused("busy", "service busy")
     job[0].run = refuse
     result = invoke(tmp_path, "--apply")
     assert result.exit_code == 1 and "busy" in result.output
 
 
-def test_dry_run_does_not_trigger_upgrade_finish(tmp_path, job, monkeypatch):
+@pytest.mark.parametrize("args, expected", [([], 0), (["--discard-kept", "--old-bin", "."], 2)])
+def test_dry_run_and_invalid_discard_do_not_trigger_upgrade_finish(tmp_path, job, monkeypatch, args, expected):
     calls = []
     monkeypatch.setattr("nexus.upgrade_finish.check_version_transition", lambda *a, **kw: calls.append(a))
-    result = CliRunner().invoke(main, ["daemon", "service", "pg-upgrade", "--config-dir", str(tmp_path)])
-    assert result.exit_code == 0, result.output
+    result = CliRunner().invoke(main, ["daemon", "service", "pg-upgrade", "--config-dir", str(tmp_path), *args])
+    assert result.exit_code == expected, result.output
     assert not calls
 
 

@@ -282,3 +282,15 @@ def test_windows_probe_defers_ctrl_c_until_stopped(tmp_path, processes, monkeypa
         assert not processes.running and not processes.socket.exists()
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+def test_verify_stopped_source_does_not_start_a_probe(processes):
+    source_check.verify_stopped_source(processes.record)
+    assert processes.actions == ["control"]
+    processes.system_identifier = "42"
+    with pytest.raises(source_check.SourceVerificationError, match="system identifier"):
+        source_check.verify_stopped_source(processes.record)
+    processes.running = True
+    with pytest.raises(source_check.SourceVerificationError, match="stopped"):
+        source_check.verify_stopped_source(processes.record)
+    assert processes.actions == ["control", "control"] and processes.running

@@ -5314,6 +5314,7 @@ nx daemon service pg-upgrade --apply
 nx daemon service pg-upgrade --status
 nx daemon service pg-upgrade --rollback
 nx daemon service pg-upgrade --rollback --discard-writes-since-upgrade
+nx daemon service pg-upgrade --discard-kept
 nx daemon service pg-upgrade --finalize [--backup PATH]
 ```
 
@@ -5351,6 +5352,17 @@ as free for the copy. `--status`, the dry run, `--rollback` and `nx doctor`
 report its size. The unpacked 19 binaries at `pg-bundle.next` and the
 downloaded archive in `service/pg19-pending` take disk as well; the next run
 uses them again when they are of the pinned release.
+
+To stay on PostgreSQL 17 after a verified rollback (`job.phase` is
+`rolled_back`), use `--discard-kept` to remove the kept 19 data, binaries
+and downloaded bundle. **This permanently deletes any writes present only
+on 19.** Stop the service and PostgreSQL 17 with
+`nx daemon service stop --with-pg`. The staged 19 cluster must also be
+stopped. The command shows each path and its byte count and asks for
+confirmation in an interactive terminal. Press Enter to cancel. Only
+`--config-dir` can accompany this mode. Restart with
+`nx daemon service start`. See [Reclaim space on PostgreSQL 17](runbooks/local-pg17-to-19.md#reclaim-space-on-postgresql-17).
+To keep 19 and remove the retained 17 copy, use `--finalize` instead.
 
 When validation or the engine check of the copy fails, the run is rolled back
 and the message says what to do. `nx upgrade` keeps that message and prints

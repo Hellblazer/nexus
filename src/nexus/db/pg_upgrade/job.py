@@ -2,7 +2,7 @@
 """The PostgreSQL 17 to 19 upgrade of a local install: the job ``nx daemon service pg-upgrade`` drives
 (nexus-3rc7t.15, RDR-272).
 
-:func:`plan`, :func:`run`, :func:`rollback`, :func:`finalize` and :func:`status` are the whole contract. A refusal
+:func:`plan`, :func:`run`, :func:`rollback`, :func:`discard_kept`, :func:`finalize` and :func:`status` are the whole contract. A refusal
 raises :class:`PgUpgradeRefused`; a run that started and failed returns a :class:`JobResult` with ``ok`` false.
 
 The copy path of one run: under the service spawn lock, stage the 19 bundle, run the prechecks and ``begin``
@@ -20,7 +20,7 @@ refused ``--apply`` or ``--check-only`` keeps it, and a staged 19 tree that was 
 moved aside while the run stages its own, and put back). It costs as much disk as a second data directory.
 :func:`plan` and :func:`status` report its size as ``reclaimable_bytes``, and the disk precheck counts that space as
 free for the copy, not for a tree that is still to be unpacked. A staged tree of another release counts as still to be
-unpacked, and its space, like that of a tree moved aside, as free for the copy.
+unpacked, and its space, like that of a tree moved aside, as free for the copy. An explicit --discard-kept can remove these files offline instead.
 
 Each command also publishes its phases to the offline status file (:mod:`nexus.db.pg_upgrade.status`).
 
@@ -54,6 +54,7 @@ from nexus.daemon.service_registry import ServiceRegistry, SpawnLockBusyError, S
 from nexus.daemon.storage_service_daemon import StorageServiceStartError
 from nexus.db import pg_bundle
 from nexus.db.pg_upgrade import cutover, engine_smoke, prechecks, source_check, start_fence, state, validate
+from nexus.db.pg_upgrade import discard_kept as cleanup
 from nexus.db.pg_upgrade.local_steps import VALIDATION_FILE, CheckStopFailed, LocalSteps
 from nexus.db.pg_upgrade.runner import interrupts_held, interrupts_raise
 from nexus.db.pg_upgrade.state import Action, MigrationState, MigrationStateError, Phase
@@ -61,7 +62,7 @@ from nexus.db.pg_upgrade.status import Observation
 
 __all__ = [
     "JobResult", "JobStatus", "PgUpgradeRefused", "Sizes", "UpgradeJob", "UpgradePlan",
-    "finalize", "plan", "rollback", "run", "status",
+    "discard_kept", "finalize", "plan", "rollback", "run", "status",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -199,6 +200,11 @@ class UpgradeJob:
 
     def run(self, *, check_only: bool = False) -> JobResult:
         with self._job_lock(), interrupts_raise():
+            with self._pre_fence("cleanup"):
+                if cleanup.interrupted(self.root):
+                    raise PgUpgradeRefused(
+                        "cleanup", "finish interrupted cleanup with --discard-kept before --apply or --check-only",
+                    )
             # A cluster made on 19 has nothing to upgrade: say so before anything is published, started or staged.
             if self._read() is None and pg_bundle.cluster_major(self.root) == TARGET_MAJOR:
                 return JobResult("current", True, "the cluster is already PostgreSQL 19: nothing to do")
@@ -235,6 +241,27 @@ class UpgradeJob:
             case _:
                 assert record is not None
                 return self._result(record, True, "already upgraded to PostgreSQL 19")
+
+    def discard_kept(self, *, confirm: Callable[[tuple[tuple[Path, int], ...]], bool]) -> JobResult:
+        """Offer only an owned, offline PG19 copy. Do not hold the spawn lock across the prompt."""
+        with self._pre_fence("discard-kept"):
+            cleanup.check_root(self.root)
+        with self._job_lock(), interrupts_raise():
+            with self._pre_fence("discard-kept"):
+                offer = cleanup.preview(self.root, self.steps)
+            if not offer.targets and not offer.resuming:
+                return JobResult("rolled_back", True, "No kept PostgreSQL 19 files to remove.")
+            if offer.targets and confirm(offer.targets) is not True:
+                raise PgUpgradeRefused("cancelled", "cleanup declined, nothing removed")
+            with self._spawn_hold():
+                with self._pre_fence("discard-kept"):
+                    if cleanup.preview(self.root, self.steps) != offer:
+                        raise PgUpgradeRefused("changed", "rollback files changed during confirmation, retry --discard-kept")
+                try:
+                    cleanup.remove(self.root, offer)
+                except (MigrationStateError, OSError) as exc:
+                    raise PgUpgradeRefused("cleanup", f"cleanup incomplete: {exc}. Retry --discard-kept.") from exc
+            return JobResult("rolled_back", True, "Removed the kept PostgreSQL 19 files. PostgreSQL 17 remains stopped.")
 
     def rollback(self, *, discard_writes: bool = False) -> JobResult:
         with self._job_lock(), interrupts_raise(), self._observed("rollback"):
@@ -1125,6 +1152,11 @@ def finalize(
 ) -> JobResult:
     """Remove the retained 17 copy after a restore check of *backup*, or of the newest eligible one."""
     return _job(config_dir, progress).finalize(backup=backup)
+
+
+def discard_kept(config_dir: Path, *, confirm: Callable[[tuple[tuple[Path, int], ...]], bool]) -> JobResult:
+    """After rollback, remove the inactive PG19 files with explicit confirmation."""
+    return _job(config_dir).discard_kept(confirm=confirm)
 
 
 def status(config_dir: Path) -> JobStatus:
