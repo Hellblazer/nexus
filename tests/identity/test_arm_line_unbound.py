@@ -132,6 +132,13 @@ def _no_engine(box: _Box) -> None:
         raise IdentityUnavailableError("no endpoint")
 
     box.patch.setattr(IdentityClient, "from_config", classmethod(no_endpoint))
+    box.patch.setenv("NX_SERVICE_URL", "http://127.0.0.1:1")     # configured, and not resolving
+
+
+def _no_engine_configured(box: _Box) -> None:
+    _no_engine(box)
+    for name in ("NX_SERVICE_URL", "NX_SERVICE_TOKEN", "NX_MINT_TOKEN", "NX_SERVICE_HOST", "NX_SERVICE_PORT"):
+        box.patch.delenv(name, raising=False)
 
 
 def _step_fails(box: _Box) -> None:
@@ -170,6 +177,7 @@ def _leg_did_not_run(box: _Box) -> None:
     (_engine_down_and_no_lease, "the engine is not answering.", _START, False),
     (_engine_refuses, "the engine refused the bind.", _START, False),
     (_no_engine, "there is no engine to bind against.", _SERVER, False),
+    (_no_engine_configured, "there is no engine to bind against.", _START, False),
     (_step_fails, "the identity step failed (see the nx log).", _START, False),
     (_no_claude_process, "no Claude process was found above the hook.", _START, False),
     (_bind_switched_off, "NX_IDENTITY_BIND=0 is set.", _NEVER, False),

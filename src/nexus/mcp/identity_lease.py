@@ -64,7 +64,7 @@ from typing import Any
 import structlog
 
 from nexus.identity import token_contract
-from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
+from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body, is_transient
 from nexus.identity.binder import NX_SEAT_ENV, BindOutcome, LaunchFacts, SessionBinder
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process, normalise_instant, read_registry_entry
 from nexus.identity.lapse_rebind import HolderFacts, NotHolder, rebind_holder
@@ -106,8 +106,6 @@ TOKEN_LAPSED_NOTICE = ("identity expired during sleep or while the engine was un
 RELEASED = "released"      # the engine freed the identity (or this lease holds none): nothing is left to do
 RETRY = "retry"            # not freed, and a later attempt may free it: an outage, a 5xx, 408, 429, a token a refresh cures
 REFUSED = "refused"        # not freed, and never will be by asking again: the identity stays open and held
-#: The 4xx answers that say "later", not "no": request timeout and too many requests. Any other 4xx is a refusal.
-TRANSIENT_STATUSES = frozenset({408, 429})
 #: Seconds each phase of the release request (connect, write, read, pool wait) may take, so the send lasts at most four times
 #: this (10 s). The registry's wait for a send in flight (``thread_identity.RELEASE_WAIT_S``) outlasts it.
 RELEASE_SEND_TIMEOUT_S = 2.5
@@ -1093,8 +1091,10 @@ class IdentityLease:
             if outcome.row == "engine_unavailable":
                 self._drop_engine()    # a local engine comes back on another port: resolve it again next heartbeat
             return False  # kept: the next heartbeat retries
-        discard_pending(path, pending)
-        return self._adopt_outcome(outcome, "identity_pending_bind")
+        adopted = self._adopt_outcome(outcome, "identity_pending_bind")
+        if adopted:
+            discard_pending(path, pending)   # not before: until a record is taken up, the next heartbeat tries again
+        return adopted
 
     def _binder(self) -> SessionBinder:
         """The policy table as this server may run it: with the data credential's events only."""
@@ -1163,11 +1163,11 @@ class IdentityLease:
                     except IdentityApiError as record:
                         if self._drop_removed(record, identity, generation):
                             return RELEASED
-                        if record.status >= 500 or record.status in TRANSIENT_STATUSES:
+                        if is_transient(record.status):
                             return RETRY               # the read gave no answer either way
                     except IdentityUnavailableError:
                         return RETRY
-                if exc.status >= 500 or exc.status in TRANSIENT_STATUSES or self._lapse(exc, identity, token):
+                if is_transient(exc.status) or self._lapse(exc, identity, token):
                     _log.info("identity_release_retry", identity=identity, error=str(exc))
                     return RETRY
                 if exc.status == 401:

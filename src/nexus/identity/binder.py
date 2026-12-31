@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus.identity import token_contract
-from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError, evidence_body
+from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError, evidence_body, is_transient
 from nexus.identity.holder import (
     GONE, Processes, RegistryEntry, check_holder, holder_process, read_registry_entry,
 )
@@ -126,6 +126,20 @@ def _token_gone(exc: IdentityApiError) -> bool:
     return token_contract.is_token_required(exc.status, exc.code)
 
 
+def reservation_over(view: Mapping[str, Any], *, host: str, identity_dir: Path) -> bool:
+    """A seat lapsed on another host whose 10-minute reservation has ended: free to take, as the engine reads it.
+    A holder under any of this machine's names is not on another host."""
+    holder = view.get("holder") or {}
+    until = view.get("reserved_until")
+    if (view.get("state") != "lapsed" or not holder or not isinstance(until, str)
+            or holder_is_local(holder, host=host, identity_dir=identity_dir)):
+        return False
+    try:
+        return datetime.now(timezone.utc) >= datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+
+
 class SessionBinder:
     """The policy table, against an engine client and a view of the machine."""
 
@@ -191,6 +205,9 @@ class SessionBinder:
         except IdentityUnavailableError as exc:
             return BindOutcome("unbound", "engine_unavailable", notices=[f"identity: not bound, the engine is not answering ({exc})"])
         except IdentityApiError as exc:
+            if is_transient(exc.status):   # as an engine that does not answer: the MCP server tries again
+                return BindOutcome("unbound", "engine_unavailable",
+                                   notices=[f"identity: not bound, the engine is not answering ({exc})"])
             return BindOutcome("unbound", "engine_refused", notices=[f"identity: not bound, the engine refused ({exc})"])
 
     def _apply(self, facts: LaunchFacts) -> BindOutcome:
@@ -335,19 +352,6 @@ class SessionBinder:
             return self._switch(facts, own, view)
         return self._take(facts, view, "resume", row_prefix="resume")
 
-    def _reservation_over(self, view: Mapping[str, Any], facts: LaunchFacts) -> bool:
-        """A seat lapsed on another host whose 10-minute reservation has ended: free to take, as the engine reads it.
-        A holder under any of this machine's names is not on another host."""
-        holder = view.get("holder") or {}
-        until = view.get("reserved_until")
-        if (view.get("state") != "lapsed" or not holder or not isinstance(until, str)
-                or holder_is_local(holder, host=facts.host, identity_dir=self._idir)):
-            return False
-        try:
-            return datetime.now(timezone.utc) >= datetime.fromisoformat(until.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-
     def _close_own(self, facts: LaunchFacts, own: Mapping[str, Any]) -> str | None:
         """End an ephemeral identity this process holds, or release a seat it holds. None on success; the notice to
         print when the credential may not do it (the data credential of a mint-only install: release is the tenant's)."""
@@ -369,7 +373,7 @@ class SessionBinder:
             self._note_kept(facts)
             return BindOutcome("unchanged", "resume_switch_refused", identity=own["id"], generation=int(own["generation"]))
         if (target.get("state") in ("live", "lapsed") and self._holder_gone(target, facts) is None
-                and not self._reservation_over(target, facts)):
+                and not reservation_over(target, host=facts.host, identity_dir=self._idir)):
             reason = self._held_notice(target, facts)
             self._note_kept(facts)
             return BindOutcome("unchanged", "resume_other_held", identity=own["id"], generation=int(own["generation"]),
@@ -447,8 +451,14 @@ class SessionBinder:
                 if not ours:
                     return None  # held by another process now
                 if holder.get("started_at") == facts.started_at:
-                    return BindOutcome("unchanged", "startup_already_bound", identity=row["id"],
-                                       generation=int(row["generation"]), kind=row.get("kind"), alias=row.get("name"))
+                    path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+                    record = read_token_file(path)
+                    if record is not None and record.identity == row["id"] and record.generation == int(row["generation"]):
+                        return BindOutcome("unchanged", "startup_already_bound", identity=row["id"], token_file=path,
+                                           generation=int(row["generation"]), kind=row.get("kind"), alias=row.get("name"))
+                    # the bind committed and its answer, or the file, was lost: the same process starts it again for a
+                    # fresh token. A refusal here leaves the session unbound, never a second identity beside this one.
+                    return self._restart_own(facts, row, row="startup_rebind_token")
             elif state not in ("unheld", "ended"):
                 return None
             try:
