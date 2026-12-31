@@ -297,6 +297,8 @@ def _held_problems(run: dict, commit: str, tag: str) -> list[str]:
         problems.append(f"a run on {run.get('head_branch')}, not {tag}")
     if run.get("status") != "completed":
         problems.append(f"the held run is {run.get('status')}, not completed")
+    if run.get("conclusion") != "failure":
+        problems.append(f"the held run concluded {run.get('conclusion')}, not failure")
     jobs = run.get("jobs")
     if not isinstance(jobs, list) or not jobs:
         return problems + ["the held run records no jobs"]

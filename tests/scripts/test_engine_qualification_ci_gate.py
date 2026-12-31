@@ -3,8 +3,8 @@
 
 A held tag's workflow stops its promote-release job at the absent manifest.json; publication is a rerun
 of that job (docs/engine-qualifications/README.md, Candidate archives). So the one push run of the release
-workflow in a held record is accepted only as that stop left it: completed, its one promote-release job
-failed, every build, sign and smoke job succeeded, and nothing skipped but the rehearsal jobs and the
+workflow in a held record is accepted only as that stop left it: completed with conclusion failure, its one
+promote-release job failed, every build, sign and smoke job succeeded, and nothing skipped but the rehearsal jobs and the
 bundle canary. Any other run in the record, and every run of an ordinary tag, must have succeeded at the
 commit.
 """
@@ -118,6 +118,14 @@ def test_a_held_record_with_two_release_push_runs_is_refused() -> None:
 @pytest.mark.parametrize("status", ["in_progress", "queued"])
 def test_a_held_run_that_has_not_completed_is_refused(status: str) -> None:
     assert any(status in p for p in _held(_run(status=status)))
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "success", "timed_out", None])
+def test_a_held_run_that_did_not_conclude_failure_is_refused(conclusion: str | None) -> None:
+    """Its jobs read as the documented stop; the run itself did not."""
+    run = _run()
+    run["conclusion"] = conclusion
+    assert _held(run) == [f"the held run concluded {conclusion}, not failure"]
 
 
 def test_a_held_run_with_no_promote_job_is_refused() -> None:

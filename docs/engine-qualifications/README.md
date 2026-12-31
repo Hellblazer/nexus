@@ -133,11 +133,11 @@ workflow run's `path`, `event`, `head_sha`, `head_branch`, `status` and
 `conclusion` from `gh api repos/Hellblazer/nexus/actions/runs/<id>`, with its
 `jobs` (`name`, `conclusion`) from `.../jobs?per_page=100`, taken for a held tag
 before the promotion job is rerun. A held tag's record must hold exactly one
-push run of `engine-service-release.yml`, completed on the tag at the manifest
-commit, with exactly one promotion job, failed, every build, sign and smoke job
-succeeded, no other failure and nothing skipped but the rehearsal jobs and the
-bundle canary; every other run in it, and every run of an ordinary tag, must
-have succeeded at the manifest commit.
+push run of `engine-service-release.yml`, completed with conclusion `failure` on
+the tag at the manifest commit, with exactly one promotion job, failed, every
+build, sign and smoke job succeeded, no other failure and nothing skipped but
+the rehearsal jobs and the bundle canary; every other run in it, and every run
+of an ordinary tag, must have succeeded at the manifest commit.
 
 ### The addendum
 
