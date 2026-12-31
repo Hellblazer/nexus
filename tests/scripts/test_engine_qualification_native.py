@@ -189,6 +189,27 @@ def test_a_reference_the_claims_do_not_read_is_refused(tmp_path, arch):
     assert "is not recovery evidence for this pair" in refusal(tree)
 
 
+@pytest.mark.parametrize("arch", ARCHES)
+def test_a_reference_given_twice_is_refused(tmp_path, arch):
+    tree = NativeTree(tmp_path, arch)
+    row = tree.doc[arch]["19/1.0.0"]["evidence"]
+    row["recovery"] += " ; " + row["recovery"].split(" ; ")[0]
+    tree.save()
+
+    assert "is referenced twice" in refusal(tree)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_a_reference_with_another_digest_is_refused(tmp_path, arch):
+    tree = NativeTree(tmp_path, arch)
+    row = tree.doc[arch]["19/1.0.0"]["evidence"]
+    first, _, rest = row["database"].partition(" ; ")
+    row["database"] = first[:-64] + "0" * 64 + " ; " + rest
+    tree.save()
+
+    assert "database: digest mismatch" in refusal(tree)
+
+
 # What the 1.0.5 native runs got wrong, each as one edit.
 def test_a_mac_cluster_without_data_checksums_is_refused(mac):
     mac.edit(mac.pair_path("19/1.0.0", "database.txt"), "|on|C", "|off|C")
