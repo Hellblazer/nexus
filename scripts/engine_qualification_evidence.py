@@ -39,7 +39,7 @@ import pg_candidate_manifest as pg
 
 import engine_qualification_addendum as addendum
 import engine_qualification_files as files
-from engine_qualification import PAIRS, _unique, engine_asset, require
+from engine_qualification import PAIRS, _unique, candidate, engine_asset, require
 
 # The harness's stages, one run directory each. 17/1.0.0 ran ``repeat`` where the other pairs ran ``exit``.
 STAGES = ("main", "cohort", "finish", "busy", "archive", "exit", "unknown", "supplement", "pause")
@@ -261,6 +261,60 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
     return len(manifest.get("matrix_extra", {}))
 
 
+# The build and sign jobs a held flow must run, one per platform and database pair (RDR-272). A skipped one
+# is a missing build, so it is refused.
+REQUIRED_HELD_JOBS = frozenset(
+    [f"Build + smoke + publish native nexus-service ({arch})" for arch in ("linux-amd64", "linux-arm64", "mac-arm64")]
+    + ["Build + smoke + sign + publish engine (windows-x64)"]
+    + [f"Build + sign + publish PG bundle {pair} ({arch})" for arch in pg.SUFFIX for pair in pg.PAIRS]
+)
+
+
+def _held_problems(run: dict, commit: str, tag: str) -> list[str]:
+    """A held tag's run: its promote job stops at the absent manifest, so it may fail; nothing else may."""
+    problems = []
+    if run.get("head_sha") != commit:
+        problems.append(f"a run of {run.get('head_sha')}, not the manifest commit")
+    if run.get("head_branch") != tag:
+        problems.append(f"a run on {run.get('head_branch')}, not {tag}")
+    jobs = run.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return problems + ["the held run records no jobs"]
+    ran: dict[str, list[str]] = {}
+    for job in jobs:
+        name, conclusion = job["name"], job["conclusion"]
+        ran.setdefault(name, []).append(conclusion)
+        if name.startswith("Promote GitHub Release"):
+            if conclusion not in ("failure", "success"):
+                problems.append(f"the promote job {name!r} is {conclusion}")
+        elif conclusion not in ("success", "skipped"):
+            problems.append(f"job {name!r} is {conclusion}")
+    for name in sorted(REQUIRED_HELD_JOBS):
+        if name not in ran:
+            problems.append(f"required build job {name!r} did not run")
+        elif any(conclusion != "success" for conclusion in ran[name]):
+            problems.append(f"required build job {name!r} is {ran[name]}")
+    return problems
+
+
+def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[str]:
+    """What is wrong with a qualification's release workflow runs; empty when they pass.
+
+    An ordinary tag: every run at the commit concluded success, and one ran on the tag. A held tag: every run
+    passes ``_held_problems``, and one ran on the tag.
+    """
+    if not runs:
+        return ["no release workflow run is recorded"]
+    if held:
+        problems = [p for run in runs for p in _held_problems(run, commit, tag)]
+    else:
+        problems = [f"a run of {r.get('head_sha')} concluded {r.get('conclusion')}, not success at the commit"
+                    for r in runs if r.get("head_sha") != commit or r.get("conclusion") != "success"]
+    if not any(run.get("head_branch") == tag for run in runs):
+        problems.append(f"no release workflow run ran on {tag}")
+    return problems
+
+
 def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw, object_pairs_hook=_unique)
@@ -283,9 +337,8 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
         rows = manifest[arch]
         require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
         workflow = json.loads(evidence.read(f"{arch}/ci-checks.json"))["runs"]
-        require(all(r["head_sha"] == commit and r["conclusion"] == "success" for r in workflow)
-                and any(r["head_branch"] == tag for r in workflow),
-                f"{arch}: no passing release workflow run of the tag at this commit, or a run of another commit")
+        problems = ci_problems(workflow, commit, tag, held=candidate(tag))
+        require(not problems, f"{arch}: release workflow: {problems[0] if problems else ''}")
         runs, found = _runs(evidence, arch)
         stages += found
         run_count += found + 2
