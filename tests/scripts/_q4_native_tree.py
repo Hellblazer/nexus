@@ -318,7 +318,8 @@ class NativeTree(Tree):
         key = self.key(pair)
         nineteen = full.startswith("19")
         mapped = self.listing(loaded, 1000, key)
-        paths = dict(zip(("postgres", *(n for n in loaded if n != "postgres")), mapped))
+        server_first = sorted(loaded, key=lambda name: name != "postgres")  # the order the listing is in
+        paths = dict(zip(server_first, mapped))
         server = (f"PostgreSQL {full} on x86_64-windows, 64-bit\npg_background|2.0\npg_trgm|1.6\nplpgsql|1.0\n"
                   f"vector|{vector}\non\n512")
         identity = f"7725500457761839128\n5000|049a0f21323113b47a1a7de37a5057e5\n{vector}"
