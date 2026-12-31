@@ -106,7 +106,7 @@ def test_take_over_of_a_seat_the_callers_own_claude_process_holds_is_not_refused
     """The holder is the caller's own Claude process, which is in its ancestor chain but is not its own ancestor: the
     ancestor guard exempts it, and the take-over of what the process already holds goes through."""
     alpha = box.engine.stage(kind="seat", name="alpha", state="live", generation=2,
-                             holder=box.holder(200, session_id="sid-200"))
+                             holder=box.holder(200, session_id="sid-200", os_start=T1))   # the start time caller() gives pid 200
     box.caller(200, ancestors=(200, 150, 1))
     result = box.run("claim", "alpha", "--take-over")
     assert result.exit_code == 0 and "ancestor" not in result.output, result.output
@@ -192,13 +192,13 @@ def test_a_take_over_of_an_unknown_seat_binds_nothing(box: Box) -> None:
     assert binds(box) == []
 
 
-def _lapsed_seat(box: Box, *, gone_at: str | None, running: bool, host: str = HOST) -> str:
-    """``alpha``, lapsed at generation 38 with its holder pid 100: still running, or stopped with its registry file left."""
+def _held_seat(box: Box, *, gone_at: str | None, running: bool, host: str = HOST, state: str = "lapsed") -> str:
+    """``alpha``, held at generation 38 by pid 100: still running, or stopped with its registry file left."""
     if host == HOST:
         box.procs.start(100, T0, session_id="sid-100", name="alpha")
         if not running:
             box.procs.stop(100)
-    return box.engine.stage(kind="seat", name="alpha", state="lapsed", generation=38, gone_at=gone_at,
+    return box.engine.stage(kind="seat", name="alpha", state=state, generation=38, gone_at=gone_at,
                             holder=box.holder(100, session_id="sid-100", host=host))
 
 
@@ -208,7 +208,7 @@ def _lapsed_seat(box: Box, *, gone_at: str | None, running: bool, host: str = HO
 def test_a_claim_of_a_lapsed_seat_whose_holder_is_gone_starts_it(box: Box, gone_at: str | None, host: str) -> None:
     """nexus-86omu: after a power outage the seat is lapsed and its holder gone. ``takeover`` is a tenant-credential
     event, so a data credential's claim got 403; the engine takes ``start`` for a holder that is gone."""
-    alpha = _lapsed_seat(box, gone_at=gone_at, running=False, host=host)
+    alpha = _held_seat(box, gone_at=gone_at, running=False, host=host)
     box.engine.scope = SCOPE_DATA
     box.caller(200)
 
@@ -223,9 +223,25 @@ def test_a_claim_of_a_lapsed_seat_whose_holder_is_gone_starts_it(box: Box, gone_
     assert read_token_file(token_path(box.identity_dir, 200, 200_000)).identity == alpha
 
 
+def test_a_claim_of_a_live_seat_whose_local_holder_is_gone_starts_it(box: Box) -> None:
+    """A holder that crashed less than a lease ago: the seat still reads ``live``, and the holder check finds it gone."""
+    alpha = _held_seat(box, state="live", gone_at=None, running=False)
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0 and "claimed" in result.output, result.output
+    (identity, event, generation, evidence), = binds(box)
+    assert (identity, event, generation) == (alpha, "start", 38)
+    assert evidence["holder_gone"] == {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T0}
+    assert box.engine.bound(alpha)["holder"]["pid"] == 200
+
+
+@pytest.mark.parametrize("state", ["live", "lapsed"])
 @pytest.mark.parametrize("host", [HOST, "elsewhere"], ids=["running here", "on another host"])
-def test_a_claim_of_a_lapsed_seat_not_known_gone_still_takes_over(box: Box, host: str) -> None:
-    alpha = _lapsed_seat(box, gone_at=None, running=True, host=host)
+def test_a_claim_of_a_held_seat_not_known_gone_still_takes_over(box: Box, host: str, state: str) -> None:
+    alpha = _held_seat(box, state=state, gone_at=None, running=True, host=host)
     box.caller(200)
 
     result = box.run("claim", "alpha", "--take-over")
@@ -238,7 +254,7 @@ def test_a_claim_of_a_lapsed_seat_not_known_gone_still_takes_over(box: Box, host
 def test_a_claim_whose_gone_holder_changed_before_the_bind_reads_the_seat_again(box: Box) -> None:
     """The seat's holder is another process by the time the ``start`` lands: the engine says the verdict names another
     process, and the claim reads the seat again and takes over the running holder."""
-    alpha = _lapsed_seat(box, gone_at=None, running=False)
+    alpha = _held_seat(box, gone_at=None, running=False)
     box.caller(200)
     real_bind = box.engine.bind
 

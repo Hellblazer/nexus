@@ -127,6 +127,24 @@ def row_a_data_credential_claims_a_lapsed_seat_whose_holder_is_gone_and_no_runni
     assert read_token_file(token_path(world.identity_dir, 200, 200_000)).identity == alpha
 
 
+def row_a_data_credential_claims_a_live_seat_whose_holder_has_just_crashed(world: World) -> None:
+    """The holder crashed less than a lease ago: the engine still reads the seat ``live`` and takes the ``start`` on the
+    ``holder_gone`` evidence."""
+    alpha = world.seat("alpha")
+    world.process(100, name="alpha")
+    world.hook(100, "startup", "s1")
+    world.procs.stop(100, keep_registry=True)                       # crashed
+    world.process(200, os_start=T1, session_id="s2")
+    world.hook(200, "startup", "s2", client=world.data_client)
+
+    lines = claim(_env(world, 200, client=world.data_client), world.q("alpha"))
+
+    assert any("claimed" in line for line in lines), lines
+    view = world.identity(alpha)
+    assert (view["generation"], view["state"], view["holder"]["pid"]) == (2, "live", 200)
+    assert world.events(alpha) == ["start", "start"]
+
+
 def row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname(world: World) -> None:
     """GitHub issue 1679: the caller holds the seat ``beta``, bound before the host key under a hostname the network has
     since changed. The engine reads the release as the holder's own only when it names that host, so the client sends the
@@ -290,6 +308,7 @@ ROWS = (
     row_a_take_over_records_a_takeover_row_a_new_generation_and_ends_the_callers_ephemeral,
     row_a_claim_of_an_unheld_seat_starts_it_and_sends_no_takeover,
     row_a_data_credential_claims_a_lapsed_seat_whose_holder_is_gone_and_no_running_one,
+    row_a_data_credential_claims_a_live_seat_whose_holder_has_just_crashed,
     row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname,
     row_release_frees_a_gone_holders_seat_with_the_verdict_and_is_refused_while_the_holder_runs,
     row_promote_keeps_the_binding_and_the_next_launch_that_names_the_seat_binds_it,
