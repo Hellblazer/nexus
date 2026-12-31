@@ -50,8 +50,8 @@ On develop, review and record two files under
    `windows-x64`) has exactly three keys, `17/0.8.7`,
    `17/1.0.0` and `19/1.0.0`. Each value records `engine` (the same
    prefixed binary digest, or the Windows engine archive digest),
-   `inventory` (the parsed signed JSON for this pair), `loaded` (four independently measured hashes on PG 17
-   and five on PG 19, described below) and `result` (`pass` only on full success).
+   `inventory` (the parsed signed JSON for this pair), `loaded` (one independently measured hash for the server
+   and each module of that pair, described below) and `result` (`pass` only on full success).
    Each row needs an `evidence` object with nonempty references for
    `database`, `modules`, `recovery`, `service`, `indexes` and `search`.
    Use immutable records or pinned artifacts. Reviewers verify the references. The top-level keys `nexus-qouqu.1.1` and
@@ -177,8 +177,8 @@ one remains.
 release-archive digests by name, for that tag only
 (`ACCEPTED_ARCHIVE_MEMBERS`, T2
 `nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29`), and lists what it
-accepted in `accepted_by_rule`. The addendum cannot accept a module. From the
-next tag the signed inventory binds `plpgsql`.
+accepted in `accepted_by_rule`. The addendum cannot accept a module. From
+engine-service-v1.0.5 the signed inventory binds `plpgsql` and `dict_snowball`.
 
 `scripts/q4_addendum/make_addendum.py <manifest> <addendum-root>` rewrites the
 v1.0.4 file from the digest lists on disk. Review its diff: it pins whatever is
@@ -247,6 +247,7 @@ start, and each tag's run has its own 30 days.
 | `engine-service-v1.0.1` | Failed qualification: the session-token mint replayed an upsert after a lost commit acknowledgement (nexus-lyfv5). Draft 495715358 stays unpublished. Superseded by `engine-service-v1.0.2`. |
 | `engine-service-v1.0.2` | Held, in qualification. Draft 496200722. |
 | `engine-service-v1.0.4` | Published 2026-12-26 without a held draft, so the promotion gate never read it. Qualified afterwards on linux-arm64 only; Sam accepted known findings K1 to K20 on 2026-12-28 (nexus-bif8p). Record: `engine-service-v1.0.4/`. |
+| `engine-service-v1.0.5` | Registered as a held candidate, successor of v1.0.4, which stays held on the deadline defect nexus-qouqu.1.18 and .1.19 fix (T2 `nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29`). |
 
 When the successor changes, also move `PG17_SOURCE_TAG` in
 `src/nexus/daemon/pg_bundle_source.py` and the test that pins its signing
@@ -297,8 +298,9 @@ versions and identify its mapped files before hashing them. Keep the
 measurements independent of the manifests. In a JSON object keyed by pair,
 give both PG 17 pairs the keys `postgres`, `vector`, `pg_background` and
 `pg_trgm`, and no others. PG 19 also requires `amcheck`. For tags after
-engine-service-v1.0.4 every pair also requires `plpgsql`: run a PL/pgSQL
-function or `DO` block in the measured backend and hash the mapped module.
+engine-service-v1.0.4 every pair also requires `plpgsql` and `dict_snowball`:
+in the measured backend run `DO 'BEGIN NULL; END';` and
+`SELECT to_tsvector('english', 'running');`, then hash the mapped modules.
 In a disposable PG 19
 backend with `pg_trgm` installed, run `scripts/pg19_gin_probe.sql` with
 `psql -X -v ON_ERROR_STOP=1`. Measure the mapped library in that same

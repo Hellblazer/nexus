@@ -187,7 +187,8 @@ def test_without_an_inventory_the_archive_must_be_there(tree: Tree) -> None:
     _refused(tree, "release archive")
 
 
-# The module set follows the tag: every release after v1.0.4 also records plpgsql (nexus-qouqu.1.12).
+# The module set follows the tag: every release after v1.0.4 also records plpgsql and dict_snowball
+# (nexus-qouqu.1.12, nexus-qouqu.1.20).
 
 LATER = "engine-service-v1.0.5"
 
@@ -204,7 +205,7 @@ class _Record:
 
 def _claims(tmp_path: Path, version: str, names: tuple[str, ...], tag: str = LATER) -> None:
     """One row of ``tag`` recording ``names``; 19.0 without an inventory is decided by the archive."""
-    blobs = {name: f"{name} bytes".encode() for name in (*names, "postgres", "plpgsql")}
+    blobs = {name: f"{name} bytes".encode() for name in (*names, "postgres", "plpgsql", "dict_snowball")}
     loaded = {name: "sha256:" + hashlib.sha256(blobs[name]).hexdigest() for name in ("postgres", *names)}
     archive = tmp_path / ARCH / "assets" / f"nexus-pg-{ARCH}.txz"
     archive.parent.mkdir(parents=True)
@@ -227,16 +228,21 @@ def _claims(tmp_path: Path, version: str, names: tuple[str, ...], tag: str = LAT
 
 
 @pytest.mark.parametrize("version", ["17.12/0.8.7", "19.0/1.0.0"])
-def test_a_later_tags_row_records_plpgsql(tmp_path: Path, version: str) -> None:
+def test_a_later_tags_row_records_the_server_modules(tmp_path: Path, version: str) -> None:
     extra = ("amcheck",) if version.startswith("19") else ()
-    _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra, "plpgsql"))
+    _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra, "plpgsql", "dict_snowball"))
 
 
 @pytest.mark.parametrize("version", ["17.12/0.8.7", "19.0/1.0.0"])
-def test_a_later_tags_row_without_plpgsql_is_refused_by_name(tmp_path: Path, version: str) -> None:
+@pytest.mark.parametrize(("recorded", "missing"), [
+    ((), "dict_snowball, plpgsql"), (("plpgsql",), "dict_snowball"), (("dict_snowball",), "plpgsql"),
+])
+def test_a_later_tags_row_without_a_server_module_is_refused_by_name(
+    tmp_path: Path, version: str, recorded: tuple[str, ...], missing: str
+) -> None:
     extra = ("amcheck",) if version.startswith("19") else ()
-    with pytest.raises(SystemExit, match="incomplete runtime probes: missing plpgsql"):
-        _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra))
+    with pytest.raises(SystemExit, match=f"incomplete runtime probes: missing {missing}$"):
+        _claims(tmp_path, version, ("vector", "pg_background", "pg_trgm", *extra, *recorded))
 
 
 # The record's own shape: references, digests, pairs.

@@ -23,22 +23,26 @@ SUFFIX = {"mac-arm64": ".dylib", "linux-amd64": ".so", "linux-arm64": ".so", "wi
 MODULES = ("vector", "pg_background", "pg_trgm")
 
 
-#: The last tag whose signed inventories name no ``plpgsql``. Its digests are accepted by name in
-#: ``engine_qualification_addendum`` (T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29).
-LAST_TAG_WITHOUT_PLPGSQL = (1, 0, 4)
+#: What a worker maps that is neither the server nor an extension: PostgreSQL's procedural language, and the English
+#: stemmer behind ``to_tsvector('english', ...)``, which an update of ``nexus.chunks`` recomputes.
+SERVER_MODULES = ("plpgsql", "dict_snowball")
+#: The last tag whose signed inventories name neither. ``engine_qualification_addendum`` accepts its ``plpgsql``
+#: digests by name (T2 nexus/sam-ruling-rdr272-f16-deadline-plpgsql-2026-12-29).
+LAST_TAG_WITHOUT_SERVER_MODULES = (1, 0, 4)
 
 
 def modules_for(pair: str, tag: str) -> tuple[str, ...]:
     """The modules ``tag``'s signed inventory binds for ``pair``.
 
     PG 17 keeps its existing inventory; physical GIN verification starts at PG 19. Every inventory after
-    engine-service-v1.0.4 also binds ``plpgsql``, PostgreSQL's procedural language, which the engine loads.
+    engine-service-v1.0.4 also binds :data:`SERVER_MODULES`.
     """
     match = re.fullmatch(r"engine-service-v(\d+)\.(\d+)\.(\d+)", tag)
     if match is None:
         raise ValueError("wrong tag")
     modules = (*MODULES, "amcheck") if pair.startswith("19.") else MODULES
-    return (*modules, "plpgsql") if tuple(map(int, match.groups())) > LAST_TAG_WITHOUT_PLPGSQL else modules
+    after = tuple(map(int, match.groups())) > LAST_TAG_WITHOUT_SERVER_MODULES
+    return (*modules, *SERVER_MODULES) if after else modules
 
 
 def filename(arch: str, pair: str) -> str:
@@ -116,8 +120,8 @@ def inventory(archive: Path, arch: str, pair: str, tag: str, commit: str) -> byt
         stream.seek(0)
         if _stream_hash(stream) != digest:
             raise ValueError("archive changed during inspection")
-    if hashes.keys() != set(files.values()):
-        raise ValueError("incomplete bundle")
+    if absent := set(files.values()) - hashes.keys():
+        raise ValueError(f"incomplete bundle: missing {', '.join(sorted(absent))}")
     record = {"tag": tag, "commit": commit, "arch": arch, "pair": pair, "pg_background": "2.0.5",
               "asset": archive.name, "digest": "sha256:" + digest, "postgres": hashes["postgres"],
               "modules": {k: hashes[k] for k in modules}}
@@ -131,6 +135,13 @@ def verify_signature(path: Path, tag: str) -> None:
                     "--bundle", str(path) + ".sigstore.json", "--certificate-identity", identity + tag,
                     "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"],
                    check=True, timeout=90)
+
+
+def _differences(measured: dict, wanted: dict) -> str:
+    """Name what a measured module set lacks, adds or holds other bytes for."""
+    parts = (("missing", wanted.keys() - measured.keys()), ("unexpected", measured.keys() - wanted.keys()),
+             ("differs", {name for name in wanted.keys() & measured.keys() if wanted[name] != measured[name]}))
+    return "; ".join(f"{word} {', '.join(sorted(names))}" for word, names in parts if names)
 
 
 def check_matrix(root: Path, arch: str, tag: str, commit: str, loaded: dict[str, dict[str, str]],
@@ -152,8 +163,10 @@ def check_matrix(root: Path, arch: str, tag: str, commit: str, loaded: dict[str,
         if data != inventory(archive, arch, pair, tag, commit):
             raise ValueError(f"manifest mismatch for {pair}")
         row = json.loads(data)
-        if loaded[pair] != {"postgres": row["postgres"], **row["modules"]}:
-            raise ValueError(f"loaded server or module mismatch for {pair}")
+        wanted = {"postgres": row["postgres"], **row["modules"]}
+        if loaded[pair] != wanted:
+            measured = loaded[pair] if isinstance(loaded[pair], dict) else {}
+            raise ValueError(f"loaded server or module mismatch for {pair}: {_differences(measured, wanted)}")
         rows[pair] = row
     return rows
 

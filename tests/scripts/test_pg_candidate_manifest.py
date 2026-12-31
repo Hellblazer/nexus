@@ -28,6 +28,7 @@ def build(root: Path, pair: str, *, duplicate: bool = False, omit: str = "") -> 
         "lib/postgresql/pg_background.so": header + b"worker",
         "lib/postgresql/pg_trgm.so": header + b"trgm",
         "lib/postgresql/plpgsql.so": header + b"plpgsql",
+        "lib/postgresql/dict_snowball.so": header + b"snowball",
         "THIRD-PARTY-NOTICES.txt": (
             f"1. PostgreSQL {version}: test\n2. pgvector v{vector}: test\n3. pg_background v2.0.5: test\n"
         ).encode(),
@@ -196,23 +197,56 @@ def test_amcheck_is_bound_only_on_19(tmp_path: Path, pair: str) -> None:
     assert ("amcheck" in inventory["modules"]) == pair.startswith("19.")
 
 
+# What a worker maps besides the extensions: the procedural language, and the English stemmer that every write to
+# a table with a to_tsvector('english') column runs (nexus-qouqu.1.20).
+SERVER_MODULES = ("plpgsql", "dict_snowball")
+
+
 @pytest.mark.parametrize("pair", pg.PAIRS)
 @pytest.mark.parametrize(("tag", "bound"), [
     ("engine-service-v1.0.4", False), ("engine-service-v0.9.9", False),
     ("engine-service-v1.0.5", True), ("engine-service-v1.1.0", True), ("engine-service-v2.0.0", True),
 ])
-def test_plpgsql_joins_the_inventory_after_1_0_4(tmp_path: Path, pair: str, tag: str, bound: bool) -> None:
+def test_server_modules_join_the_inventory_after_1_0_4(tmp_path: Path, pair: str, tag: str, bound: bool) -> None:
     inventory = json.loads(pg.inventory(build(tmp_path, pair), ARCH, pair, tag, SHA))
-    assert ("plpgsql" in inventory["modules"]) == bound
-    assert ("plpgsql" in pg.modules_for(pair, tag)) == bound
+    for module in SERVER_MODULES:
+        assert (module in inventory["modules"]) == bound
+        assert (module in pg.modules_for(pair, tag)) == bound
 
 
-def test_a_bundle_without_plpgsql_cannot_be_inventoried_after_1_0_4(tmp_path: Path) -> None:
-    pair = "19.0/1.0.0"
-    archive = build(tmp_path, pair, omit="lib/postgresql/plpgsql.so")
+@pytest.mark.parametrize("pair", pg.PAIRS)
+@pytest.mark.parametrize("module", SERVER_MODULES)
+def test_a_bundle_without_a_server_module_cannot_be_inventoried_after_1_0_4(
+    tmp_path: Path, pair: str, module: str
+) -> None:
+    archive = build(tmp_path, pair, omit=f"lib/postgresql/{module}.so")
     assert pg.inventory(archive, ARCH, pair, "engine-service-v1.0.4", SHA)
-    with pytest.raises(ValueError, match="incomplete bundle"):
+    with pytest.raises(ValueError, match=f"incomplete bundle: missing {module}$"):
         pg.inventory(archive, ARCH, pair, "engine-service-v1.0.5", SHA)
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("drop", "missing dict_snowball, plpgsql"), ("add", "unexpected extra"), ("alter", "differs plpgsql"),
+])
+def test_a_loaded_probe_that_differs_is_refused_by_name(tmp_path: Path, change: str, message: str) -> None:
+    tag, loaded = "engine-service-v1.0.5", {}
+    for pair in pg.PAIRS:
+        archive = build(tmp_path, pair)
+        data = pg.inventory(archive, ARCH, pair, tag, SHA)
+        manifest = Path(str(archive) + ".manifest.json")
+        manifest.write_bytes(data)
+        Path(str(manifest) + ".sigstore.json").write_bytes(b"fixture")
+        row = json.loads(data)
+        loaded[pair] = {"postgres": row["postgres"], **row["modules"]}
+    probe = loaded["19.0/1.0.0"]
+    if change == "drop":
+        del probe["plpgsql"], probe["dict_snowball"]
+    elif change == "add":
+        probe["extra"] = probe["vector"]
+    else:
+        probe["plpgsql"] = "sha256:" + "0" * 64
+    with pytest.raises(ValueError, match=f"module mismatch for 19.0/1.0.0: {message}$"):
+        pg.check_matrix(tmp_path, ARCH, tag, SHA, loaded, verify=lambda path, tag: None)
 
 
 def test_modules_for_refuses_a_name_that_is_no_tag() -> None:

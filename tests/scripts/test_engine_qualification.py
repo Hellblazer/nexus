@@ -193,7 +193,8 @@ case "$1 $2" in"""))
 
 
 @pytest.mark.parametrize(("tag", "mode"), [
-    (TAG, "held"), (SUCCESSOR, "held"), ("engine-service-v0.1.218", "ordinary"), ("engine-service-v9.9.9", "ordinary"),
+    (TAG, "held"), (SUCCESSOR, "held"), ("engine-service-v1.0.2", "held"), ("engine-service-v1.0.5", "held"),
+    ("engine-service-v0.1.218", "ordinary"), ("engine-service-v9.9.9", "ordinary"),
 ])
 def test_release_policy_from_checkout(tmp_path: Path, tag: str, mode: str) -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -264,10 +265,12 @@ def _checkout(tmp_path: Path, files: list[str], tag: str) -> tuple[Path, str]:
     return work, git(work, "rev-parse", "HEAD")
 
 
-# The module set follows the tag: every release after v1.0.4 also records plpgsql (nexus-qouqu.1.12).
+# The module set follows the tag: every release after v1.0.4 also records plpgsql and dict_snowball
+# (nexus-qouqu.1.12, nexus-qouqu.1.20).
 
 LATER = "engine-service-v1.0.5"
 SERVER_AND_17 = ("vector", "pg_background", "pg_trgm")
+AFTER_1_0_4 = (*SERVER_AND_17, "plpgsql", "dict_snowball")
 
 
 def _platforms(tag: str, modules: tuple[str, ...]) -> dict:
@@ -296,15 +299,17 @@ def _platforms(tag: str, modules: tuple[str, ...]) -> dict:
 
 
 @pytest.mark.parametrize(("tag", "modules"), [(SUCCESSOR, SERVER_AND_17), ("engine-service-v1.0.4", SERVER_AND_17),
-                                              (LATER, (*SERVER_AND_17, "plpgsql"))])
+                                              (LATER, AFTER_1_0_4)])
 def test_the_platform_rows_record_the_tags_module_set(tag: str, modules: tuple[str, ...]) -> None:
     engine_qualification.check_platforms(_platforms(tag, modules), SHA, tag)
 
 
 @pytest.mark.parametrize(("tag", "modules", "message"), [
-    (LATER, SERVER_AND_17, "incomplete runtime probes: missing plpgsql"),
-    (LATER, ("vector", "plpgsql"), "incomplete runtime probes: missing pg_background, pg_trgm"),
+    (LATER, SERVER_AND_17, "incomplete runtime probes: missing dict_snowball, plpgsql"),
+    (LATER, (*SERVER_AND_17, "plpgsql"), "incomplete runtime probes: missing dict_snowball$"),
+    (LATER, ("vector", "plpgsql", "dict_snowball"), "incomplete runtime probes: missing pg_background, pg_trgm"),
     ("engine-service-v1.0.4", (*SERVER_AND_17, "plpgsql"), "incomplete runtime probes: unexpected plpgsql"),
+    ("engine-service-v1.0.4", (*SERVER_AND_17, "dict_snowball"), "incomplete runtime probes: unexpected dict_snowball"),
 ])
 def test_a_row_with_another_tags_module_set_is_refused_by_name(
     tag: str, modules: tuple[str, ...], message: str

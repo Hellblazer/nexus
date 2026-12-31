@@ -9,3 +9,5 @@ engine-service-v1.0.0
 engine-service-v1.0.1
 # Successor of v1.0.1, cut from a commit that carries the mint fix (a7432a5ac4 or later). Listing it authorizes no tag.
 engine-service-v1.0.2
+# Successor of v1.0.4, cut from develop carrying nexus-qouqu.1.18, .1.19 and .1.20. Listing it authorizes no tag.
+engine-service-v1.0.5
