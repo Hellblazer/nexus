@@ -261,56 +261,80 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
     return len(manifest.get("matrix_extra", {}))
 
 
-# The build and sign jobs a held flow must run, one per platform and database pair (RDR-272). A skipped one
-# is a missing build, so it is refused.
+RELEASE_WORKFLOW = ".github/workflows/engine-service-release.yml"
+# The jobs a held flow must run and pass: a build and sign job per platform and database pair, and the smoke
+# jobs (RDR-272). An absent or skipped one is a missing build or smoke.
 REQUIRED_HELD_JOBS = frozenset(
     [f"Build + smoke + publish native nexus-service ({arch})" for arch in ("linux-amd64", "linux-arm64", "mac-arm64")]
-    + ["Build + smoke + sign + publish engine (windows-x64)"]
+    + ["Build + smoke + sign + publish engine (windows-x64)", "Smoke the mac-arm64 binary (hellmini)"]
+    + [f"Smoke the native data-move boot ({arch})" for arch in ("linux-amd64", "linux-arm64")]
     + [f"Build + sign + publish PG bundle {pair} ({arch})" for arch in pg.SUFFIX for pair in pg.PAIRS]
+)
+# The only jobs a held tag's push run skips. Any other skipped job is refused, so a new or renamed one fails closed.
+HELD_SKIPPED_JOBS = frozenset(
+    ["rehearse-held", "rehearse-held-windows", "held-result", "Engine bundle canary (after the release is promoted)"]
 )
 
 
 def _held_problems(run: dict, commit: str, tag: str) -> list[str]:
-    """A held tag's run: its promote job stops at the absent manifest, so it may fail; nothing else may."""
+    """A held tag's release run as its promote job's stop at the absent manifest left it, before the rerun."""
     problems = []
     if run.get("head_sha") != commit:
         problems.append(f"a run of {run.get('head_sha')}, not the manifest commit")
     if run.get("head_branch") != tag:
         problems.append(f"a run on {run.get('head_branch')}, not {tag}")
+    if run.get("status") != "completed":
+        problems.append(f"the held run is {run.get('status')}, not completed")
     jobs = run.get("jobs")
     if not isinstance(jobs, list) or not jobs:
         return problems + ["the held run records no jobs"]
     ran: dict[str, list[str]] = {}
+    promote = []
     for job in jobs:
         name, conclusion = job["name"], job["conclusion"]
         ran.setdefault(name, []).append(conclusion)
         if name.startswith("Promote GitHub Release"):
-            if conclusion not in ("failure", "success"):
-                problems.append(f"the promote job {name!r} is {conclusion}")
-        elif conclusion not in ("success", "skipped"):
+            promote.append(conclusion)
+        elif conclusion == "skipped":
+            if name not in HELD_SKIPPED_JOBS:
+                problems.append(f"job {name!r} was skipped")
+        elif conclusion != "success":
             problems.append(f"job {name!r} is {conclusion}")
+    if promote != ["failure"]:
+        problems.append(f"the held run needs exactly one promote job, failed; it has {promote}")
     for name in sorted(REQUIRED_HELD_JOBS):
         if name not in ran:
-            problems.append(f"required build job {name!r} did not run")
+            problems.append(f"required job {name!r} did not run")
         elif any(conclusion != "success" for conclusion in ran[name]):
-            problems.append(f"required build job {name!r} is {ran[name]}")
+            problems.append(f"required job {name!r} is {ran[name]}")
     return problems
 
 
-def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[str]:
-    """What is wrong with a qualification's release workflow runs; empty when they pass.
+def _release_push(run: dict) -> bool:
+    return run.get("path") == RELEASE_WORKFLOW and run.get("event") == "push"
 
-    An ordinary tag: every run at the commit concluded success, and one ran on the tag. A held tag: every run
-    passes ``_held_problems``, and one ran on the tag.
+
+def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[str]:
+    """What is wrong with a qualification's recorded workflow runs; empty when they pass.
+
+    An ordinary tag: every run concluded success at the commit, and one ran on the tag. A held tag: exactly one
+    run is the release workflow's push run, and it passes ``_held_problems``; every other run concluded success
+    at the commit.
     """
     if not runs:
         return ["no release workflow run is recorded"]
+    problems: list[str] = []
+    green = runs
     if held:
-        problems = [p for run in runs for p in _held_problems(run, commit, tag)]
-    else:
-        problems = [f"a run of {r.get('head_sha')} concluded {r.get('conclusion')}, not success at the commit"
-                    for r in runs if r.get("head_sha") != commit or r.get("conclusion") != "success"]
-    if not any(run.get("head_branch") == tag for run in runs):
+        release = [run for run in runs if _release_push(run)]
+        green = [run for run in runs if not _release_push(run)]
+        if len(release) == 1:
+            problems += _held_problems(release[0], commit, tag)
+        else:
+            problems.append(f"{len(release)} push runs of {RELEASE_WORKFLOW} are recorded, not one")
+    problems += [f"run {r.get('name')!r} of {r.get('head_sha')} concluded {r.get('conclusion')}, not success at the "
+                 "commit" for r in green if r.get("head_sha") != commit or r.get("conclusion") != "success"]
+    if not held and not any(run.get("head_branch") == tag for run in runs):
         problems.append(f"no release workflow run ran on {tag}")
     return problems
 
