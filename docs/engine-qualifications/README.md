@@ -94,6 +94,10 @@ manifest, `approval.json` beside it and the files under the evidence root that
 the manifest's digest list pins. Runs made after publication are read only
 with `--addendum`.
 
+A record of more than one platform keeps each platform's matrix cells, the
+`matrix_extra` ones included, under `hnsw-matrix/results/<arch>/cell-.../`; a
+record of one platform keeps them at `hnsw-matrix/results/cell-.../`.
+
 It prints a JSON summary. The published record is refused on the first of
 these that does not hold:
 

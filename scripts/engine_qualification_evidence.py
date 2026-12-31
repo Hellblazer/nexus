@@ -22,7 +22,8 @@ It checks, and refuses on the first failure:
 * the mapping listings: each expected module mapped from the run's own bundle, nothing deleted, no other
   module;
 * the search matrix cells and their summaries against the predeclared budgets, and the vector libraries an
-  activation run says it swapped against the rows.
+  activation run says it swapped against the rows; in a record of several platforms each platform's cells
+  are under ``hnsw-matrix/results/<arch>/``.
 
 It does not verify signatures or recompute verdicts the harness did not print. What it could not check is
 listed in the summary (``not_checked``). A check that had nothing to examine is listed in ``examined_nothing``
@@ -61,6 +62,7 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
                ("main", "rebuilt.explain"), ("cell", "cell.json"), ("cell", "plans.txt")),
 }
 REF = re.compile(r"file (\S+) sha256:([0-9a-f]{64})")
+MATRIX = "hnsw-matrix/results"
 NOT_CHECKED = (
     "the trust root is the committed manifest.json and approval.json: no signature on either is verified",
     "inventory signatures: the signed manifest file is compared, its sigstore bundle is not verified",
@@ -94,6 +96,12 @@ class Evidence:
     def read(self, relative: str) -> str:
         require(relative in self.listed, f"{relative} is not in the evidence list")
         return files.inside(self.root, relative, "the evidence root").read_text(errors="replace")
+
+
+def _matrix(arch: str, platforms: list[str]) -> str:
+    """Where a platform's cells are. A cell names one platform's engine, so a record of several platforms
+    keeps each under its name; a record of one keeps the flat path."""
+    return f"{MATRIX}/{arch}" if len(platforms) > 1 else MATRIX
 
 
 def _out(where: str, log: str) -> str:
@@ -173,7 +181,7 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
 
 
 def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[str, str]],
-               evidence: Evidence) -> tuple[int, str]:
+               evidence: Evidence, matrix: str) -> tuple[int, str]:
     """Bind every run to the row and check every reference; returns (references, ordered http digest)."""
     def of_run(run: str, name: str) -> str:
         return f"{arch}/evidence/{runs[run][0]}/{row.directory}/{name}"
@@ -203,7 +211,7 @@ def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[
             if source == "shared":
                 expected[f"{arch}/{name}"] = (name, "")
             elif source == "cell":
-                expected[f"hnsw-matrix/results/cell-{row.version}-{row.vector}/{name}"] = (name, "")
+                expected[f"{matrix}/cell-{row.version}-{row.vector}/{name}"] = (name, "")
             else:
                 stage = runs[source][1]
                 leaf = f"{stage}.log" if name == "exit.log" else name
@@ -232,7 +240,7 @@ def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[
     return count, json.loads(texts["http.log"])["ordered"]
 
 
-def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]) -> int:
+def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str], platforms: list[str]) -> int:
     for label, entry in manifest.get("matrix_extra", {}).items():
         cells = []
         for ref in entry["refs"]:
@@ -242,6 +250,10 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
             if ref["path"].endswith("/cell.json"):
                 cells.append(json.loads(text))
         require(len(cells) == 1, f"matrix_extra {label} names no cell.json, or several")
+        if len(platforms) > 1:
+            under = _matrix(cells[0]["host"]["arch"], platforms) + "/"
+            for ref in entry["refs"]:
+                require(ref["path"].startswith(under), f"matrix_extra {label}: {ref['path']} is not under {under}")
         require(entry["completed"] is True and entry["failures"] == [], f"matrix_extra {label} did not complete cleanly")
         judged = "superseded_by" not in entry  # a superseded first run keeps its record, not its budgets
         engine = manifest["assets"]["nexus-service-" + cells[0]["host"]["arch"]]
@@ -373,13 +385,13 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             label, recorded = f"{arch} {pair}", rows[pair]
             _check_claims(label, arch, version, recorded, manifest, evidence)
             row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared)
-            count, digest = _check_row(row, arch, recorded, runs[version], evidence)
+            count, digest = _check_row(row, arch, recorded, runs[version], evidence, _matrix(arch, platforms))
             references += count
             ordered.add(digest)
             examined += row.examined_nothing
             results[label] = recorded["result"]
         require(len(ordered) == 1, f"{arch}: the pairs' ordered results differ")
-    cells = len(results) + _check_extra(manifest, evidence, predeclared)
+    cells = len(results) + _check_extra(manifest, evidence, predeclared, platforms)
 
     not_checked = list(NOT_CHECKED)
     not_checked += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
