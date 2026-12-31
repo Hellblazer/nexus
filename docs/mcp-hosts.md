@@ -98,8 +98,8 @@ nx codex install-servers
 Each plugin is optional. Conexus brings Nexus, Nexus Catalog and Sequential
 Thinking. SN brings Serena in Codex mode and Context7. Activate your project
 explicitly in Serena. Prose Edit uses Python and Nexus, with MarkupEditor for
-file review. To [find a skill](codex.md#find-a-skill), type **@** in Desktop
-or **$** in the interactive Codex CLI. Claude hooks, automatic
+file review. To [find a skill](codex.md#find-a-skill), type `$` in Codex Desktop
+or the interactive Codex CLI. The CLI also accepts `/skills`. Claude hooks, automatic
 dispatch, channel notifications and Tool Spill remain Claude-specific.
 
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
