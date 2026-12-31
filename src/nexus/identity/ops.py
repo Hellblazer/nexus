@@ -15,7 +15,8 @@ guards live here so no caller can skip them:
   back to the shell itself). It binds the caller's own Claude process as a new generation, writes its token file, then
   closes the caller's previous identity: ``end`` for an ephemeral, ``release`` for a seat.
 * ``release`` carries none of those guards and binds nothing: on the holder's host it runs the holder check and is
-  refused while the holder runs; for a holder on another host it is refused while the lease is live.
+  refused while the holder runs; for a holder on another host it is refused while the lease is live. It needs the tenant
+  credential.
 * ``renew`` binds nothing new: it gets the caller's own Claude process a fresh token for the identity its token file
   names, by :func:`~nexus.identity.lapse_rebind.rebind_holder`, and is refused from a plain shell, from a delegated
   child, and when the engine no longer holds that identity for that process.
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus.identity import token_contract
+from nexus.identity.binder import reservation_over
 from nexus.identity.bind_client import (
     FILE_TOKEN_401_ADVICE, NO_TOKEN_ADVICE, OWN_TOKEN, OWN_TOKEN_401_ADVICE, SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body, gone_kwargs,
     RENAME_NEEDS_ENGINE, is_old_engine_seat_refusal, seat_refusal_message,
@@ -672,7 +674,12 @@ def _instant(text: object) -> float | None:
 
 def release(env: IdentityEnv, ref: str) -> list[str]:
     """Free a seat whose holder is gone (RDR "Take-over", release). No ancestry or interactivity guard: it binds
-    nothing, so a person at a plain shell can run it."""
+    nothing, so a person at a plain shell can run it. The tenant credential only: the engine lets a data credential
+    release an ephemeral identity with its own token and never a seat, so it is refused here before any call."""
+    if getattr(env.client, "scope", None) == SCOPE_DATA:
+        raise IdentityCommandError(
+            f"a data credential cannot free a seat. Once its holder is gone, `nx identity claim {ref} --take-over` in a "
+            "Claude session claims it, and exiting that session frees it; or release with the tenant credential")
     view = find(env, ref)
     name = _name(view)
     if view.get("kind") != "seat":
@@ -803,13 +810,24 @@ def _claude_ancestor(env: IdentityEnv, facts: CallerFacts) -> Any:
 _UNHELD_STATES = frozenset({"unheld", "ended"})
 
 
+def _held_by(env: IdentityEnv, view: Mapping[str, Any], pid: int, started_at: int, proc_start: str | None) -> bool:
+    """Whether the process *pid* itself holds *view*: the holder's pid and both start times are its own."""
+    holder = view.get("holder") or {}
+    return (view.get("state") in ("live", "lapsed") and holder.get("pid") == pid and holder.get("started_at") == started_at
+            and holder.get("proc_start") in (None, proc_start)
+            and holder_is_local(holder, host=env.host, identity_dir=env.identity_dir, process=(pid, started_at)))
+
+
 def claim(env: IdentityEnv, ref: str) -> list[str]:
     """``claim <seat> --take-over``: supersede the seat's holder with the caller's own Claude process.
 
     A seat nobody holds (``unheld`` or ``ended``) is bound with ``start``, which every credential may send: a running
     session on a data-scoped credential (a Claude Desktop session, kestrel 2026-11-22) can claim a seat made for it
-    without a new SessionStart. A held seat is taken over with ``takeover``, a tenant-credential event; if the seat
-    became held between the read and a ``start``, the claim reads it again once and takes it over."""
+    without a new SessionStart. So is a held seat that the engine takes a ``start`` of (nexus-86omu: after a power
+    outage): its holder is gone (the engine recorded it, or the holder check here finds it so; the holder is then named as
+    ``holder_gone`` evidence, as the SessionStart bind sends it), or lapsed on another host past its reservation, or is
+    the caller's own process. Any other held seat is taken over with ``takeover``, a tenant-credential event; if the seat
+    moved between the read and a ``start``, the claim reads it again once."""
     facts = env.caller()
     entry = _claude_ancestor(env, facts)
     if entry is None:
@@ -838,19 +856,30 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
             raise IdentityCommandError(
                 f"{name} is held by pid {holder_pid}, an ancestor of this process: a child cannot take its parent's seat")
         previous = _previous(env, facts.claude_pid, entry.started_at)
-        event = "start" if view.get("state") in _UNHELD_STATES else "takeover"
+        gone_holder = None
+        if view.get("state") in ("live", "lapsed"):
+            verdict = judge(env, view)
+            if view.get("gone_at") or (verdict is not None and verdict.state == GONE):
+                gone_holder = holder_process(holder)
+        own = _held_by(env, view, facts.claude_pid, entry.started_at, proc_start)
+        free = (view.get("state") in _UNHELD_STATES or gone_holder is not None or own
+                or reservation_over(view, host=env.host, identity_dir=env.identity_dir))
+        event = "start" if free else "takeover"
+        body = {**evidence, "holder_gone": gone_holder} if gone_holder is not None else evidence
+        if own:
+            body = {**body, "host": holder["host"]}   # the engine reads the same process by the holder row's own host name
         try:
-            bound = env.client.bind(view["id"], event, int(view["generation"]), evidence)
+            bound = env.client.bind(view["id"], event, int(view["generation"]), body)
         except IdentityApiError as exc:
             if exc.status == 409 and attempt == 1 and (exc.code == "generation_conflict"
-                                                        or (event == "start" and exc.code == "held")):
+                                                        or (event == "start" and exc.code in ("held", "holder_mismatch"))):
                 continue  # the seat moved between the read and the bind: read it again, once (as the hook's bind does)
             raise IdentityCommandError(engine_said(exc)) from exc
         except IdentityUnavailableError as exc:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
         break
     token, lifetime = token_contract.token_from_response(bound)
-    _write_token(env, bound, token, lifetime, entry, proc_start)
+    _write_token(env, bound, token, lifetime, entry, proc_start, host=body["host"])
     verb = "claimed" if event == "start" else "took over"
     lines = [f"{verb} {name} ({view['id']}) at generation {bound['generation']}: pid {facts.claude_pid} holds it now"]
     if previous is not None and previous["id"] != view["id"]:
@@ -882,9 +911,10 @@ def _close_previous(env: IdentityEnv, previous: Mapping[str, Any], evidence: Map
 
 
 def _write_token(env: IdentityEnv, bound: Mapping[str, Any], token: str | None, lifetime: float | None, entry: Any,
-                 proc_start: str | None) -> None:
+                 proc_start: str | None, *, host: str) -> None:
     """The caller's process token file, from the take-over's answer. The MCP server re-reads it on its heartbeat and
-    adopts the new identity (RDR "Handover to the MCP server"). Session ids accumulate under one identity only."""
+    adopts the new identity (RDR "Handover to the MCP server"). Session ids accumulate under one identity only. *host*
+    is the one the bind named, which the holder row now carries and which a refresh or fork from this file must repeat."""
     path = token_path(env.identity_dir, entry.pid, entry.started_at)
 
     def record(current: TokenFile | None) -> TokenFile:
@@ -892,7 +922,7 @@ def _write_token(env: IdentityEnv, bound: Mapping[str, Any], token: str | None, 
         ids = earlier + ((entry.session_id,) if entry.session_id and entry.session_id not in earlier else ())
         return TokenFile(identity=bound["id"], generation=int(bound["generation"]), token=token,
                          expires_at=token_contract.expires_at(lifetime, now=env.clock()), session_id=entry.session_id,
-                         pid=entry.pid, started_at=entry.started_at, proc_start=proc_start, host=env.host,
+                         pid=entry.pid, started_at=entry.started_at, proc_start=proc_start, host=host,
                          registry_dir=str(env.procs.sessions_dir), session_ids=ids)
 
     update_token_file(path, record)

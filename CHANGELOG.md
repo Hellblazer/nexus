@@ -6,6 +6,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.13.1] - 2026-12-31
+
+Pairs with engine-service-v1.0.4, the same engine identity 8.13.0 pinned; this release cuts no engine. It carries one fix: a session can recover its identity after an outage.
+
+### Fixed
+
+- Identity recovery after an outage (nexus-86omu). A session that starts while the engine cannot be used (no answer, a
+  data token that cannot be minted, a 5xx, 408 or 429) is bound by its MCP server once the engine answers, instead of
+  staying unbound until `/clear` or a restart; so is one whose bind the engine took and whose answer was lost.
+  `nx identity claim` starts, rather than takes over, a seat whose holder is gone, one lapsed on another host past its
+  reservation and one the session already holds, which a data-scoped credential may do. `nx identity release` with a
+  data-scoped credential is refused before any call and says how to free the seat.
+
 ## [8.13.0] - 2026-12-28
 
 Pairs with engine-service-v1.0.4, the same engine identity 8.12.0 pinned; this release cuts no engine. It brings the local PostgreSQL 17 to 19 migration of 8.12.0 to Windows x64 (RDR-272).

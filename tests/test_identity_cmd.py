@@ -15,7 +15,7 @@ import pytest
 from click.testing import CliRunner, Result
 
 from nexus.commands.identity_cmd import identity_group
-from nexus.identity.bind_client import IdentityApiError, IdentityClient
+from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient
 from nexus.identity.ops import CallerFacts, IdentityEnv
 from nexus.identity.token_file import read_token_file, token_path
 from tests.identity.fake_engine import FakeEngine
@@ -104,14 +104,61 @@ def test_take_over_from_a_plain_shell_is_refused(box: Box) -> None:
 
 def test_take_over_of_a_seat_the_callers_own_claude_process_holds_is_not_refused_as_an_ancestor(box: Box) -> None:
     """The holder is the caller's own Claude process, which is in its ancestor chain but is not its own ancestor: the
-    ancestor guard exempts it, and the take-over of what the process already holds goes through."""
+    ancestor guard exempts it, and the claim of what the process already holds goes through, as a ``start``."""
     alpha = box.engine.stage(kind="seat", name="alpha", state="live", generation=2,
-                             holder=box.holder(200, session_id="sid-200"))
+                             holder=box.holder(200, session_id="sid-200", os_start=T1))   # the start time caller() gives pid 200
     box.caller(200, ancestors=(200, 150, 1))
     result = box.run("claim", "alpha", "--take-over")
     assert result.exit_code == 0 and "ancestor" not in result.output, result.output
-    assert [(b[0], b[1]) for b in binds(box)] == [(alpha, "takeover")]
+    assert [(b[0], b[1]) for b in binds(box)] == [(alpha, "start")]
     assert box.engine.bound(alpha)["generation"] == 2, "the same process: no new generation"
+
+
+@pytest.mark.parametrize("state", ["live", "lapsed"])
+def test_a_data_credential_claims_the_seat_its_own_process_holds(box: Box, state: str) -> None:
+    """nexus-86omu: the token was lost and the process still holds the seat; ``takeover`` would be a 403."""
+    alpha = box.engine.stage(kind="seat", name="alpha", state=state, generation=2,
+                             holder=box.holder(200, session_id="sid-200", os_start=T1))
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0, result.output
+    (identity, event, _generation, evidence), = binds(box)
+    assert (identity, event) == (alpha, "start") and "holder_gone" not in evidence
+    assert box.engine.bound(alpha)["generation"] == 2
+
+
+def test_a_claim_of_the_callers_own_seat_speaks_and_records_the_holder_rows_host(box: Box) -> None:
+    """The row may carry a name from before the stable host key. The engine reads the same process only under that name,
+    and a later refresh speaks under the token file's (nexus-86omu)."""
+    alpha = box.engine.stage(kind="seat", name="alpha", state="live", generation=2,
+                             holder=box.holder(200, session_id="sid-200", os_start=T1, host="old-name"))
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0, result.output
+    (_identity, event, _generation, evidence), = binds(box)
+    assert (event, evidence["host"]) == ("start", "old-name")
+    assert read_token_file(token_path(box.identity_dir, 200, 200_000)).host == "old-name"
+    assert box.engine.bound(alpha)["generation"] == 2
+
+
+@pytest.mark.parametrize(("reserved_until", "event"), [(500.0, "start"), (4_000_000_000.0, "takeover")],
+                         ids=["reservation over", "still reserved"])
+def test_a_claim_of_a_seat_lapsed_on_another_host_starts_it_once_its_reservation_is_over(
+        box: Box, reserved_until: float, event: str) -> None:
+    alpha = box.engine.stage(kind="seat", name="alpha", state="lapsed", generation=38, reserved_until=reserved_until,
+                             holder=box.holder(100, session_id="sid-100", host="elsewhere"))
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0, result.output
+    assert [(b[0], b[1]) for b in binds(box)] == [(alpha, event)]
 
 
 @pytest.mark.parametrize("how", ["stale-file-pid-reused", "stale-file-process-gone", "comm-is-not-claude"])
@@ -192,7 +239,102 @@ def test_a_take_over_of_an_unknown_seat_binds_nothing(box: Box) -> None:
     assert binds(box) == []
 
 
+def _held_seat(box: Box, *, gone_at: str | None, running: bool, host: str = HOST, state: str = "lapsed") -> str:
+    """``alpha``, held at generation 38 by pid 100: still running, or stopped with its registry file left."""
+    if host == HOST:
+        box.procs.start(100, T0, session_id="sid-100", name="alpha")
+        if not running:
+            box.procs.stop(100)
+    return box.engine.stage(kind="seat", name="alpha", state=state, generation=38, gone_at=gone_at,
+                            holder=box.holder(100, session_id="sid-100", host=host))
+
+
+@pytest.mark.parametrize(("gone_at", "host"), [
+    ("2026-11-17T08:30:00Z", HOST), (None, HOST), ("2026-11-17T08:30:00Z", "elsewhere"),
+], ids=["gone recorded", "gone only by the local check", "gone recorded, another host"])
+def test_a_claim_of_a_lapsed_seat_whose_holder_is_gone_starts_it(box: Box, gone_at: str | None, host: str) -> None:
+    """nexus-86omu: after a power outage the seat is lapsed and its holder gone. ``takeover`` is a tenant-credential
+    event, so a data credential's claim got 403; the engine takes ``start`` for a holder that is gone."""
+    alpha = _held_seat(box, gone_at=gone_at, running=False, host=host)
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0 and "claimed" in result.output, result.output
+    (identity, event, generation, evidence), = binds(box)
+    assert (identity, event, generation) == (alpha, "start", 38)
+    assert evidence["holder_gone"] == {"host": host, "pid": 100, "started_at": 100_000, "proc_start": T0}
+    bound = box.engine.bound(alpha)
+    assert (bound["generation"], bound["state"], bound["holder"]["pid"]) == (39, "live", 200)
+    assert read_token_file(token_path(box.identity_dir, 200, 200_000)).identity == alpha
+
+
+def test_a_claim_of_a_live_seat_whose_local_holder_is_gone_starts_it(box: Box) -> None:
+    """A holder that crashed less than a lease ago: the seat still reads ``live``, and the holder check finds it gone."""
+    alpha = _held_seat(box, state="live", gone_at=None, running=False)
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0 and "claimed" in result.output, result.output
+    (identity, event, generation, evidence), = binds(box)
+    assert (identity, event, generation) == (alpha, "start", 38)
+    assert evidence["holder_gone"] == {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T0}
+    assert box.engine.bound(alpha)["holder"]["pid"] == 200
+
+
+@pytest.mark.parametrize("state", ["live", "lapsed"])
+@pytest.mark.parametrize("host", [HOST, "elsewhere"], ids=["running here", "on another host"])
+def test_a_claim_of_a_held_seat_not_known_gone_still_takes_over(box: Box, host: str, state: str) -> None:
+    alpha = _held_seat(box, state=state, gone_at=None, running=True, host=host)
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0 and "took over" in result.output, result.output
+    (identity, event, _, evidence), = binds(box)
+    assert (identity, event) == (alpha, "takeover") and "holder_gone" not in evidence
+
+
+def test_a_claim_whose_gone_holder_changed_before_the_bind_reads_the_seat_again(box: Box) -> None:
+    """The seat's holder is another process by the time the ``start`` lands: the engine says the verdict names another
+    process, and the claim reads the seat again and takes over the running holder."""
+    alpha = _held_seat(box, gone_at=None, running=False)
+    box.caller(200)
+    real_bind = box.engine.bind
+
+    def moved(identity: str, event: str, generation: int, evidence: Any = None) -> Any:
+        if event == "start":
+            box.procs.start(101, T0, session_id="sid-101", name="alpha")
+            box.engine.records[alpha]["holder"] = box.holder(101, session_id="sid-101")
+        return real_bind(identity, event, generation, evidence)
+
+    box.engine.bind = moved                                    # type: ignore[method-assign]
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0 and "took over" in result.output, result.output
+    assert [b[1] for b in binds(box)] == ["start", "takeover"]
+
+
 # ── release ─────────────────────────────────────────────────────────────────
+
+
+def test_release_with_a_data_credential_is_refused_before_any_call(box: Box) -> None:
+    """nexus-86omu: the engine never lets a data credential free a seat, so the command says so and names ``claim``."""
+    alpha = box.running_seat("alpha", 100)
+    box.procs.stop(100)                                        # even a gone holder's seat
+    box.engine.scope = SCOPE_DATA
+
+    result = box.run("release", "alpha")
+
+    assert result.exit_code != 0
+    assert ("a data credential cannot free a seat. Once its holder is gone, `nx identity claim alpha --take-over` in a "
+            "Claude session claims it, and exiting that session frees it; or release with the tenant credential") in result.output
+    assert box.engine.calls == [], "nothing is sent, not even the lookup"
+    assert box.engine.bound(alpha)["state"] == "live"
 
 
 def test_release_from_a_plain_shell_frees_a_gone_holders_seat(box: Box) -> None:

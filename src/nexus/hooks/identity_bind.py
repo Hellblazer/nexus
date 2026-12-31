@@ -46,8 +46,10 @@ NX_IDENTITY_BIND_ENV = "NX_IDENTITY_BIND"
 _PENDING_NOTICE = ("identity: not bound yet. The Claude registry file did not appear within 5 seconds; "
                    "the MCP server will bind this session when it does.")
 
-#: What the hook adds when another binder of this process held the creation lock, by whether the MCP server can bind.
-_LOCKED_PENDING_NOTICE = "identity: the MCP server binds this session on a later heartbeat"
+#: What the hook adds when it bound nothing and left a pending file (another binder of this process held the creation
+#: lock, or the engine could not be used).
+_LATER_PENDING_NOTICE = "identity: the MCP server binds this session on a later heartbeat"
+#: What it adds when another binder held the creation lock and there is nothing to leave.
 _LOCKED_UNBOUND_NOTICE = ("identity: nothing is left for the MCP server to bind from ({why}), so this session stays "
                           "unbound unless that other process binds it")
 
@@ -186,7 +188,12 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
     except IdentityUnavailableError as exc:
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
         result.unbound("there is no engine to bind against")
-        _note_held(result, directory, procs, claude_pid, source, env)
+        _note_held(result, directory, procs, claude_pid, proc_start, source, env)
+        if (source != "compact" and not result.held_identity and _server_cannot(proc_start, env) is None
+                and _engine_configured(config_dir, env)):
+            _read_launch_name(result, facts, procs, claude_pid)
+            _leave_to_the_server(result, directory, facts)
+            result.notices.append(_LATER_PENDING_NOTICE)
         return
     try:
         _bind(result, engine, facts, source, env, procs, directory, host, claude_pid, proc_start, session_id, clock, sleep)
@@ -195,8 +202,23 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
             engine.close()
 
 
-def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, claude_pid: int, source: str,
-               env: Mapping[str, str]) -> None:
+def _engine_configured(config_dir: Path, env: Mapping[str, str]) -> bool:
+    """Whether anything on this machine names an engine: a URL, a host, a mint credential or a local cluster. With none
+    there is nothing a later heartbeat could bind to, so no pending file is left and none is promised. A static token
+    alone names no engine, and no stored credential is read here (nexus-ec37o)."""
+    try:
+        from nexus.config import get_service_url  # noqa: PLC0415 — only an unbound start
+        from nexus.db.pg_provision import CREDENTIALS_FILENAME  # noqa: PLC0415 — as above
+        from nexus.db.service_endpoint import mint_armed  # noqa: PLC0415 — as above
+
+        return bool(get_service_url() or env.get("NX_SERVICE_HOST") or env.get("NX_SERVICE_PORT") or mint_armed()
+                    or (config_dir / CREDENTIALS_FILENAME).exists())
+    except Exception:  # noqa: BLE001 — a setting that cannot even be read is still a setting
+        return True
+
+
+def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, claude_pid: int, proc_start: str | None,
+               source: str, env: Mapping[str, str]) -> None:
     """The engine could not be used, but an earlier start of this process may have left it an identity: its token file
     names it, and the MCP server's lease goes on holding it. After a ``/clear`` that lease adds the new session to it
     (the fork row) once the engine answers, unless the lease is off."""
@@ -204,43 +226,54 @@ def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, 
 
     path = ancestor_token_path(directory, claude_pid, procs.sessions_dir)
     record = read_token_file(path) if path is not None else None
-    if record is None:
-        return
+    if record is None or (record.proc_start and proc_start and record.proc_start != proc_start):
+        return   # none, or an earlier owner of the pid left it with its registry file
     result.held_identity = record.identity
     if source in ("clear", "fork") and env.get("NX_IDENTITY_LEASE") != "0":
         result.bind_later = "adds"
+
+
+def _server_cannot(proc_start: str | None, env: Mapping[str, str]) -> str | None:
+    """Why the MCP server cannot bind this session from a pending file, or None when it can."""
+    if proc_start is None:
+        return "the process start time cannot be read"
+    return "NX_IDENTITY_LEASE=0 is set" if env.get("NX_IDENTITY_LEASE") == "0" else None
+
+
+def _read_launch_name(result: IdentityResult, facts: LaunchFacts, procs: Processes | Any, claude_pid: int) -> None:
+    # NX_SEAT and this launch name are all that claim a seat; the registry's name, /rename included, only titles.
+    facts.name, read = launch_name_of(procs, claude_pid)
+    if not read and facts.seat is None:
+        result.notices.append(_UNREAD_LAUNCH_NOTICE)
+
+
+def _leave_to_the_server(result: IdentityResult, directory: Path, facts: LaunchFacts) -> None:
+    """The pending file the MCP server binds this session from, on a heartbeat."""
+    from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
+
+    write_pending(directory, Pending(session_id=facts.session_id, source=facts.source, seat=facts.seat, name=facts.name,
+                                     os_start=facts.proc_start, claude_pid=facts.claude_pid, pane=facts.pane),
+                  epoch_seconds(facts.proc_start))
+    result.bind_later = "server"   # only once the file is there
 
 
 def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, env: Mapping[str, str],
           procs: Processes | Any, directory: Path, host: str, claude_pid: int, proc_start: str | None,
           session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
     from nexus.identity.bind_client import SCOPE_DATA  # noqa: PLC0415
-    from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
     from nexus.identity.sweep import clean_local_files  # noqa: PLC0415
     from nexus.identity.token_file import token_path  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
-    def leave_to_the_server() -> None:
-        """The pending file the MCP server binds this session from, on a heartbeat."""
-        write_pending(directory, Pending(session_id=session_id, source=source, seat=facts.seat, name=facts.name,
-                                         os_start=proc_start, claude_pid=claude_pid, pane=facts.pane),
-                      epoch_seconds(proc_start))
-        result.bind_later = "server"   # only once the file is there
-
-    # why the MCP server cannot bind this session from a pending file, or None when it can
-    server_cannot = ("the process start time cannot be read" if proc_start is None
-                     else "NX_IDENTITY_LEASE=0 is set" if env.get("NX_IDENTITY_LEASE") == "0" else None)
+    server_cannot = _server_cannot(proc_start, env)
     nothing_left = "" if server_cannot is None else f", and {server_cannot}"
     if source != "compact":
-        # NX_SEAT and this launch name are all that claim a seat; the registry's name, /rename included, only titles.
-        facts.name, read = launch_name_of(procs, claude_pid)
-        if not read and facts.seat is None:
-            result.notices.append(_UNREAD_LAUNCH_NOTICE)
+        _read_launch_name(result, facts, procs, claude_pid)
     if source != "compact" and not binder.await_registry(facts):
         result.unbound(f"the Claude registry file did not appear{nothing_left}")
         if server_cannot is None:
-            leave_to_the_server()
+            _leave_to_the_server(result, directory, facts)
             result.notices.append(_PENDING_NOTICE)
         else:
             result.notices.append(f"identity: not bound; the Claude registry file did not appear and {server_cannot}")
@@ -259,14 +292,17 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     if outcome.row == "create_locked":
         result.unbound(f"another process of this session is still making its identity{nothing_left}", "other")
         if server_cannot is None:
-            leave_to_the_server()
-            result.notices.append(_LOCKED_PENDING_NOTICE)
+            _leave_to_the_server(result, directory, facts)
+            result.notices.append(_LATER_PENDING_NOTICE)
         else:
             result.notices.append(_LOCKED_UNBOUND_NOTICE.format(why=server_cannot))
     if outcome.action in ("unbound",):
         if outcome.row == "engine_unavailable":
             result.unbound("the engine is not answering")
-            _note_held(result, directory, procs, claude_pid, source, env)
+            _note_held(result, directory, procs, claude_pid, proc_start, source, env)
+            if not result.held_identity and server_cannot is None:
+                _leave_to_the_server(result, directory, facts)
+                result.notices.append(_LATER_PENDING_NOTICE)
         elif outcome.row == "engine_refused":
             result.unbound("the engine refused the bind")
         return

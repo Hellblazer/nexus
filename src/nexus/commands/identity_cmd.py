@@ -2,8 +2,10 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """``nx identity`` (RDR-253 Step 4, nexus-hczdo.1.5): seats, take-over, release, rename, promote, purge, liveness, renew.
 
-A thin Click layer over :mod:`nexus.identity.ops`, which holds the guards. The calls use the tenant credential ``nx``
-already resolves; an engine that cannot be reached, or a refusal, is one line and exit status 1.
+A thin Click layer over :mod:`nexus.identity.ops`, which holds the guards. The calls use the credential ``nx`` already
+resolves: the tenant credential where one does (``NX_SERVICE_TOKEN``, a local install), else, in cloud mode, a
+short-lived data-scoped token, which the engine refuses some events. An engine that cannot be reached, or a refusal, is
+one line and exit status 1.
 """
 from __future__ import annotations
 
@@ -118,8 +120,9 @@ def claim_cmd(ctx: click.Context, seat: str, take_over: bool) -> None:
 
     Runs only from an interactive Claude session (not a claude -p child), never for a seat held by an ancestor of
     this process, and never from a plain shell. The identity this session held before is closed: an ephemeral ends,
-    a seat is released. A seat nobody holds is started rather than taken over, which a data-scoped credential (a
-    Claude Desktop session's) may do; taking over a held seat needs the tenant credential.
+    a seat is released. A seat that nobody holds, whose holder is gone (or lapsed on another host past its
+    reservation), or that this session already holds is started rather than taken over, which a data-scoped credential
+    (a Claude Desktop session's) may do; taking over any other seat needs the tenant credential.
     """
     from nexus.identity import ops  # noqa: PLC0415
 
@@ -151,7 +154,8 @@ def renew_cmd(ctx: click.Context) -> None:
 def release_cmd(ctx: click.Context, seat: str) -> None:
     """Free SEAT whose holder is gone. Runs from a plain shell and binds nothing.
 
-    On the holder's host it is refused while the holder runs; for a holder on another host it is refused while the
+    It needs the tenant credential: with a data-scoped one, claim the seat from a Claude session and exit it. On the
+    holder's host it is refused while the holder runs; for a holder on another host it is refused while the
     lease is live.
     """
     from nexus.identity import ops  # noqa: PLC0415
