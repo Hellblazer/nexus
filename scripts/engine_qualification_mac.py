@@ -299,22 +299,32 @@ def explain(stage: str):
     return check
 
 
-def run_log(name: str):
-    return lambda pair: [pair.top(f"{name}.log")]
+def run_log(name: str, done: str):
+    return lambda pair: [(pair.top(f"{name}.log"), done)]
+
+
+def drills_log(pair: Pair) -> list[tuple[str, str]]:
+    return [(pair.own("drills.log"), r"^extra PASS$")]
 
 
 RUNS = {
-    "probe": Run(modules=loaded, logs=run_log("probe")),
-    "main": Run(modules=loaded_file("service"), engine=engine_loaded, logs=run_log("matrix")),
-    "cohorts": Run(modules=loaded_file("cohorts"), engine=service_file("cohorts"), logs=run_log("cohorts")),
-    "supp": Run(modules=loaded_file("supp"), engine=service_file("supp"), logs=run_log("supp")),
-    "writes": Run(modules=loaded_file("writes"), engine=service_file("writes"), logs=run_log("writes")),
-    "paused": Run(modules=loaded_file("paused"), engine=service_file("paused"), logs=run_log("paused")),
+    "probe": Run(modules=loaded, logs=run_log("probe", r"^{pair} PASS$")),
+    # The late drill is the last one matrix.py runs for a pair.
+    "main": Run(modules=loaded_file("service"), engine=engine_loaded,
+                logs=run_log("matrix", r"^passed \S*/p{index}/late[^/]*$")),
+    "cohorts": Run(modules=loaded_file("cohorts"), engine=service_file("cohorts"),
+                   logs=run_log("cohorts", r"^cohort passed {index} ")),
+    # supp.py prints no pair.
+    "supp": Run(modules=loaded_file("supp"), engine=service_file("supp"),
+                logs=run_log("supp", r"^unknown \+ dangling PASS$")),
+    "writes": Run(modules=loaded_file("writes"), engine=service_file("writes"),
+                  logs=run_log("writes", r"^{pair} ping \d+$")),
+    "paused": Run(modules=loaded_file("paused"), engine=service_file("paused"),
+                  logs=run_log("paused", r"^AUTO PASS \S*/p{index}/auto[^/]*$")),
     # startup.py and sibling.py boot no engine and leave no log of their own.
     "startup": Run(modules=loaded_file("startup")),
     "sibling": Run(modules=loaded_file("sibling")),
-    "drills": Run(modules=loaded_file("drills"), engine=service_file("drills"),
-                  logs=lambda pair: [pair.own("drills.log")]),
+    "drills": Run(modules=loaded_file("drills"), engine=service_file("drills"), logs=drills_log),
 }
 
 LAYOUT = Layout(

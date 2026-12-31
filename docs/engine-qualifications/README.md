@@ -250,7 +250,8 @@ read in their 1.0.5 harness's layout, which has to prove the same claims:
 
 In both, every run that booted an engine or a server also has to name its
 engine and its loaded modules, in `<run>-service.json` and `<run>-loaded.json`
-beside the pair's other files. A claim the harness records nothing for has to
+beside the pair's other files, and its log has to say the pair's run
+completed. A claim the harness records nothing for has to
 be supplied under the linux file name (`exit.log`, `busy.log` and so on).
 There the checker lists every gap instead of stopping at the first.
 

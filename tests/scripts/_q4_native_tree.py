@@ -59,6 +59,21 @@ ENGINES[MAC] = sha(b"the mac-arm64 engine")
 ENGINES[WINDOWS] = sha(engine_archive()[0])
 
 
+STAMP = "Thu Dec 31 08:00:00 2026"
+
+
+def run_line(name: str, index: int, version: str) -> str:
+    """The line the harness's run log prints when a pair's run is complete."""
+    key, out = version.replace("/", "-"), f"/Volumes/q/live/p{index}"
+    return {
+        "probe": f"{version} PASS", "matrix": f"passed {out}/latem1n2", "cohorts": f"cohort passed {index} 46000",
+        "supp": "unknown + dangling PASS", "writes": f"{version} ping 1", "paused": f"AUTO PASS {out}/autoq7r8",
+        "database": f"{STAMP} {key} database complete", "service": f"{STAMP} {key} svc2 complete",
+        "startup": f"{key} passed", "backup1": f"{key} restored", "hs1": f"{STAMP} {key} hs1 complete",
+        "ws1": f"{STAMP} {key} ws1 complete", "ss1": f"{STAMP} {key} ss1 complete",
+    }[name] + "\n"
+
+
 def dumps(value: object) -> str:
     return json.dumps(value, indent=1) + "\n"
 
@@ -98,7 +113,7 @@ class NativeTree(Tree):
         self.write(f"{arch}/audit-move.log", fixture("audit-move.log"))
         self.write(f"{arch}/ci-checks.json", fixture("ci-checks.json"))
         for name in MAC_LOGS if arch == MAC else WINDOWS_LOGS:
-            self.write(f"{arch}/{name}.log", "passed\n")
+            self.write(f"{arch}/{name}.log", "".join(run_line(name, i, v) for i, v in enumerate(pg.PAIRS)))
         self.write(f"release-{RELEASE}.json", json.dumps({"tag": TAG, "id": RELEASE_ID, "assets": assets}))
         self.doc: dict = {
             "tag": TAG, "commit": COMMIT, "draft": RELEASE_ID, "release_id": RELEASE_ID, "assets": assets,
@@ -156,7 +171,7 @@ class NativeTree(Tree):
             self.write(self.pair_path(pair, name), text)
 
         self._drills(version, loaded, MAC_DRILLS)
-        put("drills.log", "passed\n")
+        put("drills.log", "extra PASS\n")
         put("database.txt",
             f"{full}|{vector}|2.0|1.6|7725480859629205303|/x/live/db|on|C\n"
             f"PostgreSQL {full} on aarch64-apple-darwin27.0.0, 64-bit\n"
@@ -337,8 +352,8 @@ class NativeTree(Tree):
                 "before_release": report("3"), "held": "1", "move_pending": "1", "no_call": True,
                 "commit": "2026-12-31 08:17:29-08", "after_exit": report("4"), "final": done, "replay": done,
                 "boundaries": "5|4|4", "writes": "4|4"}}))
-        self.write(f"{self.arch}/pause/{key}-pause.log", "PAUSED PASS\n")
-        self.write(f"{self.arch}/{key}-worker.log", "boot passed\nunknown passed\n")
+        self.write(f"{self.arch}/pause/{key}-pause.log", f"PAUSED PASS {key}\n")
+        self.write(f"{self.arch}/{key}-worker.log", f"boot passed\nunknown passed\n{STAMP} {key} extra19 complete\n")
         for name, content in (
             ("startup.json", {"pid_matches": [f"{i}|{1000 + i}|{1000 + i}" for i in range(1, 101)]}),
             ("backup1.json", {"verify": "backup successfully verified", "before": {"manifest": "m"},
@@ -353,7 +368,7 @@ class NativeTree(Tree):
             self.write(f"{self.arch}/{name}", COMPATIBLE)
 
         self._drills(version, loaded, WINDOWS_DRILLS)
-        self.write(self.pair_path(pair, "drills.log"), "passed\n")
+        self.write(self.pair_path(pair, "drills.log"), "extra PASS\n")
         for stage, _ in STAGE_PHASES:
             self.write(self.pair_path(pair, f"baseline-{stage}.exact"), oracle + "\n")
         service = dumps({"engine": engine, "version": RELEASE})

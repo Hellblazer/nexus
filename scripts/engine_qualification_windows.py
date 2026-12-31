@@ -400,22 +400,28 @@ def booted(name: str):
     return check
 
 
-def run_log(*names: str):
-    return lambda pair: [pair.top(name.format(key=pair.key)) for name in names]
+def run_log(name: str, done: str):
+    return lambda pair: [(pair.top(name.replace("{key}", pair.key)), done)]
+
+
+def drills_log(pair: Pair) -> list[tuple[str, str]]:
+    return [(pair.own("drills.log"), r"^extra PASS$")]
 
 
 RUNS = {
-    "database": Run(modules=loaded, logs=run_log("database.log")),
-    "service": Run(modules=loaded_file("service"), engine=engine_loaded, logs=run_log("service.log")),
-    "startup": Run(modules=loaded_file("startup"), logs=run_log("startup.log")),
-    "backup": Run(modules=loaded_file("backup"), logs=run_log("backup1.log")),
-    "hs1": Run(modules=loaded_file("hs1"), engine=booted("hs1"), logs=run_log("hs1.log")),
-    "ws1": Run(modules=loaded_file("ws1"), engine=booted("ws1"), logs=run_log("ws1.log")),
-    "ss1": Run(modules=loaded_file("ss1"), engine=booted("ss1"), logs=run_log("ss1.log")),
-    "pause": Run(modules=loaded_file("pause"), engine=booted("pause"), logs=run_log("pause/{key}-pause.log")),
-    "extra19": Run(modules=loaded_file("extra19"), engine=service_file("extra19"), logs=run_log("{key}-worker.log")),
-    "drills": Run(modules=loaded_file("drills"), engine=service_file("drills"),
-                  logs=lambda pair: [pair.own("drills.log")]),
+    "database": Run(modules=loaded, logs=run_log("database.log", r" {key} database complete$")),
+    "service": Run(modules=loaded_file("service"), engine=engine_loaded,
+                   logs=run_log("service.log", r" {key} svc2 complete$")),
+    "startup": Run(modules=loaded_file("startup"), logs=run_log("startup.log", r"^{key} passed$")),
+    "backup": Run(modules=loaded_file("backup"), logs=run_log("backup1.log", r"^{key} restored$")),
+    "hs1": Run(modules=loaded_file("hs1"), engine=booted("hs1"), logs=run_log("hs1.log", r" {key} hs1 complete$")),
+    "ws1": Run(modules=loaded_file("ws1"), engine=booted("ws1"), logs=run_log("ws1.log", r" {key} ws1 complete$")),
+    "ss1": Run(modules=loaded_file("ss1"), engine=booted("ss1"), logs=run_log("ss1.log", r" {key} ss1 complete$")),
+    "pause": Run(modules=loaded_file("pause"), engine=booted("pause"),
+                 logs=run_log("pause/{key}-pause.log", r"^PAUSED PASS {key}$")),
+    "extra19": Run(modules=loaded_file("extra19"), engine=service_file("extra19"),
+                   logs=run_log("{key}-worker.log", r" {key} extra19 complete$")),
+    "drills": Run(modules=loaded_file("drills"), engine=service_file("drills"), logs=drills_log),
 }
 
 LAYOUT = Layout(

@@ -8,7 +8,7 @@ A claim keeps the name of the linux-arm64 file that carries it (``late.log``, ``
 gives each name its checks: what in the native harness's files bears the claim, and, for what that harness
 records nothing for, the linux-named file in the pair's directory, held to the linux rules. Every check names
 the run that wrote its files; a run must record the engine it booted (engine digest and release), if it booted
-one, the module digests measured in it, and logs without a failure line.
+one, the module digests measured in it, and logs without a failure line that report the pair's run complete.
 
 Unlike the linux path, this one does not stop at the first refusal: it collects every gap of a platform.
 """
@@ -69,6 +69,14 @@ class Pair:
     def top(self, name: str) -> str:
         return f"{self.arch}/{name}"
 
+    def done(self, relative: str, line: str) -> None:
+        """``relative`` is free of failures and has the pair's completion line: a regex that may name the pair
+        as ``{key}`` (17.12-0.8.7), ``{pair}`` (17.12/0.8.7) or ``{index}`` (its place in the matrix)."""
+        version = f"{self.row.version}/{self.row.vector}"
+        wanted = line.replace("{key}", re.escape(self.key)).replace("{pair}", re.escape(version))
+        wanted = wanted.replace("{index}", str(pg.PAIRS.index(version)))
+        files.has_line(relative, self.clean(relative), wanted, "this pair's completion line")
+
     def read(self, relative: str) -> str:
         return self.evidence.read(relative)
 
@@ -107,11 +115,12 @@ Check = Callable[[Pair], list[str]]  # returns the files the claim was read from
 
 @dataclass(frozen=True)
 class Run:
-    """One process set of a harness: what proves its engine and modules, and the logs it left."""
+    """One process set of a harness: what proves its engine and modules, and its logs, each with the line
+    (``Pair.done``) that reports the pair's run complete."""
 
     modules: Callable[[Pair], None]
     engine: Callable[[Pair], None] | None = None
-    logs: Callable[[Pair], list[str]] = lambda pair: []
+    logs: Callable[[Pair], list[tuple[str, str]]] = lambda pair: []
 
 
 @dataclass(frozen=True)
@@ -219,7 +228,7 @@ class Platform:
             self.attempt(where, lambda: definition.modules(pair))
             if definition.engine is not None:
                 self.attempt(where, lambda: definition.engine(pair))
-            self.attempt(where, lambda: [pair.clean(log) for log in definition.logs(pair)])
+            self.attempt(where, lambda: [pair.done(log, line) for log, line in definition.logs(pair)])
 
         references = 0
         for area, members in areas.items():

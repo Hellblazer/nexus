@@ -210,6 +210,31 @@ def test_a_reference_with_another_digest_is_refused(tmp_path, arch):
     assert "database: digest mismatch" in refusal(tree)
 
 
+# A run log that has no failure line but never says this pair's run finished.
+UNFINISHED = {
+    MAC: (("probe.log", "^17.12/0.8.7 PASS$", "probe run"), ("matrix.log", "/p0/late", "main run"),
+          ("cohorts.log", "^cohort passed 0 ", "cohorts run"), ("writes.log", "^17.12/0.8.7 ping", "writes run")),
+    WINDOWS: (("database.log", "17.12-0.8.7 database complete", "database run"),
+              ("service.log", "17.12-0.8.7 svc2 complete", "service run"),
+              ("startup.log", "^17.12-0.8.7 passed", "startup run"),
+              ("backup1.log", "^17.12-0.8.7 restored", "backup run"),
+              ("hs1.log", "17.12-0.8.7 hs1 complete", "hs1 run"),
+              ("pause/17.12-0.8.7-pause.log", "^PAUSED PASS", "pause run"),
+              ("17.12-0.8.7-worker.log", "extra19 complete", "extra19 run")),
+}
+
+
+@pytest.mark.parametrize(("arch", "log", "line", "run"), [(a, *case) for a in ARCHES for case in UNFINISHED[a]])
+def test_a_run_log_without_the_pairs_completion_line_is_refused(tmp_path, arch, log, line, run):
+    tree = NativeTree(tmp_path, arch)
+    tree.drop_lines(f"{arch}/{log}", line)
+
+    message = refusal(tree)
+
+    assert f"{arch} 17/0.8.7 {run}: " in message
+    assert "lacks this pair's completion line" in message
+
+
 # What the 1.0.5 native runs got wrong, each as one edit.
 def test_a_mac_cluster_without_data_checksums_is_refused(mac):
     mac.edit(mac.pair_path("19/1.0.0", "database.txt"), "|on|C", "|off|C")
@@ -263,7 +288,8 @@ def test_a_mac_module_outside_the_runs_bundle_is_refused(mac):
 
 
 def test_a_failure_line_in_a_native_run_log_is_refused(windows):
-    windows.edit(f"{WINDOWS}/hs1.log", "passed\n", "Traceback (most recent call last):\n")
+    windows.edit(f"{WINDOWS}/hs1.log", "17.12-0.8.7 hs1 complete\n",
+                 "17.12-0.8.7 hs1 complete\nTraceback (most recent call last):\n")
 
     assert "hs1.log reports a failure" in refusal(windows)
 
