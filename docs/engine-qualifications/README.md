@@ -250,6 +250,13 @@ are read in their 1.0.5 harness's layout:
   `startup.json`, `backup1.json` and the run logs, with a few more files per
   pair in `windows-x64/<full>-<vector>/`.
 
+On all three layouts a drill's pass line is not enough where the drill also
+prints what it read: `automatic=done seen=1` in `worker.log`; `first status
+1|0|0`, `before|0|0|t`, `after|4|4|t`, `exactly-once|4` and `service CALLs
+before old worker exit=1` in `exit.log`; and `matched <run> 5 boundaries 4
+completed 4 rows` in `sibling.log`. A line of one of these that reads anything
+else is refused.
+
 There the checker lists every gap instead of stopping at the first. A claim has
 one pass condition for all three layouts
 (`scripts/engine_qualification_claims.py`); a layout only reads its files into
@@ -305,6 +312,8 @@ Search and memory:
 - every recall record carries `"queries": 12` and recall 1, windows
   `supplement/ss2-<dir>.json` (the selective threshold case of each mode)
   included;
+- mac's `<stage>-strict_order-all.plan` and `-filtered.plan` both use
+  `arm_probe`, the filtered one on `cohort = 2`;
 - the mac `sql-search.json` strict-order cases carry twelve `latencies` in ms,
   held to 100 ms p50, 500 ms p95 and 1000 ms p99, and `peak_bytes` with
   `"peak_source": "ri_lifetime_max_phys_footprint"`;

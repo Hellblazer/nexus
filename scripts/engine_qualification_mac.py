@@ -288,9 +288,11 @@ def cohorts(pair: Pair) -> list[str]:
 
 def explain(stage: str):
     def check(pair: Pair) -> list[str]:
-        relative = pair.own(f"{stage}-strict_order-all.plan")
-        pair.check(f"{stage}.explain", relative)
-        return [relative]
+        used = [pair.own(f"{stage}-strict_order-{case}.plan") for case in ("all", "filtered")]
+        for relative in used:
+            pair.check(f"{stage}.explain", relative)
+        files.has_line(used[1], pair.read(used[1]), r"Filter: \(cohort = 2\)", "the cohort=2 filter")
+        return used
     return check
 
 

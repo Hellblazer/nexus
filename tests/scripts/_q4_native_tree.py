@@ -250,7 +250,8 @@ class NativeTree(Tree):
         put("paused-out", late.replace("finalize PASS", "overlap returned success while paused and worker still "
                                                         "blocked"))
         put("paused-success.log", "NOTICE:  run for label late-commit is paused; resume it\n")
-        put("sibling.txt", "fixed cookie replay PASS\nfixed missing replay PASS\n")
+        put("sibling.txt", "matched 46 5 boundaries 4 completed 4 rows\nfixed cookie replay PASS\n"
+                           "matched 47 5 boundaries 4 completed 4 rows\nfixed missing replay PASS\n")
         put("startup.json", dumps({"pid_matches": [f"{i}|{1000 + i}|{1000 + i}" for i in range(1, 101)]}))
         put("supp-masked.json", dumps({"blocked": [{"id": "data-move:arm-unknown",
                                                     "what": "blocked: arm-unknown: waiting"}],
@@ -271,6 +272,9 @@ class NativeTree(Tree):
             put(f"baseline-{stage}.exact", exact[stage])
             put(f"{stage}-strict_order-all.plan",
                 "1\nLimit\n  ->  Index Scan using arm_probe on arm_search\nExecution Time: 0.2 ms\n")
+            put(f"{stage}-strict_order-filtered.plan",
+                "1\nLimit\n  ->  Index Scan using arm_probe on arm_search\n        Filter: (cohort = 2)\n"
+                "Execution Time: 0.3 ms\n")
             for mode in MODES:
                 search[f"{stage}-{mode}"] = {
                     case: {"queries": 12, "recall": 1.0, "returned": 0 if case == "empty" else 120,
@@ -304,7 +308,7 @@ class NativeTree(Tree):
             "search": at("sql-search.json", "reconnect.json", "http-search.log", "cohorts-cohort.jsonl",
                          *(f"{s}.exact" for s, _ in STAGE_PHASES),
                          *(f"baseline-{s}.exact" for s, _ in STAGE_PHASES),
-                         *(f"{s}-strict_order-all.plan" for s, _ in STAGE_PHASES)),
+                         *(f"{s}-strict_order-{c}.plan" for s, _ in STAGE_PHASES for c in ("all", "filtered"))),
         }
 
     # -- windows-x64 --------------------------------------------------------------------------------------------

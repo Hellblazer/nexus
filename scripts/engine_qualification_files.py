@@ -92,6 +92,15 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "plans.txt": (r"Execution Time: ",),
 }
 
+# File name -> (how a drill's result line starts, what every such line has to read).
+RESULTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "worker.log": (("automatic=", r"automatic=done seen=1"),),
+    "exit.log": (("first status ", r"first status 1\|0\|0"), ("before|", r"before\|0\|0\|t"),
+                 ("after|", r"after\|4\|4\|t"), ("exactly-once|", r"exactly-once\|4"),
+                 ("service CALLs before old worker exit=", r"service CALLs before old worker exit=1")),
+    "sibling.log": (("matched ", r"matched \d+ 5 boundaries 4 completed 4 rows"),),
+}
+
 # The predeclared pass line of the search matrix (predeclared.json), and the arms the harness judges by it.
 PLAIN_ARMS = ("default", "off", "churned")
 ACTIVATION_ARMS = ("upgraded_default", "upgraded_off", "written_default", "written_off", "reindexed")
@@ -361,5 +370,6 @@ def check_file(name: str, where: str, text: str, row: Row, run: str) -> None:
         clean(where, text)
     for marker in MARKERS.get(name, ()):
         require(re.search(marker, text, re.M) is not None, f"{where} lacks its pass marker {marker!r}")
+    claims.result_lines(where, text, RESULTS.get(name, ()))
     if extra := CHECKS.get(name):
         extra(where, text, row, run)

@@ -691,6 +691,19 @@ def test_each_pass_line_is_needed(tree: Tree, stage: str, name: str, line: str) 
     _refused(tree, "17/0.8.7")
 
 
+# A drill's pass line beside a result line that says otherwise (nexus-qouqu.1.24).
+@pytest.mark.parametrize(("stage", "name", "old", "new"), [
+    ("baseline", "worker.log", "automatic=done seen=1", "automatic=fail:boom seen=0"),
+    ("exit", "exit.log", "first status 1|0|0", "first status 0|1|0"),
+    ("exit", "exit.log", "after|4|4|t", "after|3|3|f"),
+    ("supplement", "sibling.log", "boundaries 4 completed 4 rows", "boundaries 4 completed 3 rows"),
+])
+def test_a_pass_line_beside_another_result_is_refused(tree: Tree, stage: str, name: str, old: str, new: str) -> None:
+    tree.edit(tree.rel("17/0.8.7", stage, name), old, new)
+
+    _refused(tree, "beside its pass line")
+
+
 def test_the_audit_move_log_needs_its_answer_and_compatibility_lines(tree: Tree) -> None:
     for line in (r"^42$", r"Clusters are compatible"):
         fresh = Tree(tree.root / "copy" / str(len(line)))

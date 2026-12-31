@@ -307,6 +307,23 @@ MAC_CASES: list[Case] = [
     ("plan-index", drop("p:initial-strict_order-all.plan", "arm_probe"), "initial.explain", "lacks"),
     ("changed-plan", drop("p:changed-strict_order-all.plan", "arm_probe"), "changed.explain", "lacks"),
     ("rebuilt-plan", drop("p:rebuilt-strict_order-all.plan", "Execution Time"), "rebuilt.explain", "lacks"),
+    *((f"{stage}-filtered-index", drop(f"p:{stage}-strict_order-filtered.plan", "arm_probe"), f"{stage}.explain",
+       "lacks") for stage in ("initial", "changed", "rebuilt")),
+    ("filtered-plan", drop("p:initial-strict_order-filtered.plan", "cohort = 2"), "initial.explain",
+     "lacks the cohort=2 filter"),
+    ("auto-result", sub("p:worker.log", "automatic=done seen=1", "automatic=fail:boom seen=0"), "worker.log",
+     "reports 'automatic=fail:boom seen=0'"),
+    ("auto-unretried", sub("p:worker.log", "automatic=done seen=1", "automatic=done seen=0"), "worker.log",
+     "beside its pass line"),
+    ("auto-unprinted", drop("p:worker.log", "^automatic="), "worker.log", "lacks its 'automatic=' result line"),
+    ("exit-status", sub("p:exit.log", "first status 1|0|0", "first status 0|1|0"), "exit.log",
+     "reports 'first status 0|1|0'"),
+    ("exit-before", sub("p:exit.log", "before|0|0|t", "before|1|1|t"), "exit.log", "reports 'before|1|1|t'"),
+    ("exit-after", sub("p:exit.log", "after|4|4|t", "after|4|4|f"), "exit.log", "reports 'after|4|4|f'"),
+    ("exit-twice", add("p:exit.log", "exactly-once|5"), "exit.log", "reports 'exactly-once|5'"),
+    ("exit-calls", add("p:exit.log", "service CALLs before old worker exit=2"), "exit.log", "exit=2"),
+    ("sibling-matched", sub("p:sibling.txt", "matched 46 5 boundaries 4 completed 4", "matched 46 5 boundaries 4 "
+     "completed 3"), "sibling.log", "completed 3"),
     ("cell-memory-source", cell_edit(lambda cell: cell["off"].update(backend_peak_source="ps")), "cell.json",
      "not the lifetime peak"),
     ("cell-plans", write("c:plans.txt", "nothing\n"), "plans.txt", "lacks"),
@@ -329,6 +346,8 @@ def unlisted(path: str, name: str) -> Edit:
 
 
 WINDOWS_CASES: list[Case] = [
+    ("exit-status", sub("p:exit.log", "first status 1|0|0", "first status 0|1|0"), "exit.log",
+     "reports 'first status 0|1|0'"),
     *run_cases(("service", "startup", "backup", "hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills"),
                ("hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")),
     *align_cases("\\", ".dll"),

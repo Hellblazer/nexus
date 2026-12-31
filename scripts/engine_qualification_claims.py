@@ -302,6 +302,17 @@ LATE = tuple(LateRow(pending, (count,) * 4)
              for pending, count in ((True, "0"), (True, "3"), (True, "4"), (False, "4"), (False, "4")))
 
 
+def result_lines(where: str, text: str, results: Sequence[tuple[str, str]]) -> None:
+    """The lines a drill prints its results on: each is there and every one of it reads as passed. A pass line
+    beside another value proves nothing; an assertion that printed it may not have run."""
+    for start, required in results:
+        found = [line for line in text.splitlines() if line.startswith(start)]
+        require(bool(found), f"{where} lacks its {start.strip()!r} result line")
+        for line in found:
+            require(re.fullmatch(required, line) is not None,
+                    f"{where} reports {line[:120]!r} beside its pass line")
+
+
 def late_rows(where: str, rows: Sequence[LateRow]) -> None:
     require(tuple(rows) == LATE, f"{where} late-commit rows differ from the passing sequence")
 
