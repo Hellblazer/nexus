@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The evidence checker reads the native mac-arm64 and windows-x64 harness layouts (nexus-qouqu.1.21, RDR-272).
 
-Each claim the linux-arm64 layout proves has to be borne by a file of the native layout; what a native harness
-records nothing for is refused and listed.
+Each claim the linux-arm64 layout proves has to be borne by a file of the native layout, and one that is not is
+refused and listed; ``not_checked`` names what the checker does not attempt.
 """
 from __future__ import annotations
 
@@ -11,7 +11,16 @@ import json
 import pytest
 
 import engine_qualification_evidence as contents
-from tests.scripts._q4_native_tree import MAC, WINDOWS, NativeTree
+from tests.scripts._q4_native_tree import (
+    MAC,
+    MAC_LOGS,
+    WINDOWS,
+    WINDOWS_LOGS,
+    NativeTree,
+    engine_archive,
+    mixed_record,
+)
+from tests.scripts._q4_tree import sha
 
 ARCHES = (MAC, WINDOWS)
 
@@ -61,7 +70,6 @@ MISSING = {
         ("sibling.txt", "recovery sibling.log"),
         ("startup.json", "recovery unknown.log"),
         ("tenant.json", "service contracts.log"),
-        ("contracts.log", "service contracts.log"),
         ("cohorts-cohort.jsonl", "search cohort.log"),
         ("sql-search.json", "search cases.log"),
         ("recovery.json", "database backup.log"),
@@ -72,7 +80,7 @@ MISSING = {
         ("baseline-initial.exact", "search cases.log"),
         ("writes-loaded.json", "writes run"),
         ("cohorts-service.json", "cohorts run"),
-        ("service-loaded.json", "main run"),
+        ("main-loaded.json", "main run"),
     ),
     WINDOWS: (
         ("exit.log", "recovery exit.log"),
@@ -102,6 +110,7 @@ def test_a_missing_stage_file_is_refused(tmp_path, arch, name, named):
     ("supplement/ws1-19.0-1.0.0.json", "recovery late.log"),
     ("supplement/hs1-19.0-1.0.0.json", "service pool.log"),
     ("supplement/ss1-19.0-1.0.0.json", "search supplement.log"),
+    ("supplement/ss2-19.0-1.0.0.json", "search supplement.log"),
     ("pause/pause1-19.0-1.0.0.json", "recovery pause.log"),
     ("19.0-1.0.0-worker.log", "recovery unknown.log"),
     ("19.0-1.0.0.json", "database recovery.log"),
@@ -147,14 +156,18 @@ def test_another_module_digest_is_refused(tmp_path, arch, file, where):
     (MAC, "{pair}/engine-mapped.txt", "service engine.loaded"),
     (MAC, "{pair}/supp-service.json", "supp run"),
     (WINDOWS, "19.0-1.0.0.json", "service engine.loaded"),
-    (WINDOWS, "supplement/ws1-19.0-1.0.0.json", "ws1 run"),
-    (WINDOWS, "pause/pause1-19.0-1.0.0.json", "pause run"),
+    (WINDOWS, "{pair}/ws1-service.json", "ws1 run"),
+    (WINDOWS, "{pair}/pause-service.json", "pause run"),
     (WINDOWS, "{pair}/drills-service.json", "drills run"),
 ])
 def test_another_engine_is_refused(tmp_path, arch, file, where):
     tree = NativeTree(tmp_path, arch)
     path = (tree.pair_path("19/1.0.0", file.split("/")[1]) if file.startswith("{pair}") else f"{arch}/{file}")
-    tree.edit(path, tree.doc[arch]["19/1.0.0"]["engine"], "sha256:" + "0" * 64)
+    """A run's service record names the running executable; the report and the mac records, the asset."""
+    text = (tree.root / path).read_text()
+    engine = tree.doc[arch]["19/1.0.0"]["engine"]
+    booted = engine if engine in text else "sha256:" + sha(engine_archive()[1])
+    tree.edit(path, booted, "sha256:" + "0" * 64)
 
     message = refusal(tree)
 
@@ -210,29 +223,37 @@ def test_a_reference_with_another_digest_is_refused(tmp_path, arch):
     assert "database: digest mismatch" in refusal(tree)
 
 
-# A run log that has no failure line but never says this pair's run finished.
-UNFINISHED = {
-    MAC: (("probe.log", "^17.12/0.8.7 PASS$", "probe run"), ("matrix.log", "/p0/late", "main run"),
-          ("cohorts.log", "^cohort passed 0 ", "cohorts run"), ("writes.log", "^17.12/0.8.7 ping", "writes run")),
-    WINDOWS: (("database.log", "17.12-0.8.7 database complete", "database run"),
-              ("service.log", "17.12-0.8.7 svc2 complete", "service run"),
-              ("startup.log", "^17.12-0.8.7 passed", "startup run"),
-              ("backup1.log", "^17.12-0.8.7 restored", "backup run"),
-              ("hs1.log", "17.12-0.8.7 hs1 complete", "hs1 run"),
-              ("pause/17.12-0.8.7-pause.log", "^PAUSED PASS", "pause run"),
-              ("17.12-0.8.7-worker.log", "extra19 complete", "extra19 run")),
+# run -> its log, for every run of each harness that leaves one.
+LOGS = {
+    MAC: {run: f"{log}.log" for run, log in MAC_LOGS.items()},
+    WINDOWS: {**{run: f"{log}.log" for run, log in WINDOWS_LOGS.items()},
+              "pause": "pause/17.12-0.8.7-pause.log", "extra19": "17.12-0.8.7-worker.log"},
 }
 
 
-@pytest.mark.parametrize(("arch", "log", "line", "run"), [(a, *case) for a in ARCHES for case in UNFINISHED[a]])
-def test_a_run_log_without_the_pairs_completion_line_is_refused(tmp_path, arch, log, line, run):
+@pytest.mark.parametrize(("arch", "run"), [(arch, run) for arch in ARCHES for run in LOGS[arch]])
+def test_a_run_log_without_the_pairs_completion_line_is_refused(tmp_path, arch, run):
     tree = NativeTree(tmp_path, arch)
-    tree.drop_lines(f"{arch}/{log}", line)
+    tree.drop_lines(f"{arch}/{LOGS[arch][run]}", f"^{run} complete 17.12/0.8.7$")
 
     message = refusal(tree)
 
-    assert f"{arch} 17/0.8.7 {run}: " in message
-    assert "lacks this pair's completion line" in message
+    assert f"{arch} 17/0.8.7 {run} run: " in message
+    assert f"lacks this pair's completion line '{run} complete 17.12/0.8.7'" in message
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_drills_log_names_its_pair(tmp_path, arch):
+    """Linux's own drill line; another pair's, or a bare one, says nothing about this pair."""
+    tree = NativeTree(tmp_path, arch)
+    path = tree.pair_path("17/0.8.7", "drills.log")
+    tree.write(path, "extra PASS\nextra PASS 17.12/1.0.0\n")
+    tree.pin()
+
+    message = refusal(tree)
+
+    assert f"{arch} 17/0.8.7 drills run: " in message
+    assert "lacks this pair's completion line 'extra PASS 17.12/0.8.7'" in message
 
 
 # What the 1.0.5 native runs got wrong, each as one edit.
@@ -265,7 +286,8 @@ def test_an_unfiltered_listing_is_what_answers_the_unknown_module_check(tmp_path
     mac, windows = NativeTree(tmp_path / "mac", MAC), NativeTree(tmp_path / "windows", WINDOWS)
     mac.edit_json(mac.pair_path("19/1.0.0", "modules.json"),
                   lambda doc: doc.update(mapped=[line for line in doc["mapped"] if "dyld" not in line]))
-    windows.edit_json(f"{WINDOWS}/19.0-1.0.0.json", lambda doc: doc["modules"]["paths"].pop("ntdll"))
+    windows.edit_json(f"{WINDOWS}/19.0-1.0.0.json", lambda doc: doc["modules"].update(
+        mapped=[path for path in doc["modules"]["mapped"] if "ntdll" not in path]))
 
     for tree, arch in ((mac, MAC), (windows, WINDOWS)):
         (line,) = check(tree)["examined_nothing"]
@@ -288,10 +310,29 @@ def test_a_mac_module_outside_the_runs_bundle_is_refused(mac):
 
 
 def test_a_failure_line_in_a_native_run_log_is_refused(windows):
-    windows.edit(f"{WINDOWS}/hs1.log", "17.12-0.8.7 hs1 complete\n",
-                 "17.12-0.8.7 hs1 complete\nTraceback (most recent call last):\n")
+    windows.edit(f"{WINDOWS}/hs1.log", "hs1 complete 17.12/0.8.7\n",
+                 "hs1 complete 17.12/0.8.7\nTraceback (most recent call last):\n")
 
     assert "hs1.log reports a failure" in refusal(windows)
+
+
+@pytest.mark.parametrize("content", [None, b"not the released archive"], ids=["missing", "other-bytes"])
+def test_a_windows_engine_asset_that_is_not_the_releases_is_refused(windows, content):
+    """The booted executable's digest is read from the asset, so the asset has to be the release's."""
+    (archive,) = (windows.root / WINDOWS / "assets").glob("nexus-service-*")
+    archive.unlink() if content is None else archive.write_bytes(content)
+
+    assert "is missing or not the release's" in refusal(windows)
+
+
+def test_a_bare_assert_in_a_windows_task_is_refused(windows):
+    """``str(AssertionError())`` is empty, so the failure key reads as passed; the log still shows the traceback."""
+    windows.edit(f"{WINDOWS}/19.0-1.0.0-worker.log", "engine_late passed\n",
+                 "Traceback (most recent call last):\n  assert rec['after'][2:]==['4']*5\nAssertionError\n")
+
+    message = refusal(windows)
+
+    assert "19.0-1.0.0-worker.log reports a failure" in message
 
 
 def test_a_windows_search_matrix_extra_is_checked_against_its_engine_asset(windows):
@@ -327,5 +368,84 @@ def test_checksums_off_on_windows_is_a_database_gap_only(windows):
 
     message = refusal(windows)
 
-    assert "database database.log" in message and "data checksums are not on" in message
+    assert "database database.log" in message and "data checksums are off, not on" in message
     assert "modules.log" not in message
+
+
+# The driver's own rules: what holds a row, its references and the platform together (code review of 2fd3bede3a).
+def row_change(tree: NativeTree, change) -> str:
+    change(tree.doc[tree.arch]["19/1.0.0"])
+    tree.save()
+    return refusal(tree)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize(("change", "said"), [
+    (lambda row: row.update(result="fail"), "result is 'fail'"),
+    (lambda row: row.update(engine="sha256:" + "0" * 64), "used different engine bytes"),
+    (lambda row: row["loaded"].pop("vector"), "incomplete runtime probes"),
+    (lambda row: row.update(inventory=None), "a pass needs a signed inventory"),
+    (lambda row: row["matrix"].update(oracle_hnsw_scans=99), "the matrix summary differs from its cell"),
+], ids=["result", "engine", "loaded", "inventory", "matrix"])
+def test_a_native_row_is_held_to_the_row_claims(tmp_path, arch, change, said):
+    message = row_change(NativeTree(tmp_path, arch), change)
+
+    assert f"{arch} 19/1.0.0" in message and said in message
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_a_row_that_leaves_out_a_file_its_claims_read_is_refused(tmp_path, arch):
+    def change(row):
+        row["evidence"]["recovery"] = " ; ".join(row["evidence"]["recovery"].split(" ; ")[1:])
+
+    assert "the references are missing" in row_change(NativeTree(tmp_path, arch), change)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_a_reference_that_is_not_a_file_with_a_digest_is_refused(tmp_path, arch):
+    def change(row):
+        row["evidence"]["search"] += " ; the run looked fine"
+
+    assert "not a file reference with a digest" in row_change(NativeTree(tmp_path, arch), change)
+
+
+def test_pairs_whose_ordered_results_differ_are_refused(tmp_path):
+    mac, windows = NativeTree(tmp_path / "mac", MAC), NativeTree(tmp_path / "windows", WINDOWS)
+    mac.edit(mac.pair_path("19/1.0.0", "http-search.log"), '"ordered": "e2', '"ordered": "f2')
+    windows.edit_json(f"{WINDOWS}/19.0-1.0.0.json", lambda doc: doc["service"]["serving"].update(ordered="f" * 64))
+
+    for tree, arch in ((mac, MAC), (windows, WINDOWS)):
+        assert f"{arch}: the pairs' ordered results differ" in refusal(tree)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_two_pairs_listing_one_bundle_are_refused(tmp_path, arch):
+    """A listing copied from another pair's backend names that pair's bundle."""
+    tree = NativeTree(tmp_path, arch)
+    theirs, ours = tree.key("17/0.8.7"), tree.key("17/1.0.0")
+    path = tree.root / tree.pair_path("17/1.0.0", "align.log")
+    path.write_text(path.read_text().replace(ours, theirs))
+    tree.pin()
+
+    assert "map the same bundle" in refusal(tree)
+
+
+def test_a_record_of_linux_and_a_native_platform_passes_with_cells_per_platform(tmp_path):
+    tree = mixed_record(tmp_path / "root", tmp_path / "scratch")
+
+    summary = contents.verify(tree.manifest, tree.root)
+
+    assert sorted(summary["platforms"]) == ["linux-arm64", MAC]
+    assert summary["pairs"] == 6
+
+
+def test_a_native_platform_of_a_mixed_record_reads_its_own_cells(tmp_path):
+    tree = mixed_record(tmp_path / "root", tmp_path / "scratch")
+    path = f"hnsw-matrix/results/{MAC}/cell-19.0-1.0.0/plans.txt"
+    (tree.root / path).unlink()
+    tree.pin()
+
+    with pytest.raises(SystemExit) as caught:
+        contents.verify(tree.manifest, tree.root)
+
+    assert f"{MAC} 19/1.0.0 search plans.txt" in str(caught.value)

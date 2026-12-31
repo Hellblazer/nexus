@@ -1,28 +1,34 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: release
-# guards: nexus-qouqu.1.21, RDR-272; scripts/engine_qualification_evidence.py
+# guards: nexus-qouqu.1.21, nexus-qouqu.1.24, RDR-272; scripts/engine_qualification_evidence.py
 # class: U
 """Read a native platform's evidence layout for the claims the linux-arm64 layout proves (RDR-272).
 
 A claim keeps the name of the linux-arm64 file that carries it (``late.log``, ``cases.log``, ...). A layout
 gives each name its checks: what in the native harness's files bears the claim, and, for what that harness
-records nothing for, the linux-named file in the pair's directory, held to the linux rules. Every check names
-the run that wrote its files; a run must record the engine it booted (engine digest and release), if it booted
-one, the module digests measured in it, and logs without a failure line that report the pair's run complete.
+records only part of or nothing for, the linux-named file in the pair's directory, held to the linux rules
+(``align.log`` and ``audit-move.log`` without their pgaudit half, which is claimed on linux alone). The
+pass conditions are ``engine_qualification_claims``'s; a layout only reads its files into their facts.
+
+Every check names the run that wrote its files. A run must record the module digests it measured in a backend
+of its own, the engine it booted (executable digest and release, read from that process), if it booted one, and
+logs without a failure line that say this pair's run completed.
 
 Unlike the linux path, this one does not stop at the first refusal: it collects every gap of a platform.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Protocol
 
 import pg_candidate_manifest as pg
 
+import engine_qualification_claims as claims
 import engine_qualification_files as files
 from engine_qualification import _unique, require
 
@@ -31,6 +37,9 @@ CASES = ("sparse", "filtered", "threshold", "empty")
 NOT_CHECKED = (
     "native layouts: a result file a harness writes after its own assertions is taken as their pass record",
     "native layouts: no stage status files exist; each claim is read from its own file and its run's log",
+    "native layouts: that the server preloaded pg_background is taken from the harness",
+    "native layouts: the statements a harness ran (the sparse case's included) are not compared with linux's",
+    "native layouts: the pgaudit AUDIT lines of align.log and audit-move.log are claimed on linux only",
 )
 EXACT_STAGES = ("initial", "changed", "rebuilt")
 
@@ -52,12 +61,19 @@ class Pair:
     row: files.Row
     directory: str  # the pair's own directory
     cells: str  # the pair's matrix cell directory
+    layout: Layout
     ordered: str = ""
     assets: dict[str, str] = field(default_factory=dict)
+    backends: dict[str, object] = field(default_factory=dict)  # run -> the backend it measured
+    bundles: set[str] = field(default_factory=set)  # every bundle directory the pair's listings map from
 
     @property
     def key(self) -> str:
         return f"{self.row.version}-{self.row.vector}"
+
+    @property
+    def name(self) -> str:
+        return f"{self.row.version}/{self.row.vector}"
 
     @property
     def nineteen(self) -> bool:
@@ -68,14 +84,6 @@ class Pair:
 
     def top(self, name: str) -> str:
         return f"{self.arch}/{name}"
-
-    def done(self, relative: str, line: str) -> None:
-        """``relative`` is free of failures and has the pair's completion line: a regex that may name the pair
-        as ``{key}`` (17.12-0.8.7), ``{pair}`` (17.12/0.8.7) or ``{index}`` (its place in the matrix)."""
-        version = f"{self.row.version}/{self.row.vector}"
-        wanted = line.replace("{key}", re.escape(self.key)).replace("{pair}", re.escape(version))
-        wanted = wanted.replace("{index}", str(pg.PAIRS.index(version)))
-        files.has_line(relative, self.clean(relative), wanted, "this pair's completion line")
 
     def read(self, relative: str) -> str:
         return self.evidence.read(relative)
@@ -101,13 +109,27 @@ class Pair:
         require(len(found) == 1, f"{self.directory}/{pattern} names {len(found)} listed files, not one")
         return found[0]
 
-    def modules(self, where: str, measured: object) -> None:
-        require(measured == self.row.loaded, f"{where} differs from the recorded module digests")
+    def listing(self, where: str, lines: Sequence[str]) -> tuple[tuple[str, ...], frozenset[int]]:
+        """The paths a mapping listing names, and the processes its lines name; every line has to be one."""
+        paths, pids = [], set()
+        for line in lines:
+            found = self.layout.listed(line)
+            require(found is not None, f"{where}: not a mapped file: {line[:120]}")
+            paths.append(found[0])
+            if found[1] is not None:
+                pids.add(found[1])
+        return tuple(paths), frozenset(pids)
 
-    def engine(self, where: str, record: dict) -> None:
-        require(record.get("engine") == self.row.engine, f"{where} booted another engine")
-        # A record without a version names its release by the engine's digest, which is the release's asset.
-        require(record.get("version") in (None, self.row.release), f"{where} is not release {self.row.release}")
+    def mapped(self, where: str, paths: Sequence[str], anchor: str, required: Sequence[str]) -> str:
+        """Hold a listing to the mapping predicate; the bundle is where ``anchor`` is mapped from. Returns it."""
+        rules = self.layout.rules
+        bundle = claims.bundle_of(where, paths, rules, anchor)
+        unexamined: list[str] = []
+        seen = claims.mapped_modules(where, paths, bundle, rules, set(self.row.loaded), unexamined)
+        self.row.examined_nothing.extend(f"{self.row.label} {line}" for line in unexamined)
+        claims.all_mapped(where, seen, required)
+        self.bundles.add(bundle)
+        return bundle
 
 
 Check = Callable[[Pair], list[str]]  # returns the files the claim was read from
@@ -115,41 +137,52 @@ Check = Callable[[Pair], list[str]]  # returns the files the claim was read from
 
 @dataclass(frozen=True)
 class Run:
-    """One process set of a harness: what proves its engine and modules, and its logs, each with the line
-    (``Pair.done``) that reports the pair's run complete."""
+    """One process set of a harness: what proves its modules and engine, and the log that says the pair's run
+    completed."""
 
     modules: Callable[[Pair], None]
+    log: Callable[[Pair], str]
     engine: Callable[[Pair], None] | None = None
-    logs: Callable[[Pair], list[tuple[str, str]]] = lambda pair: []
 
 
 @dataclass(frozen=True)
 class Layout:
     directory: Callable[[str, str, str], str]  # (arch, full version, vector) -> the pair's own directory
+    rules: claims.MapRules
+    listed: claims.ListingLine
+    executable: Callable[[Pair], str]  # the digest of the executable an engine boot has to run
+    probe: Callable[[Pair], object]  # the backend the probe measured
     runs: dict[str, Run]
     claims: dict[str, tuple[tuple[str | None, Check], ...]]  # claim name -> (run, check), None for no run
 
 
-def loaded_file(run: str) -> Callable[[Pair], None]:
-    """A run's measured module digests, in the form the linux harness writes them."""
+def own_record(run: str) -> Callable[[Pair], None]:
+    """A run's own measurement: ``{"pid": backend, "mapped": [listing lines], "loaded": digests}``."""
     def check(pair: Pair) -> None:
         relative = pair.own(f"{run}-loaded.json")
-        pair.modules(relative, pair.json(relative))
+        record = pair.json(relative)
+        paths, pids = pair.listing(relative, record.get("mapped", ()))
+        measured = claims.Measurement(record.get("pid"), paths, pids)
+        claims.own_backend(relative, measured, pair.backends)
+        pair.backends[run] = measured.pid
+        claims.loaded_digests(relative, record.get("loaded", {}), pair.row.loaded)
+        pair.mapped(relative, paths, "postgres", list(pair.row.loaded))
     return check
 
 
-def service_file(run: str) -> Callable[[Pair], None]:
-    """A run's engine record, ``{"engine": digest, "version": release}``."""
+def booted_run(run: str) -> Callable[[Pair], None]:
+    """A run's engine, read from the process it booted:
+    ``{"engine": executable digest, "release_version": release, "pid": engine process}``."""
     def check(pair: Pair) -> None:
         relative = pair.own(f"{run}-service.json")
         record = pair.json(relative)
-        require("version" in record, f"{relative} records no release")
-        pair.engine(relative, record)
+        boot = claims.Boot(record.get("engine"), record.get("release_version"), record.get("pid"))
+        claims.booted(relative, boot, pair.layout.executable(pair), pair.row.release)
     return check
 
 
 def own_file(name: str) -> tuple[str, Check]:
-    """A claim the harness records nothing for: the linux-named file in the pair's directory."""
+    """A claim the harness records only part of, or nothing for: the linux-named file in the pair's directory."""
     def check(pair: Pair) -> list[str]:
         pair.check(name, pair.own(name))
         return [pair.own(name)]
@@ -157,13 +190,15 @@ def own_file(name: str) -> tuple[str, Check]:
 
 
 def align_log(pair: Pair) -> list[str]:
-    """The signed audit claim: its markers, pgaudit mapped from a bundle and the loaded pg_background."""
+    """The pg_background half of the signed module claim: two backends, each with the bundle's pg_background
+    mapped, no other module mapped from elsewhere, and the recorded digest."""
     relative = pair.own("align.log")
     text = pair.clean(relative)
-    for marker in files.MARKERS["align.log"]:
-        files.has_line(relative, text, marker, f"its pass marker {marker!r}")
-    files.has_line(relative, text, r"[\\/]bundle[\\/]lib[\\/]postgresql[\\/]pgaudit\.(?:dylib|dll)",
-                   "a pgaudit mapping from the bundle")
+
+    paths = [found[0] for line in text.splitlines() if (found := pair.layout.listed(line)) is not None]
+    bundle = pair.mapped(relative, paths, "pg_background", ["pg_background"])
+    claims.worker_in_each_backend(relative, claims.sessions(text, pair.layout.listed),
+                                  bundle + pair.layout.rules.module("pg_background"))
     suffix = pg.SUFFIX[pair.arch]
     line = f"{pair.row.loaded['pg_background'].removeprefix('sha256:')}  bundle/lib/postgresql/pg_background{suffix}"
     require(line in text.splitlines(), f"{relative} lacks the recorded pg_background digest")
@@ -171,8 +206,11 @@ def align_log(pair: Pair) -> list[str]:
 
 
 def audit_move(pair: Pair) -> list[str]:
+    """pg_background answers on the upgraded cluster; the AUDIT line is linux's alone."""
     relative = pair.top("audit-move.log")
-    pair.check("audit-move.log", relative)
+    text = pair.clean(relative)
+    for marker in files.UPGRADED_WORKER:
+        files.has_line(relative, text, marker, f"its pass marker {marker!r}")
     return [relative]
 
 
@@ -186,18 +224,6 @@ def cell(name: str) -> tuple[None, Check]:
 
 def cohort(pair: Pair, where: str, runs: list) -> None:
     pair.check("cohort.log", where, "\n".join(json.dumps(run) for run in runs))
-
-
-def recalls(results: dict[str, dict], wanted: list[tuple[str, str]]) -> None:
-    """Every (mode, case) of ``wanted`` present at recall 1; all the failures in one refusal."""
-    bad = []
-    for mode, case in wanted:
-        found = results.get(mode, {}).get(case)
-        if found is None:
-            bad.append(f"no {mode} {case} case")
-        elif found.get("recall") != 1:
-            bad.append(f"{mode} {case} recall is {found.get('recall')}")
-    require(not bad, ", ".join(bad))
 
 
 class Platform:
@@ -220,6 +246,9 @@ class Platform:
         """Run every claim of a pair; returns the number of references checked."""
         label = pair.row.label
         identified: set[str] = set()
+        # A probe without a backend is refused by its own claim; the runs are then compared with each other only.
+        with contextlib.suppress(SystemExit, *files.MALFORMED):
+            pair.backends["probe"] = self.layout.probe(pair)
 
         def identify(run: str) -> None:
             identified.add(run)
@@ -228,7 +257,7 @@ class Platform:
             self.attempt(where, lambda: definition.modules(pair))
             if definition.engine is not None:
                 self.attempt(where, lambda: definition.engine(pair))
-            self.attempt(where, lambda: [pair.done(log, line) for log, line in definition.logs(pair)])
+            self.attempt(where, lambda: _completed(pair, run, definition.log(pair)))
 
         references = 0
         for area, members in areas.items():
@@ -252,6 +281,11 @@ class Platform:
             recorded["matrix"] == files.matrix_summary(json.loads(pair.read(f"{pair.cells}/cell.json"))),
             "the matrix summary differs from its cell"))
         return references
+
+
+def _completed(pair: Pair, run: str, log: str) -> None:
+    line = claims.completion(run, pair.name)
+    claims.completed_run(log, pair.clean(log), line, f"this pair's completion line {line!r}")
 
 
 def _references(pair: Pair, area: str, ref: str, expected: set[str], *, complete: bool) -> int:

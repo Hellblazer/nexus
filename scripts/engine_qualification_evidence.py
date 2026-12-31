@@ -43,6 +43,7 @@ from pathlib import Path
 import pg_candidate_manifest as pg
 
 import engine_qualification_addendum as addendum
+import engine_qualification_claims as claims
 import engine_qualification_files as files
 import engine_qualification_mac as mac
 import engine_qualification_native as native
@@ -267,7 +268,8 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
         require(entry["completed"] is True and entry["failures"] == [], f"matrix_extra {label} did not complete cleanly")
         judged = "superseded_by" not in entry  # a superseded first run keeps its record, not its budgets
         engine = manifest["assets"][engine_asset(cells[0]["host"]["arch"])]
-        files.check_cell(f"matrix_extra {label}", cells[0], engine, predeclared, judged=judged)
+        files.check_cell(f"matrix_extra {label}", cells[0], engine, predeclared, judged=judged,
+                         arch=cells[0]["host"]["arch"])
         require(not judged or entry["summary"] == files.matrix_summary(cells[0]),
                 f"matrix_extra {label} summary differs from its cell")
         for key in ("predeclared_sha256", "harness_sha256"):
@@ -367,22 +369,24 @@ def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[
 def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release: str, predeclared: frozenset[str],
                    evidence: Evidence, matrix: str) -> tuple[int, list[str], dict[str, str]]:
     """A platform in its own layout: ``(references, examined_nothing, results)``; gaps land in ``gathered``."""
-    rows, references, ordered, results, examined = manifest[arch], 0, set(), {}, []
+    rows, references, ordered, results, examined, bundles = manifest[arch], 0, set(), {}, [], {}
     for version in pg.PAIRS:
         full, vector = version.split("/")
         pair = f"{full.split('.')[0]}/{vector}"
         label, recorded = f"{arch} {pair}", rows[pair]
         gathered.attempt(label, lambda: _check_claims(label, arch, version, recorded, manifest, evidence))
-        row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared)
+        row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared, arch)
         state = native.Pair(evidence, arch, row, gathered.layout.directory(arch, full, vector),
-                            f"{matrix}/cell-{full}-{vector}", assets=manifest["assets"])
+                            f"{matrix}/cell-{full}-{vector}", gathered.layout, assets=manifest["assets"])
         done, count = gathered.attempt(label, lambda: gathered.pair(state, recorded, AREAS))
         references += count if done else 0
         ordered.add(state.ordered)
+        bundles[pair] = state.bundles
         examined += row.examined_nothing
         results[label] = recorded["result"]
     if len(ordered - {""}) > 1:
         gathered.gaps[f"{arch}: the pairs' ordered results differ"] = None
+    gathered.attempt(arch, lambda: claims.bundles_of_one_pair(arch, bundles))
     return references, examined, results
 
 
@@ -429,7 +433,7 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             pair = f"{full.split('.')[0]}/{vector}"
             label, recorded = f"{arch} {pair}", rows[pair]
             _check_claims(label, arch, version, recorded, manifest, evidence)
-            row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared)
+            row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared, arch)
             count, digest = _check_row(row, arch, recorded, runs[version], evidence, _matrix(arch, platforms))
             references += count
             ordered.add(digest)

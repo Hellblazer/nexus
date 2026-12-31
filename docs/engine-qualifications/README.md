@@ -237,9 +237,11 @@ A newer green run or a re-pinned file shows in the `addendum.json` diff only as
 a changed digest. Whoever reviews a change to that file runs the checker and
 reads `superseded_red`, `excluded` and `no_engine_binding` in its output.
 
+### The native layouts
+
 The file names, markers and formats above are those of the v1.0.4 linux-arm64
-harness, and `linux-amd64` is read the same way. The other two platforms are
-read in their 1.0.5 harness's layout, which has to prove the same claims:
+harness, and `linux-amd64` is read the same way. `mac-arm64` and `windows-x64`
+are read in their 1.0.5 harness's layout:
 
 - `mac-arm64`: each pair's files in `mac-arm64/evidence/<full>-<vector>/`
   (`17.12-0.8.7`), with the run logs in `mac-arm64/` and `lsof` lines as the
@@ -248,12 +250,104 @@ read in their 1.0.5 harness's layout, which has to prove the same claims:
   `startup.json`, `backup1.json` and the run logs, with a few more files per
   pair in `windows-x64/<full>-<vector>/`.
 
-In both, every run that booted an engine or a server also has to name its
-engine and its loaded modules, in `<run>-service.json` and `<run>-loaded.json`
-beside the pair's other files, and its log has to say the pair's run
-completed. A claim the harness records nothing for has to
-be supplied under the linux file name (`exit.log`, `busy.log` and so on).
-There the checker lists every gap instead of stopping at the first.
+There the checker lists every gap instead of stopping at the first. A claim has
+one pass condition for all three layouts
+(`scripts/engine_qualification_claims.py`); a layout only reads its files into
+the facts that condition takes. Claims a linux harness proves by printing a
+line are that line, which a native drill prints too, under the linux file name
+in the pair's directory.
+
+#### What each native harness writes
+
+`<pair>` is `17.12/0.8.7`, `17.12/1.0.0` or `19.0/1.0.0`; `<dir>` is
+`17.12-0.8.7` and so on.
+
+Per run, in the pair's directory:
+
+- `<run>-loaded.json`: `{"pid": <backend pid>, "mapped": [...], "loaded":
+  {<module>: "sha256:..."}}`, measured in one backend of that run's own server.
+  `mapped` holds every mapped file of that backend: on mac the `txt` lines of
+  `lsof -nP -p PID`, unfiltered, `/usr/lib/dyld` included; on windows the full
+  paths of the process's modules, `ntdll.dll` included. A listing without its
+  pid, a pid the probe or another run of the pair already used, or a module
+  mapped from a bundle another pair lists, is refused.
+- `<run>-service.json`: `{"engine": "sha256:<the booted executable>",
+  "release_version": "<release>", "pid": <engine pid>}`, read from the engine
+  that run booted. On windows that is `nexus-service.exe`, not the archive.
+
+| | mac runs | windows runs |
+|---|---|---|
+| both files | `cohorts`, `supp`, `writes`, `paused`, `drills` | `hs1`, `ws1`, `ss1`, `ss2`, `pause`, `extra19`, `drills` |
+| `-loaded.json` only | `main`, `startup`, `sibling` | `service`, `startup`, `backup` |
+
+The mac `main` engine is named by `engine-mapped.txt` and `service.json`, and
+the windows `service` engine by the `service` section of the pair's report. The
+probe is mac `modules.json` and the `modules` section of the windows report
+(`backend_pid`, `paths`, `mapped`, `loaded`).
+
+Each run's log, in the platform's directory, holds the whole line
+`<run> complete <pair>`; the drills' is `extra PASS <pair>` in the pair's
+`drills.log`. One pair's line never counts for another. A harness prints the
+line after its assertions.
+
+| mac run | log | windows run | log |
+|---|---|---|---|
+| `probe` | `probe.log` | `database` | `database.log` |
+| `main` | `matrix.log` | `service` | `service.log` |
+| `cohorts` | `cohorts.log` | `startup` | `startup.log` |
+| `supp` | `supp.log` | `backup` | `backup1.log` |
+| `writes` | `writes.log` | `hs1`, `ws1`, `ss1`, `ss2` | `<run>.log` |
+| `paused` | `paused.log` | `pause` | `pause/<dir>-pause.log` |
+| `startup`, `sibling` | `<run>.log` | `extra19` | `<dir>-worker.log` |
+
+Search and memory:
+
+- every recall record carries `"queries": 12` and recall 1, windows
+  `supplement/ss2-<dir>.json` (the selective threshold case of each mode)
+  included;
+- the mac `sql-search.json` strict-order cases carry twelve `latencies` in ms,
+  held to 100 ms p50, 500 ms p95 and 1000 ms p99, and `peak_bytes` with
+  `"peak_source": "ri_lifetime_max_phys_footprint"`;
+- the windows cohorts carry twelve `ms` samples, held to the same budget, and
+  `"budget_met": true`; a phase's `peak_rss` is `PeakWorkingSet64`;
+- a matrix cell's judged arms carry `"backend_peak_source"`:
+  `"ri_lifetime_max_phys_footprint"` on mac, `"PeakWorkingSet64"` on windows.
+  A point-in-time reading is refused.
+
+The signed module trial and the upgrade:
+
+- `align.log`: `<pid>|signed_audit_check1|42|1`, that backend's whole mapping
+  listing, the same for a second backend with `signed_audit_check2`, and
+  `<sha256>  bundle/lib/postgresql/pg_background.<dylib|dll>`. The server
+  preloads `pg_background`.
+- `audit-move.log`: `42` from a background worker after `pg_upgrade`, and its
+  `*Clusters are compatible*` line.
+
+The pgaudit `AUDIT` half of both is claimed on linux-arm64 and linux-amd64
+only, which released mac and windows bundles carry no pgaudit for (Sam,
+2026-12-31).
+
+Windows failure keys are present and empty: `pool.py_failure`,
+`access.py_failure` and `runcohort.py_failure` in the `hs1` report,
+`unknown_failure`, `engine_late_failure`, `cookie_failure` and
+`missing_failure` in the report's `recovery.workers`. Any non-empty key ending
+`_failure` in a report is refused. A key can be empty after a bare assert, so
+a `Traceback` or `FAIL` line in any run log is refused too, and the
+`<dir>-worker.log` says `unknown passed`, `engine_late passed`, `cookie passed`
+and `missing passed`. `recovery.workers.unknown_after` is the
+`arm-unknown` report row after its run completed.
+
+The mac registry control has no log: `tenant.json`, which the harness saves
+after its assertions, is its record.
+
+The clusters are initialised with data checksums, and the database record says
+so with collation `C`. GIN checks on PostgreSQL 19 cover every GIN index of the
+`nexus`, `postgres` and `template1` inventories.
+
+`not_checked` adds, for these layouts: that a result file a harness writes
+after its own assertions is taken as their pass record; that the server
+preloaded `pg_background`; and that the statements a harness ran are not
+compared with linux's.
 
 Another layout, including the T2 record references of v1.0.2, is refused. A
 record with no `evidence_sha256` list is refused.

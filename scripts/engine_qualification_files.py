@@ -6,7 +6,7 @@
 
 The file names, markers and formats are those of the v1.0.4 linux-arm64 harness (its ``report.py`` and
 ``build_manifest.py``). A harness that renames a file or a marker has to change them here, or the check
-refuses.
+refuses. The pass conditions the other layouts share are in ``engine_qualification_claims``.
 """
 from __future__ import annotations
 
@@ -21,7 +21,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import engine_qualification_claims as claims
 from engine_qualification import _unique, require
+from engine_qualification_claims import (
+    BACKEND_RSS_MIB,
+    ENGINE_RSS_MIB,
+    LATENCY_MS,
+    RECALL,
+    SYSTEM_LIBRARIES,
+    refuse_unknown,
+)
+
+__all__ = ["BACKEND_RSS_MIB", "ENGINE_RSS_MIB", "LATENCY_MS", "RECALL", "SYSTEM_LIBRARIES", "refuse_unknown"]
 
 # What unreadable or misshapen input raises; each is a refusal, not a traceback.
 MALFORMED = (AttributeError, EOFError, IndexError, KeyError, TypeError, ValueError, OSError, csv.Error,
@@ -31,11 +42,15 @@ CENSUS = r"^(?:btree|gin|hnsw|brin|gist|hash|spgist)\|\d+\|"
 # An executable mapping in /proc/PID/maps: any permissions with x.
 MAPPING = re.compile(r"^[0-9a-f]+-[0-9a-f]+ +[r-][w-]x[ps] +\S+ +\S+ +\d+ +(\S.*)$", re.M)
 FAILURE = re.compile(r"\bFAIL(?:ED)?\b|^Traceback \(most recent call last\)", re.M)
-LATE = ("t|0|0|0|0", "t|3|3|3|3", "t|4|4|4|4", "f|4|4|4|4", "f|4|4|4|4")
 # Bundle modules a published listing may name that the row does not record: pgaudit is preloaded container-wide
 # (EXTRA_PRELOAD) and plpgsql is PostgreSQL's own language, recorded only by inventories after v1.0.4.
 UNRECORDED = frozenset({"pgaudit", "plpgsql"})
-SYSTEM_LIBRARIES = ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")
+
+# The pg_background half of the upgrade trial: the worker answers 42 on the upgraded cluster. Every platform
+# proves it; the AUDIT line of the linux marker set needs pgaudit, which no released bundle ships.
+UPGRADED_WORKER = (r"^42$", r"^\*Clusters are compatible\*$")
+# A line of cases.log: stage, cohort, queries, percentiles, recall, VmHWM in KiB.
+CASE_LINE = re.compile(r"(\w+) (-?\d+) (\d+) \[([^\]]*)\] (\S+) (\d+)")
 
 INDEX_PROOF = (r"^\d+\|[0-9a-f]{32}$", r"Bitmap Index Scan on migrated_text", r"Index Scan using migrated_vec")
 EXPLAIN = (r"Index Scan using arm_probe", r"^Execution Time: ")
@@ -46,7 +61,7 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "recovery.log": INDEX_PROOF,
     "backup.log": (r"^backup successfully verified$",),
     "databases.txt": (r"^nexus\|t\|", r"^postgres\|t\|", r"^template1\|t\|"),
-    "audit-move.log": (r"AUDIT:.*signedcheck", r"^42$", r"^\*Clusters are compatible\*$"),
+    "audit-move.log": (r"AUDIT:.*signedcheck", *UPGRADED_WORKER),
     "modules.log": (r"^pg_background\|2\.0$", r"^pg_trgm\|1\.6$"),
     "align.log": (r"^\d+\|signed_audit_check1\|42\|1$", r"^\d+\|signed_audit_check2\|42\|1$",
                   r"AUDIT:.*'signed_audit_check1'", r"AUDIT:.*'signed_audit_check2'"),
@@ -82,8 +97,6 @@ PLAIN_ARMS = ("default", "off", "churned")
 ACTIVATION_ARMS = ("upgraded_default", "upgraded_off", "written_default", "written_off", "reindexed")
 SUMMARY_ARMS = (*PLAIN_ARMS, "forced", *ACTIVATION_ARMS, "upgraded_forced", "written_forced")
 FORCED_ARMS = ("forced", "upgraded_forced", "written_forced")  # recall, counts and index use only
-LATENCY_MS = (100, 500, 1000)  # p50, p95, p99
-ENGINE_RSS_MIB, BACKEND_RSS_MIB, RECALL = 2048, 512, 0.95
 
 
 @dataclass(frozen=True)
@@ -97,6 +110,7 @@ class Row:
     release: str  # 1.0.4
     loaded: dict[str, str]
     predeclared: frozenset[str]
+    arch: str
     examined_nothing: list[str] = field(default_factory=list)
 
     @property
@@ -148,43 +162,28 @@ def has_line(where: str, text: str, pattern: str, what: str) -> None:
     require(re.search(pattern, text, re.M) is not None, f"{where} lacks {what}")
 
 
-def refuse_unknown(where: str, names: set[str], known: set[str]) -> None:
-    unknown = sorted(names - known)
-    require(not unknown, f"{where}: unknown loaded module {', '.join(unknown)}")
-
-
 def _mapped(where: str, text: str, row: Row, run: str) -> set[str]:
     """Check every executable mapping; return the module names mapped from the run's own bundle."""
-    bundle = f"/tmp/work/{run}/{row.directory}/bundle/"
-    known = set(row.loaded) | UNRECORDED
-    seen: set[str] = set()
-    paths = MAPPING.findall(text)
-    for path in paths:
-        require(not path.endswith(" (deleted)"), f"{where} maps a deleted file: {path}")
-        stem = Path(path).name.removesuffix(".so")
-        if stem in known:
-            wanted = bundle + ("bin/postgres" if stem == "postgres" else f"lib/postgresql/{stem}.so")
-            require(path == wanted, f"{where}: {stem} is mapped outside the run's bundle: {path}")
-            seen.add(stem)
-            continue
-        system = path.startswith(SYSTEM_LIBRARIES) and "/postgresql/" not in path
-        require(system or path.startswith("["), f"{where}: unknown loaded module {path}")
     # A whole /proc/PID/maps always maps the C library; a listing without it was filtered by name.
-    if not any(re.search(r"/libc(\.so|-)", path) for path in paths):
-        row.examined_nothing.append(
-            f"{where}: the unknown loaded module check examined nothing, the harness printed only the expected names")
-    return seen
+    return claims.mapped_modules(where, MAPPING.findall(text), _bundle(row, run), claims.linux_rules(),
+                                 set(row.loaded) | UNRECORDED, row.examined_nothing)
+
+
+def _bundle(row: Row, run: str) -> str:
+    return f"/tmp/work/{run}/{row.directory}/bundle/"
+
+
+def _mapping_line(line: str) -> tuple[str, None] | None:
+    found = MAPPING.match(line)
+    return (found[1], None) if found else None
 
 
 def _loaded(where: str, text: str, row: Row, run: str = "") -> None:
-    measured = json.loads(text, object_pairs_hook=_unique)
-    refuse_unknown(where, set(measured), set(row.loaded))
-    require(measured == row.loaded, f"{where} differs from the recorded module digests")
+    claims.loaded_digests(where, json.loads(text, object_pairs_hook=_unique), row.loaded)
 
 
 def _modules_log(where: str, text: str, row: Row, run: str) -> None:
-    missing = sorted(set(row.loaded) - _mapped(where, text, row, run))
-    require(not missing, f"{where} lacks a mapping for {', '.join(missing)}")
+    claims.all_mapped(where, _mapped(where, text, row, run), row.loaded)
     has_line(where, text, rf"\|PostgreSQL {re.escape(row.version)} ", f"version {row.version}")
     has_line(where, text, rf"^vector\|{re.escape(row.vector)}$", f"vector {row.vector}")
     if row.version.startswith("19."):
@@ -195,6 +194,8 @@ def _modules_log(where: str, text: str, row: Row, run: str) -> None:
 def _align_log(where: str, text: str, row: Row, run: str) -> None:
     seen = _mapped(where, text, row, run)
     require({"pgaudit", "pg_background"} <= seen, f"{where} lacks the pgaudit and pg_background mappings")
+    claims.worker_in_each_backend(where, claims.sessions(text, _mapping_line),
+                                  _bundle(row, run) + claims.linux_rules().module("pg_background"))
     digest = row.loaded["pg_background"].removeprefix("sha256:")
     require(f"{digest}  bundle/lib/postgresql/pg_background.so" in text.splitlines(),
             f"{where} lacks the recorded pg_background digest")
@@ -211,22 +212,22 @@ def _recovery_log(where: str, text: str, row: Row, run: str) -> None:
 
 def _indexes_log(where: str, text: str, row: Row, run: str) -> None:
     _census(where, text)
-    for method in ("btree", "gin", "hnsw"):
-        has_line(where, text, rf"^{method}\|\d+\|t$", f"the {method} census")
+    claims.census(where, re.findall(r"^(\w+)\|\d+\|t$", text, re.M))
 
 
 def _late(where: str, text: str, row: Row, run: str) -> None:
-    seen = tuple(line.removeprefix("late-commit|") for line in text.splitlines() if line.startswith("late-commit|"))
-    require(seen == LATE, f"{where} late-commit rows differ from the passing sequence")
+    seen = [line.split("|")[1:] for line in text.splitlines() if line.startswith("late-commit|")]
+    claims.late_rows(where, [claims.LateRow({"t": True, "f": False}.get(cells[0]), tuple(cells[1:]))
+                             for cells in seen])
 
 
 def _engine(where: str, text: str, row: Row, run: str) -> None:
-    digest = row.engine.removeprefix("sha256:")
-    require(re.fullmatch(rf"{digest}  /proc/\d+/exe\n?", text) is not None, f"{where} is not the row's engine")
+    found = re.fullmatch(r"([0-9a-f]{64})  /proc/\d+/exe\n?", text)
+    claims.booted_engine(where, f"sha256:{found[1]}" if found else None, row.engine, "is not the row's engine")
 
 
 def _version(where: str, text: str, row: Row, run: str) -> None:
-    require(json.loads(text)["release_version"] == row.release, f"{where} is not release {row.release}")
+    claims.booted_release(where, json.loads(text)["release_version"], row.release)
 
 
 def csv_indexes(text: str) -> list[dict[str, str]]:
@@ -234,35 +235,44 @@ def csv_indexes(text: str) -> list[dict[str, str]]:
 
 
 def _csv(where: str, text: str, row: Row, run: str) -> None:
-    database = Path(where).stem
-    indexes = csv_indexes(text)
-    require(bool(indexes), f"{where} lists no index")
-    require(all(i["database"] == database for i in indexes), f"{where} lists another database")
-    require(all(i["indisvalid"] == "t" and i["indisready"] == "t" for i in indexes), f"{where} reports an invalid index")
-    require(not any("bpchar" in i["operators"] for i in indexes), f"{where} has a bpchar index")
+    claims.indexes_sound(where, [claims.Index(i["database"], i.get("method", ""),
+                                              i["indisvalid"] == "t" and i["indisready"] == "t",
+                                              "bpchar" in i["operators"])
+                                 for i in csv_indexes(text)], Path(where).stem)
 
 
 def _cases(where: str, text: str, row: Row, run: str) -> None:
     for stage in ("initial", "changed", "rebuilt"):
-        lines = [line.split() for line in text.splitlines() if line.startswith(stage + " ")]
-        require([line[1] for line in lines] == ["-1", "2", "99"], f"{where} lacks the three {stage} cases")
-        require(all(line[-2] == "1.0" for line in lines), f"{where} has {stage} recall below 1")
+        lines = [CASE_LINE.fullmatch(line) for line in text.splitlines() if line.startswith(stage + " ")]
+        require([line and line[2] for line in lines] == ["-1", "2", "99"], f"{where} lacks the three {stage} cases")
+        require(all(line[5] == "1.0" for line in lines), f"{where} has {stage} recall below 1")
+        claims.recall_over_queries(f"{where} {stage}", {line[2]: claims.Recall(int(line[3]), float(line[5]))
+                                                        for line in lines}, [line[2] for line in lines])
+        for line in lines:
+            where_case = f"{where} {stage} cohort {line[2]}"
+            claims.latency_budget(where_case, [float(value) for value in line[4].split(",")])
+            claims.backend_peak(where_case, int(line[6]) * 1024, "VmHWM", row.arch)
 
 
 def _timings(where: str, text: str, row: Row, run: str) -> None:
     samples = [line.split(" ", 5) for line in text.splitlines()]
+    cohorts = ("-1", "2", "99")
     require(sorted((s[0], s[1]) for s in samples)
-            == sorted((str(q), c) for q in range(1, 13) for c in ("-1", "2", "99"))
-            and all(float(s[3]) == 1 and int(s[4]) < BACKEND_RSS_MIB * 1024 for s in samples),
-            f"{where}: a timing sample is missing, below recall 1 or over the backend memory line")
+            == sorted((str(q), c) for q in range(1, claims.QUERIES + 1) for c in cohorts)
+            and all(float(s[3]) == 1 for s in samples), f"{where}: a timing sample is missing or below recall 1")
+    for sample in samples:
+        claims.backend_peak(f"{where}: a timing sample", int(sample[4]) * 1024, "VmHWM", row.arch)
+    for cohort in cohorts:
+        claims.search_latency(f"{where}: a timing sample of cohort {cohort}",
+                              [float(s[2]) for s in samples if s[1] == cohort])
 
 
 def _http(where: str, text: str, row: Row, run: str) -> None:
     result = json.loads(text)
     require(result["requests"] == 60 and result["recall"] == 1 and result["timeout"] == 0
             and len(result["ordered"]) == 64, f"{where}: http run is incomplete or lost recall")
-    require(len(result["ms"]) == 3 and all(a < b for a, b in zip(result["ms"], LATENCY_MS))
-            and result["engine_rss_MiB"] < ENGINE_RSS_MIB, f"{where}: http run is over the predeclared budget")
+    require(result["engine_rss_MiB"] < ENGINE_RSS_MIB, f"{where}: http run is over the predeclared budget")
+    claims.latency_budget(f"{where}:", result["ms"], "http run is over the predeclared budget")
 
 
 def _cohort(where: str, text: str, row: Row, run: str) -> None:
@@ -288,8 +298,10 @@ def matrix_summary(cell: dict) -> dict:
     return out
 
 
-def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str], *, judged: bool) -> None:
-    """A search matrix cell: finished clean on this engine and, when ``judged``, inside its predeclared line."""
+def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str], *, judged: bool,
+               arch: str) -> None:
+    """A search matrix cell: finished clean on this engine and, when ``judged``, inside its predeclared line.
+    A mac or windows cell names the source of its backend peak; the linux harness reads ``VmHWM``."""
     require(cell["completed"] is True and cell["failures"] == [], f"{where} did not complete cleanly")
     boots = cell["boots"].values()
     require(bool(boots) and all(b["engine_sha256"] == engine and b["live_sha256"] == engine for b in boots),
@@ -300,8 +312,9 @@ def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str],
             f"{where} names no predeclared line in the evidence list")
     for arm in ACTIVATION_ARMS if "upgraded_default" in cell else PLAIN_ARMS:
         result = cell[arm]
-        require(result["engine_rss_MiB"] < ENGINE_RSS_MIB and result["backend_peak_rss_MiB"] < BACKEND_RSS_MIB,
-                f"{where} {arm} is over the memory budget")
+        require(result["engine_rss_MiB"] < ENGINE_RSS_MIB, f"{where} {arm} is over the memory budget")
+        source = claims.PEAK_SOURCE[arch] if arch.startswith("linux-") else result.get("backend_peak_source")
+        claims.backend_peak(f"{where} {arm}", int(result["backend_peak_rss_MiB"] * 1024**2), source, arch)
         for name, s in result["scopes"].items():
             require(s["recall_mean"] >= RECALL and s["count_mismatches"] == 0 and s["timeouts"] == 0
                     and all(s["ms"][p] < bound for p, bound in zip(("p50", "p95", "p99"), LATENCY_MS))
@@ -316,7 +329,7 @@ def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str],
 def _cell(where: str, text: str, row: Row, run: str) -> None:
     cell = json.loads(text)
     require(cell["pair"] == f"{row.version}/{row.vector}", f"{where} is for another pair")
-    check_cell(where, cell, row.engine, row.predeclared, judged=True)
+    check_cell(where, cell, row.engine, row.predeclared, judged=True, arch=row.arch)
 
 
 CHECKS: dict[str, Callable[[str, str, Row, str], None]] = {
