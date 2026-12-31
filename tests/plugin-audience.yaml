@@ -989,10 +989,10 @@ constants:
   evidence: 'RDR-253: identity binding is product'
   target_state: as is
   phase: '-'
-- id: nexus.hooks.identity_bind:_LOCKED_PENDING_NOTICE
+- id: nexus.hooks.identity_bind:_LATER_PENDING_NOTICE
   audience: EVERY-USER
   gate: none
-  evidence: 'RDR-253: identity binding is product; said only when another binder of this process held the creation lock'
+  evidence: 'RDR-253: identity binding is product; said only when this start bound nothing and left a pending file (the creation lock was held, or the engine could not be used)'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.identity_bind:_LOCKED_UNBOUND_NOTICE

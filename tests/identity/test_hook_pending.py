@@ -13,7 +13,10 @@ from nexus import channel_launch
 from nexus.daemon import service_registry
 from nexus.hooks.identity_bind import bind_at_session_start, launch_name_from_args
 from nexus.identity.holder import CommandLine, Processes
+from nexus.identity.bind_client import IdentityClient, IdentityUnavailableError
 from nexus.identity.pending import pending_files, read_pending
+from nexus.mcp.identity_lease import IdentityLease
+from tests.identity.fake_engine import FakeEngine
 from tests.identity.fakes import FakeProcesses
 
 T0 = "2026-11-17T08:00:00Z"
@@ -142,3 +145,65 @@ def test_a_registry_file_that_is_not_this_processs_is_waited_past_like_an_absent
     assert binder.await_registry(facts) is False
     procs.write_registry(700, 333, T0, session_id="sid-new")                               # this process's own file
     assert binder.await_registry(facts) is True and facts.started_at == 333
+
+
+class _Down:
+    """An engine nothing can reach: every call raises."""
+
+    def close(self) -> None:
+        return
+
+    def __getattr__(self, name: str):
+        def unreachable(*_args, **_kwargs):
+            raise IdentityUnavailableError("connection refused")
+
+        return unreachable
+
+
+@pytest.mark.parametrize("how", ["the engine does not answer", "no engine endpoint resolves"])
+@pytest.mark.parametrize("server_built_a_client_first", [False, True], ids=["engine back", "the server's first client is dead"])
+def test_a_start_with_no_engine_leaves_a_pending_file_the_server_binds_from_when_it_answers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, server_built_a_client_first: bool) -> None:
+    """nexus-86omu: the engine was down at SessionStart (a power outage), nothing was left for the MCP server, and the
+    session stayed unbound until /clear or restart. A server whose first client points at a dead endpoint (a local
+    engine comes back on another port) resolves it again."""
+    engine = FakeEngine()
+    seat = engine.stage(kind="seat", name="alpha", state="unheld")
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, T0, session_id="sid-p")
+    config = tmp_path / "config"
+    if how == "no engine endpoint resolves":
+        def no_endpoint(cls, **_):
+            raise IdentityUnavailableError("no endpoint")
+
+        monkeypatch.setattr(IdentityClient, "from_config", classmethod(no_endpoint))
+        client = None
+    else:
+        client = _Down()
+    got = bind_at_session_start("sid-p", "startup", env={"NX_SEAT": "alpha"}, claude_pid=700, procs=procs,
+                                client=client, config_dir=config)
+    [path] = pending_files(config / "identity")
+    assert (read_pending(path).seat, got.bind_later) == ("alpha", "server")
+
+    clients = [_Down(), engine] if server_built_a_client_first else [engine]
+    lease = IdentityLease(client_factory=lambda: clients.pop(0), config_dir=config, claude_pid=700, procs=procs,
+                          clock=lambda: 1_000.0, client_version="1", sleep=lambda s: None)
+    if server_built_a_client_first:
+        lease.tick()
+        assert lease.identity is None and pending_files(config / "identity") == [path], "kept for the next heartbeat"
+    lease.tick()
+
+    assert lease.identity == seat
+    assert pending_files(config / "identity") == []
+
+
+def test_a_compaction_with_no_engine_leaves_no_pending_file(tmp_path: Path) -> None:
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, T0, session_id="sid-p")
+    for client in (_Down(), None):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(IdentityClient, "from_config",
+                          classmethod(lambda cls, **_: (_ for _ in ()).throw(IdentityUnavailableError("no endpoint"))))
+            bind_at_session_start("sid-p", "compact", env={"NX_SEAT": "alpha"}, claude_pid=700, procs=procs,
+                                  client=client, config_dir=tmp_path / "config")
+    assert pending_files(tmp_path / "config" / "identity") == []
