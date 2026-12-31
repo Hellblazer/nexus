@@ -25,6 +25,10 @@ It checks, and refuses on the first failure:
   activation run says it swapped against the rows; in a record of several platforms each platform's cells
   are under ``hnsw-matrix/results/<arch>/``.
 
+The stage, per-area and mapping checks above are the linux layout. mac-arm64 and windows-x64 are read in their
+harness's own layout (``engine_qualification_native``, ``_mac``, ``_windows``), which bears the same claims;
+for those two it does not stop at the first refusal but lists every gap.
+
 It does not verify signatures or recompute verdicts the harness did not print. What it could not check is
 listed in the summary (``not_checked``). A check that had nothing to examine is listed in ``examined_nothing``
 and what the addendum does not bear out in ``held``; the command exits non-zero while either has a line.
@@ -40,6 +44,9 @@ import pg_candidate_manifest as pg
 
 import engine_qualification_addendum as addendum
 import engine_qualification_files as files
+import engine_qualification_mac as mac
+import engine_qualification_native as native
+import engine_qualification_windows as windows
 from engine_qualification import PAIRS, _unique, candidate, engine_asset, require
 
 # The harness's stages, one run directory each. 17/1.0.0 ran ``repeat`` where the other pairs ran ``exit``.
@@ -61,6 +68,8 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
                ("supplement", "supplement.log"), ("main", "initial.explain"), ("main", "changed.explain"),
                ("main", "rebuilt.explain"), ("cell", "cell.json"), ("cell", "plans.txt")),
 }
+# The platforms whose harness lays its evidence out its own way; every other platform has the linux layout.
+NATIVE = {"mac-arm64": mac.LAYOUT, "windows-x64": windows.LAYOUT}
 REF = re.compile(r"file (\S+) sha256:([0-9a-f]{64})")
 MATRIX = "hnsw-matrix/results"
 NOT_CHECKED = (
@@ -175,8 +184,9 @@ def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest:
     archive = evidence.root / arch / "assets" / name
     require(archive.is_file() and "sha256:" + files.sha(archive) == manifest["assets"][name],
             f"{label}: the release archive {name} is missing or not the release's")
-    wanted = {f"bundle/lib/postgresql/{module}.so": module for module in pg.modules_for(version, manifest["tag"])}
-    wanted["bundle/bin/postgres"] = "postgres"
+    wanted = {f"bundle/lib/postgresql/{module}{pg.SUFFIX[arch]}": module
+              for module in pg.modules_for(version, manifest["tag"])}
+    wanted["bundle/bin/postgres" + (".exe" if arch == "windows-x64" else "")] = "postgres"
     require(loaded == files.archive_members(archive, wanted), f"{label}: loaded modules differ from the release archive")
 
 
@@ -256,7 +266,7 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
                 require(ref["path"].startswith(under), f"matrix_extra {label}: {ref['path']} is not under {under}")
         require(entry["completed"] is True and entry["failures"] == [], f"matrix_extra {label} did not complete cleanly")
         judged = "superseded_by" not in entry  # a superseded first run keeps its record, not its budgets
-        engine = manifest["assets"]["nexus-service-" + cells[0]["host"]["arch"]]
+        engine = manifest["assets"][engine_asset(cells[0]["host"]["arch"])]
         files.check_cell(f"matrix_extra {label}", cells[0], engine, predeclared, judged=judged)
         require(not judged or entry["summary"] == files.matrix_summary(cells[0]),
                 f"matrix_extra {label} summary differs from its cell")
@@ -354,6 +364,28 @@ def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[
     return problems
 
 
+def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release: str, predeclared: frozenset[str],
+                   evidence: Evidence, matrix: str) -> tuple[int, list[str], dict[str, str]]:
+    """A platform in its own layout: ``(references, examined_nothing, results)``; gaps land in ``gathered``."""
+    rows, references, ordered, results, examined = manifest[arch], 0, set(), {}, []
+    for version in pg.PAIRS:
+        full, vector = version.split("/")
+        pair = f"{full.split('.')[0]}/{vector}"
+        label, recorded = f"{arch} {pair}", rows[pair]
+        gathered.attempt(label, lambda: _check_claims(label, arch, version, recorded, manifest, evidence))
+        row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared)
+        state = native.Pair(evidence, arch, row, gathered.layout.directory(arch, full, vector),
+                            f"{matrix}/cell-{full}-{vector}", assets=manifest["assets"])
+        done, count = gathered.attempt(label, lambda: gathered.pair(state, recorded, AREAS))
+        references += count if done else 0
+        ordered.add(state.ordered)
+        examined += row.examined_nothing
+        results[label] = recorded["result"]
+    if len(ordered - {""}) > 1:
+        gathered.gaps[f"{arch}: the pairs' ordered results differ"] = None
+    return references, examined, results
+
+
 def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw, object_pairs_hook=_unique)
@@ -372,12 +404,22 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
     platforms = [arch for arch in pg.SUFFIX if arch in manifest]
     require(bool(platforms), "the manifest records no platform")
     references, stages, run_count, results, examined = 0, 0, 0, {}, []
+    gaps: list[str] = []
     for arch in platforms:
         rows = manifest[arch]
         require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
         workflow = json.loads(evidence.read(f"{arch}/ci-checks.json"))["runs"]
         problems = ci_problems(workflow, commit, tag, held=candidate(tag))
         require(not problems, f"{arch}: release workflow: {problems[0] if problems else ''}")
+        if arch in NATIVE:
+            gathered = native.Platform(NATIVE[arch])
+            count, unexamined, verdicts = _verify_native(gathered, arch, manifest, release, predeclared, evidence,
+                                                         _matrix(arch, platforms))
+            references += count
+            examined += unexamined
+            results.update(verdicts)
+            gaps += gathered.gaps
+            continue
         runs, found = _runs(evidence, arch)
         stages += found
         run_count += found + 2
@@ -394,9 +436,11 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             examined += row.examined_nothing
             results[label] = recorded["result"]
         require(len(ordered) == 1, f"{arch}: the pairs' ordered results differ")
+    require(not gaps, f"{len(gaps)} gaps in the native layouts:\n  " + "\n  ".join(gaps))
     cells = len(results) + _check_extra(manifest, evidence, predeclared, platforms)
 
     not_checked = list(NOT_CHECKED)
+    not_checked += native.NOT_CHECKED if NATIVE.keys() & set(platforms) else ()
     not_checked += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
                     "memory budgets are not judged"
                     for label, entry in manifest.get("matrix_extra", {}).items() if "superseded_by" in entry]

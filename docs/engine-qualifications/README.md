@@ -237,9 +237,25 @@ A newer green run or a re-pinned file shows in the `addendum.json` diff only as
 a changed digest. Whoever reviews a change to that file runs the checker and
 reads `superseded_red`, `excluded` and `no_engine_binding` in its output.
 
-The file names, markers and formats are those of the v1.0.4 linux-arm64
-harness. Another layout, including the T2 record references of v1.0.2, is
-refused. A record with no `evidence_sha256` list is refused.
+The file names, markers and formats above are those of the v1.0.4 linux-arm64
+harness, and `linux-amd64` is read the same way. The other two platforms are
+read in their 1.0.5 harness's layout, which has to prove the same claims:
+
+- `mac-arm64`: each pair's files in `mac-arm64/evidence/<full>-<vector>/`
+  (`17.12-0.8.7`), with the run logs in `mac-arm64/` and `lsof` lines as the
+  mapping listing;
+- `windows-x64`: `windows-x64/<full>-<vector>.json`, `supplement/`, `pause/`,
+  `startup.json`, `backup1.json` and the run logs, with a few more files per
+  pair in `windows-x64/<full>-<vector>/`.
+
+In both, every run that booted an engine or a server also has to name its
+engine and its loaded modules, in `<run>-service.json` and `<run>-loaded.json`
+beside the pair's other files. A claim the harness records nothing for has to
+be supplied under the linux file name (`exit.log`, `busy.log` and so on).
+There the checker lists every gap instead of stopping at the first.
+
+Another layout, including the T2 record references of v1.0.2, is refused. A
+record with no `evidence_sha256` list is refused.
 
 ## A candidate that fails qualification
 
