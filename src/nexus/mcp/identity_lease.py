@@ -1090,6 +1090,8 @@ class IdentityLease:
         outcome = self._binder().bind(facts)
         if outcome.action == "unbound":
             _log.warning("identity_pending_bind_failed", notices=outcome.notices)
+            if outcome.row == "engine_unavailable":
+                self._drop_engine()    # a local engine comes back on another port: resolve it again next heartbeat
             return False  # kept: the next heartbeat retries
         discard_pending(path, pending)
         return self._adopt_outcome(outcome, "identity_pending_bind")

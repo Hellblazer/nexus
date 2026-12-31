@@ -6654,7 +6654,7 @@ nx identity claim SEAT --take-over
 
 Supersede `SEAT`'s current holder with the Claude session this command runs under: that process is bound as a new generation and its token file is written, and the identity it held before is closed (`end` for an ephemeral, `release` for a seat). Refused when the nearest Claude ancestor is not an interactive session (its registry `entrypoint` must be `cli` or `claude-desktop`; a `claude -p` child is `sdk-cli`), when the seat's holder is an ancestor of this process, and when there is no Claude ancestor with a registry file (a plain shell).
 
-A seat nobody holds (`unheld` or `ended`) is bound with the `start` event and printed as `claimed`; a held seat is taken over with `takeover` and printed as `took over`. A data-scoped credential, such as a Claude Desktop session's, may send `start` but not `takeover`, so it can claim an unheld seat while it runs, and taking over a held one needs the tenant credential.
+A seat nobody holds (`unheld` or `ended`), and a `lapsed` seat whose holder is gone (the engine recorded it gone, or the holder check on this host finds it gone, as after a power outage), is bound with the `start` event and printed as `claimed`; any other held seat is taken over with `takeover` and printed as `took over`. A data-scoped credential, such as a Claude Desktop session's, may send `start` but not `takeover`, so it can claim an unheld seat or a gone holder's lapsed one while it runs, and taking over any other held seat needs the tenant credential.
 
 | Flag | Description |
 |------|-------------|
@@ -6678,7 +6678,7 @@ The resumed-session case is a limit the server's own re-bind has too: the second
 nx identity release SEAT
 ```
 
-Free `SEAT` whose holder is gone. It carries none of the take-over guards, binds nothing and runs from a plain shell. For a holder on this host it runs the holder check and is refused while the holder runs or cannot be judged; for a holder on another host it is refused while the lease is live, and allowed once a lapsed lease's 10-minute reservation has passed. A seat nobody holds is reported as such and left alone.
+Free `SEAT` whose holder is gone. It carries none of the take-over guards, binds nothing and runs from a plain shell. For a holder on this host it runs the holder check and is refused while the holder runs or cannot be judged; for a holder on another host it is refused while the lease is live, and allowed once a lapsed lease's 10-minute reservation has passed. A seat nobody holds is reported as such and left alone. It needs the tenant credential: with a data-scoped one (cloud mode with no static service token) it is refused before any call, since the engine never lets that credential free a seat. Run `nx identity claim SEAT --take-over` in the session that should hold the seat instead.
 
 ### nx identity rename
 

@@ -2,8 +2,10 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """``nx identity`` (RDR-253 Step 4, nexus-hczdo.1.5): seats, take-over, release, rename, promote, purge, liveness, renew.
 
-A thin Click layer over :mod:`nexus.identity.ops`, which holds the guards. The calls use the tenant credential ``nx``
-already resolves; an engine that cannot be reached, or a refusal, is one line and exit status 1.
+A thin Click layer over :mod:`nexus.identity.ops`, which holds the guards. The calls use the credential ``nx`` already
+resolves: the tenant credential where one does (``NX_SERVICE_TOKEN``, a local install), else, in cloud mode, a
+short-lived data-scoped token, which the engine refuses some events. An engine that cannot be reached, or a refusal, is
+one line and exit status 1.
 """
 from __future__ import annotations
 

@@ -20,8 +20,9 @@ import pytest
 
 from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.identity import token_header
-from nexus.identity.bind_client import IdentityApiError
+from nexus.identity.bind_client import IdentityApiError, IdentityClient
 from nexus.identity.delegated import clean_delegated_files, delegated_token_path, sweep_delegated
+from nexus.identity.holder import holder_process
 from nexus.identity.ops import CallerFacts, IdentityCommandError, IdentityEnv, claim, promote, purge, release, rename
 from nexus.identity.sweep import sweep_host
 from nexus.identity.token_file import read_token_file, token_path
@@ -46,8 +47,8 @@ def step2_skip_reason(world: World) -> str | None:
     return None if token else "the engine issues no identity tokens (Step 2, nexus-hczdo.1.2, is not in this jar)"
 
 
-def _env(world: World, claude_pid: int = 0, ancestors: tuple[int, ...] = ()) -> IdentityEnv:
-    return IdentityEnv(client=world.client, procs=world.procs, identity_dir=world.identity_dir, environ={},
+def _env(world: World, claude_pid: int = 0, ancestors: tuple[int, ...] = (), *, client: IdentityClient | None = None) -> IdentityEnv:
+    return IdentityEnv(client=client or world.client, procs=world.procs, identity_dir=world.identity_dir, environ={},
                        caller=lambda: CallerFacts(claude_pid=claude_pid, ancestors=ancestors or ((claude_pid,) if claude_pid else ())),
                        clock=lambda: world.now, client_version=VERSION)
 
@@ -95,6 +96,35 @@ def row_a_claim_of_an_unheld_seat_starts_it_and_sends_no_takeover(world: World) 
     assert world.events(seat) == ["start"], "an unheld seat is started, never taken over"
     assert world.events(mine.identity) == ["start", "end"]
     assert read_token_file(token_path(world.identity_dir, 200, 200_000)).identity == seat
+
+
+def row_a_data_credential_claims_a_lapsed_seat_whose_holder_is_gone_and_no_running_one(world: World) -> None:
+    """nexus-86omu: after a power outage a seat is lapsed, its holder gone. ``takeover`` is refused to a data credential;
+    the engine takes its ``start`` once the gone is recorded. A lapsed holder that runs is still only taken over."""
+    alpha, beta = world.seat("alpha"), world.seat("beta")
+    for pid, name in ((100, "alpha"), (101, "beta")):
+        world.process(pid, name=name)
+        world.hook(pid, "startup", f"s{pid}")
+    world.procs.stop(100, keep_registry=True)                       # crashed
+    world.lapse(alpha)
+    world.lapse(beta)
+    world.client.gone(alpha, 1, holder_process(world.identity(alpha)["holder"]))
+    world.process(200, os_start=T1, session_id="s2")
+    mine = world.hook(200, "startup", "s2", client=world.data_client)
+    data = _env(world, 200, client=world.data_client)
+
+    with pytest.raises(IdentityCommandError, match="takeover"):
+        claim(data, world.q("beta"))
+    assert world.events(beta) == ["start", "lapse"]
+
+    lines = claim(data, world.q("alpha"))
+
+    assert any("claimed" in line for line in lines), lines
+    view = world.identity(alpha)
+    assert (view["generation"], view["state"], view["holder"]["pid"]) == (2, "live", 200)
+    assert world.events(alpha) == ["start", "lapse", "gone", "start"]
+    assert world.events(mine.identity) == ["start", "end"]
+    assert read_token_file(token_path(world.identity_dir, 200, 200_000)).identity == alpha
 
 
 def row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname(world: World) -> None:
@@ -259,6 +289,7 @@ def row_a_delegated_child_writes_its_own_threads_entry_reads_its_parents_and_is_
 ROWS = (
     row_a_take_over_records_a_takeover_row_a_new_generation_and_ends_the_callers_ephemeral,
     row_a_claim_of_an_unheld_seat_starts_it_and_sends_no_takeover,
+    row_a_data_credential_claims_a_lapsed_seat_whose_holder_is_gone_and_no_running_one,
     row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname,
     row_release_frees_a_gone_holders_seat_with_the_verdict_and_is_refused_while_the_holder_runs,
     row_promote_keeps_the_binding_and_the_next_launch_that_names_the_seat_binds_it,
