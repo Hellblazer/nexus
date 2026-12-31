@@ -274,11 +274,12 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
 
 
 RELEASE_WORKFLOW = ".github/workflows/engine-service-release.yml"
-# The jobs a held flow must run and pass: a build and sign job per platform and database pair, and the smoke
-# jobs (RDR-272). An absent or skipped one is a missing build or smoke.
+# The jobs a held flow must run and pass: the generated sources, the draft release, a build and sign job per
+# platform and database pair, and the smoke jobs (RDR-272). An absent or skipped one is a missing build or smoke.
 REQUIRED_HELD_JOBS = frozenset(
     [f"Build + smoke + publish native nexus-service ({arch})" for arch in ("linux-amd64", "linux-arm64", "mac-arm64")]
     + ["Build + smoke + sign + publish engine (windows-x64)", "Smoke the mac-arm64 binary (hellmini)"]
+    + ["jOOQ codegen (linux, Docker)", "Create GitHub Release (engine-service-v* tag only)"]
     + [f"Smoke the native data-move boot ({arch})" for arch in ("linux-amd64", "linux-arm64")]
     + [f"Build + sign + publish PG bundle {pair} ({arch})" for arch in pg.SUFFIX for pair in pg.PAIRS]
 )

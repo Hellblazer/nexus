@@ -10,10 +10,15 @@ commit.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 import engine_qualification as eq
 import engine_qualification_evidence as contents
+from tests.scripts._q4_tree import ARCH, TAG, Tree
+from tests.scripts._q4_tree import COMMIT as TREE_COMMIT
 
 COMMIT = "72e811e41181ea7eb40e0e31f8727ed67b8d7f5c"
 HELD = "engine-service-v1.0.5"
@@ -36,10 +41,11 @@ SMOKES = (
     "Smoke the native data-move boot (linux-amd64)",
     "Smoke the native data-move boot (linux-arm64)",
 )
-OTHER_SUCCESS = (
+SETUP = (
     "jOOQ codegen (linux, Docker)",
     "Create GitHub Release (engine-service-v* tag only)",
 )
+REQUIRED = SMOKES + BUNDLES + ENGINE + SETUP
 SKIPPED = (
     "rehearse-held-windows",
     "rehearse-held",
@@ -50,7 +56,7 @@ SKIPPED = (
 
 def _run(*, promote: str = "failure", drop=(), skip=(), fail=(), commit: str = COMMIT, branch: str = HELD,
          status: str = "completed", event: str = "push") -> dict:
-    jobs = [{"name": n, "conclusion": "success"} for n in ENGINE + BUNDLES + SMOKES + OTHER_SUCCESS
+    jobs = [{"name": n, "conclusion": "success"} for n in REQUIRED
             if n not in (*drop, *skip, *fail)]
     jobs += [{"name": n, "conclusion": "skipped"} for n in SKIPPED]
     jobs += [{"name": n, "conclusion": "skipped"} for n in skip]
@@ -145,13 +151,13 @@ def test_a_held_run_whose_promote_job_did_not_fail_is_refused(promote: str) -> N
     assert any("promote" in p and promote in p for p in _held(_run(promote=promote)))
 
 
-@pytest.mark.parametrize("name", SMOKES + (BUNDLES[-1], ENGINE[0]))
-def test_a_held_run_missing_a_build_or_smoke_job_is_refused(name: str) -> None:
+@pytest.mark.parametrize("name", REQUIRED)
+def test_a_held_run_missing_a_required_job_is_refused(name: str) -> None:
     assert any("required" in p and name in p for p in _held(_run(drop=(name,))))
 
 
-@pytest.mark.parametrize("name", SMOKES + (BUNDLES[-1], ENGINE[0]))
-def test_a_held_run_with_a_build_or_smoke_job_skipped_is_refused(name: str) -> None:
+@pytest.mark.parametrize("name", REQUIRED)
+def test_a_held_run_with_a_required_job_skipped_is_refused(name: str) -> None:
     assert any("required" in p and name in p for p in _held(_run(skip=(name,))))
 
 
@@ -163,9 +169,13 @@ def test_a_held_run_with_an_unknown_skipped_job_is_refused(name: str) -> None:
     assert any(name in p for p in _held(_run(skip=(name,))))
 
 
-def test_a_held_run_with_a_second_failing_job_is_refused() -> None:
-    name = "Create GitHub Release (engine-service-v* tag only)"
-    assert any(name in p for p in _held(_run(fail=(name,))))
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_a_held_run_with_a_second_job_that_did_not_succeed_is_refused(conclusion: str) -> None:
+    """A job no rule names, so only the every-job-succeeded rule can refuse it."""
+    name = "Smoke a new platform (linux-riscv64)"
+    run = _run()
+    run["jobs"].append({"name": name, "conclusion": conclusion})
+    assert _held(run) == [f"job {name!r} is {conclusion}"]
 
 
 def test_a_held_run_at_another_commit_is_refused() -> None:
@@ -173,7 +183,7 @@ def test_a_held_run_at_another_commit_is_refused() -> None:
 
 
 def test_a_held_run_on_another_branch_is_refused() -> None:
-    assert _held(_run(branch="develop"))
+    assert _held(_run(branch="develop")) == [f"a run on develop, not {HELD}"]
 
 
 def test_a_held_record_without_jobs_is_refused() -> None:
@@ -202,6 +212,35 @@ def test_an_ordinary_run_with_a_failed_promote_is_refused() -> None:
     assert contents.ci_problems([_ordinary(conclusion="failure")], COMMIT, ORDINARY, held=False)
 
 
-def test_no_run_on_the_tag_branch_is_refused_in_both_rules() -> None:
-    assert contents.ci_problems([_ordinary()], COMMIT, HELD, held=True)
-    assert contents.ci_problems([_run(branch="develop")], COMMIT, HELD, held=True)
+def test_an_ordinary_record_with_no_run_on_the_tag_branch_is_refused() -> None:
+    run = {**_ordinary(), "head_branch": "develop"}
+    problems = contents.ci_problems([run], COMMIT, ORDINARY, held=False)
+    assert problems == [f"no release workflow run ran on {ORDINARY}"]
+
+
+# ── the rule the record is checked under, through verify ────────────────────
+
+
+def _held_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: dict) -> Tree:
+    """A record whose tag the held-tag list names, with ``run`` as its recorded release run."""
+    policy = tmp_path / "engine_qualification_tags.txt"
+    policy.write_text(TAG + "\n")
+    monkeypatch.setattr(eq, "POLICY", policy)
+    tree = Tree(tmp_path / "evidence")
+    tree.write(f"{ARCH}/ci-checks.json", json.dumps({"runs": [run]}))
+    tree.pin()
+    return tree
+
+
+def test_a_held_tags_record_is_checked_by_the_held_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = _held_record(tmp_path, monkeypatch, _run(branch=TAG, commit=TREE_COMMIT))
+    assert contents.verify(tree.manifest, tree.root)["pairs"] == 3
+
+
+def test_a_held_tags_record_whose_promote_job_succeeded_is_refused(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run as it reads after publication, which the ordinary rule would accept."""
+    run = {**_run(branch=TAG, commit=TREE_COMMIT, promote="success"), "conclusion": "success"}
+    tree = _held_record(tmp_path, monkeypatch, run)
+    with pytest.raises(SystemExit, match="release workflow: the held run concluded success"):
+        contents.verify(tree.manifest, tree.root)
