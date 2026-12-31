@@ -18,9 +18,9 @@ from nexus import channel_launch
 from nexus.daemon import service_registry
 from nexus.db.pg_provision import CREDENTIALS_FILENAME
 from nexus.hooks.identity_bind import bind_at_session_start, launch_name_from_args
-from nexus.identity.holder import CommandLine, Processes
+from nexus.identity.holder import CommandLine, Processes, epoch_seconds
 from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError
-from nexus.identity.pending import pending_files, read_pending
+from nexus.identity.pending import Pending, pending_files, read_pending, write_pending
 from nexus.identity.token_file import TokenFile, token_path, update_token_file
 from nexus.mcp.identity_lease import IdentityLease
 from tests.identity.fake_engine import FakeEngine
@@ -310,6 +310,45 @@ def test_a_bind_whose_answer_was_lost_is_started_again_for_a_token(tmp_path: Pat
 
     assert (lease.identity, lease.generation) == (seat, 1), "the same process: no new generation"
     assert lease.token and pending_files(config / "identity") == []
+
+
+def test_a_resume_the_server_may_not_switch_to_starts_the_kept_identity_again_for_a_token(tmp_path: Path) -> None:
+    """The process holds ``alpha`` with no token file and resumes another identity's session. The server may not switch;
+    it must not retry the pending file for ever either (nexus-86omu)."""
+    engine = FakeEngine()
+    procs = FakeProcesses(tmp_path / "sessions")
+    procs.start(700, T0, session_id="sid-r")
+    config = tmp_path / "config"
+    held = {"host": procs.host, "pid": 700, "started_at": 700_000, "proc_start": T0, "session_id": "sid-p", "pane": None}
+    alpha = engine.stage(kind="seat", name="alpha", state="live", generation=1, holder=held)
+    beta = engine.stage(kind="seat", name="beta", state="unheld", generation=1)
+    engine.sessions["sid-r"] = (beta, 1)
+    write_pending(config / "identity", Pending(session_id="sid-r", source="resume", seat=None, os_start=T0, claude_pid=700),
+                  epoch_seconds(T0))
+    lease = _lease(engine, config, procs)
+
+    lease.tick()
+
+    assert lease.identity == alpha and lease.token and pending_files(config / "identity") == []
+    assert engine.sessions["sid-r"] == (beta, 1), "the resumed session stays indexed to its own identity"
+
+
+def test_a_pending_file_stays_until_the_bound_record_is_taken_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bind goes through and the token file cannot be read back: the next heartbeat still has the pending file."""
+    engine = FakeEngine()
+    seat = engine.stage(kind="seat", name="alpha", state="unheld")
+    procs, config = _one_session(tmp_path)
+    bind_at_session_start("sid-p", "startup", env={"NX_SEAT": "alpha"}, claude_pid=700, procs=procs, client=_Down(),
+                          config_dir=config)
+    lease = _lease(engine, config, procs)
+    with monkeypatch.context() as patch:
+        patch.setattr("nexus.mcp.identity_lease.read_token_file", lambda *_a, **_k: None)
+        lease.tick()
+    assert lease.identity is None and len(pending_files(config / "identity")) == 1
+
+    lease.tick()
+
+    assert lease.identity == seat and pending_files(config / "identity") == []
 
 
 def _no_endpoint(cls, **_):

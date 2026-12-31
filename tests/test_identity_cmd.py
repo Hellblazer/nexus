@@ -130,6 +130,23 @@ def test_a_data_credential_claims_the_seat_its_own_process_holds(box: Box, state
     assert box.engine.bound(alpha)["generation"] == 2
 
 
+def test_a_claim_of_the_callers_own_seat_speaks_and_records_the_holder_rows_host(box: Box) -> None:
+    """The row may carry a name from before the stable host key. The engine reads the same process only under that name,
+    and a later refresh speaks under the token file's (nexus-86omu)."""
+    alpha = box.engine.stage(kind="seat", name="alpha", state="live", generation=2,
+                             holder=box.holder(200, session_id="sid-200", os_start=T1, host="old-name"))
+    box.engine.scope = SCOPE_DATA
+    box.caller(200)
+
+    result = box.run("claim", "alpha", "--take-over")
+
+    assert result.exit_code == 0, result.output
+    (_identity, event, _generation, evidence), = binds(box)
+    assert (event, evidence["host"]) == ("start", "old-name")
+    assert read_token_file(token_path(box.identity_dir, 200, 200_000)).host == "old-name"
+    assert box.engine.bound(alpha)["generation"] == 2
+
+
 @pytest.mark.parametrize(("reserved_until", "event"), [(500.0, "start"), (4_000_000_000.0, "takeover")],
                          ids=["reservation over", "still reserved"])
 def test_a_claim_of_a_seat_lapsed_on_another_host_starts_it_once_its_reservation_is_over(

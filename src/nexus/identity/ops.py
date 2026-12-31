@@ -879,7 +879,7 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
             raise IdentityCommandError(f"the engine is not answering ({exc})") from exc
         break
     token, lifetime = token_contract.token_from_response(bound)
-    _write_token(env, bound, token, lifetime, entry, proc_start)
+    _write_token(env, bound, token, lifetime, entry, proc_start, host=body["host"])
     verb = "claimed" if event == "start" else "took over"
     lines = [f"{verb} {name} ({view['id']}) at generation {bound['generation']}: pid {facts.claude_pid} holds it now"]
     if previous is not None and previous["id"] != view["id"]:
@@ -911,9 +911,10 @@ def _close_previous(env: IdentityEnv, previous: Mapping[str, Any], evidence: Map
 
 
 def _write_token(env: IdentityEnv, bound: Mapping[str, Any], token: str | None, lifetime: float | None, entry: Any,
-                 proc_start: str | None) -> None:
+                 proc_start: str | None, *, host: str) -> None:
     """The caller's process token file, from the take-over's answer. The MCP server re-reads it on its heartbeat and
-    adopts the new identity (RDR "Handover to the MCP server"). Session ids accumulate under one identity only."""
+    adopts the new identity (RDR "Handover to the MCP server"). Session ids accumulate under one identity only. *host*
+    is the one the bind named, which the holder row now carries and which a refresh or fork from this file must repeat."""
     path = token_path(env.identity_dir, entry.pid, entry.started_at)
 
     def record(current: TokenFile | None) -> TokenFile:
@@ -921,7 +922,7 @@ def _write_token(env: IdentityEnv, bound: Mapping[str, Any], token: str | None, 
         ids = earlier + ((entry.session_id,) if entry.session_id and entry.session_id not in earlier else ())
         return TokenFile(identity=bound["id"], generation=int(bound["generation"]), token=token,
                          expires_at=token_contract.expires_at(lifetime, now=env.clock()), session_id=entry.session_id,
-                         pid=entry.pid, started_at=entry.started_at, proc_start=proc_start, host=env.host,
+                         pid=entry.pid, started_at=entry.started_at, proc_start=proc_start, host=host,
                          registry_dir=str(env.procs.sessions_dir), session_ids=ids)
 
     update_token_file(path, record)

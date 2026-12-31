@@ -20,14 +20,15 @@ import pytest
 
 from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.identity import token_header
-from nexus.identity.bind_client import IdentityApiError, IdentityClient
+from nexus.identity.bind_client import IdentityApiError, IdentityClient, evidence_body
 from nexus.identity.delegated import clean_delegated_files, delegated_token_path, sweep_delegated
 from nexus.identity.holder import holder_process
 from nexus.identity.ops import CallerFacts, IdentityCommandError, IdentityEnv, claim, promote, purge, release, rename
 from nexus.identity.sweep import sweep_host
 from nexus.identity.token_file import read_token_file, token_path
+from nexus.mcp.identity_lease import IdentityLease
 from nexus.operators.delegated_identity import DelegatedIdentity
-from tests.identity.conftest import VERSION, World
+from tests.identity.conftest import T0, VERSION, World
 
 T1 = "2026-11-17T09:00:00Z"
 REQUIRE_ENV = "NX_IDENTITY_REQUIRE_STEP2"
@@ -143,6 +144,30 @@ def row_a_data_credential_claims_a_live_seat_whose_holder_has_just_crashed(world
     view = world.identity(alpha)
     assert (view["generation"], view["state"], view["holder"]["pid"]) == (2, "live", 200)
     assert world.events(alpha) == ["start", "start"]
+
+
+def row_a_claim_of_the_callers_own_seat_under_an_old_hostname_leaves_a_token_file_the_engine_refreshes(world: World) -> None:
+    """The holder row carries the name the machine had at bind time, and the claim speaks under it. A refresh speaks under
+    the token file's host, which must be the same one, or the engine answers ``holder_mismatch`` (nexus-86omu)."""
+    world.now = time.time()                      # the engine stamps the token's life by the real clock
+    alpha = world.seat("alpha")
+    world.process(100, name="alpha")
+    old = f"old-{world.host}"
+    world.client.bind(alpha, "start", 0, evidence_body(session_id=world.q("s-0"), host=old, pid=100, started_at=100_000,
+                                                       proc_start=T0, lease="leased"))
+    claim(_env(world, 100, client=world.data_client), world.q("alpha"))
+    path = token_path(world.identity_dir, 100, 100_000)
+    first = read_token_file(path)
+    assert first.identity == alpha and world.identity(alpha)["holder"]["host"] == old
+
+    lease = IdentityLease(client_factory=lambda: world.data_client, config_dir=world.config_dir, claude_pid=100,
+                          procs=world.procs, clock=lambda: world.now, client_version=VERSION, sleep=lambda s: None)
+    lease.tick()
+    world.now = first.expires_at - 1_000.0       # less than half of the token's hour left
+    report = lease.tick()
+
+    assert report.refreshed and report.error is None, report.error
+    assert first.host == old and read_token_file(path).token != first.token
 
 
 def row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname(world: World) -> None:
@@ -309,6 +334,7 @@ ROWS = (
     row_a_claim_of_an_unheld_seat_starts_it_and_sends_no_takeover,
     row_a_data_credential_claims_a_lapsed_seat_whose_holder_is_gone_and_no_running_one,
     row_a_data_credential_claims_a_live_seat_whose_holder_has_just_crashed,
+    row_a_claim_of_the_callers_own_seat_under_an_old_hostname_leaves_a_token_file_the_engine_refreshes,
     row_a_take_over_releases_the_callers_previous_seat_bound_under_a_vanished_hostname,
     row_release_frees_a_gone_holders_seat_with_the_verdict_and_is_refused_while_the_holder_runs,
     row_promote_keeps_the_binding_and_the_next_launch_that_names_the_seat_binds_it,
