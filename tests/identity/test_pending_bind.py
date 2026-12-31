@@ -10,6 +10,7 @@ module holds no test of its own)."""
 from __future__ import annotations
 
 from nexus.hooks.identity_bind import bind_at_session_start
+from nexus.identity.bind_client import IdentityUnavailableError
 from nexus.identity.holder import epoch_seconds
 from nexus.identity.pending import Pending, pending_files, pending_path, write_pending
 from nexus.identity.sweep import clean_local_files
@@ -72,6 +73,40 @@ def row_a_timeout_leaves_a_pending_file_the_server_binds_from_and_deletes_and_a_
     assert world.identity(eph.identity)["kind"] == "ephemeral" and world.identity(eph.identity)["lease"] == "leased"
 
 
+class _LosesTheFirstAnswer:
+    """The engine's client, except that the first bind commits and its answer never arrives."""
+
+    def __init__(self, client) -> None:
+        self._client, self._lost = client, False
+
+    def __getattr__(self, name: str):
+        return getattr(self._client, name)
+
+    def bind(self, *args, **kwargs):
+        view = self._client.bind(*args, **kwargs)
+        if not self._lost:
+            self._lost = True
+            raise IdentityUnavailableError("read timed out")
+        return view
+
+
+def row_a_hooks_bind_whose_answer_was_lost_is_started_again_by_the_server_for_a_token(world: World) -> None:
+    """The engine reports the seat as already this process's, and no token file says so (nexus-86omu)."""
+    alpha = world.seat("alpha")
+    world.procs.start(800, T0, session_id=world.q("sid-p"))
+    hooked = bind_at_session_start(world.q("sid-p"), "startup", env={"NX_SEAT": world.q("alpha")}, claude_pid=800, procs=world.procs,
+                                   client=_LosesTheFirstAnswer(world.client), config_dir=world.config_dir)
+    assert hooked.bind_later == "server" and world.identity(alpha)["holder"]["pid"] == 800, "committed, and unheard"
+    lease = _lease(world, 800)
+
+    report = lease.tick()
+
+    assert report.pending_bound and report.error is None, report.error
+    assert (lease.identity, lease.generation) == (alpha, 1) and lease.token
+    assert world.events(alpha) == ["start", "start"] and pending_files(world.identity_dir) == []
+
+
 ROWS = (
+    row_a_hooks_bind_whose_answer_was_lost_is_started_again_by_the_server_for_a_token,
     row_a_timeout_leaves_a_pending_file_the_server_binds_from_and_deletes_and_a_stale_one_is_ignored_and_removed,
 )

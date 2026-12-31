@@ -188,8 +188,9 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
     except IdentityUnavailableError as exc:
         result.notices.append(f"identity: not bound, no engine to bind against ({exc})")
         result.unbound("there is no engine to bind against")
-        _note_held(result, directory, procs, claude_pid, source, env)
-        if source != "compact" and not result.held_identity and _server_cannot(proc_start, env) is None:
+        _note_held(result, directory, procs, claude_pid, proc_start, source, env)
+        if (source != "compact" and not result.held_identity and _server_cannot(proc_start, env) is None
+                and _engine_configured(config_dir, env)):
             _read_launch_name(result, facts, procs, claude_pid)
             _leave_to_the_server(result, directory, facts)
             result.notices.append(_LATER_PENDING_NOTICE)
@@ -201,8 +202,22 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
             engine.close()
 
 
-def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, claude_pid: int, source: str,
-               env: Mapping[str, str]) -> None:
+def _engine_configured(config_dir: Path, env: Mapping[str, str]) -> bool:
+    """Whether anything on this machine names an engine: a URL, a host, a credential or a local cluster. With none there
+    is nothing a later heartbeat could bind to, so no pending file is left and none is promised."""
+    try:
+        from nexus.config import get_credential, get_service_url  # noqa: PLC0415 — only an unbound start
+        from nexus.db.pg_provision import CREDENTIALS_FILENAME  # noqa: PLC0415 — as above
+
+        return bool(get_service_url() or env.get("NX_SERVICE_HOST") or env.get("NX_SERVICE_PORT")
+                    or get_credential("service_token") or get_credential("mint_token")
+                    or (config_dir / CREDENTIALS_FILENAME).exists())
+    except Exception:  # noqa: BLE001 — a setting that cannot even be read is still a setting
+        return True
+
+
+def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, claude_pid: int, proc_start: str | None,
+               source: str, env: Mapping[str, str]) -> None:
     """The engine could not be used, but an earlier start of this process may have left it an identity: its token file
     names it, and the MCP server's lease goes on holding it. After a ``/clear`` that lease adds the new session to it
     (the fork row) once the engine answers, unless the lease is off."""
@@ -210,8 +225,8 @@ def _note_held(result: IdentityResult, directory: Path, procs: Processes | Any, 
 
     path = ancestor_token_path(directory, claude_pid, procs.sessions_dir)
     record = read_token_file(path) if path is not None else None
-    if record is None:
-        return
+    if record is None or (record.proc_start and proc_start and record.proc_start != proc_start):
+        return   # none, or an earlier owner of the pid left it with its registry file
     result.held_identity = record.identity
     if source in ("clear", "fork") and env.get("NX_IDENTITY_LEASE") != "0":
         result.bind_later = "adds"
@@ -283,7 +298,7 @@ def _bind(result: IdentityResult, engine: Any, facts: LaunchFacts, source: str, 
     if outcome.action in ("unbound",):
         if outcome.row == "engine_unavailable":
             result.unbound("the engine is not answering")
-            _note_held(result, directory, procs, claude_pid, source, env)
+            _note_held(result, directory, procs, claude_pid, proc_start, source, env)
             if not result.held_identity and server_cannot is None:
                 _leave_to_the_server(result, directory, facts)
                 result.notices.append(_LATER_PENDING_NOTICE)

@@ -75,6 +75,16 @@ class IdentityUnavailableError(Exception):
     """The engine could not be reached, or its endpoint or credential does not resolve."""
 
 
+#: The 4xx answers that say "later", not "no": request timeout and too many requests.
+TRANSIENT_STATUSES = frozenset({408, 429})
+
+
+def is_transient(status: int) -> bool:
+    """Whether an answer of *status* says nothing about the request itself, so asking again later may succeed: a 5xx (the
+    engine, or an edge in front of it, is not up), 408 or 429."""
+    return status >= 500 or status in TRANSIENT_STATUSES
+
+
 def is_old_engine_seat_refusal(exc: IdentityApiError) -> bool:
     """Whether *exc* is an engine without RDR-253 option 2 refusing a data credential a seat route."""
     return exc.status == 403 and exc.message.startswith(OLD_ENGINE_SEAT_REFUSAL)
@@ -250,9 +260,12 @@ class IdentityClient:
             return cls(base_url, token, timeout=timeout)
 
         def mint() -> str:
-            from nexus.db.data_token import get_data_token_manager  # noqa: PLC0415 — deferred, as above
+            from nexus.db.data_token import DataTokenMintError, get_data_token_manager  # noqa: PLC0415 — deferred, as above
 
-            return get_data_token_manager().bearer_for(base_url, DEFAULT_TENANT) or ""
+            try:
+                return get_data_token_manager().bearer_for(base_url, DEFAULT_TENANT) or ""
+            except DataTokenMintError as exc:  # no token is no engine, for every caller of the call and of credential()
+                raise IdentityUnavailableError(f"{type(exc).__name__}: {exc}") from exc
 
         return cls(base_url, mint, timeout=timeout, scope=SCOPE_DATA)
 
