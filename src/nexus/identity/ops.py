@@ -814,9 +814,9 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
 
     A seat nobody holds (``unheld`` or ``ended``) is bound with ``start``, which every credential may send: a running
     session on a data-scoped credential (a Claude Desktop session, kestrel 2026-11-22) can claim a seat made for it
-    without a new SessionStart. So is a ``lapsed`` seat whose holder is gone (the engine recorded it, or the holder check
-    here finds it so), with the holder named as ``holder_gone`` evidence, as the SessionStart bind sends it
-    (nexus-86omu: after a power outage). Any other held seat is taken over with ``takeover``, a tenant-credential event;
+    without a new SessionStart. So is a held seat, ``live`` or ``lapsed``, whose holder is gone (the engine recorded it,
+    or the holder check here finds it so), with the holder named as ``holder_gone`` evidence, as the SessionStart bind
+    sends it (nexus-86omu: after a power outage). Any other held seat is taken over with ``takeover``, a tenant-credential event;
     if the seat moved between the read and a ``start``, the claim reads it again once."""
     facts = env.caller()
     entry = _claude_ancestor(env, facts)
@@ -847,7 +847,7 @@ def claim(env: IdentityEnv, ref: str) -> list[str]:
                 f"{name} is held by pid {holder_pid}, an ancestor of this process: a child cannot take its parent's seat")
         previous = _previous(env, facts.claude_pid, entry.started_at)
         gone_holder = None
-        if view.get("state") == "lapsed":
+        if view.get("state") in ("live", "lapsed"):
             verdict = judge(env, view)
             if view.get("gone_at") or (verdict is not None and verdict.state == GONE):
                 gone_holder = holder_process(holder)
