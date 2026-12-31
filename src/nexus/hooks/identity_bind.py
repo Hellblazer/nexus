@@ -203,14 +203,15 @@ def _run(result: IdentityResult, session_id: str, source: str, env: Mapping[str,
 
 
 def _engine_configured(config_dir: Path, env: Mapping[str, str]) -> bool:
-    """Whether anything on this machine names an engine: a URL, a host, a credential or a local cluster. With none there
-    is nothing a later heartbeat could bind to, so no pending file is left and none is promised."""
+    """Whether anything on this machine names an engine: a URL, a host, a mint credential or a local cluster. With none
+    there is nothing a later heartbeat could bind to, so no pending file is left and none is promised. A static token
+    alone names no engine, and no stored credential is read here (nexus-ec37o)."""
     try:
-        from nexus.config import get_credential, get_service_url  # noqa: PLC0415 — only an unbound start
+        from nexus.config import get_service_url  # noqa: PLC0415 — only an unbound start
         from nexus.db.pg_provision import CREDENTIALS_FILENAME  # noqa: PLC0415 — as above
+        from nexus.db.service_endpoint import mint_armed  # noqa: PLC0415 — as above
 
-        return bool(get_service_url() or env.get("NX_SERVICE_HOST") or env.get("NX_SERVICE_PORT")
-                    or get_credential("service_token") or get_credential("mint_token")
+        return bool(get_service_url() or env.get("NX_SERVICE_HOST") or env.get("NX_SERVICE_PORT") or mint_armed()
                     or (config_dir / CREDENTIALS_FILENAME).exists())
     except Exception:  # noqa: BLE001 — a setting that cannot even be read is still a setting
         return True
