@@ -30,6 +30,7 @@ from engine_qualification_native import (
     cell,
     own_file,
     own_record,
+    peak_record,
 )
 
 DATABASES = {"indexes.tsv": "nexus", "postgres.tsv": "postgres", "template1.tsv": "template1"}
@@ -305,22 +306,43 @@ def run_log(name: str):
     return lambda pair: pair.top(f"{name}.log")
 
 
-def _run(name: str, log: str | None = None, *, boots: bool = True) -> Run:
-    return Run(modules=own_record(name), log=run_log(log or name), engine=booted_run(name) if boots else None)
+def _run(name: str, *, boots: bool = True, peaks: str | None = None) -> Run:
+    return Run(modules=own_record(name), log=run_log(name), engine=booted_run(name) if boots else None,
+               memory=peak_record(peaks) if peaks else None)
+
+
+# drills.py runs each drill on a cluster of its own. An engine drill boots the candidate and records its backends'
+# peaks; the pool drill's records are the plain ``drills`` run's.
+ENGINE_DRILLS = ("exit", "busy", "archive", "finish", "worker")
+PLAIN_DRILLS = ("database", "indexes", "recovery", "align", "baseline", "audit-move")
+
+
+def drills_log(pair: Pair) -> str:
+    return pair.own("drills.log")
+
+
+def _drill(drill: str) -> Run:
+    name, boots = f"drills-{drill}", drill in ENGINE_DRILLS
+    return Run(modules=own_record(name), log=drills_log, engine=booted_run(name) if boots else None,
+               memory=peak_record(f"{name}-backend-rss.json") if boots else None,
+               nineteen_only=drill == "audit-move")
 
 
 RUNS = {
     "probe": Run(modules=loaded, log=run_log("probe")),
     # matrix.py names its engine in the engine-mapped.txt and service.json the claim engine.loaded reads.
-    "main": Run(modules=own_record("main"), log=run_log("matrix"), engine=engine_loaded),
-    "cohorts": _run("cohorts"),
+    "main": Run(modules=own_record("main"), log=run_log("matrix"), engine=engine_loaded,
+                memory=peak_record("backend-rss.json")),
+    "cohorts": _run("cohorts", peaks="cohorts-cohort-rss.json"),
     "supp": _run("supp"),
     "writes": _run("writes"),
     "paused": _run("paused"),
     # startup.py and sibling.py boot no engine.
     "startup": _run("startup", boots=False),
     "sibling": _run("sibling", boots=False),
-    "drills": Run(modules=own_record("drills"), log=lambda pair: pair.own("drills.log"), engine=booted_run("drills")),
+    "drills": Run(modules=own_record("drills"), log=drills_log, engine=booted_run("drills"),
+                  memory=peak_record("drills-pool-backend-rss.json")),
+    **{f"drills-{drill}": _drill(drill) for drill in ENGINE_DRILLS + PLAIN_DRILLS},
 }
 
 LAYOUT = Layout(
@@ -331,24 +353,24 @@ LAYOUT = Layout(
     probe=probe_backend,
     runs=RUNS,
     claims={
-        "database.log": (("main", database_txt), own_file("database.log")),
-        "recovery.log": (("main", recovery), own_file("recovery.log")),
+        "database.log": (("main", database_txt), own_file("database.log", "drills-database")),
+        "recovery.log": (("main", recovery), own_file("recovery.log", "drills-recovery")),
         "backup.log": (("main", backup),),
         "databases.txt": (("main", databases),),
-        "audit-move.log": (("drills", audit_move), ("main", upgrade)),
+        "audit-move.log": (("drills-audit-move", audit_move), ("main", upgrade)),
         "loaded.json": (("probe", loaded),),
         "modules.log": (("probe", modules_log),),
-        "align.log": (("drills", align_log),),
-        "worker.log": (("main", fault), own_file("worker.log")),
-        "exit.log": (own_file("exit.log"),),
+        "align.log": (("drills-align", align_log),),
+        "worker.log": (("main", fault), own_file("worker.log", "drills-worker")),
+        "exit.log": (own_file("exit.log", "drills-exit"),),
         "late.log": (("main", marked("late.log", "late*-out")),),
         # pausedauto.py drops the linux drill's finalize phase, so its output does not pass the linux rule.
         "pause.log": (("paused", marked("pause.log", "paused-out")),),
         "success.log": (("paused", marked("success.log", "paused-success.log")),),
         "sibling.log": (("sibling", marked("sibling.log", "sibling.txt")),),
-        "busy.log": (own_file("busy.log"),),
-        "archive.log": (own_file("archive.log"),),
-        "finish.log": (own_file("finish.log"),),
+        "busy.log": (own_file("busy.log", "drills-busy"),),
+        "archive.log": (own_file("archive.log", "drills-archive"),),
+        "finish.log": (own_file("finish.log", "drills-finish"),),
         "unknown.log": (("startup", pid_matches), ("supp", unknown_worker)),
         "contracts.log": (("main", tenant),),
         "pool.log": (("main", reconnected), ("writes", writes), own_file("pool.log")),
@@ -356,11 +378,11 @@ LAYOUT = Layout(
         "dangling.log": (("supp", dangling),),
         "grace.log": (("main", marked("grace.log", "triggers*-out")),),
         "engine.loaded": (("main", engine_loaded),),
-        "indexes.log": (("main", indexes), own_file("indexes.log")),
+        "indexes.log": (("main", indexes), own_file("indexes.log", "drills-indexes")),
         "nexus.csv": (("main", csv("indexes.tsv")),),
         "postgres.csv": (("main", csv("postgres.tsv")),),
         "template1.csv": (("main", csv("template1.tsv")),),
-        "cases.log": (("probe", cases), ("drills", baseline_exact)),
+        "cases.log": (("probe", cases), ("drills-baseline", baseline_exact)),
         "http.log": (("main", http),),
         "cohort.log": (("cohorts", cohorts),),
         "initial.explain": (("probe", explain("initial")),),

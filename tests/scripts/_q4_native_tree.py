@@ -51,6 +51,10 @@ WINDOWS_LOGS = {"database": "database", "service": "service", "startup": "startu
                 "hs1": "hs1", "ws1": "ws1", "ss1": "ss1", "ss2": "ss2"}
 UPGRADE_MOVE = "server started\n*Clusters are compatible*\n42\n"
 MAC_PROBE_PID, MAC_ENGINE_PID = 84972, 84183
+# The mac drills that run on a cluster of their own; the pool drill's records are the plain ``drills-`` ones.
+MAC_ENGINE_DRILLS = ("exit", "busy", "archive", "finish", "worker")
+MAC_PLAIN_DRILLS = ("database", "indexes", "recovery", "align", "baseline")
+MAC_DRILL_PID = 91_000
 
 
 def engine_archive() -> tuple[bytes, bytes]:
@@ -220,6 +224,15 @@ class NativeTree(Tree):
         self._drills(version, loaded, MAC_DRILLS)
         self._align(version, loaded)
         self._run_files(version, loaded, MAC_LOADED_RUNS, MAC_ENGINE_RUNS, engine, 90_000)
+        drills = MAC_ENGINE_DRILLS + MAC_PLAIN_DRILLS + (("audit-move",) if nineteen else ())
+        self._run_files(version, loaded, tuple(f"drills-{d}" for d in drills),
+                        tuple(f"drills-{d}" for d in MAC_ENGINE_DRILLS), engine, MAC_DRILL_PID)
+        put("drills.log", "".join(f"drill {d} PASS {version}\n" for d in ("pool", *drills)) + f"extra PASS {version}\n")
+        peak = dumps({"peak_source": "ri_lifetime_max_phys_footprint", "peak_bytes": 20_000_000,
+                      "peakKiB": 19_531, "backends": {"1": 20_000_000}})
+        for name in ("backend-rss", "cohorts-cohort-rss", "drills-pool-backend-rss",
+                     *(f"drills-{d}-backend-rss" for d in MAC_ENGINE_DRILLS)):
+            put(f"{name}.json", peak)
         put("database.txt",
             f"{full}|{vector}|2.0|1.6|7725480859629205303|/x/live/db|on|C\n"
             f"PostgreSQL {full} on aarch64-apple-darwin27.0.0, 64-bit\n"

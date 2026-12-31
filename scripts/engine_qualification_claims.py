@@ -211,8 +211,12 @@ def own_backend(where: str, measured: Measurement, earlier: Mapping[str, object]
 
 # -- completion and failure -------------------------------------------------------------------------------------
 def completion(run: str, pair: str) -> str:
-    """The line that says ``pair`` (``17.12/0.8.7``) finished ``run``; the drills print linux's own line."""
-    return f"extra PASS {pair}" if run == "drills" else f"{run} complete {pair}"
+    """The line that says ``pair`` (``17.12/0.8.7``) finished ``run``; the drills print linux's own line, and a
+    drill on a cluster of its own (``drills-exit``) prints a line for itself."""
+    if run == "drills":
+        return f"extra PASS {pair}"
+    drill = run.removeprefix("drills-")
+    return f"drill {drill} PASS {pair}" if drill != run else f"{run} complete {pair}"
 
 
 def completed_run(where: str, text: str, line: str, lacks: str) -> None:

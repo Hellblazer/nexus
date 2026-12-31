@@ -147,6 +147,7 @@ def test_digests_are_the_recorded_ones():
 def test_a_completion_line_names_the_run_and_the_pair_and_the_drills_print_linuxs():
     assert claims.completion("supp", "19.0/1.0.0") == "supp complete 19.0/1.0.0"
     assert claims.completion("drills", "19.0/1.0.0") == "extra PASS 19.0/1.0.0"
+    assert claims.completion("drills-audit-move", "19.0/1.0.0") == "drill audit-move PASS 19.0/1.0.0"
     refused(lambda: claims.completed_run("x", "supp complete 19.0/1.0.00\n", "supp complete 19.0/1.0.0", "it"),
             "lacks it")
 

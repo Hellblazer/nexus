@@ -143,6 +143,8 @@ class Run:
     modules: Callable[[Pair], None]
     log: Callable[[Pair], str]
     engine: Callable[[Pair], None] | None = None
+    memory: Callable[[Pair], None] | None = None  # the run's recorded backend peak, where its harness writes one
+    nineteen_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,12 +183,21 @@ def booted_run(run: str) -> Callable[[Pair], None]:
     return check
 
 
-def own_file(name: str) -> tuple[str, Check]:
+def peak_record(name: str) -> Callable[[Pair], None]:
+    """The highest lifetime peak of a run's backends: ``{"peak_source": source, "peak_bytes": bytes}``."""
+    def check(pair: Pair) -> None:
+        relative = pair.own(name)
+        record = pair.json(relative)
+        claims.backend_peak(relative, record.get("peak_bytes"), record.get("peak_source"), pair.arch)
+    return check
+
+
+def own_file(name: str, run: str = "drills") -> tuple[str, Check]:
     """A claim the harness records only part of, or nothing for: the linux-named file in the pair's directory."""
     def check(pair: Pair) -> list[str]:
         pair.check(name, pair.own(name))
         return [pair.own(name)]
-    return "drills", check
+    return run, check
 
 
 def align_log(pair: Pair) -> list[str]:
@@ -253,10 +264,14 @@ class Platform:
         def identify(run: str) -> None:
             identified.add(run)
             definition = self.layout.runs[run]
+            if definition.nineteen_only and not pair.nineteen:
+                return
             where = f"{label} {run} run"
             self.attempt(where, lambda: definition.modules(pair))
             if definition.engine is not None:
                 self.attempt(where, lambda: definition.engine(pair))
+            if definition.memory is not None:
+                self.attempt(where, lambda: definition.memory(pair))
             self.attempt(where, lambda: _completed(pair, run, definition.log(pair)))
 
         references = 0

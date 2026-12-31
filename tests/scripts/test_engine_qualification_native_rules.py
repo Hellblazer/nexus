@@ -14,7 +14,13 @@ from collections.abc import Callable
 import pytest
 
 import engine_qualification_evidence as contents
-from tests.scripts._q4_native_tree import MAC, WINDOWS, NativeTree
+from tests.scripts._q4_native_tree import (
+    MAC,
+    MAC_ENGINE_DRILLS,
+    MAC_PLAIN_DRILLS,
+    WINDOWS,
+    NativeTree,
+)
 
 PAIR, KEY = "19/1.0.0", "19.0-1.0.0"
 Edit = Callable[[NativeTree], None]
@@ -53,6 +59,17 @@ def add(where: str, line: str) -> Edit:
 def write(where: str, text: str) -> Edit:
     def apply(tree: NativeTree) -> None:
         tree.write(at(tree, where), text)
+        tree.pin()
+    return apply
+
+
+def gone(where: str) -> Edit:
+    return lambda tree: tree.remove(at(tree, where))
+
+
+def copied(source: str, to: str) -> Edit:
+    def apply(tree: NativeTree) -> None:
+        tree.write(at(tree, to), (tree.root / at(tree, source)).read_text())
         tree.pin()
     return apply
 
@@ -502,6 +519,29 @@ WINDOWS_CASES: list[Case] = [
     ("rebuilt-plan", key(MAIN, "search.sql.reindexed.cohorts.-1.plan", "Index Scan using arm_probe"),
      "rebuilt.explain", "lacks"),
     ("cell-plans", write("c:plans.txt", "nothing\n"), "plans.txt", "lacks"),
+]
+
+# Each mac drill cluster proves its own backend, engine, memory and pass line.
+_DRILLS = MAC_ENGINE_DRILLS + MAC_PLAIN_DRILLS + ("audit-move",)
+MAC_CASES += [
+    *((f"{d}-unmeasured", gone(f"p:drills-{d}-loaded.json"), f"drills-{d} run", f"drills-{d}-loaded.json")
+      for d in _DRILLS),
+    *((f"{d}-unpassed", drop("p:drills.log", f"drill {d} PASS"), f"drills-{d} run", "completion line")
+      for d in _DRILLS),
+    *((f"{d}-engine-unread", gone(f"p:drills-{d}-service.json"), f"drills-{d} run", f"drills-{d}-service.json")
+      for d in MAC_ENGINE_DRILLS),
+    *((f"{d}-memory-unread", gone(f"p:drills-{d}-backend-rss.json"), f"drills-{d} run",
+       f"drills-{d}-backend-rss.json") for d in MAC_ENGINE_DRILLS),
+    ("pool-memory-unread", gone("p:drills-pool-backend-rss.json"), "drills run", "drills-pool-backend-rss.json"),
+    ("http-memory-unread", gone("p:backend-rss.json"), "main run", "backend-rss.json"),
+    ("cohort-memory-unread", gone("p:cohorts-cohort-rss.json"), "cohorts run", "cohorts-cohort-rss.json"),
+    ("drill-memory-over", key("p:drills-exit-backend-rss.json", "peak_bytes", 600 * 1024**2), "drills-exit run",
+     "over the memory budget"),
+    ("drill-memory-source", key("p:drills-busy-backend-rss.json", "peak_source", "ps"), "drills-busy run",
+     "not the lifetime peak"),
+    ("drill-engine", key("p:drills-finish-service.json", "engine", "sha256:" + "0" * 64), "drills-finish run",
+     "engine"),
+    ("drill-copied-backend", copied("p:drills-exit-loaded.json", "p:drills-worker-loaded.json"), "drills-", "a copy"),
 ]
 
 CASES = [(MAC, *case) for case in MAC_CASES] + [(WINDOWS, *case) for case in WINDOWS_CASES]

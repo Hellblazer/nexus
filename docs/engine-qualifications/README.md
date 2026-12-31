@@ -292,6 +292,20 @@ the windows `service` engine by the `service` section of the pair's report. The
 probe is mac `modules.json` and the `modules` section of the windows report
 (`backend_pid`, `paths`, `mapped`, `loaded`).
 
+Mac runs each drill on a cluster of its own, so each is a run too, named
+`drills-<drill>`, with its own `drills-<drill>-loaded.json` and, in
+`drills.log`, the line `drill <drill> PASS <pair>`:
+
+| drill | records |
+|---|---|
+| `exit`, `busy`, `archive`, `finish`, `worker` | `-loaded`, `-service`, `-backend-rss` |
+| `database`, `indexes`, `recovery`, `align`, `baseline`, and `audit-move` on 19 | `-loaded` |
+
+The pool drill's records are those of the `drills` run. A `-backend-rss.json`
+holds `"peak_source": "ri_lifetime_max_phys_footprint"` and `peak_bytes` under
+the backend memory budget; so do the pair's `backend-rss.json` (the `main`
+run's HTTP search), `cohorts-cohort-rss.json` and `drills-pool-backend-rss.json`.
+
 Each run's log, in the platform's directory, holds the whole line
 `<run> complete <pair>`; the drills' is `extra PASS <pair>` in the pair's
 `drills.log`. One pair's line never counts for another. A harness prints the
