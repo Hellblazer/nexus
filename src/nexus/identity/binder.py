@@ -370,8 +370,18 @@ class SessionBinder:
         resumed seat is free (its holder gone, or its other-host reservation over), and keeps what it has (printing
         the holder) when it is live elsewhere."""
         if not self._privileged:
+            path = token_path(self._idir, facts.claude_pid, facts.started_at or 0)
+            record = read_token_file(path)
+            if record is not None and record.identity == own["id"] and record.generation == int(own["generation"]):
+                kept = BindOutcome("unchanged", "resume_switch_refused", identity=own["id"],
+                                   generation=int(own["generation"]), token_file=path)
+            else:
+                # No token file for the identity the process keeps: start it again for one, under the session it is
+                # indexed by, so the resumed session's index does not move. Without it the server retries for ever.
+                indexed = (own.get("holder") or {}).get("session_id") or facts.session_id
+                kept = self._restart_own(dataclasses.replace(facts, session_id=indexed), own, row="resume_switch_refused")
             self._note_kept(facts)
-            return BindOutcome("unchanged", "resume_switch_refused", identity=own["id"], generation=int(own["generation"]))
+            return kept
         if (target.get("state") in ("live", "lapsed") and self._holder_gone(target, facts) is None
                 and not reservation_over(target, host=facts.host, identity_dir=self._idir)):
             reason = self._held_notice(target, facts)
