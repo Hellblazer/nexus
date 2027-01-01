@@ -28,8 +28,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -478,8 +476,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
     private void watchPlanner(SlowStatementDataSource pool) {
         // Not the plan check's EXPLAIN of the statement, which a single indexed collection's first arm is sampled for.
         pool.slowWhen = sql -> sql.contains("plain_search_384") && !sql.regionMatches(true, 0, "explain", 0, 7);
-        pool.onMatched = conn -> seqscan.add(DSL.using(conn, SQLDialect.POSTGRES)
-            .select(DSL.function("current_setting", String.class, DSL.inline("enable_seqscan"))).fetchSingle().value1());
+        pool.onMatched = conn -> seqscan.add(settingOn(conn, "enable_seqscan"));
     }
 
     private List<String> searchFree(List<String> collections, Map<String, Object> where) {
@@ -550,14 +547,13 @@ class PgVectorFilteredFirstPassIntegrationTest {
         assertThat(effective.get(1)).isLessThanOrEqualTo(boundMs - 400);
     }
 
+    /** {@code statement_timeout} in milliseconds, as the server holds it on {@code conn}. */
     private static int statementTimeoutOn(Connection conn) {
-        try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT setting FROM pg_settings WHERE name = 'statement_timeout'")) {
-            rs.next();
-            return Integer.parseInt(rs.getString(1));
-        } catch (java.sql.SQLException e) {
-            throw new IllegalStateException(e);
-        }
+        return Integer.parseInt(DSL.using(conn, SQLDialect.POSTGRES)
+            .select(DSL.field(DSL.name("setting"), String.class))
+            .from(DSL.table(DSL.name("pg_catalog", "pg_settings")))
+            .where(DSL.field(DSL.name("name"), String.class).eq("statement_timeout"))
+            .fetchSingle().value1());
     }
 
     @Test
@@ -567,13 +563,16 @@ class PgVectorFilteredFirstPassIntegrationTest {
         assertThat(ids).hasSize(K);
         assertThat(decisions()).as("the page was full: no rollback to the savepoint ran").isEmpty();
         // The pool holds one connection: this is the session the search ran on.
-        try (Connection conn = singleDs.getConnection();
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT current_setting('enable_seqscan'), "
-                 + "current_setting('enable_bitmapscan'), current_setting('enable_sort')")) {
-            rs.next();
-            assertThat(List.of(rs.getString(1), rs.getString(2), rs.getString(3))).containsExactly("on", "on", "on");
+        try (Connection conn = singleDs.getConnection()) {
+            assertThat(List.of(settingOn(conn, "enable_seqscan"), settingOn(conn, "enable_bitmapscan"),
+                               settingOn(conn, "enable_sort"))).containsExactly("on", "on", "on");
         }
+    }
+
+    private static String settingOn(Connection conn, String name) {
+        return DSL.using(conn, SQLDialect.POSTGRES)
+            .select(DSL.function("current_setting", String.class, DSL.inline(name)))
+            .fetchSingle().value1();
     }
 
     /** "rare" over C and D: one row inside the first pass and two beyond it, so the first page is short, not empty. */
