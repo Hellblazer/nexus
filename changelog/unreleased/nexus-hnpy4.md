@@ -1,0 +1,3 @@
+### Fixed
+
+- **The chunks swap no longer waits out a whole autovacuum of a chunk leaf** (nexus-hnpy4). Its completion's lock wait is 700 ms, below PostgreSQL's `deadlock_timeout`, so an autovacuum holding a leaf was never cancelled for it, and the swap retried every 60 s until the vacuum ended (31.5 minutes on one leaf of the upgrade gate's fixture). The id-keyed per-collection indexes waited that long, and an index build the upgrade's stamp had ended could be built again. The attempt after an autovacuum-only failure now waits past `deadlock_timeout` when no index build is in flight, so PostgreSQL cancels the autovacuum and the swap completes. With a build in flight the wait stays below `deadlock_timeout`, as before.
