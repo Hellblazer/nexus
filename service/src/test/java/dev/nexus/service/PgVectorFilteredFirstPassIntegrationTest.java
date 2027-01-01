@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import dev.nexus.service.db.PgSession;
+import dev.nexus.service.db.TenantScope;
+import dev.nexus.service.vectors.PciIndexSet;
+import dev.nexus.service.vectors.PgVectorRepository;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.slf4j.LoggerFactory;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
+
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * nexus-qouqu.1.30 -- a filtered search of one collection walks the HNSW index's first pass only.
+ *
+ * <p>The metadata filter is applied after the index returns a row. Under a rare filter the iterative walk goes on until
+ * the page fills or the index is spent, and under an absent one it visits the whole index before the empty page is
+ * repaired by a second, exact statement. With {@code hnsw.iterative_scan} off the index returns only the
+ * {@code hnsw.ef_search} candidates it found first. A page they fill is the page the iterative walk would have served.
+ * A short page is repaired at once: a collection of at most {@code NX_SEARCH_FILTERED_EXACT_MAX_ROWS} rows is ranked
+ * exact, a larger one is walked again, iteratively.
+ *
+ * <p>The collection is above the cardinality router's threshold and the ef floor is 40, so the first pass sees only the
+ * forty rows nearest the query. A filter whose rows sit farther out tells the two walks apart: the iterative one fills
+ * the page with no exact statement, the first pass does not.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class PgVectorFilteredFirstPassIntegrationTest {
+
+    static final String TENANT = "qouqu130-first-pass";
+    static final String OTHER = "qouqu130-other";
+    static final String C = "knowledge__qouqu130-c__minilm-l6-v2-384__v1";
+    static final String D = "knowledge__qouqu130-d__minilm-l6-v2-384__v1";
+    /** Far from the query, and its nearest rows have no manifest owner: its unfiltered first pass holds none of it. */
+    static final String E = "knowledge__qouqu130-e__minilm-l6-v2-384__v1";
+    static final String QUERY = "qouqu130 filtered query";
+    static final int ROWS = 300;
+    /** Every physical row of C: {@link #ROWS} plus the ownerless one. */
+    static final int C_ROWS = ROWS + 1;
+    static final int ROUTER_MAX = 10;
+    static final int EF_FLOOR = 40;
+    static final int K = 5;
+    static final String SECRET_DOC = "qouqu130-secret";
+
+    PostgreSQLContainer<?> pg;
+    HikariDataSource ds;
+    SlowStatementDataSource slow;
+    PgVectorRepository repo;
+    final Map<String, Double> angleOf = new LinkedHashMap<>();
+    final Map<String, Map<String, Object>> metaOf = new LinkedHashMap<>();
+    final Map<String, String> collectionOf = new LinkedHashMap<>();
+    /** Seeded with a matching filter value but no live manifest owner: never returned. */
+    String orphan;
+    /** A "far" row of C whose only owner is a sensitive document. */
+    String secret;
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+
+    @BeforeAll
+    void startAll() throws Exception {
+        pg = PgContainerHelper.start();
+        var cfg = new HikariConfig();
+        cfg.setJdbcUrl(pg.getJdbcUrl());
+        cfg.setUsername(PgContainerHelper.SVC_USERNAME);
+        cfg.setPassword(PgContainerHelper.SVC_PASSWORD);
+        cfg.setMaximumPoolSize(6);
+        cfg.setAutoCommit(true);
+        // As in PgVectorCardinalityRouterIntegrationTest: penalise every non-HNSW plan so the walk is what an
+        // index-ordered statement takes. The exact routes re-enable what they need.
+        cfg.addDataSourceProperty("options",
+            "-c enable_seqscan=off -c enable_bitmapscan=off -c enable_sort=off");
+        ds = new HikariDataSource(cfg);
+        slow = new SlowStatementDataSource(ds);
+        PgSession.overrideEfSearchFloorForTests(EF_FLOOR);
+        var scope = new TenantScope(slow.dataSource());
+        var embedder = new PgVectorRepositoryContractTest.FakeEmbedder(384);
+        repo = new PgVectorRepository(scope, embedder, embedder, new PciIndexSet() {
+            @Override
+            public boolean hasValidIndex(String model, String tenant, String collection) {
+                return true;
+            }
+
+            @Override
+            public boolean hasValidIdIndex(String model, String tenant, long collectionId) {
+                return true;
+            }
+        });
+        embedder.register(QUERY, 1f, 0f);
+        try (Connection su = pg.createConnection("")) {
+            var dsl = DSL.using(su, SQLDialect.POSTGRES);
+            PgContainerHelper.insertCollection(dsl, TENANT, C);
+            PgContainerHelper.insertCollection(dsl, TENANT, D);
+            PgContainerHelper.insertCollection(dsl, TENANT, E);
+            PgContainerHelper.insertCollection(dsl, OTHER, C);
+        }
+        // C: 300 rows fanned out from the query, nearest first. "near" = the first 30; "far" = rows 200..249, beyond
+        // the first pass; "rare" = rows 2, 250 and 290; the rest "common".
+        seed(scope, embedder, TENANT, C, "c", ROWS, 0.001, 0.005, i -> {
+            if (i == 2 || i == 250 || i == 290) {
+                return "rare";
+            }
+            if (i < 30) {
+                return "near";
+            }
+            if (i >= 200 && i < 250) {
+                return "far";
+            }
+            return "common";
+        });
+        seed(scope, embedder, TENANT, D, "d", 40, 1.2, 0.005, i -> i < 3 ? "far" : "common");
+        // E: 60 ownerless rows, then 20 owned ones, all farther from the query than C's first rows.
+        seedOwnerless(embedder, E, "e-dead", 60, 2.0, 0.0005, "common");
+        seed(scope, embedder, TENANT, E, "e", 20, 2.2, 0.005, i -> "common");
+        // Another tenant's collection of the same name, full of "rare" rows nearer than two of ours, but beyond the
+        // rows the first pass reads.
+        seed(scope, embedder, OTHER, C, "o", 60, 0.3, 0.0001, i -> "rare");
+        orphan = seedOwnerless(embedder, C, "orphan", 1, 0.0, 0.0, "rare").get(0);
+        secret = seedSecret(scope, embedder);
+    }
+
+    private void seed(TenantScope scope, PgVectorRepositoryContractTest.FakeEmbedder embedder, String tenant,
+                      String collection, String prefix, int count, double from, double step,
+                      java.util.function.IntFunction<String> cohortOf) {
+        List<String> ids = new ArrayList<>(count);
+        List<String> texts = new ArrayList<>(count);
+        List<Map<String, Object>> metas = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            double theta = from + i * step / 2;
+            String text = tenant + "|" + collection + "|" + prefix + "-" + i;
+            embedder.register(text, (float) Math.cos(theta), (float) Math.sin(theta));
+            String chash = chash(text);
+            Map<String, Object> meta = Map.of("cohort", cohortOf.apply(i), "rank", i);
+            ids.add(chash);
+            texts.add(text);
+            metas.add(meta);
+            if (tenant.equals(TENANT)) {
+                angleOf.put(chash, theta);
+                metaOf.put(chash, meta);
+                collectionOf.put(chash, collection);
+            }
+        }
+        repo.upsertChunks(tenant, collection, ids, texts, metas);
+        scope.withTenant(tenant, ctx -> {
+            PgContainerHelper.ownChunks(ctx, tenant, collection, ids.toArray(new String[0]));
+            return null;
+        });
+    }
+
+    private List<String> seedOwnerless(PgVectorRepositoryContractTest.FakeEmbedder embedder, String collection,
+                                       String prefix, int count, double from, double step, String cohort) {
+        List<String> ids = new ArrayList<>(count);
+        List<String> texts = new ArrayList<>(count);
+        List<Map<String, Object>> metas = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            double theta = from + i * step / 2;
+            String text = collection + "|" + prefix + "-" + i;
+            embedder.register(text, (float) Math.cos(theta), (float) Math.sin(theta));
+            ids.add(chash(text));
+            texts.add(text);
+            metas.add(Map.of("cohort", cohort, "rank", -1 - i));
+        }
+        repo.upsertChunks(TENANT, collection, ids, texts, metas);
+        return ids;
+    }
+
+    /** One "far" row of C, nearer than the other far rows, owned only by a sensitive document. */
+    private String seedSecret(TenantScope scope, PgVectorRepositoryContractTest.FakeEmbedder embedder) {
+        String text = C + "|secret";
+        double theta = 0.001 + 199 * 0.005 / 2;
+        embedder.register(text, (float) Math.cos(theta), (float) Math.sin(theta));
+        String chash = chash(text);
+        Map<String, Object> meta = Map.of("cohort", "far", "rank", 199);
+        repo.upsertChunks(TENANT, C, List.of(chash), List.of(text), List.of(meta));
+        scope.withTenant(TENANT, ctx -> {
+            CollectionIdSeeds.ownerDocument(ctx, TENANT, SECRET_DOC, C);
+            CollectionIdSeeds.manifestRows(ctx, TENANT, SECRET_DOC, C, 0, chash);
+            ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.SENSITIVE, true)
+                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.TUMBLER.eq(SECRET_DOC))
+                .execute();
+            return null;
+        });
+        angleOf.put(chash, theta);
+        metaOf.put(chash, meta);
+        collectionOf.put(chash, C);
+        return chash;
+    }
+
+    private static String chash(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @BeforeEach
+    void pin() {
+        PgSession.overrideSearchExactMaxRowsForTests(ROUTER_MAX);
+        slow.reset();
+        logs.list.clear();
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(PgVectorRepository.class)).addAppender(logs);
+    }
+
+    @AfterEach
+    void unpin() {
+        ((Logger) LoggerFactory.getLogger(PgVectorRepository.class)).detachAppender(logs);
+        PgSession.resetSearchExactMaxRowsForTests();
+        PgSession.resetSearchFilteredExactMaxRowsForTests();
+        PgVectorRepository.resetSearchBoundMsForTests();
+    }
+
+    @AfterAll
+    void stopAll() {
+        PgSession.resetEfSearchFloorForTests();
+        if (ds != null) {
+            ds.close();
+        }
+        if (pg != null) {
+            pg.stop();
+        }
+    }
+
+    private record Counters(long exact, long hnsw, long fallback) {
+        static Counters now() {
+            return new Counters(PgVectorRepository.routedExactCount(), PgVectorRepository.routedHnswCount(),
+                                PgVectorRepository.exactFallbackCount());
+        }
+
+        Counters since(Counters before) {
+            return new Counters(exact - before.exact, hnsw - before.hnsw, fallback - before.fallback);
+        }
+    }
+
+    /** The walk alone: no exact statement. */
+    private static final Counters WALK = new Counters(0, 1, 0);
+    /** The walk, then one exact statement. */
+    private static final Counters WALK_THEN_EXACT = new Counters(0, 1, 1);
+
+    private List<Map<String, Object>> search(List<String> collections, int k, Map<String, Object> where) {
+        return repo.searchWithTokens(TENANT, QUERY, collections, k, where, false).value();
+    }
+
+    private static List<String> idsOf(List<Map<String, Object>> rows) {
+        return rows.stream().map(r -> (String) r.get("id")).toList();
+    }
+
+    /** The exact top-k over the owned rows of {@code collections} that pass {@code filter}. */
+    private List<String> bruteForce(List<String> collections, Predicate<Map<String, Object>> filter, int k) {
+        return angleOf.keySet().stream()
+            .filter(c -> collections.contains(collectionOf.get(c)) && filter.test(metaOf.get(c)))
+            .sorted(Comparator.comparingDouble(c -> 1.0 - Math.cos(angleOf.get(c))))
+            .limit(k).toList();
+    }
+
+    private static Predicate<Map<String, Object>> cohort(String name) {
+        return m -> name.equals(m.get("cohort"));
+    }
+
+    /** The decisions logged for short first passes, in order. */
+    private List<String> decisions() {
+        return logs.list.stream().map(ILoggingEvent::getFormattedMessage)
+            .filter(m -> m.startsWith("event=search_first_pass_short "))
+            .map(m -> m.replaceAll(".* decision=(\\S+).*", "$1")).toList();
+    }
+
+    @Test
+    void aPageTheFirstPassFillsIsServedFromTheWalk() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "near"));
+
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(decisions()).isEmpty();
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(C), cohort("near"), K));
+    }
+
+    @Test
+    void aShortFirstPassOnASmallCollectionRanksExact() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "far"));
+
+        assertThat(Counters.now().since(before)).as("the walk stopped after its first pass").isEqualTo(WALK_THEN_EXACT);
+        assertThat(decisions()).containsExactly("exact");
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(C), cohort("far"), K));
+        assertThat(rows.stream().map(r -> (Double) r.get("distance")).toList()).isSorted();
+    }
+
+    @Test
+    void aRareFilterReturnsEveryQualifyingRowOfThisTenant() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "rare"));
+
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(C), cohort("rare"), K)).hasSize(3);
+        assertThat(idsOf(rows)).as("the ownerless row stays hidden").doesNotContain(orphan);
+        assertThat(rows).allSatisfy(r -> assertThat(r.get("collection")).isEqualTo(C));
+    }
+
+    @Test
+    void anAbsentFilterReturnsNothingAfterOneExactStatement() {
+        Counters before = Counters.now();
+        assertThat(search(List.of(C), K, Map.of("cohort", "absent"))).isEmpty();
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(decisions()).containsExactly("exact");
+    }
+
+    @Test
+    void operatorFiltersTakeTheSameRoute() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> in = search(List.of(C), K, Map.of("cohort", Map.of("$in", List.of("rare", "gone"))));
+        assertThat(idsOf(in)).isEqualTo(bruteForce(List.of(C), cohort("rare"), K));
+        List<Map<String, Object>> ne = search(List.of(C), K,
+            Map.of("rank", Map.of("$gte", 298), "cohort", Map.of("$ne", "near")));
+        assertThat(idsOf(ne)).isEqualTo(bruteForce(List.of(C),
+            m -> (Integer) m.get("rank") >= 298 && !"near".equals(m.get("cohort")), K)).hasSize(2);
+        assertThat(Counters.now().since(before)).isEqualTo(new Counters(0, 2, 2));
+    }
+
+    @Test
+    void theExactStatementHonoursSensitivityExclude() {
+        List<String> all = idsOf(repo.searchWithTokens(TENANT, QUERY, List.of(C), K, Map.of("cohort", "far"), false,
+                                                       null, false).value());
+        Counters before = Counters.now();
+        List<String> excluded = idsOf(repo.searchWithTokens(TENANT, QUERY, List.of(C), K, Map.of("cohort", "far"),
+                                                            false, null, true).value());
+
+        assertThat(all).contains(secret);
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(excluded).doesNotContain(secret)
+            .isEqualTo(bruteForce(List.of(C), m -> "far".equals(m.get("cohort")) && (Integer) m.get("rank") != 199, K));
+    }
+
+    @Test
+    void theBoundCountsThisTenantsRowsAndIsInclusive() {
+        PgSession.overrideSearchFilteredExactMaxRowsForTests(C_ROWS + 1);   // C also holds the secret row
+        Counters before = Counters.now();
+        search(List.of(C), K, Map.of("cohort", "far"));
+        assertThat(decisions()).as("as many rows as the bound: exact, whatever another tenant holds")
+            .containsExactly("exact");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+
+        logs.list.clear();
+        PgSession.overrideSearchFilteredExactMaxRowsForTests(C_ROWS);
+        before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "far"));
+        assertThat(decisions()).as("one row over the bound").containsExactly("rewalk");
+        assertThat(Counters.now().since(before)).as("the second walk is iterative again and fills the page")
+            .isEqualTo(WALK);
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(C), cohort("far"), K));
+    }
+
+    @Test
+    void zeroTurnsTheFirstPassOff() {
+        PgSession.overrideSearchFilteredExactMaxRowsForTests(0);
+        Counters before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "far"));
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(decisions()).isEmpty();
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(C), cohort("far"), K));
+    }
+
+    @Test
+    void theFirstPassIsOffWhileTheRouterIs() {
+        PgSession.overrideSearchExactMaxRowsForTests(0);
+        Counters before = Counters.now();
+        search(List.of(C), K, Map.of("cohort", "far"));
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(decisions()).isEmpty();
+    }
+
+    @Test
+    void anUnfilteredSearchKeepsTheIterativeWalk() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> rows = search(List.of(E), K, null);
+
+        // E's rows are beyond the first pass, so a walk cut there would be short and ranked exact.
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(decisions()).isEmpty();
+        assertThat(idsOf(rows)).isEqualTo(bruteForce(List.of(E), m -> true, K));
+    }
+
+    @Test
+    void severalCollectionsAndPerCollectionArmsKeepTheIterativeWalk() {
+        Counters before = Counters.now();
+        List<Map<String, Object>> both = search(List.of(C, D), K, Map.of("cohort", "far"));
+        assertThat(idsOf(both)).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
+        var arms = repo.searchPerCollection(TENANT, QUERY, List.of(C), K, K, null, Map.of("cohort", "far"), false);
+        assertThat(idsOf(arms.rows())).isEqualTo(bruteForce(List.of(C), cohort("far"), K));
+
+        assertThat(Counters.now().since(before).fallback()).isZero();
+        assertThat(decisions()).isEmpty();
+    }
+
+    @Test
+    void theExactStatementRunsUnderWhatTheWalkLeftOfTheRequestBound() {
+        int boundMs = 20_000;
+        PgVectorRepository.overrideSearchBoundMsForTests(boundMs);
+        slow.slowWhen = sql -> sql.contains("plain_search_384");
+        slow.sleepsMs = new long[] {400};
+
+        assertThat(search(List.of(C), K, Map.of("cohort", "rare"))).hasSize(3);
+
+        assertThat(slow.matched.get()).as("the walk and the exact statement").isEqualTo(2);
+        assertThat(slow.statementTimeouts.get(0)).isEqualTo(boundMs);
+        assertThat(slow.statementTimeouts.get(slow.statementTimeouts.size() - 1))
+            .as("the exact statement's bound is what the slow walk left").isLessThanOrEqualTo(boundMs - 400);
+    }
+}

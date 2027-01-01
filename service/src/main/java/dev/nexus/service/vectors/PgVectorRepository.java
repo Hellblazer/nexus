@@ -1650,14 +1650,16 @@ public final class PgVectorRepository {
         final var phases = new ArmPhases();
         final boolean chashAllowed = chashAllow != null;
         final WherePlan manifestPlan = chashAllow == null && wherePlan.manifest() != null ? wherePlan : null;
+        // nexus-qouqu.1.30: one collection under a chunk-row filter walks the index's first pass only.
+        final var firstPass = chashAllow == null && collectionNames.size() == 1 ? FilteredFirstPass.of(wherePlan) : null;
         // RDR-270: the partition may take the search once the router has sent it to the walk (not for one collection or chash_allow).
         final var divert = chashAllow == null && collectionNames.size() > 1
             ? new PartitionedSearch.Divert(pciIndexes, model, tenant, sel, collectionNames, decision) : null;
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
             tenant, nResults, boundMs, collectionNames,
-            () -> phases.route + (budget.repairStarted() ? "+exact" : ""),
+            () -> phases.route + (budget.repairStarted() && firstPass == null ? "+exact" : ""),
             () -> runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, budget, true, phases, chashAllowed,
-                                          manifestPlan, null, false, divert));
+                                          manifestPlan, null, false, divert, firstPass));
 
         List<Map<String, Object>> rows;
         QueryVector ringVector;
@@ -1732,7 +1734,7 @@ public final class PgVectorRepository {
                                                              boolean forceExact,
                                                              WherePlan manifestWhere) {
         return runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, statementTimeoutMs,
-                                       rebindBeforeExactRerun, phases, forceExact, manifestWhere, null, false, null);
+                                       rebindBeforeExactRerun, phases, forceExact, manifestWhere, null, false, null, null);
     }
 
     /**
@@ -1745,6 +1747,9 @@ public final class PgVectorRepository {
      * <p>RDR-270: {@code forceHnsw} skips the router probe and walks (a PCI arm; the walk is still wide when the arm-time check finds no
      * valid index). {@code divert}, when not null, is asked once the probe has sent the statement to the walk: true means the partition
      * runs instead, so the statement returns {@code null} unrun and its transaction closes; false lets it go on in this transaction.
+     *
+     * <p>nexus-qouqu.1.30: {@code firstPass}, when not null, runs the walk with its iterative scan off and repairs a short page (see
+     * {@link FilteredFirstPass}). It has no effect on a statement the router sends exact.
      */
     private Result<? extends Record> runPlainSearchStatement(String tenant, String model, org.jooq.Table<?> fn,
                                                              int dim, CollectionSelector sel,
@@ -1756,7 +1761,8 @@ public final class PgVectorRepository {
                                                              WherePlan manifestWhere,
                                                              CanaryHook canary,
                                                              boolean forceHnsw,
-                                                             java.util.function.BooleanSupplier divert) {
+                                                             java.util.function.BooleanSupplier divert,
+                                                             FilteredFirstPass firstPass) {
         final long setupStartNanos = System.nanoTime();
         // RDR-227 Step 1: a statement over exactly one collection that has no valid per-collection index walks
         // the shared leaf index, filtered down to that collection, and stops at the first rows the filter
@@ -1792,7 +1798,8 @@ public final class PgVectorRepository {
             // Filtered-ANN recall: keep HNSW scanning past ef_search when the RLS +
             // collection + metadata predicates narrow the candidate set. SET LOCAL is
             // txn-scoped (same pool discipline as the TenantScope GUC stamp).
-            gucs.set("hnsw.iterative_scan", "relaxed_order");
+            // nexus-qouqu.1.30: a first pass alone runs with it off, and turns it on again if it must walk on.
+            gucs.set("hnsw.iterative_scan", firstPass == null ? "relaxed_order" : "off");
             // nexus-4ktfm: widen the traversal's candidate list too — iterative scan
             // cannot recover neighbors the ef-bounded traversal already pruned
             // (cross-tenant crowd-out; see PgSession.DEFAULT_EF_SEARCH_FLOOR).
@@ -1870,6 +1877,10 @@ public final class PgVectorRepository {
                     if (canary != null) {
                         canary.beforeStatement(ctx, () -> ctx.selectFrom(fn));
                         result = ctx.selectFrom(fn).fetch();
+                    } else if (firstPass != null) {
+                        result = firstPass.run(ctx, nResults, () -> ctx.selectFrom(fn).fetch(),
+                            bound -> probeSelectedRows(ctx, dim, sel, model, tenant, bound), statementTimeoutMs,
+                            () -> exactSelectFrom(ctx, nResults, fn, statementTimeoutMs));
                     } else {
                         result = exactSelectFrom(ctx, nResults, fn, rebindBeforeExactRerun ? statementTimeoutMs : null,
                                                  manifestWhere != null, tenant, String.join(",", colls),
@@ -1887,14 +1898,17 @@ public final class PgVectorRepository {
                     // the time it ran: the slow arms are the ones the fan-out telemetry exists to find. A probe
                     // that failed has no statement; its time is the probe's.
                     phases.completed = completed;
-                    phases.route = slowRouteLabel(exactMaxRows, exact, probedRows, efSearch);
+                    phases.route = firstPass != null && !exact && statementStarted
+                        ? firstPass.routeLabel(efSearch) : slowRouteLabel(exactMaxRows, exact, probedRows, efSearch);
                     if (statementStarted) {
                         phases.statementNanos = endNanos - statementStartNanos;
                     } else {
                         phases.probeNanos = endNanos - startNanos;
                     }
                 }
-                logIfSlow(colls, slowRouteLabel(exactMaxRows, exact, probedRows, efSearch),
+                logIfSlow(colls, firstPass != null && !exact && statementStarted
+                              ? firstPass.routeLabel(efSearch)
+                              : slowRouteLabel(exactMaxRows, exact, probedRows, efSearch),
                           probedRows, endNanos - startNanos, completed);
             }
         });
@@ -2040,7 +2054,7 @@ public final class PgVectorRepository {
         org.jooq.Table<?> fn = plainSearchFn(entry.dimension(), Vector.of(query), sel, planWhere(null), k,
             entry.embeddingModel(), target.tenant());
         return runPlainSearchStatement(target.tenant(), entry.embeddingModel(), fn, entry.dimension(), sel, k,
-            PciCanaryPolicy.statementTimeoutMs(exact), false, phases, exact, null, hook, false, null);
+            PciCanaryPolicy.statementTimeoutMs(exact), false, phases, exact, null, hook, false, null, null);
     }
 
     private static List<PciCanary.Hit> canaryHits(Result<? extends Record> result) {
@@ -3767,7 +3781,7 @@ public final class PgVectorRepository {
                 return bound.timeoutMs();
             }, true, run.phases, chashAllow != null || route == PartitionedSearch.Route.EXACT,
                 chashAllow == null && wherePlan.manifest() != null ? wherePlan : null, null,
-                route == PartitionedSearch.Route.HNSW, null));
+                route == PartitionedSearch.Route.HNSW, null, null));
         } finally {
             armGate.release();
         }

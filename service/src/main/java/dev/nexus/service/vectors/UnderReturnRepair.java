@@ -477,6 +477,11 @@ final class UnderReturnRepair {
     private static final java.util.concurrent.atomic.AtomicLong EXACT_FALLBACKS =
             new java.util.concurrent.atomic.AtomicLong();
 
+    /** An exact re-run taken outside {@link #exactOnUnderReturn}: a first pass that came back short. */
+    static void countExactFallback() {
+        EXACT_FALLBACKS.incrementAndGet();
+    }
+
     /** Package-visible for tests, same shape as {@code DeadlockRetry.retryAttemptCount()}. */
     public static long exactFallbackCount() {
         return EXACT_FALLBACKS.get();

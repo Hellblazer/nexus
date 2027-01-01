@@ -60,4 +60,19 @@ class PgSessionSearchExactMaxRowsTest {
         assertThat(PgSession.searchExactMaxRows()).isEqualTo(env);
         assertThat(PgSession.startupSearchExactMaxRows()).isEqualTo(env);
     }
+
+    /** nexus-qouqu.1.30: the partition bound of the filtered exact route, parsed the same way. */
+    @Test
+    void theFilteredExactBoundDefaultsParsesAndRefusesLoudly() {
+        assertThat(PgSession.searchFilteredExactMaxRows(null)).isEqualTo(50_000);
+        assertThat(PgSession.searchFilteredExactMaxRows("  ")).isEqualTo(50_000);
+        assertThat(PgSession.searchFilteredExactMaxRows("0")).isZero();
+        assertThat(PgSession.searchFilteredExactMaxRows(" 2500 ")).isEqualTo(2_500);
+        for (String bad : new String[] {"lots", "-1", Integer.toString(PgSession.SEARCH_EXACT_MAX_ROWS_MAX + 1)}) {
+            assertThatThrownBy(() -> PgSession.searchFilteredExactMaxRows(bad))
+                .as("value %s", bad)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("NX_SEARCH_FILTERED_EXACT_MAX_ROWS");
+        }
+    }
 }

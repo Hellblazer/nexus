@@ -683,6 +683,14 @@ public final class PgSession {
     }
 
     /**
+     * Turn the HNSW walk's iterative scan back on for the rest of the transaction, for the statement that walks
+     * again after a first pass alone came back short (nexus-qouqu.1.30).
+     */
+    public static void resumeHnswIterativeScan(DSLContext ctx) {
+        setLocal(ctx, "hnsw.iterative_scan", "relaxed_order");
+    }
+
+    /**
      * Parse the {@code NX_HNSW_EF_SEARCH} override. Null/blank means the
      * default floor; anything else must be an integer in
      * [1, {@link #EF_SEARCH_MAX}] — out-of-range would either regress recall
@@ -864,6 +872,53 @@ public final class PgSession {
      */
     public static int startupSearchExactMaxRows() {
         return SEARCH_EXACT_MAX_ROWS;
+    }
+
+    /**
+     * The collection size up to which a filtered search of one collection is ranked exact when the first pass of its
+     * HNSW walk comes back short (nexus-qouqu.1.30, {@code FilteredFirstPass}); a larger one is walked again,
+     * iteratively. 0 turns the first pass off, and so does {@code NX_SEARCH_EXACT_MAX_ROWS=0}.
+     *
+     * <p>50000: the exact statement reads every row of the collection and computes a distance only for the rows the
+     * filter admits, about 7 ms for a rare filter on a 24,000-row partition, so tens of ms at this bound.
+     */
+    static final int DEFAULT_SEARCH_FILTERED_EXACT_MAX_ROWS = 50_000;
+
+    private static final int SEARCH_FILTERED_EXACT_MAX_ROWS =
+        searchFilteredExactMaxRows(System.getenv("NX_SEARCH_FILTERED_EXACT_MAX_ROWS"));
+
+    /** Test pin; null means the env-resolved value. */
+    private static volatile Integer searchFilteredExactMaxRowsOverride;
+
+    /**
+     * Parse the {@code NX_SEARCH_FILTERED_EXACT_MAX_ROWS} override. Null/blank means
+     * {@link #DEFAULT_SEARCH_FILTERED_EXACT_MAX_ROWS}; anything else must be an integer in
+     * [0, {@link #SEARCH_EXACT_MAX_ROWS_MAX}], loud at boot.
+     */
+    static int searchFilteredExactMaxRows(String raw) {
+        return boundedInt("NX_SEARCH_FILTERED_EXACT_MAX_ROWS", raw, DEFAULT_SEARCH_FILTERED_EXACT_MAX_ROWS,
+                          0, SEARCH_EXACT_MAX_ROWS_MAX);
+    }
+
+    /** Boot-time touch for {@code NX_SEARCH_FILTERED_EXACT_MAX_ROWS}; returns the resolved value for the log. */
+    public static int startupSearchFilteredExactMaxRows() {
+        return SEARCH_FILTERED_EXACT_MAX_ROWS;
+    }
+
+    /** The bound a short first pass compares against: the test pin when set, else the env-resolved value. */
+    public static int searchFilteredExactMaxRows() {
+        Integer o = searchFilteredExactMaxRowsOverride;
+        return o != null ? o : SEARCH_FILTERED_EXACT_MAX_ROWS;
+    }
+
+    /** TEST SEAM (nexus-qouqu.1.30): pin the bound. Pair with {@link #resetSearchFilteredExactMaxRowsForTests()}. */
+    public static void overrideSearchFilteredExactMaxRowsForTests(int maxRows) {
+        searchFilteredExactMaxRowsOverride = maxRows;
+    }
+
+    /** Drop the pinned bound; the env-resolved value applies again. */
+    public static void resetSearchFilteredExactMaxRowsForTests() {
+        searchFilteredExactMaxRowsOverride = null;
     }
 
     // ---- RDR-227 per-collection partial HNSW indexes (nexus-43ulx.10) ---------------------------
