@@ -234,6 +234,9 @@ spike against git 2.53.0. Every site below was read at that commit.
   it as no remote and the session keeps path identity until it sets the
   override. — **Status**: Unverified — **Method**: Spike in a cloud session
   (`git remote get-url origin`)
+- [ ] A document re-homed by the fold, keeping its `physical_collection` and a
+  copy of its chunk manifest under a new tumbler, is returned by search. —
+  **Status**: Unverified — **Method**: Spike (phase 2 engine test)
 - [ ] Every reader that opens a repository file can go through one resolver.
   — **Status**: Unverified; the implementation pins the set with a walk test
   (D4). — **Method**: Source Search
@@ -253,7 +256,7 @@ identity unchanged.
 
 Three rules carry the design: an owner is found by its remote or by any of its
 checkouts' path hashes, never by name when a remote is known (D2); a walk
-retires only documents its own checkout last claimed (D4); and merging two
+retires a document only when no live checkout still claims it (D4); and merging two
 existing owners stays an explicit command (D5), as RDR-254 ruled.
 
 ### Technical Design
@@ -284,16 +287,22 @@ CI job (the GitHub API wants case as written).
 
 `catalog_owners` gains `repo_remote TEXT NOT NULL DEFAULT ''` with a partial
 unique index on `(tenant_id, repo_remote) WHERE repo_remote <> ''`. The owner's
-`repo_hash` stays what it is: the path hash of the clone that first registered
-it. It is never rewritten.
+`repo_hash` stays what it is on an existing owner: the path hash of the clone
+that first registered it. It is never rewritten. An owner created with a remote
+gets an empty `repo_hash`; its identity is the remote and its checkouts.
 
-A new engine table, `catalog_owner_checkouts`, records each clone (D4). Its
-`path_hash` column (`sha256(main_repo)[:8]`, today's rule) is unique per tenant
-among live rows. `GET /owners/by_repo?repo_hash=H` answers the owner whose
-`repo_hash` is H or that has a live checkout with `path_hash` H. Every existing
+A new engine table, `catalog_owner_checkouts`, records each clone (D4), keyed by
+host and root. Its `path_hash` column (`sha256(main_repo)[:8]`, today's rule)
+is not unique: two hosts can hold a clone at the same path (two cloud sessions,
+two Macs with one user name). `GET /owners/by_repo?repo_hash=H&host=K` answers
+the owner whose `repo_hash` is H, or that has a live checkout on host K with
+`path_hash` H; the client always sends its own host key. Every existing
 `owner_for_repo` caller, the legacy collection-name parsers and the import path
-therefore resolve a second clone's path hash to the shared owner without change.
-A new `GET /owners/by_remote?remote=R` answers the owner holding R.
+therefore resolve a registered clone's path hash to the shared owner. A new
+`GET /owners/by_remote?remote=R` answers the owner holding R. Every indexer
+registers its checkout before it names a collection, so a clone that was never
+registered is registered, not synthesised a name (`nx index rdr` names its
+collection first today, `commands/index.py:4196`; that order changes).
 
 Registration (`ensure_owner_for_repo`, `_catalog_hook`, the in-repo `nx index
 md`/`rdr` path) becomes one client function, `resolve_repo_owner(main_repo)`,
@@ -306,14 +315,17 @@ host, repo_remote}`, in one transaction:
    upsert the checkout, and run D5's URI rewrite. If R is held by another owner
    B: stay on this owner, upsert the checkout, and answer `fold_with: B`; the
    client prints the fold command (D5) on every run until it is run. If the
-   owner's `repo_remote` is a different non-empty remote (a `git remote
-   set-url`, or a fork re-pointed): refuse with both remotes named; the user
-   runs the fold or the move.
+   owner's `repo_remote` is a different non-empty remote (the folder was
+   deleted and re-cloned from another repository, or `git remote set-url`):
+   deactivate this host's checkout at this root, treat the hit as a miss and go
+   on to step 2. The old owner keeps its documents; the printed line names both
+   remotes.
 2. **Remote hit** (R non-empty, path hash missed): upsert a checkout under the
    owner holding R, done. This is the second clone, the cloud session and the
    worktree-less scratch clone.
-3. **Both missed**: create an owner with `repo_hash` = path hash, `repo_remote` =
-   R, and the folder's base name. If that name is taken, the name is
+3. **Both missed**: create an owner with `repo_remote` = R (empty `repo_hash`
+   when R is non-empty, the path hash when R is empty, as today), and the
+   folder's base name. If that name is taken, the name is
    `<folder>-<path hash>`, as RDR-254 names a split owner, and no existing owner
    is touched.
 
@@ -354,7 +366,7 @@ working.
 #### D4. Checkouts, the resolver, and retirement
 
 `catalog_owner_checkouts (tenant_id, tumbler_prefix, host, root, path_hash,
-last_walked_at, deactivated_at)`, primary key `(tenant_id, tumbler_prefix,
+remote, head_hash, last_walked_at, deactivated_at)`, primary key `(tenant_id, tumbler_prefix,
 host, root)`, under the tenant row-level-security policy the other catalog
 tables use. `host` is the client's host key (`identity/hostname.this_host`,
 RDR-253). The table lives in the engine, not in a client file, for three
@@ -366,8 +378,8 @@ read. Owner move, fold and deactivate carry an owner's checkouts with it.
 
 **The resolver.** One client function, `local_checkout(owner) -> Path | None`,
 returns the most recently walked live checkout on this host whose root exists
-and whose path hash still matches; with no checkout rows (an owner not
-re-indexed since upgrade) it falls back to the owner's `repo_root` when that
+and whose path hash still matches; with no checkout rows on this host (an owner
+not re-indexed here since upgrade) it falls back to the owner's `repo_root` when that
 exists and its path hash equals the owner's `repo_hash`, which is today's
 behaviour. `local_path(document) -> Path | None` joins the result with the
 document's `file_path`. Every reader in the survey goes through one of the two.
@@ -376,14 +388,38 @@ concludes that it is gone. A test walks `src/nexus` for `file://` parses and
 `repo_root` joins applied to repository documents and fails on any that bypass
 the resolver, so the reader set is derived by the test, not listed here.
 
-**Retirement.** `catalog_documents` gains `claimed_by`, the checkout that last
-registered or refreshed the row. A walk (the engine's two-walk sweep and the
-client's fast path, `_gone_from_main_checkout`) retires only rows its own
-checkout claims. A file another clone added on its branch is claimed by that
-clone and survives this clone's walk; when both clones have the file, the last
-walk claims it. A row whose claiming checkout is deactivated is reported by
-`nx catalog owners` as orphaned, with the command that retires it; nothing
-retires it silently.
+**Claims and retirement.** A new table `catalog_document_claims (tenant_id,
+doc_id, checkout)` records which checkouts hold each live row of a remote
+owner. A walk adds its checkout's claim to every row it saw. Every way a walk
+can retire a row removes only its own checkout's claim: the two-walk sweep's
+miss count, the content-hash `rename` fate (`vectors-095...xml:1038-1105`), the
+client's fast path (`_gone_from_main_checkout`) and the explicit `deleted` rows
+of a `--since-head` run. The row is retired, by the path it takes today, only
+when no live claim remains; a `rename` moves links to the new row only then, and
+otherwise the new row is simply a new document. A file two clones hold
+survives either clone's branch switch.
+
+A claim is live while its checkout is live. A checkout is deactivated by its own
+host when its root is gone, and counts as expired when no walk has touched it
+for 30 days (`CHECKOUT_EXPIRY_DAYS`), which covers a cloud session that ended;
+its claims then stop protecting rows, and the next walk of any other checkout
+retires rows left with no live claim. `nx catalog owners --checkouts` lists
+expired checkouts and the rows only they held, before they expire.
+
+When an owner claims a remote (D5), every live row gets a claim from the
+checkout being registered, so legacy rows start protected by exactly one
+claim, and a file deleted before the upgrade is retired by that checkout's next
+walk as today.
+
+A reconcile commit or `--since-head` run that names no checkout (an older
+client) retires nothing on a remote owner; its present rows still register.
+
+**The since-head base.** The git hook's `--since-head` run diffs from the
+owner's single `head_hash` (`hooks.py:137`, `indexer.py:5053-5055`). With
+several clones that base is another clone's commit, and the diff reports that
+clone's added files as deleted. `head_hash` moves to the checkout row; an
+owner with a remote reads and writes only the checkout's base, and the owner
+column is kept for owners without one.
 
 **reconcile-stale (nexus-j1gat).** A repository document is judged only through
 the resolver. No checkout on this host gives `not_on_this_host`, which no
@@ -403,7 +439,10 @@ chunk is touched, because no chunk carries a path. When two live rows of the
 owner share a `file_path` (`refuseHeldUris` would refuse, and retrying would
 never clear it), the claim first absorbs the row whose URI is not the
 root-derived one into the one that is, with RDR-254's absorb, and lists both
-tumblers in its answer. A claim that fails for any other reason leaves the
+tumblers in its answer. Because `moveOwner`'s test of "root-derived" accepts
+any root (`CatalogMoves.java:685-718`), both rows can pass it; the survivor is
+then the row whose `source_uri` is derived from the owner's current
+`repo_root`, else the most recently updated row. A claim that fails for any other reason leaves the
 owner unclaimed and on `file://`, and the next registration retries.
 
 **The fold**: `nx catalog owners --execute fold --survivor <prefix> --folded
@@ -416,15 +455,23 @@ live checkouts normalises to the survivor's remote. One transaction:
    into the survivor's row (the survivor keeps its tumbler; links are remapped).
 2. For each live folded row with no counterpart, register it under the survivor
    with a new tumbler, remap its links onto the new tumbler
-   (`remapLinksForMerge`), re-key its aspect and highlight rows, and leave the
-   old row trashed as an alias. Nothing is lost for lack of a counterpart.
+   (`remapLinksForMerge`), re-key its aspect and highlight rows, copy its chunk
+   manifest (`catalog_document_chunks`, keyed by `doc_id`) to the new row, and
+   keep its `physical_collection`, so its chunks stay where they are and stay
+   searchable without re-embedding. The old row is trashed as an alias. The
+   next walk of a survivor checkout re-registers the file into the survivor's
+   collection by its ordinary path, reusing embeddings by chunk text hash. Phase
+   2 tests that a re-homed document is returned by search before and after that
+   walk.
 3. Move the folded owner's checkouts to the survivor, clear its `repo_remote`
    and `repo_hash`, and deactivate it.
 
 The report counts absorbed, re-homed and trashed rows and names every tumbler
 that changed. `nx catalog owners` and every `nx index repo` print the fold for
-each `fold_with` answer and for each pair of owners with the same remote, from
-checkouts on any host.
+each `fold_with` answer. The fold's survivor is the owner holding the remote;
+the engine refuses the reverse. Checkouts record the normalised remote they
+registered with, so `nx catalog owners` on any host can also name an
+unclaimed owner whose checkout on another host reported a claimed remote.
 
 A capability flag in `GET /version` gates the client: against an engine without
 it the client keeps path identity and prints nothing new.
@@ -448,7 +495,7 @@ pdf`) keep absolute `file://` identity.
 | Absorb | RDR-254 absorb (`mergeDocuments` steps) | Reuse, in the claim and in the fold. |
 | Fold | `moveOwner` fold (by target hash) | New route by owner pair; the hash fold cannot fold owners that hold path hashes. |
 | Local file lookup | `resolve_path`, per-reader joins | Replace with `local_checkout` / `local_path`. |
-| Walk retirement | `_gone_from_main_checkout`, reconcile sweep | Extend: filter by `claimed_by`. |
+| Walk retirement | `_gone_from_main_checkout`, reconcile sweep | Extend: remove only this checkout's claim; retire when no live claim remains. |
 | Host key | `identity/hostname.this_host` (RDR-253) | Reuse. |
 
 ### Decision Rationale
@@ -458,8 +505,9 @@ client without a folder can compute. Keeping the path hash and adding checkouts
 beside it means no lookup, collection name or export bundle changes meaning, so
 the switch needs no re-embedding and no bulk migration, and an older client
 cannot undo it. Matching by remote or hash and never by name when a remote is
-known is what stops the wrong owner being claimed. The claim rule for
-retirement is what makes one owner safe for clones on different branches.
+known is what stops the wrong owner being claimed. Per-checkout
+claims and a per-checkout since-head base are what make one owner safe for
+clones on different branches.
 
 ## Alternatives Considered
 
@@ -571,17 +619,20 @@ RDR; the claim rule covers the working-tree case.
 1. **Normal form** (D1): `normalized_remote` and its table test; no behaviour
    change.
 2. **Engine** (D2, D3, D4 tables): `repo_remote`, `catalog_owner_checkouts`,
-   `claimed_by`, the two lookup routes, `POST /owners/checkout`,
+   `catalog_document_claims`, checkout `head_hash`, the two lookup routes, `POST /owners/checkout`,
    `derive_repo_source_uri` and the reconcile redefinition with the new
    containment rule, the claim, the fold, the capability flag; tests against
    Postgres for each D2 case, the claim with a duplicate `file_path`, and the
    fold's re-home.
 3. **Resolver and retirement** (D4): `local_checkout` / `local_path`, readers
-   moved, the walk test, retirement filtered by `claimed_by`.
+   moved, the walk test, claim-based retirement on every retire path, the
+   per-checkout since-head base, register-before-naming in every indexer.
 4. **Client switch** (D2 client, D5 hints): `resolve_repo_owner`, fold hints;
-   an end-to-end test with two clones of one remote on two branches, one fork
-   under the same folder name, one RDR-254 split owner, and an older client
-   registering against a claimed owner.
+   an end-to-end test with two clones of one remote on two branches (walks,
+   branch switches and post-commit hooks in both), one fork under the same
+   folder name, one RDR-254 split owner, a folder re-cloned at the same path
+   from another remote, two hosts with one path, and an older client
+   registering and committing against a claimed owner.
 
 Phase 3 lands before phase 4, so no owner gains a second clone's documents
 before readers and retirement honour checkouts.
