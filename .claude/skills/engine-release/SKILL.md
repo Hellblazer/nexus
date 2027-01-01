@@ -320,6 +320,18 @@ stamp (a plain `mvnw package`).
   the build's WAL. That is the fix working. What the later boots must get
   right is the restart rule: the build in flight survives (same backend pid), is
   adopted (`pci_anchor_adopted`), is never rebuilt, and no index is built twice.
+  Since the v1.0.7 screen the leg also counts builds from the engine log (Sam,
+  2027-01-01, T2 `nexus/sam-ruling-v107-real-restart-fix-and-legb-log-count-2027-01-01`:
+  "leg B counts index builds from the engine log (pci_build_start / pci_ddl_failed)
+  per collection, and fails when any collection's index is built more than once or
+  when no id-family index is built before idle. It replaces the progress-view
+  sampling, which missed short rebuilds (qwent-amp-2 passed with pci_310fcb6a built
+  twice; B.json ended with no id index)."). The harness exits 1 with verdict
+  `log-count-red` and writes the count to the report's `log_builds`: per collection,
+  its name-family and id-family builds and failed builds. One build in each family
+  is the expected pair (the name index before gate 2, the id index after it); a
+  second build in one family is the red. The progress-view figures in `resume`
+  stay in the report.
 - **Leg C** is Leg B with a forced kill, under the same upgrade-boot bound and the
   restart rule. It runs on every cut.
 
