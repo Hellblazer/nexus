@@ -32,7 +32,7 @@ import java.util.TreeSet;
  *
  * <p>Every {@code su} is a superuser connection in autocommit on the database under test.
  */
-final class AutovacuumTestSupport {
+public final class AutovacuumTestSupport {
 
     private static final int BULK_CHUNKS = 1_500;
     /** Assignment rows written at {@code fillfactor=10}: a few rows a page, so the vacuum has enough pages to stay on the table. */
@@ -115,7 +115,7 @@ final class AutovacuumTestSupport {
      * Writes and deletes {@link #BULK_CHUNKS} chunks of {@code tenant}: dead tuples in that tenant's leaf, whose autovacuum is off until
      * {@link #crawlingAutovacuum}. Returns the leaf.
      */
-    static String deadTuplesInOneLeaf(Connection su, String tenant, String tag) throws Exception {
+    public static String deadTuplesInOneLeaf(Connection su, String tenant, String tag) throws Exception {
         writeChunks(su, tenant, hashes(tag, BULK_CHUNKS));
         setLeaves(su, Map.of("autovacuum_enabled", "false"));
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
@@ -158,7 +158,7 @@ final class AutovacuumTestSupport {
     }
 
     /** {@code leaf}'s autovacuum on and crawling; returns the worker's pid once it holds the relation (fails the test when none does within two minutes). */
-    static int crawlingAutovacuum(Connection su, String leaf) throws Exception {
+    public static int crawlingAutovacuum(Connection su, String leaf) throws Exception {
         alterSystemSet(su, "autovacuum_naptime", 1);
         var options = new LinkedHashMap<String, String>();
         options.put("autovacuum_enabled", "true");
@@ -179,7 +179,7 @@ final class AutovacuumTestSupport {
     }
 
     /** The pids of the autovacuum workers that hold a granted lock on {@code leaf} now. */
-    static Set<Integer> autovacuumPidsOn(Connection su, String leaf) {
+    public static Set<Integer> autovacuumPidsOn(Connection su, String leaf) {
         var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
         var a = DSL.table(DSL.name("pg_catalog", "pg_stat_activity")).as("a");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
@@ -193,12 +193,12 @@ final class AutovacuumTestSupport {
     }
 
     /** Ends the crawl on {@code relation}: its autovacuum off, which cancels the worker that holds it (see the class note). */
-    static void cancelCrawl(Connection su, String relation) throws Exception {
+    public static void cancelCrawl(Connection su, String relation) throws Exception {
         setOptions(su, relation, Map.of("autovacuum_enabled", "false"));
     }
 
     /** The naptime and the storage parameters back to the server's defaults: a test's {@code @AfterEach}, safe when it set none. */
-    static void restore(Connection su) throws Exception {
+    public static void restore(Connection su) throws Exception {
         alterSystemReset(su, "autovacuum_naptime");
         List<String> relations = new ArrayList<>(chunkLeaves(su));
         relations.add(ASSIGNMENTS);

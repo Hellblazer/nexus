@@ -4,6 +4,7 @@ package dev.nexus.service.vectors;
 
 import dev.nexus.service.BootWorkRegistry;
 import dev.nexus.service.db.AdminConnection;
+import dev.nexus.service.db.PciBuilders;
 import dev.nexus.service.db.SchemaMigrator;
 import dev.nexus.service.vectors.LeafIndexCatalog.Idx;
 import dev.nexus.service.vectors.LeafIndexCatalog.Node;
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * RDR-229 P3.3b (nexus-p2m1x.20): the per-leaf unique-index pass that registers the swap moves (RDR item 6, "Index builds follow
@@ -174,6 +176,8 @@ public final class LeafIndexPass implements AutoCloseable {
     private final Map<String, Backoff> backoffs = new HashMap<>();
     /** A test seam: sees each statement's text just before it is sent. Null in production. */
     private volatile Consumer<Ddl> beforeDdl;
+    /** A test seam: reads the index builds in flight before a route waits past {@code deadlock_timeout}. {@link PciBuilders#building} in production. */
+    private volatile Function<DSLContext, PciBuilders.Building> buildsInFlight = ctx -> PciBuilders.building(ctx, log);
     /**
      * True once both swap rows exist and both chains are complete: the pass has nothing left, so a later tick opens no connection. In
      * memory only (a restart looks again), guarded by {@link #passLock}.
@@ -214,6 +218,11 @@ public final class LeafIndexPass implements AutoCloseable {
     /** Test seam (package-private): {@code hook} sees every statement just before it is sent; it may throw to end the pass there. */
     void beforeDdl(Consumer<Ddl> hook) {
         this.beforeDdl = hook;
+    }
+
+    /** Test seam (package-private): {@code reader} stands in for the read of the index builds in flight. */
+    void buildsInFlight(Function<DSLContext, PciBuilders.Building> reader) {
+        this.buildsInFlight = Objects.requireNonNull(reader, "reader");
     }
 
     /** The label of {@code table}'s swap move ({@code chunks} or {@code taxonomy_centroids}): P3.3c's move, registered by this pass. */
