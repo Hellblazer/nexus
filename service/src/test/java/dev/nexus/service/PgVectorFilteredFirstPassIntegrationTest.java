@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -407,6 +408,26 @@ class PgVectorFilteredFirstPassIntegrationTest {
     }
 
     @Test
+    void aManifestLabelBesideAChunkKeyKeepsTheIterativeWalk() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            DSL.using(su, SQLDialect.POSTGRES).update(CATALOG_DOCUMENT_CHUNKS)
+                .set(CATALOG_DOCUMENT_CHUNKS.SECTION_TYPE, "body").set(CATALOG_DOCUMENT_CHUNKS.LABELS_WRITTEN, true)
+                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq("own-" + C))
+                .execute();
+        }
+        Counters before = Counters.now();
+        // "far" lies beyond the first pass, so a walk cut there would be short and ranked exact.
+        List<Map<String, Object>> rows = search(List.of(C), K, Map.of("cohort", "far", "section_type", "body"));
+
+        assertThat(decisions()).isEmpty();
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        // The label is on the owner document of C's seeded rows; the secret row's owner carries none.
+        assertThat(idsOf(rows))
+            .isEqualTo(bruteForce(List.of(C), m -> "far".equals(m.get("cohort")) && (Integer) m.get("rank") != 199, K));
+    }
+
+    @Test
     void severalCollectionsAndPerCollectionArmsKeepTheIterativeWalk() {
         Counters before = Counters.now();
         List<Map<String, Object>> both = search(List.of(C, D), K, Map.of("cohort", "far"));
@@ -431,5 +452,24 @@ class PgVectorFilteredFirstPassIntegrationTest {
         assertThat(slow.statementTimeouts.get(0)).isEqualTo(boundMs);
         assertThat(slow.statementTimeouts.get(slow.statementTimeouts.size() - 1))
             .as("the exact statement's bound is what the slow walk left").isLessThanOrEqualTo(boundMs - 400);
+    }
+
+    @Test
+    void theCountAndTheSecondWalkEachRunUnderWhatIsLeftOfTheRequestBound() {
+        int boundMs = 20_000;
+        PgVectorRepository.overrideSearchBoundMsForTests(boundMs);
+        PgSession.overrideSearchFilteredExactMaxRowsForTests(C_ROWS);   // one row under what C holds
+        // Matches the router's probe, the walk, the filtered count (the probe's statement again) and the second walk.
+        slow.slowWhen = sql -> sql.contains("plain_search_384") || sql.contains("\"probe\"");
+        slow.sleepsMs = new long[] {0, 300, 300};
+
+        assertThat(search(List.of(C), K, Map.of("cohort", "far"))).hasSize(K);
+
+        assertThat(decisions()).containsExactly("rewalk");
+        assertThat(slow.matched.get()).isEqualTo(4);
+        List<Integer> afterTheWalk = slow.statementTimeouts.stream().filter(ms -> ms <= boundMs - 300).toList();
+        assertThat(afterTheWalk).as("one rebind before the count and one before the second walk").hasSize(2);
+        assertThat(afterTheWalk.get(1)).as("the second walk's bound is what the slow count left")
+            .isLessThanOrEqualTo(afterTheWalk.get(0) - 300);
     }
 }
