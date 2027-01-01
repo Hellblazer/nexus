@@ -140,6 +140,10 @@ DEFAULT_MAX_WAIT_S: float = 2400.0
 RESTART_LEG_MAX_WAIT_S: float = 7200.0
 #: The tenant a local install writes as (HttpCatalogClient logs tenant=default).
 LOCAL_TENANT = "default"
+# The interpreter the old client runs under. uvx with no --python takes the host's default, and on a host whose default is
+# 3.14 conexus 7.76.0 cannot resolve (it pins torch 2.8, which has no cp314 wheels), so legs B and C ended exit 2 before
+# any measurement (engine-service-v1.0.6 leg B, 2027-01-01). Every conexus release supports 3.12.
+OLD_CLIENT_PYTHON: str = "3.12"
 
 
 class HarnessError(RuntimeError):
@@ -822,6 +826,7 @@ class Report:
     prev_client: str
     new_jar: str
     rows_per_collection: int
+    prev_python: str = OLD_CLIENT_PYTHON
     collections: dict[str, int] = field(default_factory=dict)
     hnsw_before: int = 0
     hnsw_after: int | None = None    # None: the last boot was not measured
@@ -928,7 +933,7 @@ def interrupt_pci_build(inst: Install, a: argparse.Namespace, rep: Report) -> No
 
 
 def build_old_state(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Report, work: Path) -> None:
-    old = ["uvx", "--quiet", "--from", f"conexus=={a.prev_client}"]
+    old = ["uvx", "--quiet", "--python", a.prev_python, "--from", f"conexus=={a.prev_client}"]
     run([*old, "nx", "init", "--no-autostart", "--no-beads-prime", "-y"], env, what="old nx init")
     subjects = [f"--subject=bootw-{chr(97 + i)}={a.rows}" for i in range(a.collections)]
     subjects.append(f"--subject=bootw-control={a.control_rows}")
@@ -1594,6 +1599,8 @@ def default_jar() -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Upgrade-boot write gate (nexus-f3yqd.1).")
     ap.add_argument("--prev-client", default="8.0.0", help="conexus release whose pinned engine builds the old state")
+    ap.add_argument("--prev-python", default=OLD_CLIENT_PYTHON,
+                    help=f"interpreter the old client runs under (default {OLD_CLIENT_PYTHON}, which every release supports)")
     ap.add_argument("--new-jar", type=Path, default=None, help="engine jar to upgrade to (default service/target)")
     ap.add_argument("--new-jar-commit", default=None,
                     help="commit the jar must have been built from: checked against the build_ref the booted engine "
@@ -1685,7 +1692,7 @@ def main(argv: list[str] | None = None) -> int:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NX_", "NEXUS_"))}
     env.update({"NEXUS_CONFIG_DIR": str(config), "NX_LOCAL": "1"})
     inst = Install(config)
-    rep = Report(prev_client=a.prev_client, new_jar=str(a.new_jar), rows_per_collection=a.rows,
+    rep = Report(prev_client=a.prev_client, prev_python=a.prev_python, new_jar=str(a.new_jar), rows_per_collection=a.rows,
                  ceiling_boot=a.ceiling_boot, ceiling_reboot=a.ceiling_reboot,
                  data_move_sleep_ms=a.data_move_sleep_ms,
                  new_jar_sha256=None if a.prepare_only else jar_identity(a.new_jar))
