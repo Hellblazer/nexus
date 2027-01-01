@@ -17,8 +17,17 @@ name index twice, after the chunks swap ended the first with 57P01). An ``event=
 only the index; it is credited to the collection whose build named that index. The lines are the boots' own
 (``LogWatch`` starts each boot at the log's end), up to each boot's idle or restart.
 
+A build that started and then ended without completing is a red too, whatever family comes next (halcyon, 2027-01-01,
+on the critic's chas-pre-2 finding: bootw-e's name build pci_020222f5 was ended by the chunks swap with 57P01 and its
+work redone as the id build pci_5e0a, so each family started once and the per-family count alone passed it). Ended means
+an ``event=pci_ddl_failed op=build`` line (any SQLSTATE), an ``event=pci_index_build_not_done outcome=CONNECTION_LOST``
+line, or an ``event=pci_builders_terminated`` line with a count above 0 (a completion or a migration ending builder
+sessions). Under the wait-don't-end rule none of these happens on a leg B upgrade; the green graceful runs of 2027-01-01
+(qwent-fix2-1, qwent-pre-1, qwent-amp-1, chas-fix2amp-1) log none.
+
 With PostgreSQL restarted (``--restart-mode with-pg``) no build survives, and the restart rule expects each index in
-flight at the restart to be built once more: that family of that collection may start twice.
+flight at the restart to be built once more: that family of that collection may start twice, and an ended line naming
+that index is not counted.
 """
 from __future__ import annotations
 
@@ -28,6 +37,16 @@ from collections.abc import Iterable
 #: The engine's build line (``PciReconciler``) and its failed-DDL line (``PciBuilderSession``).
 BUILD_START = "event=pci_build_start"
 DDL_FAILED = "event=pci_ddl_failed"
+#: A build whose backend was ended or lost (``PciReconciler``), and builder sessions ended by a completion or a migration.
+NOT_DONE = "event=pci_index_build_not_done"
+TERMINATED = "event=pci_builders_terminated"
+#: Every engine log line the count reads; the harness collects these per boot.
+NEEDLES: tuple[str, ...] = (BUILD_START, DDL_FAILED, NOT_DONE, TERMINATED)
+#: The rule as applied, written into the report with the count.
+RULE = ("per collection, at most one build started in each family (name, id), by the engine log's pci_build_start lines "
+        "over both boots; and no build ended without completing (pci_ddl_failed op=build, pci_index_build_not_done "
+        "outcome=CONNECTION_LOST, pci_builders_terminated count>0); and at least one id-family build before idle "
+        "(Sam 2027-01-01; ended-build clause halcyon 2027-01-01)")
 
 _FIELD = re.compile(r"(\w+)=(\S+)")
 
@@ -42,8 +61,8 @@ def count_builds(lines: Iterable[str], in_flight_rebuilt_ok: Iterable[str] = ())
 
     ``in_flight_rebuilt_ok``: index names in flight at a restart that took PostgreSQL down; the family that started one
     of them may start one build more. Returns ``collections`` (per collection: ``builds``, ``by_name``, ``by_id``,
-    ``ddl_failed`` and the ``indexes`` it started, in order), ``built_more_than_once``, ``id_family_builds``, ``ok``
-    and ``why``.
+    ``ddl_failed`` and the ``indexes`` it started, in order), ``built_more_than_once``, ``ended_without_completing``,
+    ``id_family_builds``, ``rule``, ``ok`` and ``why``.
     """
     lines = list(lines)
     per: dict[str, dict] = {}
@@ -74,6 +93,17 @@ def count_builds(lines: Iterable[str], in_flight_rebuilt_ok: Iterable[str] = ())
             continue
         index = f.get("index", "?")
         entry(collection_of.get(index, f"index:{index}"))["ddl_failed"] += 1
+    exempt = set(in_flight_rebuilt_ok)
+    ended: list[dict] = []
+    for ln in lines:
+        if DDL_FAILED in ln and (f := _fields(ln, DDL_FAILED)).get("op", "build") == "build":
+            ended.append({"index": f.get("index", "?"), "how": f"pci_ddl_failed sqlstate={f.get('sqlstate', '?')}"})
+        elif NOT_DONE in ln and (f := _fields(ln, NOT_DONE)).get("outcome") == "CONNECTION_LOST":
+            ended.append({"index": f.get("index", "?"), "how": "pci_index_build_not_done outcome=CONNECTION_LOST"})
+        elif TERMINATED in ln and (f := _fields(ln, TERMINATED)).get("count", "0") not in ("0", ""):
+            ended.append({"index": None, "how": f"pci_builders_terminated count={f.get('count')} reason={f.get('reason', '?')}"
+                                                + (f" move={f['move']}" if "move" in f else "")})
+    ended = [e for e in ended if e["index"] not in exempt]
     allowed = {(collection_of[i], family_of[i]) for i in in_flight_rebuilt_ok if i in collection_of}
     more = sorted(c for c, e in per.items()
                   if any(e[fam] > 1 + ((c, fam) in allowed) for fam in ("by_name", "by_id")))
@@ -82,9 +112,13 @@ def count_builds(lines: Iterable[str], in_flight_rebuilt_ok: Iterable[str] = ())
     if more:
         why.append("built more than once (engine log): " + ", ".join(
             f"{c} name x{per[c]['by_name']} id x{per[c]['by_id']} {per[c]['indexes']}" for c in more))
+    if ended:
+        why.append("builds ended without completing (engine log): " + "; ".join(
+            f"{e['index']} ({collection_of.get(e['index'], '?')}) {e['how']}" if e["index"] else e["how"] for e in ended))
     if id_builds == 0:
         why.append("no id-family index was built before idle (engine log: no pci_build_start by_id=true)")
-    return {"collections": per, "built_more_than_once": more, "id_family_builds": id_builds, "ok": not why, "why": why}
+    return {"rule": RULE, "collections": per, "built_more_than_once": more, "ended_without_completing": ended,
+            "id_family_builds": id_builds, "ok": not why, "why": why}
 
 
 def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[str], mode: str,

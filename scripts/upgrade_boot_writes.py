@@ -71,7 +71,8 @@ reached ready, the wait for ``/health`` running out included, and 1 (``data-move
 move. ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise. The leg also counts builds from the engine log
 (Sam, 2027-01-01: ``pci_build_start`` / ``pci_ddl_failed`` per collection, across both names, over both boots; the
 progress view missed short rebuilds) and fails (``log-count-red``, with ``log_builds``) when any collection's index
-is built more than once or no id-family index is built before idle: ``upgrade_boot_restart_rule.count_builds``.
+is built more than once, or a build ended without completing (halcyon's clause, same day), or no id-family index is
+built before idle: ``upgrade_boot_restart_rule.count_builds``.
 
 Bounds: ``--ceiling-boot`` gates the upgrade boot's migrate + ready WAL (``boot_wal_bytes``; the release gate
 is 64 MiB, accepted by Sam 2026-11-10) and ``--ceiling-reboot`` a plain same-version reboot's migrate + ready
@@ -132,7 +133,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the restart rule and the log count live beside this file
-from upgrade_boot_restart_rule import _resume_verdict, count_builds, resume_analysis  # noqa: E402,F401
+from upgrade_boot_restart_rule import NEEDLES as BUILD_LOG_NEEDLES, _resume_verdict, count_builds, resume_analysis  # noqa: E402,F401
 
 REPO = Path(__file__).resolve().parent.parent
 #: The PCI build threshold's default (NX_SEARCH_PCI_BUILD_MIN_ROWS, PgSession.java): a collection
@@ -1341,7 +1342,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
                                                   for x in survivors]})
         rec.update({"reached_ready": True, "restarted_mid_queue_s": round(last.t, 1), "total_wal_bytes": last.lsn - base,
                     "pci_builds": build_timeline(samples), "move_wal_bytes": move_wal_bytes(samples, last),
-                    "_build_log_lines": logs.lines("event=pci_build_start") + logs.lines("event=pci_ddl_failed"),
+                    "_build_log_lines": [ln for n in BUILD_LOG_NEEDLES for ln in logs.lines(n)],
                     "pre_move_wal_bytes": pre_move_wal_bytes(samples, marks["ready"], last),
                     "phases": {"migrate": _phase(base, first_mark(marks), marks["bind"]),
                                "ready": _phase(marks["bind"].lsn, marks["bind"], marks["ready"]),
@@ -1351,7 +1352,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
         start_out.close()
         return rec
     rec["pci_builds"] = build_timeline(samples)
-    rec["_build_log_lines"] = logs.lines("event=pci_build_start") + logs.lines("event=pci_ddl_failed")
+    rec["_build_log_lines"] = [ln for n in BUILD_LOG_NEEDLES for ln in logs.lines(n)]
     rec["reconcile_pass_seen"] = reconcile_pass_did_work(logs.lines(*RECONCILE_PASS))
     # The fix adopts through the existing anchor path (event=pci_anchor_adopted ... index=<name>); the
     # pci_index_adopted name is accepted too. pci_builders_kept is the boot's "left the builder running" line.

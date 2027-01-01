@@ -326,12 +326,19 @@ stamp (a plain `mvnw package`).
   per collection, and fails when any collection's index is built more than once or
   when no id-family index is built before idle. It replaces the progress-view
   sampling, which missed short rebuilds (qwent-amp-2 passed with pci_310fcb6a built
-  twice; B.json ended with no id index)."). The harness exits 1 with verdict
-  `log-count-red` and writes the count to the report's `log_builds`: per collection,
-  its name-family and id-family builds and failed builds. One build in each family
+  twice; B.json ended with no id index)."). The reading applied (halcyon,
+  2027-01-01): the count is per collection per family. One build in each family
   is the expected pair (the name index before gate 2, the id index after it); a
-  second build in one family is the red. The progress-view figures in `resume`
-  stay in the report.
+  second build in one family is a red. A build that started and then ended
+  without completing is also a red, whatever family comes next: a
+  `pci_ddl_failed op=build` line, a `pci_index_build_not_done
+  outcome=CONNECTION_LOST` line, or a `pci_builders_terminated` line with a count
+  above 0 (on chas-pre-2 the chunks swap ended bootw-e's name build, and its work
+  was redone as the id build, so no family started twice). The harness exits 1
+  with verdict `log-count-red` and writes the count to the report's `log_builds`:
+  `rule` (the reading, in words), per-collection name-family, id-family and
+  failed builds, `built_more_than_once` and `ended_without_completing`. The
+  progress-view figures in `resume` stay in the report.
 - **Leg C** is Leg B with a forced kill, under the same upgrade-boot bound and the
   restart rule. It runs on every cut.
 
