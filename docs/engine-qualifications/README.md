@@ -250,12 +250,14 @@ are read in their 1.0.5 harness's layout:
   `startup.json`, `backup1.json` and the run logs, with a few more files per
   pair in `windows-x64/<full>-<vector>/`.
 
-On all three layouts a drill's pass line is not enough where the drill also
-prints what it read: `automatic=done seen=1` in `worker.log`; `first status
+On all three layouts every row of `database.log` that begins `nexus|` reads
+`nexus|C|C|UTF8|c|`, and a line reading `off` is refused. A drill's pass line
+is not enough where the drill also prints what it read: `automatic=done seen=1` in `worker.log`; `first status
 1|0|0`, `before|0|0|t`, `after|4|4|t`, `exactly-once|4` and `service CALLs
 before old worker exit=1` in `exit.log`; and `matched <run> 5 boundaries 4
 completed 4 rows` in `sibling.log`. A line of one of these that reads anything
-else is refused.
+else is refused, and each `replay PASS` in `sibling.log` has its own `matched`
+line.
 
 There the checker lists every gap instead of stopping at the first. A claim has
 one pass condition for all three layouts
@@ -271,26 +273,33 @@ in the pair's directory.
 
 Per run, in the pair's directory:
 
+A pair's modules are mapped from that pair's own bundle (`b0`, `b1`, `b2` on
+mac, in the order above; `<dir>\relocated\bundle` on windows), and a library
+the bundle ships outside `lib/postgresql` is a file of the release's PostgreSQL
+archive for the pair, which is among the platform's `assets/`.
+
 - `<run>-loaded.json`: `{"pid": <backend pid>, "mapped": [...], "loaded":
   {<module>: "sha256:..."}}`, measured in one backend of that run's own server.
   `mapped` holds every mapped file of that backend: on mac the `txt` lines of
   `lsof -nP -p PID`, unfiltered, `/usr/lib/dyld` included; on windows the full
   paths of the process's modules, `ntdll.dll` included. A listing without its
   pid, a pid the probe or another run of the pair already used, or a module
-  mapped from a bundle another pair lists, is refused.
+  mapped from a bundle that is not the pair's own, is refused.
 - `<run>-service.json`: `{"engine": "sha256:<the booted executable>",
   "release_version": "<release>", "pid": <engine pid>}`, read from the engine
   that run booted. On windows that is `nexus-service.exe`, not the archive.
 
 | | mac runs | windows runs |
 |---|---|---|
-| both files | `cohorts`, `supp`, `writes`, `paused`, `drills` | `hs1`, `ws1`, `ss1`, `ss2`, `pause`, `extra19`, `drills` |
-| `-loaded.json` only | `main`, `startup`, `sibling` | `service`, `startup`, `backup` |
+| both files | `cohorts`, `supp`, `writes`, `paused`, `drills` | `service`, `hs1`, `ws1`, `ss1`, `ss2`, `pause`, `extra19`, `drills` |
+| `-loaded.json` only | `controls`, `main`, `startup`, `sibling` | `startup`, `backup` |
 
 The mac `main` engine is named by `engine-mapped.txt` and `service.json`, and
-the windows `service` engine by the `service` section of the pair's report. The
-probe is mac `modules.json` and the `modules` section of the windows report
-(`backend_pid`, `paths`, `mapped`, `loaded`).
+the windows `service` engine also by the `service` section of the pair's
+report, which names the executable and gives each boot its release and `pid`.
+The probe is mac `modules.json` and the `modules` section of the windows report
+(`backend_pid`, `paths`, `mapped`, `loaded`). The mac `controls` run is the one
+that ran the search cases, the supplement and the three plans.
 
 Mac runs each drill on a cluster of its own, so each is a run too, named
 `drills-<drill>`, with its own `drills-<drill>-loaded.json` and, in
@@ -300,6 +309,21 @@ Mac runs each drill on a cluster of its own, so each is a run too, named
 |---|---|
 | `exit`, `busy`, `archive`, `finish`, `worker` | `-loaded`, `-service`, `-backend-rss` |
 | `database`, `indexes`, `recovery`, `align`, `baseline`, and `audit-move` on 19 | `-loaded` |
+
+Windows runs each drill on a cluster of its own in the same way, with no
+worker drill:
+
+| drill | records |
+|---|---|
+| `database`, `exit`, `busy`, `archive`, `finish`, `contracts`, `grace`, and `audit-move` on 19 | `-loaded`, `-service` |
+| `indexes`, `recovery`, `baseline`, `align` | `-loaded` |
+
+Each engine drill's own log (`database.log`, `exit.log`, `busy.log`,
+`archive.log`, `finish.log`, `contracts.log`, `grace.log`, and `pool.log` for
+the pool) names every engine it booted (`engine.loaded sha256:<executable>`)
+and every backend's lifetime peak (`backend <pid> peak <bytes>`), under the
+backend memory budget. `recovery.log` and `indexes.log` of the pair's
+directory are the `recovery` and `indexes` drills' own logs.
 
 The pool drill's records are those of the `drills` run. A `-backend-rss.json`
 holds `"peak_source": "ri_lifetime_max_phys_footprint"` and `peak_bytes` under
@@ -313,7 +337,7 @@ line after its assertions.
 
 | mac run | log | windows run | log |
 |---|---|---|---|
-| `probe` | `probe.log` | `database` | `database.log` |
+| `probe`, `controls` (both `probe complete`) | `probe.log` | `database` | `database.log` |
 | `main` | `matrix.log` | `service` | `service.log` |
 | `cohorts` | `cohorts.log` | `startup` | `startup.log` |
 | `supp` | `supp.log` | `backup` | `backup1.log` |
@@ -328,14 +352,32 @@ Search and memory:
   included;
 - mac's `<stage>-strict_order-all.plan` and `-filtered.plan` both use
   `arm_probe`, the filtered one on `cohort = 2`;
+- the sparse case of every mode records the twelve statements it ran
+  (`statements`), which are linux's: mac `sql-search.json`
+  `rebuilt-<mode>.sparse`, windows `supplement/ss1-<dir>.json` `<mode>.sparse`;
+- the HTTP search run names the source of the engine's peak
+  (`engine_rss_source`: `sampled_rss` on mac, `PeakWorkingSet64` on windows, and
+  `VmHWM` on linux from release 1.0.5) and ran with `"partition": "off"`, in mac
+  `service.json` and the windows `service` section;
+- every case record of the mac `sql-search.json` strict-order and rebuilt modes
+  carries the `pid` of the backend that ran it, one per mode;
 - the mac `sql-search.json` strict-order cases carry twelve `latencies` in ms,
   held to 100 ms p50, 500 ms p95 and 1000 ms p99, and `peak_bytes` with
   `"peak_source": "ri_lifetime_max_phys_footprint"`;
 - the windows cohorts carry twelve `ms` samples, held to the same budget, and
-  `"budget_met": true`; a phase's `peak_rss` is `PeakWorkingSet64`;
+  `"budget_met": true`; each phase records `peak_rss` and its `peak_source`,
+  `PeakWorkingSet64`;
 - a matrix cell's judged arms carry `"backend_peak_source"`:
   `"ri_lifetime_max_phys_footprint"` on mac, `"PeakWorkingSet64"` on windows.
-  A point-in-time reading is refused.
+  A point-in-time reading is refused. They also carry `"engine_rss_source"`, as
+  the HTTP run does;
+- a matrix cell's `boots` name the executable that ran (on windows
+  `nexus-service.exe`, not the release asset), and every arm has linux's eleven
+  scopes.
+
+A record also carries, for each native platform, the three `matrix_extra` cells
+linux has: the 1024-d one and the 1024-d and 768-d activations. A superseded
+entry names a judged one.
 
 The signed module trial and the upgrade:
 
@@ -360,17 +402,28 @@ a `Traceback` or `FAIL` line in any run log is refused too, and the
 and `missing passed`. `recovery.workers.unknown_after` is the
 `arm-unknown` report row after its run completed.
 
+Mac's cold restart is read from the pair's `cold-immediate.json` (the
+terminated connections and two answers after them) and `cold.log`'s `cold
+complete <pair>`; that run records no modules or engine of its own.
+
+The windows `recovery.workers` section counts what happened while the unknown
+worker was blocked (`unknown_calls`, `unknown_writes`, both 0).
+
 The mac registry control has no log: `tenant.json`, which the harness saves
 after its assertions, is its record.
 
 The clusters are initialised with data checksums, and the database record says
 so with collation `C`. GIN checks on PostgreSQL 19 cover every GIN index of the
-`nexus`, `postgres` and `template1` inventories.
+`nexus`, `postgres` and `template1` inventories, one `<name>|` row (or
+`<database>|<name>|`) each; any other line is a failed check.
 
 `not_checked` adds, for these layouts: that a result file a harness writes
 after its own assertions is taken as their pass record; that the server
-preloaded `pg_background`; and that the statements a harness ran are not
-compared with linux's.
+preloaded `pg_background`; that the statements a harness ran are not compared
+with linux's, except the sparse case's; and that the forced startup races, the
+cross-pair comparison of the generated schema and the requalification assertion
+cells are not checked. Any record from 1.0.5 on also says that the engine memory
+of the cohort runs is reported and not judged.
 
 Another layout, including the T2 record references of v1.0.2, is refused. A
 record with no `evidence_sha256` list is refused.

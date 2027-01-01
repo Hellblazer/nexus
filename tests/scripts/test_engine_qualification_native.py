@@ -53,7 +53,7 @@ def test_a_complete_native_record_passes(tmp_path, arch):
 
     assert summary["platforms"] == [arch]
     assert summary["results"] == {f"{arch} {pair}": "pass" for pair in ("17/0.8.7", "17/1.0.0", "19/1.0.0")}
-    assert (summary["pairs"], summary["cells"]) == (3, 3)
+    assert (summary["pairs"], summary["cells"]) == (3, 6)  # three pair cells and three matrix_extra
     assert summary["examined_nothing"] == []
     assert summary["held"] == []
     every = sum(len(dict.fromkeys(paths)) for areas in tree.areas.values() for paths in areas.values())
@@ -335,15 +335,18 @@ def test_a_bare_assert_in_a_windows_task_is_refused(windows):
     assert "19.0-1.0.0-worker.log reports a failure" in message
 
 
-def test_a_windows_search_matrix_extra_is_checked_against_its_engine_asset(windows):
-    """The windows engine asset is the .txz, so the extra cells' engine is looked up under that name."""
-    refs = windows._cell("cell-1024-17.12-0.8.7", "17.12/0.8.7", WINDOWS)
-    cell = json.loads((windows.root / refs[0]["path"]).read_text())
-    windows.doc["matrix_extra"] = {"cell_1024": {"completed": True, "failures": [], "refs": refs,
-                                                 "summary": contents.files.matrix_summary(cell)}}
-    windows.pin()
+@pytest.mark.parametrize("cell", ["pair", "matrix_extra"])
+def test_a_windows_cell_records_the_executable_that_ran_not_the_asset(windows, cell):
+    """The windows engine asset is the .txz; its boots report the digest of the executable inside it."""
+    asset = windows.doc[WINDOWS]["19/1.0.0"]["engine"]
+    directory = "cell-19.0-1.0.0" if cell == "pair" else "cell-1024-17.12-0.8.7"
+    path = f"hnsw-matrix/results/{directory}/cell.json"
+    windows.edit(path, "sha256:" + sha(engine_archive()[1]), asset)
 
-    assert check(windows)["cells"] == 4
+    gaps = [line for line in refusal(windows).splitlines() if "ran a different engine" in line]
+
+    named = "19/1.0.0" if cell == "pair" else "matrix_extra cell_1024_17.12-0.8.7"
+    assert gaps and all(named in line for line in gaps), gaps
 
 
 def test_the_mac_harness_pause_drill_without_finalize_is_refused(mac):
@@ -419,15 +422,24 @@ def test_pairs_whose_ordered_results_differ_are_refused(tmp_path):
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-def test_two_pairs_listing_one_bundle_are_refused(tmp_path, arch):
-    """A listing copied from another pair's backend names that pair's bundle."""
+def test_two_pairs_whose_bundle_directories_are_swapped_are_refused(tmp_path, arch):
+    """Each listing is whole and its digests match; only the directory it maps from is the other pair's."""
     tree = NativeTree(tmp_path, arch)
-    theirs, ours = tree.key("17/0.8.7"), tree.key("17/1.0.0")
-    path = tree.root / tree.pair_path("17/1.0.0", "align.log")
-    path.write_text(path.read_text().replace(ours, theirs))
+    pairs = ("17/0.8.7", "17/1.0.0")
+    first, second = (("b0", "b1") if arch == MAC else (tree.key(pairs[0]), tree.key(pairs[1])))
+    for pair, ours, theirs in ((pairs[0], first, second), (pairs[1], second, first)):
+        path = tree.root / tree.pair_path(pair, "align.log")
+        old = f"/{ours}/bundle" if arch == MAC else rf"db2\{ours}\relocated"
+        text = path.read_text()
+        assert old in text
+        path.write_text(text.replace(old, old.replace(ours, theirs)))
     tree.pin()
 
-    assert "map the same bundle" in refusal(tree)
+    message = refusal(tree)
+
+    for pair in pairs:
+        assert f"{arch} {pair} modules align.log: " in message
+    assert "maps another pair's bundle" in message
 
 
 def test_a_record_of_linux_and_a_native_platform_passes_with_cells_per_platform(tmp_path):

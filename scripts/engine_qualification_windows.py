@@ -5,15 +5,18 @@
 """The windows-x64 evidence layout: JSON reports under ``windows-x64/`` (RDR-272).
 
 The names and shapes are those of the 1.0.5 windows harness: one ``<full>-<vector>.json`` per pair from
-``probe.py``, the ``supplement/`` and ``pause/`` reports per pair, and ``startup.json`` and ``backup1.json``
-keyed by pair. This module reads them into the facts ``engine_qualification_claims`` judges.
+``probe.py``, the ``supplement/`` and ``pause/`` reports per pair, ``startup.json`` and ``backup1.json`` keyed
+by pair, and each pair's directory of drill logs and records from ``drill_host.py``. This module reads them
+into the facts ``engine_qualification_claims`` judges.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
 import tarfile
+from pathlib import Path
 
 import engine_qualification_claims as claims
 import engine_qualification_files as files
@@ -22,6 +25,7 @@ from engine_qualification_native import (
     CASES,
     EXACT_STAGES,
     MODES,
+    Check,
     Layout,
     Pair,
     Run,
@@ -99,8 +103,12 @@ def versions(pair: Pair) -> list[str]:
 
 def server(pair: Pair) -> list[str]:
     lines = versions(pair)
-    claims.cluster_settings(main(pair), "on" if "on" in lines else "off" if "off" in lines else "not reported")
-    return [main(pair)]
+    # the probe's report has no collation; the database drill prints every database's row
+    log = pair.own("database.log")
+    collations = {line.split("|")[1] for line in pair.read(log).splitlines() if line.startswith("nexus|")}
+    claims.cluster_settings(main(pair), "on" if "on" in lines else "off" if "off" in lines else "not reported",
+                            ", ".join(sorted(collations)) or "not reported")
+    return [main(pair), log]
 
 
 def index_rows(where: str, rows: list[str], database: str) -> list[list[str]]:
@@ -173,7 +181,8 @@ def probe_backend(pair: Pair) -> int:
 def modules_log(pair: Pair) -> list[str]:
     """``paths`` names the recorded modules; ``mapped`` lists everything the probe's backend had mapped."""
     relative, modules = report(pair, "modules")
-    paths, pids = pair.listing(relative, [*modules["paths"].values(), *modules.get("mapped", ())])
+    require(bool(modules.get("mapped")), f"{relative} lists no mapped files of the probe's backend")
+    paths, pids = pair.listing(relative, [*modules["paths"].values(), *modules["mapped"]])
     claims.own_backend(relative, claims.Measurement(probe_backend(pair), paths, pids), {})
     pair.mapped(relative, paths, "postgres", list(pair.row.loaded))
     require(str(modules["worker"]) == "42", f"{relative}: the background worker did not answer")
@@ -261,7 +270,8 @@ def unknown(pair: Pair) -> list[str]:
     claims.pid_matches(started, record["pid_matches"])
     relative, found = workers(pair)
     claims.no_failures(f"{relative} recovery.workers", found, UNKNOWN_FAILURES)
-    claims.unknown_blocked(relative, found["unknown"][0]["id"])
+    claims.unknown_blocked(relative, found["unknown"][0]["id"], found.get("unknown_calls"),
+                           found.get("unknown_writes"))
     after = found.get("unknown_after") or [None, "pending", None, None, None, None, None]
     claims.resumed_four_rows(f"{relative} unknown_after", after[1] != "pending", int(after[6] or 0))
     return [started, relative, passed(pair, "unknown", "engine_late")]
@@ -306,6 +316,8 @@ def search_modes(pair: Pair) -> list[str]:
     claims.recall_over_queries(relative, {label: None if case is None else
                                           claims.Recall(case.get("queries"), case.get("recall"))
                                           for label, case in found.items()}, list(found))
+    for mode in MODES:
+        claims.sparse_statements(f"{relative} {mode} sparse", record[mode]["sparse"].get("statements"))
     return [reconnect, relative]
 
 
@@ -332,23 +344,32 @@ def quarantine(pair: Pair) -> list[str]:
     return [relative]
 
 
-def executable(pair: Pair) -> str:
-    """The digest of ``nexus-service.exe`` in the row's engine asset, which is what a boot has to run."""
-    name = engine_asset(pair.arch)
-    archive = pair.evidence.root / pair.arch / "assets" / name
-    require(archive.is_file() and "sha256:" + files.sha(archive) == pair.assets[name],
-            f"the engine asset {name} is missing or not the release's")
+@functools.lru_cache(maxsize=8)
+def _member(archive: Path, digest: str) -> str:
+    """The executable's digest, decompressed once per archive; ``digest`` keys the cache."""
     with tarfile.open(archive, "r:xz") as members:
         return "sha256:" + hashlib.sha256(members.extractfile("nexus-service.exe").read()).hexdigest()
+
+
+def executable(root: Path, arch: str, assets: dict[str, str]) -> str:
+    """The digest of ``nexus-service.exe`` in the release's engine asset, which is what a boot has to run."""
+    name = engine_asset(arch)
+    archive = root / arch / "assets" / name
+    digest = "sha256:" + files.sha(archive) if archive.is_file() else None
+    require(digest == assets[name], f"the engine asset {name} is missing or not the release's")
+    return _member(archive, digest)
 
 
 def engine_loaded(pair: Pair) -> list[str]:
     relative, service = report(pair, "service")
     claims.booted_engine(relative, service["archive"], pair.row.engine)
-    claims.booted_engine(relative, service["executable"], executable(pair),
+    running = pair.executable()
+    claims.booted_engine(relative, service["executable"], running,
                          f": the executable is not the one in {engine_asset(pair.arch)}")
     for boot in ("boot1", "boot2", "boot3"):
-        claims.booted_release(f"{relative} {boot}", service[boot]["version"]["release_version"], pair.row.release)
+        found = service[boot]
+        claims.booted(f"{relative} {boot}", claims.Boot(service["executable"], found["version"]["release_version"],
+                                                        found.get("pid")), running, pair.row.release)
     return [relative]
 
 
@@ -363,7 +384,7 @@ def indexes(pair: Pair) -> list[str]:
         inventoried = methods.count("gin") + sum(
             row[5] == "gin" for database in ("postgres", "template1")
             for row in index_rows(f"{others} {database}", backed["inventory"][database], database))
-        claims.gin_checked(relative, len(set(record["gin_checked"])), inventoried)
+        claims.gin_checked(relative, record["gin_checked"], inventoried)
         used.append(others)
     fixture_plans(f"{relative} recovered", pair.json(relative)["recovery"]["recovered"])
     return used
@@ -388,7 +409,7 @@ def cases(pair: Pair) -> list[str]:
             require("Index Scan using arm_probe" in results[case].get("plan", ""), f"{where} did not use the index")
             claims.harness_budget(where, results[case].get("budget_met"))
             claims.search_latency(where, results[case]["ms"])
-        claims.backend_peak(f"{relative} {stage}", found.get("peak_rss"), claims.PEAK_SOURCE[pair.arch], pair.arch)
+        claims.backend_peak(f"{relative} {stage}", found.get("peak_rss"), found.get("peak_source"), pair.arch)
     require(sql["vacuumed"]["oracle"] == sql["reindexed"]["oracle"], f"{relative}: the reindex changed the results")
     return [relative]
 
@@ -406,6 +427,7 @@ def baseline_exact(pair: Pair) -> list[str]:
 def http(pair: Pair) -> list[str]:
     relative, service = report(pair, "service")
     text = pair.check("http.log", relative, json.dumps(service["serving"]))
+    claims.partition_off(relative, service.get("partition"))
     pair.ordered = json.loads(text)["ordered"]
     return [relative]
 
@@ -434,10 +456,37 @@ def _run(name: str, log: str | None = None, *, boots: bool = True) -> Run:
                engine=booted_run(name) if boots else None)
 
 
+# drill_host.py runs each drill on a cluster of its own. An engine drill records the engine it booted; the pool
+# drill's records are the plain ``drills`` run's. Windows has no worker drill.
+ENGINE_DRILLS = ("database", "exit", "busy", "archive", "finish", "contracts", "grace", "audit-move")
+PLAIN_DRILLS = ("indexes", "recovery", "baseline", "align")
+# The engine drills whose own log is in the pair's directory; it names each boot's engine and backend peaks.
+# audit-move's run log is not collected there.
+ENGINE_LOGS = {drill: f"{drill}.log" for drill in ENGINE_DRILLS if drill != "audit-move"}
+
+
+def engine_log(name: str):
+    def check(pair: Pair) -> None:
+        relative = pair.own(name)
+        claims.engine_log(relative, pair.clean(relative), pair.executable(), pair.arch)
+    return check
+
+
+def drills_log(pair: Pair) -> str:
+    return pair.own("drills.log")
+
+
+def _drill(drill: str) -> Run:
+    name = f"drills-{drill}"
+    return Run(modules=own_record(name), log=drills_log, engine=booted_run(name) if drill in ENGINE_DRILLS else None,
+               memory=engine_log(ENGINE_LOGS[drill]) if drill in ENGINE_LOGS else None,
+               nineteen_only=drill == "audit-move")
+
+
 RUNS = {
     "database": Run(modules=probed, log=run_log("database.log")),
-    # service.py names its engine in its report, which the claim engine.loaded reads.
-    "service": Run(modules=own_record("service"), log=run_log("service.log"), engine=engine_loaded),
+    # service.py also names the executable on disk in its report, which the claim engine.loaded reads.
+    "service": _run("service"),
     "startup": _run("startup", boots=False),
     "backup": _run("backup", "backup1.log", boots=False),
     "hs1": _run("hs1"),
@@ -446,46 +495,54 @@ RUNS = {
     "ss2": _run("ss2"),
     "pause": _run("pause", "pause/{key}-pause.log"),
     "extra19": _run("extra19", "{key}-worker.log"),
-    "drills": Run(modules=own_record("drills"), log=lambda pair: pair.own("drills.log"), engine=booted_run("drills")),
+    "drills": Run(modules=own_record("drills"), log=drills_log, engine=booted_run("drills"),
+                  memory=engine_log("pool.log")),
+    **{f"drills-{drill}": _drill(drill) for drill in ENGINE_DRILLS + PLAIN_DRILLS},
 }
+
+
+def drill_file(name: str, drill: str) -> tuple[str, Check]:
+    return own_file(name, f"drills-{drill}")
+
 
 LAYOUT = Layout(
     directory=lambda arch, full, vector: f"{arch}/{full}-{vector}",
     rules=claims.windows_rules(),
     listed=listed,
     executable=executable,
+    bundle_tail=lambda pair: f"\\{pair.key}\\relocated\\bundle\\",
     probe=probe_backend,
     runs=RUNS,
     claims={
-        "database.log": (("database", server), own_file("database.log")),
-        "recovery.log": (("database", recovery),),
+        "database.log": (("database", server), drill_file("database.log", "database")),
+        "recovery.log": (("database", recovery), drill_file("recovery.log", "recovery")),
         "backup.log": (("backup", backup),),
         "databases.txt": (("backup", databases),),
-        "audit-move.log": (("drills", audit_move), ("database", upgrade)),
+        "audit-move.log": (("drills-audit-move", audit_move), ("database", upgrade)),
         "loaded.json": (("database", loaded),),
         "modules.log": (("database", modules_log),),
-        "align.log": (("drills", align_log),),
+        "align.log": (("drills-align", align_log),),
         "worker.log": (("extra19", worker),),
-        "exit.log": (own_file("exit.log"),),
+        "exit.log": (drill_file("exit.log", "exit"),),
         "late.log": (("ws1", late),),
         "pause.log": (("pause", pause),),
         "success.log": (("pause", success),),
         "sibling.log": (("ws1", sibling),),
-        "busy.log": (own_file("busy.log"),),
-        "archive.log": (own_file("archive.log"),),
-        "finish.log": (own_file("finish.log"),),
+        "busy.log": (drill_file("busy.log", "busy"),),
+        "archive.log": (drill_file("archive.log", "archive"),),
+        "finish.log": (drill_file("finish.log", "finish"),),
         "unknown.log": (("startup", unknown),),
-        "contracts.log": (("service", tenant), own_file("contracts.log")),
+        "contracts.log": (("service", tenant), drill_file("contracts.log", "contracts")),
         "pool.log": (("hs1", pool), own_file("pool.log")),
         "supplement.log": (("ss1", search_modes), ("ss2", selective)),
         "dangling.log": (("hs1", dangling),),
-        "grace.log": (("hs1", quarantine), own_file("grace.log")),
+        "grace.log": (("hs1", quarantine), drill_file("grace.log", "grace")),
         "engine.loaded": (("service", engine_loaded),),
-        "indexes.log": (("database", indexes),),
+        "indexes.log": (("database", indexes), drill_file("indexes.log", "indexes")),
         "nexus.csv": (("backup", csv("nexus")),),
         "postgres.csv": (("backup", csv("postgres")),),
         "template1.csv": (("backup", csv("template1")),),
-        "cases.log": (("database", cases), ("drills", baseline_exact)),
+        "cases.log": (("database", cases), ("drills-baseline", baseline_exact)),
         "http.log": (("service", http),),
         "cohort.log": (("hs1", cohorts),),
         "initial.explain": (("database", explain("initial")),),

@@ -19,6 +19,8 @@ from tests.scripts._q4_native_tree import (
     MAC_ENGINE_DRILLS,
     MAC_PLAIN_DRILLS,
     WINDOWS,
+    WINDOWS_ENGINE_DRILLS,
+    WINDOWS_PLAIN_DRILLS,
     NativeTree,
 )
 
@@ -164,12 +166,30 @@ def align_cases(separator: str, suffix: str) -> list[Case]:
         ("align-one-trial", drop(log, "signed_audit_check1"), "align.log", "lacks the two trials of the worker"),
         ("align-digest", drop(log, "  bundle/lib/postgresql/pg_background"), "align.log",
          "lacks the recorded pg_background digest"),
+        ("align-stray-line", add(log, "lsof: /lib/other.so"), "align.log", "not a trial, a mapped file"),
+    ]
+
+
+def shared_cases() -> list[Case]:
+    """The matrix cell's scope set and memory sources, and database.log's rows, on either platform."""
+    return [
+        ("cell-scope-missing", cell_edit(lambda cell: cell["off"]["scopes"].pop("u_L2")), "cell.json",
+         "not linux's scopes"),
+        ("cell-scope-extra", cell_edit(lambda cell: cell["default"]["scopes"].update(
+            other=cell["default"]["scopes"]["u_L1"])), "cell.json", "not linux's scopes"),
+        ("cell-engine-memory-source", cell_edit(lambda cell: cell["off"].update(engine_rss_source="ps")),
+         "cell.json", "the engine memory is 'ps'"),
+        ("cell-engine-memory-unnamed", cell_edit(lambda cell: cell["churned"].pop("engine_rss_source")), "cell.json",
+         "the engine memory is None"),
+        ("database-row", sub("p:database.log", "nexus|C|C|UTF8|c|", "nexus|C|C|SQL_ASCII|c|"), "database.log",
+         "SQL_ASCII"),
+        ("database-off-line", add("p:database.log", "off"), "database.log", "reports a setting off"),
     ]
 
 
 # -- mac-arm64 ------------------------------------------------------------------------------------------------
 LSOF = "postgres 7002 h  txt  REG  1,28 100 101 "
-MAC_BUNDLE = f"/Volumes/eq/mac-arm64/{KEY}/bundle"
+MAC_BUNDLE = "/Volumes/eq/mac-arm64/b2/bundle"  # the third pair's, as the harness numbers them
 SEARCH = "p:sql-search.json"
 CASE = "initial-strict_order.all"
 
@@ -183,8 +203,28 @@ def second_backend_lacks_the_library(tree: NativeTree) -> None:
 
 
 MAC_CASES: list[Case] = [
-    *run_cases(("main", "cohorts", "supp", "writes", "paused", "startup", "sibling", "drills"),
+    *run_cases(("controls", "main", "cohorts", "supp", "writes", "paused", "startup", "sibling", "drills"),
                ("cohorts", "supp", "writes", "paused", "drills")),
+    *shared_cases(),
+    ("cold-status", key("p:cold-immediate.json", "results.1.status", 500), "recovery.log", "from the cold copy"),
+    ("cold-rows", key("p:cold-immediate.json", "results.1.body", '[{"project":"trial"}]'), "recovery.log",
+     "from the cold copy"),
+    ("cold-nothing-ended", key("p:cold-immediate.json", "terminated", 0), "recovery.log", "from the cold copy"),
+    ("cold-unfinished", drop("a:cold.log", "^cold complete 19"), "recovery.log", "completion line"),
+    ("align-unshipped", add("p:align.log", LSOF + f"{MAC_BUNDLE}/lib/evil.dylib"), "align.log",
+     "not in its archive"),
+    ("partition", key("p:service.json", "partition", "on"), "engine.loaded", "NX_SEARCH_PARTITION is 'on'"),
+    ("http-memory-source", sub("p:http-search.log", "sampled_rss", "ps"), "http.log", "the engine memory is 'ps'"),
+    ("sparse-statements", cut(SEARCH, "rebuilt-off.sparse.statements"), "supplement.log", "not linux's twelve"),
+    ("case-no-backend", cut(SEARCH, f"{CASE}.pid"), "cases.log", "name no one backend"),
+    ("case-two-backends", key(SEARCH, f"{CASE}.pid", 1), "cases.log", "name no one backend"),
+    ("supp-no-backend", cut(SEARCH, "rebuilt-off.sparse.pid"), "supplement.log", "name no one backend"),
+    ("supp-shared-backend", js(SEARCH, lambda doc: [case.update(pid=doc["rebuilt-inherited"]["sparse"]["pid"])
+                                                    for case in doc["rebuilt-off"].values()]), "supplement.log",
+     "name one backend"),
+    ("sibling-unmatched", sub("p:sibling.txt", "matched 47 5 boundaries 4 completed 4 rows\nfixed missing replay",
+                              "fixed missing replay"), "sibling.log", "printed no matched line"),
+    ("gin-shape", sub("p:migrated-gin.txt", "|", ""), "indexes.log", "not a passing index check"),
     *align_cases("/", ".dylib"),
     ("align-second-lacks", second_backend_lacks_the_library, "align.log", "lacks the pg_background mapping"),
     ("align-anothers-lines", sub("p:align.log", "postgres 7002 ", "postgres 7001 "), "align.log", "is another's"),
@@ -192,7 +232,7 @@ MAC_CASES: list[Case] = [
      "unknown loaded module"),
     ("align-deleted", add("p:align.log", LSOF + "/usr/lib/x.dylib (deleted)"), "align.log", "maps a deleted file"),
     ("run-pid-copy", key("p:cohorts-loaded.json", "pid", 90_000), "cohorts run", ("restates digests", "another process")),
-    ("run-listing-anothers", sub("p:supp-loaded.json", "postgres 90002 ", "postgres 1 "), "supp run",
+    ("run-listing-anothers", sub("p:supp-loaded.json", "postgres 90003 ", "postgres 1 "), "supp run",
      "the listing is another process's"),
     ("run-listing-line", sub("p:supp-loaded.json", "  txt  REG", "  mem  REG"), "supp run", "not a mapped file"),
     ("run-module-missing", js("p:writes-loaded.json", lambda doc: doc["mapped"].pop(1)), "writes run",
@@ -362,11 +402,58 @@ def unlisted(path: str, name: str) -> Edit:
         {path: [line for line in doc["modules"][path] if not line.endswith(name)]}))
 
 
+def drill_cases() -> list[Case]:
+    """Each drill on a cluster of its own proves its backend, pass line and, where it boots one, its engine."""
+    cases: list[Case] = []
+    for drill in (*WINDOWS_ENGINE_DRILLS, *WINDOWS_PLAIN_DRILLS, "audit-move"):
+        run = f"drills-{drill} run"
+        cases += [
+            (f"{drill}-unmeasured", gone(f"p:drills-{drill}-loaded.json"), run, f"drills-{drill}-loaded.json"),
+            (f"{drill}-unpassed", drop("p:drills.log", f"drill {drill} PASS"), run, "completion line"),
+        ]
+    for drill in (*WINDOWS_ENGINE_DRILLS, "audit-move"):
+        cases.append((f"{drill}-engine-unread", gone(f"p:drills-{drill}-service.json"), f"drills-{drill} run",
+                      f"drills-{drill}-service.json"))
+    for drill in (*WINDOWS_ENGINE_DRILLS, "pool"):
+        run, log = ("drills run" if drill == "pool" else f"drills-{drill} run"), f"p:{drill}.log"
+        cases += [
+            (f"{drill}-log-engine", sub(log, "engine.loaded sha256:", "engine.loaded sha256:0"), run,
+             "booted another engine"),
+            (f"{drill}-log-no-engine", drop(log, "^engine.loaded "), run, "names no engine.loaded"),
+            (f"{drill}-log-failure", add(log, "FAIL: drill assertion"), run, "reports a failure"),
+            (f"{drill}-log-no-peak", drop(log, "^backend "), run, "records no backend peak"),
+            (f"{drill}-log-peak-over", sub(log, "backend 3696 peak 17551360", "backend 3696 peak 700000000"), run,
+             "over the memory budget"),
+        ]
+    return cases
+
+
 WINDOWS_CASES: list[Case] = [
+    *shared_cases(),
+    *drill_cases(),
+    ("collation-row", sub("p:database.log", "nexus|C|C|", "nexus|en_US|C|"), "database.log", "the collation is C, en_US"),
+    ("collation-unreported", drop("p:database.log", "^nexus\\|"), "database.log", "the collation is not reported"),
+    ("boot-pid", cut(MAIN, "service.boot2.pid"), "engine.loaded", "boot2 records no booted engine process"),
+    ("phase-peak-source", key(MAIN, "search.sql.original.peak_source", "ps"), "cases.log", "not the lifetime peak"),
+    ("phase-peak-unnamed", cut(MAIN, "search.sql.reindexed.peak_source"), "cases.log", "not the lifetime peak"),
+    ("drill-recovery", drop("p:recovery.log", "migrated_text"), "recovery.log", "lacks"),
+    ("drill-indexes", drop("p:indexes.log", "migrated_text"), "indexes.log", "lacks"),
+    ("unknown-uncounted", cut(MAIN, "recovery.workers.unknown_calls"), "unknown.log", "no count of the calls"),
+    ("unknown-wrote", key(MAIN, "recovery.workers.unknown_writes", 1), "unknown.log", "did not block the call"),
+    ("probe-no-mapped", key(MAIN, "modules.mapped", []), "modules.log", "lists no mapped files"),
+    ("align-unshipped", add("p:align.log", rf"C:\build\hand\db2\{KEY}\relocated\bundle\bin\evil.dll"), "align.log",
+     "not in its archive"),
+    ("partition", cut(MAIN, "service.partition"), "http.log", "NX_SEARCH_PARTITION is None"),
+    ("http-memory-source", key(MAIN, "service.serving.engine_rss_source", "ps"), "http.log",
+     "the engine memory is 'ps'"),
+    ("sparse-statements", key(SS1, "off.sparse.statements", ["SELECT 1"]), "supplement.log", "not linux's twelve"),
+    ("sparse-unrecorded", cut(SS1, "strict_order.sparse.statements"), "supplement.log", "not linux's twelve"),
+    ("gin-shape", key(MAIN, "indexes.gin_checked", ["nexus|t_gin"]), "indexes.log", "not a passing index check"),
+    ("pool-no-new-backend", key(HS1, "pool.0.new", []), "pool.log", "after pool loss failed"),
     ("exit-status", sub("p:exit.log", "first status 1|0|0", "first status 0|1|0"), "exit.log",
      "reports 'first status 0|1|0'"),
     *run_cases(("service", "startup", "backup", "hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills"),
-               ("hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")),
+               ("service", "hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")),
     *align_cases("\\", ".dll"),
     ("align-unknown", add("p:align.log", r"C:\elsewhere\evil.dll"), "align.log", "unknown loaded module"),
     ("run-pid-copy", key("p:hs1-loaded.json", "pid", 1000), "hs1 run", "a copy"),
@@ -492,8 +579,7 @@ WINDOWS_CASES: list[Case] = [
     ("grace-drill", drop("p:grace.log", "grace and quarantine"), "grace.log", "lacks"),
     ("archive-digest", key(MAIN, "service.archive", ZERO), "engine.loaded", "booted another engine"),
     ("executable", key(MAIN, "service.executable", ZERO), "engine.loaded", "the executable is not the one in"),
-    *[(f"{boot}-release", sub(MAIN, f'"{boot}": {{\n   "version": {{\n    "release_version": "1.0.4"',
-                              f'"{boot}": {{\n   "version": {{\n    "release_version": "1.0.3"'), "engine.loaded",
+    *[(f"{boot}-release", key(MAIN, f"service.{boot}.version.release_version", "1.0.3"), "engine.loaded",
        f"{boot} is not release 1.0.4") for boot in ("boot1", "boot2", "boot3")],
     ("census", key(MAIN, "indexes.inventory", [f"nexus|public|t|i|f|btree|{{a}}|t|f|f"]), "indexes.log",
      "lacks the gin census"),

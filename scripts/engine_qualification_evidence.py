@@ -73,6 +73,7 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
 NATIVE = {"mac-arm64": mac.LAYOUT, "windows-x64": windows.LAYOUT}
 REF = re.compile(r"file (\S+) sha256:([0-9a-f]{64})")
 MATRIX = "hnsw-matrix/results"
+EXTRA_NOT_CHECKED = "which matrix_extra entries a record must carry"
 NOT_CHECKED = (
     "the trust root is the committed manifest.json and approval.json: no signature on either is verified",
     "inventory signatures: the signed manifest file is compared, its sigstore bundle is not verified",
@@ -83,7 +84,7 @@ NOT_CHECKED = (
     "latency of the forced search arms: reported by the harness, not judged",
     "matrix_extra index, statement and churn counts: the harness's failures list only",
     "database.log, databases.txt, plans.txt and the .explain files print no verdict; their content is checked",
-    "which matrix_extra entries a record must carry",
+    EXTRA_NOT_CHECKED,
     "addendum evidence is not read without --addendum",
 )
 
@@ -246,13 +247,18 @@ def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[
     if row.version.startswith("19."):
         gin = sum(index["method"] == "gin" for name, text in texts.items() if name.endswith(".csv")
                   for index in files.csv_indexes(text))
-        checked = texts["indexes.log"].count("||checked")
-        require(gin > 0 and checked == gin, f"{row.label}: {checked} of {gin} GIN indexes checked")
+        # linux prints name||checked: the check's name and its empty result, then the harness's word
+        claims.gin_checked(row.label, [line.removesuffix("|checked") for line in texts["indexes.log"].splitlines()
+                                       if line.endswith("|checked")], gin)
     return count, json.loads(texts["http.log"])["ordered"]
 
 
-def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str], platforms: list[str]) -> int:
-    for label, entry in manifest.get("matrix_extra", {}).items():
+def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str], platforms: list[str],
+                 release: str) -> int:
+    extra = manifest.get("matrix_extra", {})
+    judged_labels = {label for label, entry in extra.items() if "superseded_by" not in entry}
+    kinds: dict[str, set[str | None]] = {arch: set() for arch in platforms}  # platform -> its judged cells
+    for label, entry in extra.items():
         cells = []
         for ref in entry["refs"]:
             text = evidence.read(ref["path"])
@@ -266,10 +272,16 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
             for ref in entry["refs"]:
                 require(ref["path"].startswith(under), f"matrix_extra {label}: {ref['path']} is not under {under}")
         require(entry["completed"] is True and entry["failures"] == [], f"matrix_extra {label} did not complete cleanly")
-        judged = "superseded_by" not in entry  # a superseded first run keeps its record, not its budgets
-        engine = manifest["assets"][engine_asset(cells[0]["host"]["arch"])]
-        files.check_cell(f"matrix_extra {label}", cells[0], engine, predeclared, judged=judged,
-                         arch=cells[0]["host"]["arch"])
+        judged = label in judged_labels  # a superseded first run keeps its record, not its budgets
+        arch = cells[0]["host"]["arch"]
+        if judged:
+            kinds.setdefault(arch, set()).add(claims.cell_kind(cells[0]))
+        else:
+            claims.superseded(f"matrix_extra {label}", entry["superseded_by"], judged_labels)
+        engine = (NATIVE[arch].executable(evidence.root, arch, manifest["assets"]) if arch in NATIVE
+                  else manifest["assets"][engine_asset(arch)])
+        files.check_cell(f"matrix_extra {label}", cells[0], engine, predeclared, judged=judged, arch=arch,
+                         release=release)
         require(not judged or entry["summary"] == files.matrix_summary(cells[0]),
                 f"matrix_extra {label} summary differs from its cell")
         for key in ("predeclared_sha256", "harness_sha256"):
@@ -282,7 +294,10 @@ def _check_extra(manifest: dict, evidence: Evidence, predeclared: frozenset[str]
             require(entry["mapped_vector_before"] == [signed[entry["pre_upgrade_vector"]]]
                     and entry["mapped_vector_after"] == [signed[entry["post_upgrade_vector"]]],
                     f"matrix_extra {label} mapped another vector library")
-    return len(manifest.get("matrix_extra", {}))
+    for arch in platforms:
+        if claims.full_set(release, arch):
+            claims.extra_kinds(arch, kinds[arch])
+    return len(extra)
 
 
 RELEASE_WORKFLOW = ".github/workflows/engine-service-release.yml"
@@ -369,7 +384,7 @@ def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[
 def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release: str, predeclared: frozenset[str],
                    evidence: Evidence, matrix: str) -> tuple[int, list[str], dict[str, str]]:
     """A platform in its own layout: ``(references, examined_nothing, results)``; gaps land in ``gathered``."""
-    rows, references, ordered, results, examined, bundles = manifest[arch], 0, set(), {}, [], {}
+    rows, references, ordered, results, examined = manifest[arch], 0, set(), {}, []
     for version in pg.PAIRS:
         full, vector = version.split("/")
         pair = f"{full.split('.')[0]}/{vector}"
@@ -381,12 +396,10 @@ def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release
         done, count = gathered.attempt(label, lambda: gathered.pair(state, recorded, AREAS))
         references += count if done else 0
         ordered.add(state.ordered)
-        bundles[pair] = state.bundles
         examined += row.examined_nothing
         results[label] = recorded["result"]
     if len(ordered - {""}) > 1:
         gathered.gaps[f"{arch}: the pairs' ordered results differ"] = None
-    gathered.attempt(arch, lambda: claims.bundles_of_one_pair(arch, bundles))
     return references, examined, results
 
 
@@ -441,9 +454,12 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             results[label] = recorded["result"]
         require(len(ordered) == 1, f"{arch}: the pairs' ordered results differ")
     require(not gaps, f"{len(gaps)} gaps in the native layouts:\n  " + "\n  ".join(gaps))
-    cells = len(results) + _check_extra(manifest, evidence, predeclared, platforms)
+    cells = len(results) + _check_extra(manifest, evidence, predeclared, platforms, release)
 
     not_checked = list(NOT_CHECKED)
+    if any(claims.full_set(release, arch) for arch in platforms):
+        not_checked[not_checked.index(EXTRA_NOT_CHECKED)] = "matrix_extra entries beyond the required cells"
+        not_checked.append("the engine memory of the cohort runs is reported and not judged")
     not_checked += native.NOT_CHECKED if NATIVE.keys() & set(platforms) else ()
     not_checked += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
                     "memory budgets are not judged"

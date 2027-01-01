@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A one-platform qualification evidence tree laid out as the native mac-arm64 or windows-x64 harness writes it.
 
-The file names follow the harness scripts and their 1.0.5 output (``mac-arm64/report.py`` and
-``windows-x64/probe.py``). The per-run files, the query counts, the peak sources and the completion lines are
-the forms ``docs/engine-qualifications/README.md`` states for both harnesses. Claims a harness records only
-part of are written as the linux-arm64 excerpts under the Linux file names, in the pair's directory.
+The file names follow the harness scripts and their 1.0.5 output (``mac-arm64/report.py``,
+``windows-x64/probe.py`` and ``drill_host.py``). The per-run files, the query counts, the peak sources and the
+completion lines are the forms ``docs/engine-qualifications/README.md`` states for both harnesses. Claims a
+harness records only part of are written as the linux-arm64 excerpts under the Linux file names, in the pair's
+directory.
 """
 from __future__ import annotations
 
@@ -36,17 +37,21 @@ COMPATIBLE = "Performing Consistency Checks\n*Clusters are compatible*\n"
 TRIGGERS_OUT = ("1\nshared stamp present but reap refused\ntrigger PASS\nscope PASS\ngrace and quarantine PASS\n"
                 "binary copy and locale PASS\n")
 # The runs that measure a backend of their own, and those of them that boot an engine of their own.
-MAC_LOADED_RUNS = ("main", "cohorts", "supp", "writes", "paused", "startup", "sibling", "drills")
+MAC_LOADED_RUNS = ("controls", "main", "cohorts", "supp", "writes", "paused", "startup", "sibling", "drills")
 MAC_ENGINE_RUNS = ("cohorts", "supp", "writes", "paused", "drills")
 # run -> its log; each log ends with the line that says the pair's run completed.
 MAC_LOGS = {"probe": "probe", "main": "matrix", "cohorts": "cohorts", "supp": "supp", "writes": "writes",
             "paused": "paused", "startup": "startup", "sibling": "sibling"}
 MAC_DRILLS = ("database.log", "recovery.log", "worker.log", "exit.log", "busy.log", "archive.log", "finish.log",
               "pool.log", "indexes.log")
-WINDOWS_DRILLS = ("database.log", "exit.log", "busy.log", "archive.log", "finish.log", "contracts.log", "pool.log",
-                  "grace.log")
+WINDOWS_DRILLS = ("database.log", "recovery.log", "exit.log", "busy.log", "archive.log", "finish.log",
+                  "contracts.log", "pool.log", "grace.log", "indexes.log")
+# drill_host.py: the drills that boot an engine, whose logs name it and its backends' peaks, and the plain ones.
+WINDOWS_ENGINE_DRILLS = ("database", "exit", "busy", "archive", "finish", "contracts", "grace")
+WINDOWS_PLAIN_DRILLS = ("indexes", "recovery", "baseline", "align")
+WINDOWS_ENGINE_LOGS = tuple(f"{drill}.log" for drill in (*WINDOWS_ENGINE_DRILLS, "pool"))
 WINDOWS_LOADED_RUNS = ("service", "startup", "backup", "hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")
-WINDOWS_ENGINE_RUNS = ("hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")
+WINDOWS_ENGINE_RUNS = ("service", "hs1", "ws1", "ss1", "ss2", "pause", "extra19", "drills")
 WINDOWS_LOGS = {"database": "database", "service": "service", "startup": "startup", "backup": "backup1",
                 "hs1": "hs1", "ws1": "ws1", "ss1": "ss1", "ss2": "ss2"}
 UPGRADE_MOVE = "server started\n*Clusters are compatible*\n42\n"
@@ -55,6 +60,22 @@ MAC_PROBE_PID, MAC_ENGINE_PID = 84972, 84183
 MAC_ENGINE_DRILLS = ("exit", "busy", "archive", "finish", "worker")
 MAC_PLAIN_DRILLS = ("database", "indexes", "recovery", "align", "baseline")
 MAC_DRILL_PID = 91_000
+WINDOWS_DRILL_PID = 3000
+# The linux harness's search scopes, and the twelve statements of its sparse case (``extra/scan.py``), written out
+# here and not taken from the reader.
+SCOPES = ("u_L1", "u_L2", "u_multi", "f10_L1", "f1_L1", "f01_L1", "f10_multi", "f1_multi", "absent_L1",
+          "pc_u_multi", "pc_f1_multi")
+SPARSE = tuple(
+    f"WITH nearest AS MATERIALIZED (SELECT id,v <=> ARRAY[{q},3,7,11,13,{q}+1,19,23]::vector AS d FROM "
+    f"public.arm_search WHERE id IN (4,76,1473) ORDER BY v <=> ARRAY[{q},3,7,11,13,{q}+1,19,23]::vector LIMIT 10) "
+    "SELECT id FROM nearest WHERE true ORDER BY d+0,id" for q in range(1, 13))
+PEAK_SOURCES = {MAC: "ri_lifetime_max_phys_footprint", WINDOWS: "PeakWorkingSet64"}
+ENGINE_PEAK_SOURCES = {MAC: "sampled_rss", WINDOWS: "PeakWorkingSet64"}
+# The matrix cells beside the three pairs' (linux v1.0.4's): directory, manifest name, embedding models.
+BGE, VOYAGE = ["bge-base-en-v15-768"], ["bge-base-en-v15-768", "voyage-context-3"]
+EXTRA_CELLS = (("cell-1024-17.12-0.8.7", "cell_1024_17.12-0.8.7", VOYAGE),
+               ("cell-activate1024-17.12-0.8.7", "activation_1024_17.12-0.8.7-to-1.0.0", VOYAGE),
+               ("cell-activate2-17.12-0.8.7", "activation_768_17.12-0.8.7-to-1.0.0", BGE))
 
 
 def engine_archive() -> tuple[bytes, bytes]:
@@ -70,6 +91,24 @@ def engine_archive() -> tuple[bytes, bytes]:
 
 ENGINES[MAC] = sha(b"the mac-arm64 engine")
 ENGINES[WINDOWS] = sha(engine_archive()[0])
+
+
+def bundle_lib(arch: str) -> str:
+    """A library the bundle ships beside its PostgreSQL modules, as each platform's listing names it."""
+    return "lib/libpq.5.dylib" if arch == MAC else "bin/vcruntime140.dll"
+
+
+def pg_archive(arch: str, loaded: dict[str, str]) -> bytes:
+    """A released PostgreSQL archive: the modules and the bundle's own library, under ``bundle/``."""
+    names = ["bin/postgres" + (".exe" if arch == WINDOWS else ""), bundle_lib(arch),
+             *(f"lib/postgresql/{name}{pg.SUFFIX[arch]}" for name in loaded if name != "postgres")]
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:xz") as archive:
+        for name in names:
+            member = tarfile.TarInfo(f"bundle/{name}")
+            member.size = len(name)
+            archive.addfile(member, io.BytesIO(name.encode()))
+    return out.getvalue()
 
 
 def done_line(run: str, version: str) -> str:
@@ -110,20 +149,40 @@ class NativeTree(Tree):
             path = root / arch / "assets" / engine_asset
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(engine_archive()[0])
+        self.pg_assets: dict[str, str] = {}
         rows = {}
         for version in pg.PAIRS:
             rows[short(version)] = self._native_pair(version)
+        assets.update(self.pg_assets)
+        extra = self._native_extra(rows)
         self.write("hnsw-matrix/harness/predeclared.json", fixture("predeclared.json"))
         self.write(f"{arch}/audit-move.log", UPGRADE_MOVE)
         self.write(f"{arch}/ci-checks.json", fixture("ci-checks.json"))
         for run, log in (MAC_LOGS if arch == MAC else WINDOWS_LOGS).items():
             self.write(f"{arch}/{log}.log", "".join(done_line(run, version) for version in pg.PAIRS))
+        if arch == MAC:
+            self.write(f"{arch}/cold.log", "".join(done_line("cold", version) for version in pg.PAIRS))
         self.write(f"release-{RELEASE}.json", json.dumps({"tag": TAG, "id": RELEASE_ID, "assets": assets}))
         self.doc: dict = {
             "tag": TAG, "commit": COMMIT, "draft": RELEASE_ID, "release_id": RELEASE_ID, "assets": assets,
-            arch: rows, "matrix_extra": {}, "known_findings": [],
+            arch: rows, "matrix_extra": extra, "known_findings": [],
         }
         self.pin()
+
+    def _native_extra(self, rows: dict) -> dict:
+        """The three cells a platform carries beside its pairs', the activations with the vectors they swapped."""
+        signed = {v: rows[f"17/{v}"]["loaded"]["vector"] for v in ("0.8.7", "1.0.0")}
+        entries = {}
+        for directory, name, _models in EXTRA_CELLS:
+            refs = self._cell(directory, "17.12/0.8.7", self.arch)
+            cell = json.loads((self.root / refs[0]["path"]).read_text())
+            entry = {"completed": True, "failures": [], "refs": refs, "summary": matrix_summary(cell),
+                     "predeclared_sha256": cell["predeclared_sha256"]}
+            if "upgraded_default" in cell:
+                entry.update(signed_modules=signed, pre_upgrade_vector="0.8.7", post_upgrade_vector="1.0.0",
+                             mapped_vector_before=[signed["0.8.7"]], mapped_vector_after=[signed["1.0.0"]])
+            entries[name] = entry
+        return entries
 
     # -- one pair -------------------------------------------------------------------------------------------
     def pair_path(self, pair: str, name: str) -> str:
@@ -146,6 +205,9 @@ class NativeTree(Tree):
         inventory = {"pair": version, "asset": asset, "postgres": loaded["postgres"],
                      "modules": {k: v for k, v in loaded.items() if k != "postgres"}}
         self.write(f"{self.arch}/assets/{asset}.manifest.json", json.dumps(inventory))
+        archive = pg_archive(self.arch, loaded)
+        (self.root / self.arch / "assets" / asset).write_bytes(archive)
+        self.pg_assets[asset] = "sha256:" + sha(archive)
         engine = "sha256:" + ENGINES[self.arch]
         if self.arch == MAC:
             self._mac(version, loaded, engine)
@@ -168,13 +230,15 @@ class NativeTree(Tree):
         bundle directory, as both harnesses name one."""
         modules = [name for name in loaded if name != "postgres"]
         if self.arch == MAC:
-            line, bundle = f"postgres {pid} h  txt  REG  1,28 100 101 ", f"/Volumes/eq/mac-arm64/{key}/bundle"
+            index = [self.key(short(version)) for version in pg.PAIRS].index(key)
+            line, bundle = f"postgres {pid} h  txt  REG  1,28 100 101 ", f"/Volumes/eq/mac-arm64/b{index}/bundle"
             return [line + f"{bundle}/bin/postgres",
                     *(line + f"{bundle}/lib/postgresql/{name}.dylib" for name in modules),
-                    line + "/usr/lib/dyld"]
+                    line + f"{bundle}/{bundle_lib(MAC)}", line + "/usr/lib/dyld"]
         bundle = rf"C:\build\hand\db2\{key}\relocated\bundle"
+        shipped = bundle_lib(WINDOWS).replace("/", "\\")
         return [rf"{bundle}\bin\postgres.exe", *(rf"{bundle}\lib\postgresql\{name}.dll" for name in modules),
-                r"C:\Windows\System32\ntdll.dll"]
+                rf"{bundle}\{shipped}", r"C:\Windows\System32\ntdll.dll"]
 
     def _run_files(self, version: str, loaded: dict[str, str], runs: tuple[str, ...], engine_runs: tuple[str, ...],
                    engine: str, first_pid: int) -> None:
@@ -200,14 +264,19 @@ class NativeTree(Tree):
 
     def _cell(self, name: str, version: str, arch: str = MAC) -> list[dict[str, str]]:
         refs = super()._cell(name, version, arch)
-        source = {MAC: "ri_lifetime_max_phys_footprint", WINDOWS: "PeakWorkingSet64"}.get(arch)
-        if source is None:
+        if arch not in PEAK_SOURCES:
             return refs
         path = self.root / refs[0]["path"]
         cell = json.loads(path.read_text())
+        # the executable that ran, not the asset that carries it; and the embedding models the engine reported
+        ran = "sha256:" + (sha(engine_archive()[1]) if arch == WINDOWS else ENGINES[arch])
+        models = next((found for directory, _, found in EXTRA_CELLS if directory == name), BGE)
+        for boot in cell["boots"].values():
+            boot.update(engine_sha256=ran, live_sha256=ran, version={"embedding_models": models})
         for arm in cell.values():
             if isinstance(arm, dict) and "backend_peak_rss_MiB" in arm:
-                arm["backend_peak_source"] = source
+                arm.update(backend_peak_source=PEAK_SOURCES[arch], engine_rss_source=ENGINE_PEAK_SOURCES[arch])
+                arm["scopes"] = {scope: json.loads(json.dumps(arm["scopes"]["u_L1"])) for scope in sorted(SCOPES)}
         path.write_text(json.dumps(cell, indent=1) + "\n")
         refs[0]["sha256"] = "sha256:" + sha(path.read_bytes())
         return refs
@@ -241,6 +310,9 @@ class NativeTree(Tree):
         result = (["gin_index_check passed"] if nineteen else []) + ["42", "'run':1", f"{MAC_PROBE_PID}|1|1|0"]
         put("modules.json", dumps({"result": result, "mapped": mapped, "loaded": loaded}))
         control = "1380|6d975e8198b652b07d71b9a3451629d1\n2598\n2597\n2596"
+        put("cold-immediate.json", dumps({"terminated": 13, "request": "/v1/memory/list?project=trial",
+                                          "results": [{"delay": delay, "status": 200, "body": "[]"}
+                                                      for delay in (0, 1)]}))
         put("recovery.json", dumps({"manifest": "sha256:" + "8" * 64, "verified": "backup successfully verified\n",
                                     "info": "x", "source": control, "restored": control}))
         if nineteen:
@@ -279,6 +351,7 @@ class NativeTree(Tree):
                                               "session_tokens:DELETE", "session_tokens:INSERT"],
                                   "killed": {"start": 2, "close": 1, "revoke": 1, "ping": 1}}))
         search, exact = {}, {}
+        sessions = iter(range(71_000, 72_000))  # one psql, and so one backend, per stage and mode
         for stage, _ in STAGE_PHASES:
             exact[stage] = dumps({"all": [[1, 2]] * 12, "filtered": [[2]] * 12, "empty": [[]] * 12})
             put(f"{stage}.exact", exact[stage])
@@ -289,16 +362,18 @@ class NativeTree(Tree):
                 "1\nLimit\n  ->  Index Scan using arm_probe on arm_search\n        Filter: (cohort = 2)\n"
                 "Execution Time: 0.3 ms\n")
             for mode in MODES:
+                backend = next(sessions)
                 search[f"{stage}-{mode}"] = {
-                    case: {"queries": 12, "recall": 1.0, "returned": 0 if case == "empty" else 120,
+                    case: {"pid": backend, "queries": 12, "recall": 1.0, "returned": 0 if case == "empty" else 120,
                            "latencies": [1.0] * 12, "rssKiB": [14000, 15000], "peak_bytes": 20_000_000,
                            "peak_source": "ri_lifetime_max_phys_footprint"}
                     for case in CASES}
+                search[f"{stage}-{mode}"]["sparse"]["statements"] = list(SPARSE)
         put("sql-search.json", dumps(search))
-        put("http-search.log", fixture("http.log"))
+        put("http-search.log", dumps(self.serving()))
         put("cohorts-cohort.jsonl", fixture("cohort.log"))
         put("service.json", dumps({"health": {"status": "ok", "db": "up"}, "engine": engine, "version": RELEASE,
-                                   "pid": MAC_ENGINE_PID}))
+                                   "pid": MAC_ENGINE_PID, "partition": "off"}))
         put("engine-mapped.txt", f"candidate {MAC_ENGINE_PID} h  txt  REG  1,28 190073968 127297503 "
                                  f"/Volumes/eq/mac-arm64/candidate\n{engine}\n")
 
@@ -308,8 +383,8 @@ class NativeTree(Tree):
         upgrade = ("upgrade.log",) if nineteen else ()
         migrated = ("migrated-gin.txt",) if nineteen else ()
         self.areas[pair] = {
-            "database": at("database.txt", "database.log", "recovery.json", "recovery.log", "indexes.tsv",
-                           "postgres.tsv", "template1.tsv", *upgrade) + [f"{self.arch}/audit-move.log"],
+            "database": at("database.txt", "database.log", "recovery.json", "recovery.log", "cold-immediate.json",
+                           "indexes.tsv", "postgres.tsv", "template1.tsv", *upgrade) + [f"{self.arch}/audit-move.log"],
             "modules": at("modules.json", "database.txt", "align.log"),
             "recovery": at("faultc3d4-out", "worker.log", "exit.log", "latee5f6-out", "paused-out",
                            "paused-success.log", "sibling.txt", "busy.log", "archive.log", "finish.log",
@@ -323,6 +398,10 @@ class NativeTree(Tree):
                          *(f"baseline-{s}.exact" for s, _ in STAGE_PHASES),
                          *(f"{s}-strict_order-{c}.plan" for s, _ in STAGE_PHASES for c in ("all", "filtered"))),
         }
+
+    def serving(self) -> dict:
+        """``serving.py``'s one line: linux's fields and the source of the engine's peak."""
+        return {**json.loads(fixture("http.log")), "engine_rss_source": ENGINE_PEAK_SOURCES[self.arch]}
 
     # -- windows-x64 --------------------------------------------------------------------------------------------
     def _windows(self, version: str, loaded: dict[str, str], engine: str) -> None:
@@ -344,7 +423,7 @@ class NativeTree(Tree):
         }
         oracle = "".join(f"{q}|{c}|{{1,2}}\n" for q in range(1, 13) for c in (-1, 2, 99)).rstrip("\n")
         plan = "Limit\n  ->  Index Scan using arm_probe on arm_search\nExecution Time: 1.2 ms"
-        phase = {"oracle": oracle, "peak_rss": 20_000_000,
+        phase = {"oracle": oracle, "peak_rss": 20_000_000, "peak_source": PEAK_SOURCES[WINDOWS],
                  "cohorts": {c: {"ms": [1.0] * 12, "recall_mean": 1.0, "plan": plan, "budget_met": True}
                              for c in ("-1", "2", "99")}}
         done = report("4", completed=True)
@@ -358,9 +437,10 @@ class NativeTree(Tree):
         workers = {"cookie": fault("55000"), "missing": fault("42704"), "arm-cookie": retry("55000"),
                    "arm-missing": retry("42704"),
                    "unknown": [{"id": "data-move:arm-unknown", "what": "blocked: arm-unknown: waiting"}],
+                   "unknown_calls": 0, "unknown_writes": 0,
                    "unknown_after": done, "unknown_failure": "", "engine_late_failure": "", "cookie_failure": "",
                    "missing_failure": ""}
-        boot = {"version": {"release_version": RELEASE}, "health": {"status": "ok", "db": "up"}}
+        boot = {"pid": 22748, "version": {"release_version": RELEASE}, "health": {"status": "ok", "db": "up"}}
         record = {
             "pair": version,
             "database": {"server": server, "archive": "sha256:" + "9" * 64},
@@ -369,12 +449,12 @@ class NativeTree(Tree):
             "search": {"identity_corpus_version": identity, **fixtures,
                        "sql": {name: phase for _, name in STAGE_PHASES}},
             "indexes": {"fixture_gin_check": nineteen, "inventory": index_rows("nexus"),
-                        **({"gin_checked": ["public.t_gin|"]} if nineteen else {})},
+                        **({"gin_checked": ["nexus|t_gin|"]} if nineteen else {})},
             "recovery": {"cold_restart": True, "recovered": {"identity_corpus_version": identity, **fixtures},
                          "workers": workers},
             "service": {"archive": engine, "executable": "sha256:" + sha(engine_archive()[1]),
-                        "boot1": boot, "boot2": boot, "boot3": boot,
-                        "serving": json.loads(fixture("http.log")),
+                        "boot1": boot, "boot2": boot, "boot3": boot, "partition": "off",
+                        "serving": self.serving(),
                         "tenant": {"shared_chunk": "1\nshared stamp present but reap refused\n1\n"
                                                    "last reference gone, reap allowed with zero grace",
                                    "restricted_delete": 409, "dangling_insert": "23503", "memory_isolated": True}},
@@ -402,7 +482,9 @@ class NativeTree(Tree):
                          "after_retry": report("3"), "before": report("4"), "commit": "2026-12-31 08:09:42-08",
                          "resume": done, "replay": done}}}))
         self.write(f"{self.arch}/supplement/ss1-{key}.json", dumps({
-            **head, **{mode: {case: {"queries": 12, "recall": 1.0}
+            **head, **{mode: {case: {"queries": 12, "recall": 1.0,
+                                     **({"statements": list(SPARSE)}
+                                        if case == "sparse" else {})}
                               for case in ("sparse", "filtered", "threshold", "empty")}
                        for mode in MODES}}))
         self.write(f"{self.arch}/supplement/ss2-{key}.json", dumps({
@@ -431,6 +513,18 @@ class NativeTree(Tree):
             self.write(f"{self.arch}/{name}", COMPATIBLE)
 
         self._drills(version, loaded, WINDOWS_DRILLS)
+        ran = "sha256:" + sha(engine_archive()[1])
+        for name in WINDOWS_ENGINE_LOGS:
+            path = self.root / self.pair_path(pair, name)
+            path.write_text(f"modules PASS pid 36588\nboot_floor {{\"held\": true, \"missing\": []}}\n"
+                            f"engine.loaded {ran}\n" + path.read_text()
+                            + "backend 3696 peak 17551360\nbackend 14584 peak 17514496\n")
+        engine_drills = WINDOWS_ENGINE_DRILLS + (("audit-move",) if nineteen else ())
+        drills = engine_drills + WINDOWS_PLAIN_DRILLS
+        self._run_files(version, loaded, tuple(f"drills-{d}" for d in drills),
+                        tuple(f"drills-{d}" for d in engine_drills), ran, WINDOWS_DRILL_PID)
+        self.write(self.pair_path(pair, "drills.log"),
+                   "".join(f"drill {d} PASS {version}\n" for d in ("pool", *drills)) + f"extra PASS {version}\n")
         self._align(version, loaded)
         for stage, _ in STAGE_PHASES:
             self.write(self.pair_path(pair, f"baseline-{stage}.exact"), oracle + "\n")
@@ -448,12 +542,12 @@ class NativeTree(Tree):
         held = f"pause/pause1-{key}.json"
         upgrade = ("product-upgrade.log", "migration-upgrade.log") if nineteen else ()
         self.areas[pair] = {
-            "database": top(main, "backup1.json", "audit-move.log", *upgrade) + at("database.log"),
+            "database": top(main, "backup1.json", "audit-move.log", *upgrade) + at("database.log", "recovery.log"),
             "modules": top(main) + at("align.log"),
             "recovery": top(main, ws1, held, "startup.json", f"{key}-worker.log")
             + at("exit.log", "busy.log", "archive.log", "finish.log"),
             "service": top(main, hs1, ss1, ss2) + at("contracts.log", "pool.log", "grace.log"),
-            "indexes": top(main, "backup1.json"),
+            "indexes": top(main, "backup1.json") + at("indexes.log"),
             "search": top(main, hs1, ss1, ss2) + at(*(f"baseline-{s}.exact" for s, _ in STAGE_PHASES)),
         }
 
@@ -467,6 +561,9 @@ class NativeTree(Tree):
                 row["evidence"] = {
                     area: " ; ".join(f"file {p} sha256:{listed.get(p, '0' * 64)}" for p in dict.fromkeys(paths))
                     for area, paths in self.areas[pair].items()}
+            for entry in self.doc["matrix_extra"].values():
+                for ref in entry["refs"]:
+                    ref["sha256"] = "sha256:" + listed.get(ref["path"], "0" * 64)
             self.save()
 
     def remove(self, relative: str) -> None:
@@ -501,6 +598,7 @@ def mixed_record(root: Path, scratch: Path) -> Tree:
     assets = {**tree.doc["assets"], **native.doc["assets"]}
     tree.write(f"release-{RELEASE}.json", json.dumps({"tag": TAG, "id": RELEASE_ID, "assets": assets}))
     tree.doc.update(assets=assets, **{MAC: native.doc[MAC]})
+    tree.doc["matrix_extra"].update({f"{name}@{MAC}": entry for name, entry in native.doc["matrix_extra"].items()})
     tree.pin()
     listed = dict(reversed(line.split("  ", 1)) for line in (root / "evidence.sha256").read_text().splitlines())
     for pair, row in tree.doc[MAC].items():

@@ -99,6 +99,8 @@ RESULTS: dict[str, tuple[tuple[str, str], ...]] = {
                  ("after|", r"after\|4\|4\|t"), ("exactly-once|", r"exactly-once\|4"),
                  ("service CALLs before old worker exit=", r"service CALLs before old worker exit=1")),
     "sibling.log": (("matched ", r"matched \d+ 5 boundaries 4 completed 4 rows"),),
+    # one row per pg_database row, each the service database's own settings
+    "database.log": (("nexus|", r"nexus\|C\|C\|UTF8\|c\|"),),
 }
 
 # The predeclared pass line of the search matrix (predeclared.json), and the arms the harness judges by it.
@@ -224,6 +226,14 @@ def _indexes_log(where: str, text: str, row: Row, run: str) -> None:
     claims.census(where, re.findall(r"^(\w+)\|\d+\|t$", text, re.M))
 
 
+def _database_log(where: str, text: str, row: Row, run: str) -> None:
+    require("off" not in text.splitlines(), f"{where} reports a setting off")
+
+
+def _sibling_log(where: str, text: str, row: Row, run: str) -> None:
+    claims.sibling_replays(where, text)
+
+
 def _late(where: str, text: str, row: Row, run: str) -> None:
     seen = [line.split("|")[1:] for line in text.splitlines() if line.startswith("late-commit|")]
     claims.late_rows(where, [claims.LateRow({"t": True, "f": False}.get(cells[0]), tuple(cells[1:]))
@@ -281,6 +291,8 @@ def _http(where: str, text: str, row: Row, run: str) -> None:
     require(result["requests"] == 60 and result["recall"] == 1 and result["timeout"] == 0
             and len(result["ordered"]) == 64, f"{where}: http run is incomplete or lost recall")
     require(result["engine_rss_MiB"] < ENGINE_RSS_MIB, f"{where}: http run is over the predeclared budget")
+    if claims.full_set(row.release, row.arch):
+        claims.engine_peak_source(where, result.get("engine_rss_source"), row.arch)
     claims.latency_budget(f"{where}:", result["ms"], "http run is over the predeclared budget")
 
 
@@ -308,9 +320,10 @@ def matrix_summary(cell: dict) -> dict:
 
 
 def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str], *, judged: bool,
-               arch: str) -> None:
-    """A search matrix cell: finished clean on this engine and, when ``judged``, inside its predeclared line.
-    A mac or windows cell names the source of its backend peak; the linux harness reads ``VmHWM``."""
+               arch: str, release: str) -> None:
+    """A search matrix cell: finished clean on this engine (the digest of the executable that ran) and, when
+    ``judged``, inside its predeclared line. A mac or windows cell names the sources of its memory peaks; the
+    linux harness reads ``VmHWM``."""
     require(cell["completed"] is True and cell["failures"] == [], f"{where} did not complete cleanly")
     boots = cell["boots"].values()
     require(bool(boots) and all(b["engine_sha256"] == engine and b["live_sha256"] == engine for b in boots),
@@ -324,12 +337,18 @@ def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str],
         require(result["engine_rss_MiB"] < ENGINE_RSS_MIB, f"{where} {arm} is over the memory budget")
         source = claims.PEAK_SOURCE[arch] if arch.startswith("linux-") else result.get("backend_peak_source")
         claims.backend_peak(f"{where} {arm}", int(result["backend_peak_rss_MiB"] * 1024**2), source, arch)
+        if not arch.startswith("linux-"):  # linux's matrix harness records no source
+            claims.engine_peak_source(f"{where} {arm}", result.get("engine_rss_source"), arch)
+        if claims.full_set(release, arch):
+            claims.same_scopes(f"{where} {arm}", result["scopes"])
         for name, s in result["scopes"].items():
             require(s["recall_mean"] >= RECALL and s["count_mismatches"] == 0 and s["timeouts"] == 0
                     and all(s["ms"][p] < bound for p, bound in zip(("p50", "p95", "p99"), LATENCY_MS))
                     and (s["hnsw_scan_total"] > 0 or not s["unfiltered"]),
                     f"{where} {arm}/{name} is outside its predeclared budget")
     for arm in (a for a in FORCED_ARMS if a in cell):
+        if claims.full_set(release, arch):
+            claims.same_scopes(f"{where} {arm}", cell[arm]["scopes"])
         for name, s in cell[arm]["scopes"].items():
             require(s["recall_mean"] >= RECALL and s["count_mismatches"] == 0 and s["hnsw_scan_total"] > 0,
                     f"{where} {arm}/{name} is outside its predeclared budget")
@@ -338,10 +357,12 @@ def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str],
 def _cell(where: str, text: str, row: Row, run: str) -> None:
     cell = json.loads(text)
     require(cell["pair"] == f"{row.version}/{row.vector}", f"{where} is for another pair")
-    check_cell(where, cell, row.engine, row.predeclared, judged=True, arch=row.arch)
+    check_cell(where, cell, row.engine, row.predeclared, judged=True, arch=row.arch, release=row.release)
 
 
 CHECKS: dict[str, Callable[[str, str, Row, str], None]] = {
+    "database.log": _database_log,
+    "sibling.log": _sibling_log,
     "loaded.json": _loaded,
     "modules.log": _modules_log,
     "align.log": _align_log,

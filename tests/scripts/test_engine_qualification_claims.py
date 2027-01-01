@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The six predicates the three evidence layouts share, on facts (nexus-qouqu.1.24, RDR-272)."""
+"""The predicates the three evidence layouts share, on facts (nexus-qouqu.1.24, RDR-272)."""
 from __future__ import annotations
 
 import pytest
@@ -65,11 +65,6 @@ def test_each_platform_names_a_module_and_finds_its_bundle(rules, path, bundle):
     name = rules.name(path)
 
     assert claims.bundle_of("x", [path], rules, name) == bundle
-
-
-def test_two_pairs_do_not_share_a_bundle():
-    claims.bundles_of_one_pair("x", {"a": {"/1/", "/2/"}, "b": {"/3/"}})
-    refused(lambda: claims.bundles_of_one_pair("x", {"a": {"/1/"}, "b": {"/1/"}}), "a and b map the same bundle /1/")
 
 
 def trials(second_pid=2, numbers=(1, 2), paths=("/l",), listed=()):
@@ -242,25 +237,29 @@ def test_an_index_inventory_is_of_one_database_valid_and_without_bpchar():
 def test_the_census_and_the_gin_count():
     claims.census("x", ["btree", "gin", "hnsw"])
     refused(lambda: claims.census("x", ["btree", "hnsw"]), "lacks the gin census")
-    claims.gin_checked("x", 2, 2)
-    refused(lambda: claims.gin_checked("x", 1, 2), "1 of 2 GIN indexes checked")
-    refused(lambda: claims.gin_checked("x", 0, 0), "0 of 0")
+    claims.gin_checked("x", ["a|", "", "nexus|b|"], 2)
+    refused(lambda: claims.gin_checked("x", ["a|", "a|"], 2), "1 of 2 GIN indexes checked")
+    refused(lambda: claims.gin_checked("x", [], 0), "0 of 0")
+    for line in ("a", "a|f", "ERROR:  index a is corrupt|", "a b|"):
+        refused(lambda: claims.gin_checked("x", ["a|", line], 2), "not a passing index check")
 
 
 def test_the_unknown_worker_blocks_and_then_writes_four_rows():
-    claims.unknown_blocked("x", "data-move:arm-unknown")
+    claims.unknown_blocked("x", "data-move:arm-unknown", 0, 0)
     claims.resumed_four_rows("x", True, 4)
-    for action in (lambda: claims.unknown_blocked("x", "other"),
+    for action in (lambda: claims.unknown_blocked("x", "other", 0, 0),
                    lambda: claims.unknown_blocked("x", "data-move:arm-unknown", 1, 0),
                    lambda: claims.unknown_blocked("x", "data-move:arm-unknown", 0, 1)):
         refused(action, "did not block the call")
+    for calls, writes in ((None, 0), (0, None), (False, 0)):
+        refused(lambda: claims.unknown_blocked("x", "data-move:arm-unknown", calls, writes), "no count of the calls")
     for resumed, rows in ((False, 4), (True, 3)):
         refused(lambda: claims.resumed_four_rows("x", resumed, rows), "did not resume and write four rows")
 
 
 def test_the_database_claims():
     claims.cluster_settings("x", "on", "C")
-    refused(lambda: claims.cluster_settings("x", "off"), "data checksums are off")
+    refused(lambda: claims.cluster_settings("x", "off", "C"), "data checksums are off")
     refused(lambda: claims.cluster_settings("x", "on", "en_US"), "the collation is en_US")
     refused(lambda: claims.backup_verified("x", "nope"), "did not verify")
     refused(lambda: claims.rows_recovered("x", "a", "b"), "differ from the source's")
@@ -287,3 +286,93 @@ def test_worker_pids_are_a_hundred_matches():
     claims.pid_matches("x", rows)
     for bad in (rows[:-1], [*rows[:-1], "100|1|2"]):
         refused(lambda: claims.pid_matches("x", bad), "100 worker PID matches")
+
+
+def test_a_pair_maps_its_own_bundle_and_only_shipped_libraries():
+    claims.pair_bundle("x", "/h/b1/bundle/", "/b1/bundle/")
+    refused(lambda: claims.pair_bundle("x", "/h/b0/bundle/", "/b1/bundle/"), "maps another pair's bundle")
+    members = frozenset({"bundle/lib/libpq.dylib", "bundle/bin/vcruntime140.dll"})
+    claims.shipped("x", "/h/bundle/lib/libpq.dylib", "/h/bundle/", members)
+    claims.shipped("x", r"C:\h\bundle\bin\VCRUNTIME140.dll", "C:\\h\\bundle\\", members)
+    refused(lambda: claims.shipped("x", "/h/bundle/lib/evil.dylib", "/h/bundle/", members), "not in its archive")
+
+
+def test_a_drill_log_names_each_engine_and_backend_peak():
+    engine, arch = "sha256:e", "windows-x64"
+    good = "engine.loaded sha256:e\nbackend 1 peak 5\nbackend 2 peak 6\n"
+    claims.engine_log("x", good, engine, arch)
+    for text, said in (("backend 1 peak 5\n", "names no engine.loaded"),
+                       (good + "engine.loaded sha256:f\n", "booted another engine"),
+                       ("engine.loaded sha256:e\n", "records no backend peak"),
+                       (good + "backend 3 peak\n", "not a backend peak line"),
+                       (good + f"backend 3 peak {600 * 1024**2}\n", "over the memory budget")):
+        refused(lambda: claims.engine_log("x", text, engine, arch), said)
+
+
+def test_the_engine_peak_source_and_the_partition_switch():
+    claims.engine_peak_source("x", "sampled_rss", "mac-arm64")
+    claims.engine_peak_source("x", "PeakWorkingSet64", "windows-x64")
+    refused(lambda: claims.engine_peak_source("x", "PeakWorkingSet64", "mac-arm64"), "not the peak sampled_rss")
+    claims.engine_peak_source("x", "VmHWM", "linux-arm64")
+    claims.engine_peak_source("x", "VmHWM", "linux-amd64")
+    claims.partition_off("x", "off")
+    for value in ("on", None):
+        refused(lambda: claims.partition_off("x", value), "NX_SEARCH_PARTITION is")
+
+
+def test_the_sparse_statements_are_linux_scan_pys():
+    statements = [claims.linux_sparse_statement(q) for q in range(1, 13)]
+    assert statements[0] == (
+        "WITH nearest AS MATERIALIZED (SELECT id,v <=> ARRAY[1,3,7,11,13,1+1,19,23]::vector AS d "
+        "FROM public.arm_search WHERE id IN (4,76,1473) ORDER BY v <=> ARRAY[1,3,7,11,13,1+1,19,23]::vector "
+        "LIMIT 10) SELECT id FROM nearest WHERE true ORDER BY d+0,id")
+    claims.sparse_statements("x", statements)
+    for bad in (None, statements[:-1], [*statements[:-1], statements[0]]):
+        refused(lambda: claims.sparse_statements("x", bad), "not linux's twelve")
+
+
+def test_the_scope_set_and_the_releases_held_to_it():
+    claims.same_scopes("x", claims.SCOPES)
+    refused(lambda: claims.same_scopes("x", claims.SCOPES - {"u_L1"}), "missing ['u_L1']")
+    refused(lambda: claims.same_scopes("x", claims.SCOPES | {"other"}), "extra ['other']")
+    assert len(claims.SCOPES) == 11
+    assert claims.full_set("1.0.4", "mac-arm64") and claims.full_set("1.0.4", "windows-x64")
+    assert not claims.full_set("1.0.4", "linux-arm64")
+    assert claims.full_set("1.0.5", "linux-amd64") and claims.full_set("1.0.10", "linux-arm64")
+
+
+def test_the_extra_cells_by_what_their_engine_reported():
+    def cell(models: list[str], *arms: str) -> dict:
+        return {"boots": {"load": {"version": {"embedding_models": models}}}, **dict.fromkeys(arms, {})}
+
+    bge, voyage = ["bge-base-en-v15-768"], ["bge-base-en-v15-768", "voyage-context-3"]
+    kinds = [claims.cell_kind(cell(voyage)), claims.cell_kind(cell(voyage, "upgraded_default")),
+             claims.cell_kind(cell(bge, "upgraded_default"))]
+    assert kinds == list(claims.EXTRA_KINDS)
+    assert claims.cell_kind(cell(bge)) is None and claims.cell_kind({"boots": {"load": {}}}) is None
+    claims.extra_kinds("x", kinds)
+    refused(lambda: claims.extra_kinds("x", [None, "1024-d"]), "1024-d activation, 768-d activation")
+    claims.superseded("x", "a", {"a"})
+    refused(lambda: claims.superseded("x", "b", {"a"}), "names no judged matrix_extra entry")
+
+
+def test_each_search_session_names_one_backend_of_its_own():
+    claims.case_backends("x", {"a": [1, 1], "b": [2]})
+    for pids in ([], [None], [0], [True], [1, 2]):
+        refused(lambda: claims.case_backends("x", {"a": pids}), "name no one backend")
+    refused(lambda: claims.case_backends("x", {"a": [1], "b": [1]}), "a and b name one backend")
+
+
+def test_each_sibling_replay_printed_its_own_match():
+    good = "matched 1\nfixed cookie resume PASS\nmatched 1\nfixed cookie replay PASS\n"
+    claims.sibling_replays("x", good)
+    claims.sibling_replays("x", "setup PASS\n" + good)  # only a replay has to have printed one
+    refused(lambda: claims.sibling_replays("x", "matched 1\nfixed cookie resume PASS\nfixed cookie replay PASS\n"),
+            "printed no matched line")
+
+
+def test_the_cold_copy_answered_both_requests():
+    claims.cold_restart("x", 13, [200, 200], "[]")
+    for terminated, statuses, body in ((0, [200, 200], "[]"), (None, [200, 200], "[]"), (1, [200], "[]"),
+                                       (1, [200, 500], "[]"), (1, [200, 200], "[1]")):
+        refused(lambda: claims.cold_restart("x", terminated, statuses, body), "from the cold copy")

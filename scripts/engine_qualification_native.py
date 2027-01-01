@@ -19,11 +19,15 @@ Unlike the linux path, this one does not stop at the first refusal: it collects 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import functools
 import json
 import re
+import tarfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Protocol
 
 import pg_candidate_manifest as pg
@@ -38,8 +42,11 @@ NOT_CHECKED = (
     "native layouts: a result file a harness writes after its own assertions is taken as their pass record",
     "native layouts: no stage status files exist; each claim is read from its own file and its run's log",
     "native layouts: that the server preloaded pg_background is taken from the harness",
-    "native layouts: the statements a harness ran (the sparse case's included) are not compared with linux's",
+    "native layouts: the statements a harness ran are not compared with linux's, except the sparse case's",
     "native layouts: the pgaudit AUDIT lines of align.log and audit-move.log are claimed on linux only",
+    "the RDR-272 forced startup races are not checked",
+    "the cross-pair comparison of the generated schema is not checked",
+    "the RDR-272 requalification assertion cells (T2 70775, 70783) are not checked",
 )
 EXACT_STAGES = ("initial", "changed", "rebuilt")
 
@@ -47,9 +54,17 @@ EXACT_STAGES = ("initial", "changed", "rebuilt")
 class Listed(Protocol):
     """The pinned evidence, as ``engine_qualification_evidence.Evidence`` reads it."""
 
+    root: Path
     listed: dict[str, str]
 
     def read(self, relative: str) -> str: ...
+
+
+@functools.lru_cache(maxsize=16)
+def _archive_names(archive: Path, digest: str) -> frozenset[str]:
+    """The files of a released PostgreSQL archive, lower-cased; ``digest`` keys the cache."""
+    with tarfile.open(archive, "r:xz") as members:
+        return frozenset(name.removeprefix("./").lower() for name in members.getnames())
 
 
 @dataclass
@@ -65,7 +80,6 @@ class Pair:
     ordered: str = ""
     assets: dict[str, str] = field(default_factory=dict)
     backends: dict[str, object] = field(default_factory=dict)  # run -> the backend it measured
-    bundles: set[str] = field(default_factory=set)  # every bundle directory the pair's listings map from
 
     @property
     def key(self) -> str:
@@ -87,6 +101,20 @@ class Pair:
 
     def read(self, relative: str) -> str:
         return self.evidence.read(relative)
+
+    def executable(self) -> str:
+        """The digest of the engine executable this pair's runs have to be running."""
+        return self.layout.executable(self.evidence.root, self.arch, self.assets)
+
+    def archive(self) -> frozenset[str]:
+        """The files of the release's PostgreSQL archive for this pair."""
+        full, vector = self.row.version, self.row.vector
+        name = f"nexus-pg-{self.arch}-pg{full}-vector{vector}-pgbg2.0.5.txz"
+        archive = self.evidence.root / self.arch / "assets" / name
+        digest = "sha256:" + files.sha(archive) if archive.is_file() else None
+        require(digest is not None and digest == self.assets.get(name),
+                f"the PostgreSQL archive {name} is missing or not the release's")
+        return _archive_names(archive, digest)
 
     def json(self, relative: str):
         return json.loads(self.read(relative), object_pairs_hook=_unique)
@@ -124,11 +152,14 @@ class Pair:
         """Hold a listing to the mapping predicate; the bundle is where ``anchor`` is mapped from. Returns it."""
         rules = self.layout.rules
         bundle = claims.bundle_of(where, paths, rules, anchor)
+        claims.pair_bundle(where, bundle, self.layout.bundle_tail(self))
+        for path in paths:
+            if rules.name(path) not in self.row.loaded and rules.ships(path, bundle):
+                claims.shipped(where, path, bundle, self.archive())
         unexamined: list[str] = []
         seen = claims.mapped_modules(where, paths, bundle, rules, set(self.row.loaded), unexamined)
         self.row.examined_nothing.extend(f"{self.row.label} {line}" for line in unexamined)
         claims.all_mapped(where, seen, required)
-        self.bundles.add(bundle)
         return bundle
 
 
@@ -145,6 +176,7 @@ class Run:
     engine: Callable[[Pair], None] | None = None
     memory: Callable[[Pair], None] | None = None  # the run's recorded backend peak, where its harness writes one
     nineteen_only: bool = False
+    completes: str | None = None  # the name its completion line gives, where that is not the run's
 
 
 @dataclass(frozen=True)
@@ -152,7 +184,9 @@ class Layout:
     directory: Callable[[str, str, str], str]  # (arch, full version, vector) -> the pair's own directory
     rules: claims.MapRules
     listed: claims.ListingLine
-    executable: Callable[[Pair], str]  # the digest of the executable an engine boot has to run
+    # (evidence root, arch, release assets) -> the digest of the executable an engine boot has to run
+    executable: Callable[[Path, str, dict[str, str]], str]
+    bundle_tail: Callable[[Pair], str]  # how the path of this pair's own bundle directory ends
     probe: Callable[[Pair], object]  # the backend the probe measured
     runs: dict[str, Run]
     claims: dict[str, tuple[tuple[str | None, Check], ...]]  # claim name -> (run, check), None for no run
@@ -179,7 +213,7 @@ def booted_run(run: str) -> Callable[[Pair], None]:
         relative = pair.own(f"{run}-service.json")
         record = pair.json(relative)
         boot = claims.Boot(record.get("engine"), record.get("release_version"), record.get("pid"))
-        claims.booted(relative, boot, pair.layout.executable(pair), pair.row.release)
+        claims.booted(relative, boot, pair.executable(), pair.row.release)
     return check
 
 
@@ -205,13 +239,19 @@ def align_log(pair: Pair) -> list[str]:
     mapped, no other module mapped from elsewhere, and the recorded digest."""
     relative = pair.own("align.log")
     text = pair.clean(relative)
+    suffix = pg.SUFFIX[pair.arch]
+    line = f"{pair.row.loaded['pg_background'].removeprefix('sha256:')}  bundle/lib/postgresql/pg_background{suffix}"
 
-    paths = [found[0] for line in text.splitlines() if (found := pair.layout.listed(line)) is not None]
+    paths = []
+    for found in text.splitlines():  # every line is one of the three: a skipped one would hide a mapped file
+        if entry := pair.layout.listed(found):
+            paths.append(entry[0])
+        else:
+            require(not found.strip() or found == line or claims.SESSION.match(found) is not None,
+                    f"{relative}: not a trial, a mapped file or the module's digest: {found[:120]!r}")
     bundle = pair.mapped(relative, paths, "pg_background", ["pg_background"])
     claims.worker_in_each_backend(relative, claims.sessions(text, pair.layout.listed),
                                   bundle + pair.layout.rules.module("pg_background"))
-    suffix = pg.SUFFIX[pair.arch]
-    line = f"{pair.row.loaded['pg_background'].removeprefix('sha256:')}  bundle/lib/postgresql/pg_background{suffix}"
     require(line in text.splitlines(), f"{relative} lacks the recorded pg_background digest")
     return [relative]
 
@@ -228,7 +268,9 @@ def audit_move(pair: Pair) -> list[str]:
 def cell(name: str) -> tuple[None, Check]:
     def check(pair: Pair) -> list[str]:
         relative = f"{pair.cells}/{name}"
-        pair.check(name, relative)
+        # a cell records the executable that ran, which a windows asset only carries
+        row = dataclasses.replace(pair.row, engine=pair.executable())
+        files.check_file(name, f"{row.label} {relative}", pair.read(relative), row, "")
         return [relative]
     return None, check
 
@@ -272,7 +314,7 @@ class Platform:
                 self.attempt(where, lambda: definition.engine(pair))
             if definition.memory is not None:
                 self.attempt(where, lambda: definition.memory(pair))
-            self.attempt(where, lambda: _completed(pair, run, definition.log(pair)))
+            self.attempt(where, lambda: completed(pair, definition.completes or run, definition.log(pair)))
 
         references = 0
         for area, members in areas.items():
@@ -298,7 +340,7 @@ class Platform:
         return references
 
 
-def _completed(pair: Pair, run: str, log: str) -> None:
+def completed(pair: Pair, run: str, log: str) -> None:
     line = claims.completion(run, pair.name)
     claims.completed_run(log, pair.clean(log), line, f"this pair's completion line {line!r}")
 

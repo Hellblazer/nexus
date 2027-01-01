@@ -13,10 +13,13 @@ from __future__ import annotations
 import collections
 import json
 import re
+from pathlib import Path
+
+import pg_candidate_manifest as pg
 
 import engine_qualification_claims as claims
 import engine_qualification_files as files
-from engine_qualification import require
+from engine_qualification import engine_asset, require
 from engine_qualification_native import (
     CASES,
     EXACT_STAGES,
@@ -28,6 +31,7 @@ from engine_qualification_native import (
     audit_move,
     booted_run,
     cell,
+    completed,
     own_file,
     own_record,
     peak_record,
@@ -209,6 +213,11 @@ def supplement(pair: Pair) -> list[str]:
     cases_of = {f"rebuilt-{mode} {case}": recall_case(record.get(f"rebuilt-{mode}", {}).get(case))
                 for mode in MODES for case in CASES}
     claims.recall_over_queries(relative, cases_of, list(cases_of))
+    claims.case_backends(relative, {f"rebuilt-{mode}": [record[f"rebuilt-{mode}"][case].get("pid") for case in CASES]
+                                    for mode in MODES})
+    for mode in MODES:
+        found = record[f"rebuilt-{mode}"]["sparse"]
+        claims.sparse_statements(f"{relative} rebuilt-{mode} sparse", found.get("statements"))
     return [relative]
 
 
@@ -229,6 +238,7 @@ def engine_loaded(pair: Pair) -> list[str]:
     record = pair.json(service)
     claims.booted(service, claims.Boot(record.get("engine"), record.get("version"), record.get("pid")),
                   pair.row.engine, pair.row.release)
+    claims.partition_off(service, record.get("partition"))
     return [relative, service]
 
 
@@ -242,8 +252,7 @@ def indexes(pair: Pair) -> list[str]:
     if pair.nineteen:  # every GIN index of the three databases' inventories
         checked = pair.own("migrated-gin.txt")
         inventoried = sum(row[5] == "gin" for name in DATABASES for row in index_rows(pair, name))
-        claims.gin_checked(checked, len({line for line in pair.clean(checked).splitlines() if line.strip()}),
-                           inventoried)
+        claims.gin_checked(checked, pair.clean(checked).splitlines(), inventoried)
         used += [checked, pair.own("postgres.tsv"), pair.own("template1.tsv")]
     return used
 
@@ -261,6 +270,9 @@ def cases(pair: Pair) -> list[str]:
                     and len(found.get("latencies", ())) == claims.QUERIES, f"{where} is incomplete")
             claims.search_latency(where, found["latencies"])
             claims.backend_peak(where, found.get("peak_bytes"), found.get("peak_source"), pair.arch)
+    claims.case_backends(relative, {
+        f"{stage}-strict_order": [record[f"{stage}-strict_order"][case].get("pid")
+                                  for case in ("all", "filtered", "empty")] for stage in EXACT_STAGES})
     exact = [pair.own(f"{stage}.exact") for stage in EXACT_STAGES]
     require(pair.read(exact[1]) == pair.read(exact[2]), f"{exact[2]} differs from the results before the reindex")
     return [relative, *exact]
@@ -297,9 +309,20 @@ def explain(stage: str):
     return check
 
 
-def executable(pair: Pair) -> str:
+def executable(root: Path, arch: str, assets: dict[str, str]) -> str:
     """The mac engine asset is the executable itself."""
-    return pair.row.engine
+    return assets[engine_asset(arch)]
+
+
+def cold_restart(pair: Pair) -> list[str]:
+    """``cold.py`` served a stopped copy of the cluster; it records no modules or engine of its own."""
+    relative = pair.own("cold-immediate.json")
+    record = pair.json(relative)
+    results = record["results"]
+    claims.cold_restart(relative, record["terminated"], [result["status"] for result in results],
+                        results[-1]["body"])
+    completed(pair, "cold", pair.top("cold.log"))
+    return [relative]
 
 
 def run_log(name: str):
@@ -330,6 +353,9 @@ def _drill(drill: str) -> Run:
 
 RUNS = {
     "probe": Run(modules=loaded, log=run_log("probe")),
+    # controls.py: the clusters that ran the search cases, the supplement and the three plans. Its completion line
+    # and its log are the probe step's.
+    "controls": Run(modules=own_record("controls"), log=run_log("probe"), completes="probe"),
     # matrix.py names its engine in the engine-mapped.txt and service.json the claim engine.loaded reads.
     "main": Run(modules=own_record("main"), log=run_log("matrix"), engine=engine_loaded,
                 memory=peak_record("backend-rss.json")),
@@ -350,11 +376,12 @@ LAYOUT = Layout(
     rules=claims.mac_rules(),
     listed=listed,
     executable=executable,
+    bundle_tail=lambda pair: f"/b{pg.PAIRS.index(pair.name)}/bundle/",  # common.py's b0, b1, b2
     probe=probe_backend,
     runs=RUNS,
     claims={
         "database.log": (("main", database_txt), own_file("database.log", "drills-database")),
-        "recovery.log": (("main", recovery), own_file("recovery.log", "drills-recovery")),
+        "recovery.log": (("main", recovery), (None, cold_restart), own_file("recovery.log", "drills-recovery")),
         "backup.log": (("main", backup),),
         "databases.txt": (("main", databases),),
         "audit-move.log": (("drills-audit-move", audit_move), ("main", upgrade)),
@@ -374,7 +401,7 @@ LAYOUT = Layout(
         "unknown.log": (("startup", pid_matches), ("supp", unknown_worker)),
         "contracts.log": (("main", tenant),),
         "pool.log": (("main", reconnected), ("writes", writes), own_file("pool.log")),
-        "supplement.log": (("main", reconnected), ("probe", supplement)),
+        "supplement.log": (("main", reconnected), ("controls", supplement)),
         "dangling.log": (("supp", dangling),),
         "grace.log": (("main", marked("grace.log", "triggers*-out")),),
         "engine.loaded": (("main", engine_loaded),),
@@ -382,12 +409,12 @@ LAYOUT = Layout(
         "nexus.csv": (("main", csv("indexes.tsv")),),
         "postgres.csv": (("main", csv("postgres.tsv")),),
         "template1.csv": (("main", csv("template1.tsv")),),
-        "cases.log": (("probe", cases), ("drills-baseline", baseline_exact)),
+        "cases.log": (("controls", cases), ("drills-baseline", baseline_exact)),
         "http.log": (("main", http),),
         "cohort.log": (("cohorts", cohorts),),
-        "initial.explain": (("probe", explain("initial")),),
-        "changed.explain": (("probe", explain("changed")),),
-        "rebuilt.explain": (("probe", explain("rebuilt")),),
+        "initial.explain": (("controls", explain("initial")),),
+        "changed.explain": (("controls", explain("changed")),),
+        "rebuilt.explain": (("controls", explain("rebuilt")),),
         "cell.json": (cell("cell.json"),),
         "plans.txt": (cell("plans.txt"),),
     },

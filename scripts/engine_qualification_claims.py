@@ -10,6 +10,7 @@ the pass condition is here. A claim the linux harness only prints a verdict for 
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -26,6 +27,18 @@ QUERIES = 12
 # (``ps``, a working set) is not a peak.
 PEAK_SOURCE = {"linux-amd64": "VmHWM", "linux-arm64": "VmHWM",
                "mac-arm64": "ri_lifetime_max_phys_footprint", "windows-x64": "PeakWorkingSet64"}
+# The same for the engine's resident size; macOS keeps no resident high-water mark for another process, so there it
+# is the largest of the samples taken while the run went on.
+ENGINE_PEAK_SOURCE = {"linux-amd64": "VmHWM", "linux-arm64": "VmHWM", "mac-arm64": "sampled_rss",
+                      "windows-x64": "PeakWorkingSet64"}
+# The release from which a record carries the full set of cells and scopes (Sam, 2026-12-31). The native layouts
+# are that release's harnesses, so they are always held to it.
+FULL_SET_FROM = (1, 0, 5)
+# The search scopes of a matrix cell, as the linux harness declares them.
+SCOPES = frozenset({"u_L1", "u_L2", "u_multi", "f10_L1", "f1_L1", "f01_L1", "f10_multi", "f1_multi", "absent_L1",
+                    "pc_u_multi", "pc_f1_multi"})
+# The matrix cells a platform carries beside its three pairs': the 1024-d one and the two in-place activations.
+EXTRA_KINDS = ("1024-d", "1024-d activation", "768-d activation")
 SYSTEM_LIBRARIES = ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")
 MAC_SYSTEM = ("/usr/lib/", "/usr/share/", "/System/Library/", "/private/var/db/", "/Library/Preferences/Logging/")
 # The line a signed background worker trial prints: the backend's pid, the trial's number, 42 back from the worker.
@@ -146,13 +159,15 @@ def worker_in_each_backend(where: str, trials: Sequence[Session], library: str) 
         require(library in trial.paths, f"{where}: backend {trial.pid} lacks the pg_background mapping")
 
 
-def bundles_of_one_pair(where: str, bundles: Mapping[str, Collection[str]]) -> None:
-    """No bundle directory is listed by two pairs: a pair's modules were mapped from its own bundle."""
-    owner: dict[str, str] = {}
-    for pair, paths in bundles.items():
-        for path in sorted(paths):
-            first = owner.setdefault(path, pair)
-            require(first == pair, f"{where}: {first} and {pair} map the same bundle {path}")
+def pair_bundle(where: str, bundle: str, tail: str) -> None:
+    """The bundle a listing maps from is the one the harness installed for this pair."""
+    require(bundle.endswith(tail), f"{where} maps another pair's bundle: {bundle} is not under {tail}")
+
+
+def shipped(where: str, path: str, bundle: str, members: Collection[str]) -> None:
+    """A library the bundle carries beside its PostgreSQL modules is a file of the released archive."""
+    member = "bundle/" + path[len(bundle):].replace("\\", "/")
+    require(member.lower() in members, f"{where}: {path} is mapped from the bundle and is not in its archive")
 
 
 # -- module digests, engine and release -------------------------------------------------------------------------
@@ -187,6 +202,32 @@ def booted(where: str, boot: Boot, engine: str, release: str) -> None:
     booted_engine(where, boot.engine, engine)
     booted_release(where, boot.release, release)
     require(type(boot.pid) is int and boot.pid > 0, f"{where} records no booted engine process")
+
+
+def engine_log(where: str, text: str, engine: str, arch: str) -> None:
+    """A log that names every engine its run booted (``engine.loaded <digest>``) and every backend's lifetime peak
+    (``backend <pid> peak <bytes>``), the peak read from the platform's own source."""
+    lines = text.splitlines()
+    loaded = [line.removeprefix("engine.loaded ") for line in lines if line.startswith("engine.loaded ")]
+    require(bool(loaded), f"{where} names no engine.loaded")
+    for digest in loaded:
+        booted_engine(where, digest, engine)
+    peaks = [line for line in lines if line.startswith("backend ")]
+    require(bool(peaks), f"{where} records no backend peak")
+    for line in peaks:
+        found = re.fullmatch(r"backend \d+ peak (\d+)", line)
+        require(found is not None, f"{where}: not a backend peak line: {line[:120]!r}")
+        backend_peak(where, int(found[1]), PEAK_SOURCE[arch], arch)
+
+
+def engine_peak_source(where: str, source: object, arch: str) -> None:
+    require(source == ENGINE_PEAK_SOURCE[arch],
+            f"{where}: the engine memory is {source!r}, not the peak {ENGINE_PEAK_SOURCE[arch]}")
+
+
+def partition_off(where: str, value: object) -> None:
+    """The serving run whose ordered results are compared with linux's ran without the partitioned search."""
+    require(value == "off", f"{where}: NX_SEARCH_PARTITION is {value!r}, not 'off'")
 
 
 # -- per-run identity -------------------------------------------------------------------------------------------
@@ -248,6 +289,16 @@ class Recall:
     recall: object
 
 
+def case_backends(where: str, sessions: Mapping[str, Sequence[object]]) -> None:
+    """Each session of search cases ran in one backend of its own, which every one of its records names."""
+    owner: dict[object, str] = {}
+    for session, pids in sessions.items():
+        require(all(type(pid) is int and pid > 0 for pid in pids) and len(set(pids)) == 1,
+                f"{where} {session}: the cases name no one backend")
+        other = owner.setdefault(pids[0], session)
+        require(other == session, f"{where}: {other} and {session} name one backend")
+
+
 def recall_over_queries(where: str, found: Mapping[str, Recall | None], wanted: Iterable[str]) -> None:
     """Every wanted case present, over the twelve queries, at recall 1; all the failures in one refusal."""
     bad = []
@@ -260,6 +311,45 @@ def recall_over_queries(where: str, found: Mapping[str, Recall | None], wanted: 
         elif case.recall != 1:
             bad.append(f"{label} recall is {case.recall}")
     require(not bad, f"{where}: {', '.join(bad)}")
+
+
+def linux_sparse_statement(query: int) -> str:
+    """The statement linux's ``extra/scan.py`` runs for the sparse case's ``query`` (1..12)."""
+    distance = f"v <=> ARRAY[{query},3,7,11,13,{query}+1,19,23]::vector"
+    nearest = f"SELECT id,{distance} AS d FROM public.arm_search WHERE id IN (4,76,1473) ORDER BY {distance} LIMIT 10"
+    return f"WITH nearest AS MATERIALIZED ({nearest}) SELECT id FROM nearest WHERE true ORDER BY d+0,id"
+
+
+def sparse_statements(where: str, statements: object) -> None:
+    """Every platform runs linux's sparse statement verbatim (Sam, 2026-12-31)."""
+    require(statements == [linux_sparse_statement(q) for q in range(1, QUERIES + 1)],
+            f"{where}: the statements run are not linux's twelve")
+
+
+def same_scopes(where: str, names: Collection[str]) -> None:
+    missing, extra = sorted(SCOPES - set(names)), sorted(set(names) - SCOPES)
+    require(not missing and not extra, f"{where}: not linux's scopes (missing {missing}, extra {extra})")
+
+
+def full_set(release: str, arch: str) -> bool:
+    return not arch.startswith("linux-") or tuple(int(part) for part in release.split(".")) >= FULL_SET_FROM
+
+
+def cell_kind(cell: Mapping) -> str | None:
+    """Which extra cell this is, from what its engine reported and what the run did; None for a pair's cell."""
+    stub = "voyage-context-3" in cell["boots"]["load"].get("version", {}).get("embedding_models", ())
+    if "upgraded_default" in cell:
+        return "1024-d activation" if stub else "768-d activation"
+    return "1024-d" if stub else None
+
+
+def extra_kinds(where: str, found: Collection[str | None]) -> None:
+    missing = [kind for kind in EXTRA_KINDS if kind not in found]
+    require(not missing, f"{where} lacks the matrix_extra cells: {', '.join(missing)}")
+
+
+def superseded(where: str, by: object, judged: Collection[str]) -> None:
+    require(by in judged, f"{where} is superseded by {by!r}, which names no judged matrix_extra entry")
 
 
 def percentiles(ms: Sequence[float]) -> tuple[float, ...]:
@@ -335,10 +425,23 @@ def pid_matches(where: str, rows: Sequence[str]) -> None:
             f"{where} lacks 100 worker PID matches")
 
 
-def unknown_blocked(where: str, blocked: str, calls: object = None, writes: object = None) -> None:
-    """The call waited; a harness that counts what happened meanwhile records none (``None``: not counted)."""
-    require(blocked == "data-move:arm-unknown" and calls in (0, None) and writes in (0, None),
+def unknown_blocked(where: str, blocked: str, calls: object, writes: object) -> None:
+    """The call waited, and nothing was called or written meanwhile."""
+    require(type(calls) is int and type(writes) is int,
+            f"{where}: no count of the calls and writes made while the call was blocked")
+    require(blocked == "data-move:arm-unknown" and calls == 0 and writes == 0,
             f"{where}: the unknown worker did not block the call")
+
+
+def sibling_replays(where: str, text: str) -> None:
+    """Each replay that passed printed its own ``matched`` line, not only the resume before it."""
+    matched = 0
+    for line in text.splitlines():
+        if line.startswith("matched "):
+            matched += 1
+        elif line.endswith(" PASS"):
+            require(matched > 0 or not line.endswith(" replay PASS"), f"{where}: {line!r} printed no matched line")
+            matched = 0
 
 
 def resumed_four_rows(where: str, resumed: object, rows: object) -> None:
@@ -346,7 +449,7 @@ def resumed_four_rows(where: str, resumed: object, rows: object) -> None:
 
 
 # -- database and indexes ---------------------------------------------------------------------------------------
-def cluster_settings(where: str, checksums: str, collation: str = "C") -> None:
+def cluster_settings(where: str, checksums: str, collation: str) -> None:
     require(checksums == "on", f"{where}: data checksums are {checksums}, not on")
     require(collation == "C", f"{where}: the collation is {collation}, not C")
 
@@ -390,8 +493,24 @@ def census(where: str, methods: Collection[str]) -> None:
         require(method in methods, f"{where} lacks the {method} census")
 
 
-def gin_checked(where: str, checked: int, expected: int) -> None:
-    require(expected > 0 and checked == expected, f"{where}: {checked} of {expected} GIN indexes checked")
+# A passing ``gin_index_check``: the index's name, or database|name, and an empty result after it.
+GIN_CHECKED = re.compile(r"[^\s|]+(?:\|[^\s|]+)?\|")
+
+
+def gin_checked(where: str, lines: Iterable[str], expected: int) -> None:
+    """``lines`` are the checks' result rows in the ``name|`` shape; any other non-blank line is a check that
+    failed, and every GIN index has its own."""
+    found = [line for line in lines if line.strip()]
+    for line in found:
+        require(GIN_CHECKED.fullmatch(line) is not None, f"{where}: not a passing index check: {line[:120]!r}")
+    require(expected > 0 and len(set(found)) == expected,
+            f"{where}: {len(set(found))} of {expected} GIN indexes checked")
+
+
+def cold_restart(where: str, terminated: object, statuses: Sequence[object], body: str) -> None:
+    """A stopped copy of the cluster started, its pool was ended, and both requests after that were answered."""
+    require(type(terminated) is int and terminated > 0 and list(statuses) == [200, 200] and json.loads(body) == [],
+            f"{where}: the service did not answer from the cold copy")
 
 
 # -- the service ------------------------------------------------------------------------------------------------
