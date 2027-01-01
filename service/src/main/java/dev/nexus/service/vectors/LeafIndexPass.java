@@ -3,6 +3,7 @@
 package dev.nexus.service.vectors;
 
 import dev.nexus.service.BootWorkRegistry;
+import dev.nexus.service.datamove.AutovacuumBlockers;
 import dev.nexus.service.db.AdminConnection;
 import dev.nexus.service.db.PciBuilders;
 import dev.nexus.service.db.SchemaMigrator;
@@ -28,10 +29,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -75,7 +78,13 @@ import java.util.function.Function;
  *
  * <p><b>Locks.</b> The ONLY constraints and the leaf constraints take short exclusive locks on a table that serves; each runs under a
  * {@link #DDL_LOCK_TIMEOUT} lock timeout and a failure leaves the rest for the next tick. The builds take {@code lock_timeout 0} (as
- * the PCI builder's do) and a six hour statement timeout: a build the timeout cancels is dropped and rebuilt by the next pass.
+ * the PCI builder's do) and a six hour statement timeout: a build the timeout cancels is dropped and rebuilt by the next pass. The 700 ms bound
+ * is below {@code deadlock_timeout} (1 s), and PostgreSQL cancels an ordinary autovacuum for a lock waiter only once that has passed, so a leaf
+ * constraint never got past an autovacuum of its chunks leaf: each tick timed out behind it for the whole vacuum (31.5 min of one leaf on the Step 3h
+ * leg B fixture), with the chunks swap unregistered and gate 2 shut (nexus-hnpy4). So a chunks route whose last attempt timed out while only
+ * ordinary autovacuum workers held the chunk tree ({@link AutovacuumBlockers#chunkTreeHeldByAutovacuumOnly}) runs its next attempt under
+ * {@link AutovacuumBlockers#PAST_DEADLOCK_LOCK_TIMEOUT_MS} when no index build is in flight, and PostgreSQL cancels the autovacuum. With a build in
+ * flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the {@code CREATE INDEX CONCURRENTLY} the deadlock victim (M12).
  *
  * <p><b>Reporting.</b> {@code boot_work} entry {@link #BOOT_WORK_ID}, present only while a pass has indexes to build, with
  * {@code done} of {@code total}; the unauthenticated status names no leaf, tenant or index. Once both swap rows exist and both chains
@@ -178,6 +187,11 @@ public final class LeafIndexPass implements AutoCloseable {
     private volatile Consumer<Ddl> beforeDdl;
     /** A test seam: reads the index builds in flight before a route waits past {@code deadlock_timeout}. {@link PciBuilders#building} in production. */
     private volatile Function<DSLContext, PciBuilders.Building> buildsInFlight = ctx -> PciBuilders.building(ctx, log);
+    /**
+     * Tables whose last route attempt timed out while only ordinary autovacuum workers held the table's tree; the next attempt may wait past
+     * {@code deadlock_timeout} (class note, Locks). In memory only, guarded by {@link #passLock}.
+     */
+    private final Set<String> routeBlockedByAutovacuum = new HashSet<>();
     /**
      * True once both swap rows exist and both chains are complete: the pass has nothing left, so a later tick opens no connection. In
      * memory only (a restart looks again), guarded by {@link #passLock}.
@@ -370,6 +384,15 @@ public final class LeafIndexPass implements AutoCloseable {
         }
     }
 
+    /** PostgreSQL's {@code lock_not_available}: a statement's {@code lock_timeout} ran out. */
+    private static final String LOCK_NOT_AVAILABLE = "55P03";
+    /** The table whose tree {@link AutovacuumBlockers#chunkTreeHeldByAutovacuumOnly} reads. */
+    private static final String CHUNKS = "chunks";
+
+    private static String sqlState(Exception e) {
+        return e instanceof SQLException s ? s.getSQLState() : e instanceof DataAccessException d ? d.sqlState() : null;
+    }
+
     /** True when {@code e} says the connection is gone ({@code LostConnectionRetry#isLostConnectionState}). */
     private static boolean connectionLost(Exception e) {
         String state = e instanceof SQLException s ? s.getSQLState() : e instanceof DataAccessException d ? d.sqlState() : null;
@@ -526,7 +549,12 @@ public final class LeafIndexPass implements AutoCloseable {
                 if (tree.leaves().isEmpty() || !everyLeafValid(key, tree)) {
                     return;   // the parent constraint waits for every leaf of the table to have a valid index
                 }
-                setBounds(DDL_LOCK_TIMEOUT, DDL_STATEMENT_TIMEOUT);
+                boolean outwait = routeBlockedByAutovacuum.remove(key.table()) && noBuildInFlight();
+                setBounds(outwait ? AutovacuumBlockers.PAST_DEADLOCK_LOCK_TIMEOUT_MS + "ms" : DDL_LOCK_TIMEOUT, DDL_STATEMENT_TIMEOUT);
+                if (outwait) {
+                    log.info("event=leaf_index_lock_wait_past_deadlock_timeout table={} lock_timeout_ms={} reason=last_failure_autovacuum_only builds_in_flight=0",
+                        key.table(), AutovacuumBlockers.PAST_DEADLOCK_LOCK_TIMEOUT_MS);
+                }
                 Rel parent = key.parent();
                 if (idConstraint(ctx, parent, key) == null) {
                     ddl(Kind.PARENT_CONSTRAINT, parent.name(), PARENT_CONSTRAINT_TEMPLATE, parent.schema(), parent.name(), constraintName(parent.name()), key.columns());
@@ -549,7 +577,18 @@ public final class LeafIndexPass implements AutoCloseable {
             } catch (SQLException | DataAccessException e) {
                 endIfConnectionLost(e);
                 log.warn("event=leaf_index_route_failed table={} cause=\"{}\"", key.table(), oneLine(e));
+                if (LOCK_NOT_AVAILABLE.equals(sqlState(e)) && CHUNKS.equals(key.table()) && AutovacuumBlockers.chunkTreeHeldByAutovacuumOnly(ctx)) {
+                    routeBlockedByAutovacuum.add(key.table());
+                    log.info("event=leaf_index_route_blocked_by_autovacuum table={} (the next attempt waits past deadlock_timeout when no build is in flight)",
+                        key.table());
+                }
             }
+        }
+
+        /** True when the read of the index builds in flight names none; an unreadable read is not none. */
+        private boolean noBuildInFlight() {
+            PciBuilders.Building building = buildsInFlight.apply(ctx);
+            return !building.isUnreadable() && building.count() == 0;
         }
 
         private boolean everyLeafValid(Key key, Tree tree) {

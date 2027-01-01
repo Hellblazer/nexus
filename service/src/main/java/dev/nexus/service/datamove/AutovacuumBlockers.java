@@ -71,7 +71,7 @@ import java.util.stream.Stream;
  * ({@link #read} logs it). The read returns the locks named above and no others: a drop move's client younger than the lock bound is not among them,
  * unless it holds SHARE UPDATE EXCLUSIVE.
  */
-final class AutovacuumBlockers {
+public final class AutovacuumBlockers {
 
     private static final Logger log = LoggerFactory.getLogger(AutovacuumBlockers.class);
 
@@ -95,7 +95,33 @@ final class AutovacuumBlockers {
     static final int READ_STATEMENT_TIMEOUT_MS = 3_000;
     static final int READ_LOCK_TIMEOUT_MS = 1_000;
 
+    /**
+     * The lock bound of a statement that follows an autovacuum-only lock timeout with no index build in flight: past PostgreSQL's default
+     * {@code deadlock_timeout}, so PostgreSQL cancels the ordinary autovacuum that holds the lock ({@link VerifyingFinisher#AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS}).
+     * {@link dev.nexus.service.vectors.LeafIndexPass}'s route uses it too (nexus-hnpy4).
+     */
+    public static final int PAST_DEADLOCK_LOCK_TIMEOUT_MS = VerifyingFinisher.AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS;
+
     private AutovacuumBlockers() { /* static */ }
+
+    /**
+     * The {@link #autovacuumOnly} verdict for {@code nexus.chunks} and its leaves, read now on {@code admin} (a session with no transaction open): true when
+     * every backend other than this one that holds a write-conflicting lock there is an ordinary autovacuum worker, and there is at least one. The read of
+     * {@link #read} for a move that takes no ACCESS EXCLUSIVE elsewhere, for a caller that is not a data move: the per-leaf unique-index pass's route, whose
+     * leaf constraint waits on the leaf's autovacuum under a bound below {@code deadlock_timeout} (nexus-hnpy4). False when the read raises anything (logged).
+     */
+    public static boolean chunkTreeHeldByAutovacuumOnly(DSLContext admin) {
+        try {
+            Hold hold = autovacuumOnly(inProbe(admin, tx -> query(tx, List.of(), Duration.ZERO)));
+            if (hold != null) {
+                log.info("event=chunk_tree_held_by_autovacuum pids=\"{}\" relations=\"{}\"", hold.pids(), hold.relations());
+            }
+            return hold != null;
+        } catch (RuntimeException e) {
+            log.warn("event=chunk_tree_autovacuum_read_failed cause=\"{}\"", MoveEvents.value(FailureHandler.oneLine(e.toString())));
+            return false;
+        }
+    }
 
     /**
      * Whether {@code move}'s {@code on_complete} locks the chunk table or its leaves, so that a holder of a lock there can be the cause of its lock
