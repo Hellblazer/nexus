@@ -24,12 +24,14 @@ import java.util.function.Predicate;
  * so the {@code statement_timeout} the engine set cancels it in PostgreSQL (57014); {@code n} counts the matching
  * executions since {@link #reset()}, and one past the end of {@link #sleepsMs} does not sleep. It also records every
  * {@code statement_timeout} value the engine set, in order. {@link #failWith}, when set, fails the matching statement
- * instead of sleeping.
+ * instead of sleeping. {@link #onMatched}, when set, is shown the connection of each matching statement just before it
+ * runs, so a test can read the settings it runs under.
  */
 final class SlowStatementDataSource {
     volatile Predicate<String> slowWhen = null;
     volatile long[] sleepsMs = new long[0];
     volatile java.util.function.Supplier<? extends Exception> failWith = null;
+    volatile java.util.function.Consumer<Connection> onMatched = null;
     final AtomicInteger matched = new AtomicInteger();
     final List<Integer> statementTimeouts = new CopyOnWriteArrayList<>();
 
@@ -50,6 +52,7 @@ final class SlowStatementDataSource {
         slowWhen = null;
         sleepsMs = new long[0];
         failWith = null;
+        onMatched = null;
         matched.set(0);
         statementTimeouts.clear();
     }
@@ -91,6 +94,10 @@ final class SlowStatementDataSource {
                 var when = slowWhen;
                 if (when != null && when.test(sql)) {
                     int n = matched.getAndIncrement();
+                    var seen = onMatched;
+                    if (seen != null) {
+                        seen.accept(real.getConnection());
+                    }
                     var fail = failWith;
                     if (fail != null) {
                         throw fail.get();

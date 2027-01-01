@@ -683,6 +683,19 @@ public final class PgSession {
     }
 
     /**
+     * Steer the rest of the transaction onto the index-ordered walk: sequential scan, bitmap scan and sort off. For
+     * the first pass of a filtered search over several collections, whose row estimate makes the planner rank every
+     * selected row instead (nexus-qouqu.1.30). The caller restores them by rolling back to a savepoint.
+     */
+    public static void forceIndexOrderedWalk(DSLContext ctx) {
+        new GucBatch(ctx)
+            .set("enable_seqscan", "off")
+            .set("enable_bitmapscan", "off")
+            .set("enable_sort", "off")
+            .applyInTransaction();
+    }
+
+    /**
      * Turn the HNSW walk's iterative scan back on for the rest of the transaction, for the statement that walks
      * again after a first pass alone came back short (nexus-qouqu.1.30).
      */

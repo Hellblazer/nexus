@@ -1650,8 +1650,8 @@ public final class PgVectorRepository {
         final var phases = new ArmPhases();
         final boolean chashAllowed = chashAllow != null;
         final WherePlan manifestPlan = chashAllow == null && wherePlan.manifest() != null ? wherePlan : null;
-        // nexus-qouqu.1.30: one collection under a chunk-row filter walks the index's first pass only.
-        final var firstPass = chashAllow == null && collectionNames.size() == 1 ? FilteredFirstPass.of(wherePlan) : null;
+        // nexus-qouqu.1.30: a search under a chunk-row filter walks the index's first pass before anything else.
+        final var firstPass = chashAllow == null ? FilteredFirstPass.of(wherePlan, collectionNames.size()) : null;
         // RDR-270: the partition may take the search once the router has sent it to the walk (not for one collection or chash_allow).
         final var divert = chashAllow == null && collectionNames.size() > 1
             ? new PartitionedSearch.Divert(pciIndexes, model, tenant, sel, collectionNames, decision) : null;
@@ -1749,7 +1749,7 @@ public final class PgVectorRepository {
      * runs instead, so the statement returns {@code null} unrun and its transaction closes; false lets it go on in this transaction.
      *
      * <p>nexus-qouqu.1.30: {@code firstPass}, when not null, runs the walk with its iterative scan off and repairs a short page (see
-     * {@link FilteredFirstPass}). It has no effect on a statement the router sends exact.
+     * {@link FilteredFirstPass}; over several collections it also forces the index). It has no effect on a statement the router sends exact.
      */
     private Result<? extends Record> runPlainSearchStatement(String tenant, String model, org.jooq.Table<?> fn,
                                                              int dim, CollectionSelector sel,

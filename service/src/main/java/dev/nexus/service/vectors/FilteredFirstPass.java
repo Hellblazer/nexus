@@ -9,14 +9,15 @@ import org.jooq.Result;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.Savepoint;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
 
 /**
- * nexus-qouqu.1.30 -- a filtered search of one collection walks the HNSW index's first pass only.
+ * nexus-qouqu.1.30 -- a filtered search walks the HNSW index's first pass before anything else.
  *
- * <p>The metadata filter is applied after the index returns a row, so under a rare filter the iterative walk goes on
+ * <p>One collection. The metadata filter is applied after the index returns a row, so under a rare filter the iterative walk goes on
  * until the page fills or the index is spent, and under an absent one it visits the whole index before the empty page
  * is repaired by a second, exact statement. The statement therefore runs with {@code hnsw.iterative_scan} off: the
  * index returns only the {@code hnsw.ef_search} candidates it found first. The iterative walk returns exactly those
@@ -27,6 +28,12 @@ import java.util.function.Supplier;
  * <p>The first pass is the only bound that keeps the page. A {@code hnsw.max_scan_tuples} cap lets a walk past its cap
  * fill a page from candidates it had already visited instead of scanning on, and such a page can miss nearer rows.
  *
+ * <p>Several collections. Here the planner is the cost: it estimates a few hundred rows where a metadata filter admits
+ * thousands, prices ranking every row of the selection about level with the walk, and after churn takes that scan at
+ * several times the walk's time. The first pass therefore also turns the sequential scan, the bitmap scan and the sort
+ * off. A page it fills is served. A short page puts those settings back as the session had them and runs the statement
+ * as it ran without a first pass, so the planner ranks a rare or absent filter exact where that is cheaper.
+ *
  * <p>One instance serves one statement on one thread.
  */
 final class FilteredFirstPass {
@@ -35,25 +42,27 @@ final class FilteredFirstPass {
     private static final Logger log = LoggerFactory.getLogger(PgVectorRepository.class);
 
     private final int rowsBound;
+    private final boolean severalCollections;
     /** How far the statement got, for the route label of the slow-statement and timeout lines. */
     private String stage = "first-pass";
 
-    private FilteredFirstPass(int rowsBound) {
+    private FilteredFirstPass(int rowsBound, boolean severalCollections) {
         this.rowsBound = rowsBound;
+        this.severalCollections = severalCollections;
     }
 
     /**
-     * The first pass for a statement with {@code wherePlan}, or null when the statement walks as it did: it has no
-     * chunk-row predicate, it carries a manifest predicate (whose short page has its own repair), the bound is 0, or
-     * the cardinality router is off. The caller decides that the statement reads one collection.
+     * The first pass for a statement over {@code collections} collections with {@code wherePlan}, or null when the
+     * statement walks as it did: it has no chunk-row predicate, it carries a manifest predicate (whose short page has
+     * its own repair), the bound is 0, or the cardinality router is off.
      */
-    static FilteredFirstPass of(PgVectorRepository.WherePlan wherePlan) {
+    static FilteredFirstPass of(PgVectorRepository.WherePlan wherePlan, int collections) {
         int bound = PgSession.searchFilteredExactMaxRows();
         if (bound <= 0 || PgSession.searchExactMaxRows() <= 0 || wherePlan.manifest() != null
                 || (wherePlan.containment() == null && wherePlan.jsonPath() == null)) {
             return null;
         }
-        return new FilteredFirstPass(bound);
+        return new FilteredFirstPass(bound, collections > 1);
     }
 
     /** The route label: the stage reached, then the {@code hnsw.ef_search} the walk ran at. */
@@ -74,6 +83,9 @@ final class FilteredFirstPass {
     Result<? extends Record> run(DSLContext ctx, int nResults, Supplier<Result<? extends Record>> statement,
                                  IntUnaryOperator countRows, IntSupplier timeoutMs,
                                  Supplier<Result<? extends Record>> iterativeWalk) {
+        if (severalCollections) {
+            return overSeveral(ctx, nResults, statement, timeoutMs, iterativeWalk);
+        }
         Result<? extends Record> first = statement.get();
         if (first.size() >= nResults) {
             return first;
@@ -95,6 +107,24 @@ final class FilteredFirstPass {
         Result<? extends Record> ranked = statement.get();
         UnderReturnRepair.countExactFallback();
         return ranked;
+    }
+
+    private Result<? extends Record> overSeveral(DSLContext ctx, int nResults,
+                                                 Supplier<Result<? extends Record>> statement, IntSupplier timeoutMs,
+                                                 Supplier<Result<? extends Record>> iterativeWalk) {
+        Savepoint[] planner = new Savepoint[1];
+        ctx.connection(conn -> planner[0] = conn.setSavepoint());
+        PgSession.forceIndexOrderedWalk(ctx);
+        Result<? extends Record> first = statement.get();
+        if (first.size() >= nResults) {
+            return first;
+        }
+        stage = "first-pass-rewalk";
+        log.info("event=search_first_pass_short decision=rewalk first_rows={} n_results={}", first.size(), nResults);
+        ctx.connection(conn -> conn.rollback(planner[0]));
+        PgSession.resumeHnswIterativeScan(ctx);
+        rebind(ctx, timeoutMs);
+        return iterativeWalk.get();
     }
 
     private static void rebind(DSLContext ctx, IntSupplier timeoutMs) {
