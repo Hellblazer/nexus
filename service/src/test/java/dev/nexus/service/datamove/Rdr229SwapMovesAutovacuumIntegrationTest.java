@@ -29,9 +29,9 @@ import java.util.List;
  * <p>The retry cadence of an autovacuum-only failure is 60 s ({@link MoveRetryPolicy#AUTOVACUUM_RETRY}), read from the row; the test's clock steps it.
  *
  * <p>nexus-qouqu.1.30 (engine-service-v1.0.6 leg B): the attempt after an autovacuum-only failure, with no index build in flight, waits past
- * {@code deadlock_timeout} ({@link VerifyingFinisher#AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS}), so PostgreSQL cancels the ordinary autovacuum that blocks it and the
+ * {@code deadlock_timeout} (the server's setting plus 150 ms, {@link AutovacuumBlockers#pastDeadlockLockTimeoutMs}) under its own 1400 ms statement bound, so PostgreSQL cancels the ordinary autovacuum that blocks it and the
  * swap completes. Before, the swap waited out the whole vacuum (31.5 min of one leaf on the leg B fixture), gate 2 stayed shut, and the reconciler rebuilt
- * a name index a completion had ended. With a build in flight the attempt keeps the 700 ms bound, as the first attempt always does.
+ * a name index a completion had ended. With a build in flight the attempt defers for it and asks for no lock (nexus-hnpy4).
  */
 class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
 
@@ -134,7 +134,7 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
     }
 
     @Test
-    void withABuildInFlight_theRetryKeepsTheBoundBelowDeadlockTimeout_andStaysBlockedBehindTheAutovacuum() throws Exception {
+    void withABuildInFlight_theRetryDefersForTheBuild_asksForNoLock_andEndsNothing() throws Exception {
         seed("avb");
         registerSwaps();
         Crawl crawl = crawlingAutovacuumOnADeadLeaf("avb");
@@ -144,17 +144,21 @@ class Rdr229SwapMovesAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures {
         List<String> first = events(w::runCycle);
         assertThat(count(first, "data_move_blocked_by_autovacuum")).as("premise: the first attempt timed out behind the autovacuum").isEqualTo(1);
 
-        // a build in flight, as the detector reads it: a wait past deadlock_timeout could make a CREATE INDEX CONCURRENTLY the deadlock victim
+        // a build in flight, as the detector reads it (nexus-hnpy4): the swap is a move gate 2 stands on, so it waits for the build instead of ending it
         java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
         finisher.buildWait.detector = ctx -> {
             reads.incrementAndGet();
             return new dev.nexus.service.db.PciBuilders.Building(1, List.of(0));
         };
+        int retriesBefore = retries(CHUNKS_SWAP);
         List<String> second = events(() -> cycle(w, CHUNKS_SWAP));
 
         assertThat(reads.get()).as("non-vacuity: the retry read the builds").isPositive();
-        assertThat(count(second, "data_move_lock_wait_past_deadlock_timeout")).as("no wait past deadlock_timeout with a build in flight").isZero();
-        assertThat(count(second, "data_move_blocked_by_autovacuum")).as("the retry timed out behind the autovacuum again").isEqualTo(1);
+        assertThat(w.states().state(CHUNKS_SWAP).map(MoveStates.State::reason).orElse("")).as("the retry defers for the build")
+            .startsWith(BuildWait.REASON_PREFIX);
+        assertThat(count(second, "data_move_lock_wait_past_deadlock_timeout")).as("no wait past deadlock_timeout").isZero();
+        assertThat(count(second, "data_move_blocked_by_autovacuum")).as("no lock was asked for, so nothing timed out").isZero();
+        assertThat(retries(CHUNKS_SWAP)).as("a deferral is not a strike").isEqualTo(retriesBefore);
         assertThat(completedAt(CHUNKS_SWAP)).isNull();
         assertThat(autovacuumPidsOn(crawl.relation())).as("nothing cancelled the autovacuum").isNotEmpty();
     }

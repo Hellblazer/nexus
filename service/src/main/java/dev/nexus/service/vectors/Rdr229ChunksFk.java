@@ -173,7 +173,7 @@ public final class Rdr229ChunksFk {
                     pending := true;
                     IF NOT %2$s THEN
                         key_wait := pg_catalog.current_setting('lock_timeout');
-                        PERFORM pg_catalog.set_config('lock_timeout', '%12$dms', true);   -- the key's SHARE ROW EXCLUSIVE on the leaf and the registry waits as the lock on chunks does
+                        @KEY_WAIT@
                         EXECUTE pg_catalog.format('ALTER TABLE %%I.%%I ADD CONSTRAINT %%I %3$s NOT VALID', l.ns, l.leaf, l.leaf || '%4$s');
                         PERFORM pg_catalog.set_config('lock_timeout', key_wait, true);
                         changed := true;
@@ -200,7 +200,7 @@ public final class Rdr229ChunksFk {
             %11$s    END LOOP;
             """.formatted(hasValidatedMatch("pt.relid"), hasMatch("l.rel"), FK_DEFINITION, LEAF_CONSTRAINT_SUFFIX, labelExpr,
                 REGISTRY_TEMPLATE, DataMove.NO_STATEMENT_BOUND_MS, REGISTRY_VERIFICATION, leafOnComplete(),
-                LeafIndexPass.swapLabel("chunks"), check, LOCK_WAIT_MS);
+                LeafIndexPass.swapLabel("chunks"), check, LOCK_WAIT_MS).replace("@KEY_WAIT@", keyWait(false));
     }
 
     /**
@@ -285,11 +285,11 @@ public final class Rdr229ChunksFk {
                         ERRCODE = 'lock_not_available';
                 END IF;
                 lock_wait := pg_catalog.current_setting('lock_timeout');
-                PERFORM pg_catalog.set_config('lock_timeout', '%4$dms', true);
+                @LOCK_SET@
                 BEGIN
                     %6$s;
                 EXCEPTION WHEN lock_not_available THEN
-                    RAISE EXCEPTION USING MESSAGE = 'rdr229 adoption of %2$s ' || '%5$s' || ' (SHARE ROW EXCLUSIVE, %4$d ms): a session holds a conflicting lock on it or on a leaf',
+                    @LOCK_MSG@
                         ERRCODE = 'lock_not_available';
                 END;
                 PERFORM pg_catalog.set_config('lock_timeout', lock_wait, true);
@@ -298,6 +298,7 @@ public final class Rdr229ChunksFk {
                 paused_count := 0;
                 paused_first := NULL;
             """.formatted(ADOPT_LABEL, PARENT_CONSTRAINT, FK_DEFINITION, LOCK_WAIT_MS, LOCK_FAILED_MARKER, LOCK_CHUNKS)
+                .replace("@LOCK_SET@", lockSet(false)).replace("@LOCK_MSG@", lockMessage(false))
             + reconcile
             + """
                 IF pending THEN
@@ -312,8 +313,52 @@ public final class Rdr229ChunksFk {
     /** What the adoption's failure says when its lock on chunks timed out (and not a wait on a leaf key or a pause): the finisher looks for it. */
     public static final String LOCK_FAILED_MARKER = "could not lock nexus.chunks";
 
-    /** The adoption's own lock wait for SHARE ROW EXCLUSIVE on chunks, in milliseconds (the move's is 700): it bounds the writer stall behind a queued request. */
+    /**
+     * The adoption's own lock wait for SHARE ROW EXCLUSIVE on chunks, and the swap's and the adoption's for each leaf key they add, in milliseconds: it
+     * bounds the writer stall behind a queued request, below the attempt's own lock bound (700 ms, half the 1400 ms statement bound). An attempt whose
+     * lock bound is past {@code deadlock_timeout} (one that outwaits an autovacuum, nexus-hnpy4) keeps that bound instead: 200 ms never outwaits an
+     * autovacuum, and gate 2 stands on the adoption.
+     */
     public static final int LOCK_WAIT_MS = 200;
+
+    // ── nexus-hnpy4: the lock waits that keep an outwaiting attempt's bound, and the text they replaced ─────────────────────────────────────────
+
+    /** The per-leaf key's lock wait: 200 ms, or the attempt's own wait when that is past {@code deadlock_timeout}. {@code before}: the text before nexus-hnpy4. */
+    static String keyWait(boolean before) {
+        return before
+            ? "PERFORM pg_catalog.set_config('lock_timeout', '" + LOCK_WAIT_MS + "ms', true);   -- the key's SHARE ROW EXCLUSIVE on the leaf and the registry waits as the lock on chunks does"
+            : "-- the key's SHARE ROW EXCLUSIVE on the leaf and the registry waits as the lock on chunks does: 200 ms, or the attempt's own wait when that is\n"
+                + "                        -- past deadlock_timeout (an attempt that outwaits an autovacuum, nexus-hnpy4)\n"
+                + "                        PERFORM pg_catalog.set_config('lock_timeout', CASE WHEN pg_catalog.current_setting('lock_timeout')::pg_catalog.interval\n"
+                + "                                > pg_catalog.current_setting('deadlock_timeout')::pg_catalog.interval THEN pg_catalog.current_setting('lock_timeout')\n"
+                + "                                ELSE '" + LOCK_WAIT_MS + "ms' END, true);";
+    }
+
+    /** The adoption's lock wait on chunks: 200 ms, or the attempt's own wait ({@code lock_wait}) when that is past {@code deadlock_timeout}. */
+    static String lockSet(boolean before) {
+        return before
+            ? "PERFORM pg_catalog.set_config('lock_timeout', '" + LOCK_WAIT_MS + "ms', true);"
+            : "PERFORM pg_catalog.set_config('lock_timeout', CASE WHEN lock_wait::pg_catalog.interval\n"
+                + "                        > pg_catalog.current_setting('deadlock_timeout')::pg_catalog.interval THEN lock_wait ELSE '" + LOCK_WAIT_MS + "ms' END, true);";
+    }
+
+    /** The adoption's failure when its lock on chunks timed out, naming the wait it had. */
+    static String lockMessage(boolean before) {
+        return before
+            ? "RAISE EXCEPTION USING MESSAGE = 'rdr229 adoption of " + PARENT_CONSTRAINT + " ' || '" + LOCK_FAILED_MARKER + "' || ' (SHARE ROW EXCLUSIVE, "
+                + LOCK_WAIT_MS + " ms): a session holds a conflicting lock on it or on a leaf',"
+            : "RAISE EXCEPTION USING MESSAGE = 'rdr229 adoption of " + PARENT_CONSTRAINT + " ' || '" + LOCK_FAILED_MARKER + "' || ' (SHARE ROW EXCLUSIVE, '\n"
+                + "                            || pg_catalog.current_setting('lock_timeout') || '): a session holds a conflicting lock on it or on a leaf',";
+    }
+
+    /**
+     * {@code text} (a swap's or the adoption's {@code on_complete} as this release writes it) as the release before nexus-hnpy4 wrote it: each lock wait
+     * back to its fixed 200 ms. A pending row registered by that release carries that text (it is stored at registration, {@code WHERE NOT EXISTS}), and
+     * {@code dev.nexus.service.datamove.LockWaitTextUpgrade} replaces exactly that text and no other.
+     */
+    public static String beforeHnpy4(String text) {
+        return text.replace(keyWait(false), keyWait(true)).replace(lockSet(false), lockSet(true)).replace(lockMessage(false), lockMessage(true));
+    }
 
     /**
      * A leaf validation move's claim check, a DO block the finisher runs in the claim transaction: raises 55P03 (so the claim does not complete

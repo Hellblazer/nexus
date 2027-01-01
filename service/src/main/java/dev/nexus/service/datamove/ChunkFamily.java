@@ -64,6 +64,41 @@ final class ChunkFamily {
     }
 
     /**
+     * True when a completion attempt of {@code move} waits for in-flight index builds because gate 2 stands on it: a label of the completion check's
+     * gate 1 or gate 2 ({@link CompletionCheck.ReadSet#boot}: the stamps, the id-twin validations, both swaps, the child validations, the
+     * quarantine-origin backfill) or the adoption move ({@link dev.nexus.service.vectors.Rdr229ChunksFk#ADOPT_LABEL}, which the chunks swap's label
+     * stands on), when it is chunk-family. These complete before gate 2 holds, when every build in flight is a name-family build (or a leaf's unique
+     * index), and the reconciler builds a name index again whenever a pass finds it missing with gate 2 still shut. Ending one made the Step 3h
+     * leg B "built twice" (nexus-hnpy4): a completion ended a name build, and the next pass built the same collection's index again. Under the
+     * wait-don't-end ruling (Sam 2026-11-23, T2 {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}) they defer instead, as the
+     * drop moves do ({@link BuildWait}). By exact label: a re-run ({@code -rerun-N}) registers after gate 2, where a build is an id build, and is
+     * not decided here.
+     */
+    static boolean waitsForNameBuilds(DataMove move) {
+        return waitsForNameBuildsLabel(move.label()) && touches(move);
+    }
+
+    /** {@link #waitsForNameBuilds} by label alone (the reconciler's hold reads deferrals by label). */
+    static boolean waitsForNameBuildsLabel(String label) {
+        return label != null && GATE_PATH_LABELS.contains(label);
+    }
+
+    /** The labels gate 2 stands on: both read sets of the running engine's check, and the adoption move. */
+    static final java.util.Set<String> GATE_PATH_LABELS = gatePathLabels();
+
+    private static java.util.Set<String> gatePathLabels() {
+        java.util.Set<String> labels = new java.util.HashSet<>(CompletionCheck.ReadSet.boot().gate1Labels());
+        labels.addAll(CompletionCheck.ReadSet.boot().gate2Labels());
+        labels.add(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL);
+        return java.util.Set.copyOf(labels);
+    }
+
+    /** True when a completion attempt of {@code move} defers while a build is in flight: {@link #waitsForIndexBuilds} or {@link #waitsForNameBuilds}. */
+    static boolean waitsForBuilds(DataMove move) {
+        return waitsForIndexBuilds(move) || waitsForNameBuilds(move);
+    }
+
+    /**
      * The labels of RDR-229 P4.1's id NOT NULL validation moves (vectors-088-11, -12 and -23), named one by one: a prefix would exempt a move
      * registered under it later without a decision that its completion conflicts with no build.
      */
@@ -95,7 +130,7 @@ final class ChunkFamily {
      * (vectors-072). Their {@code on_complete} only VALIDATEs a constraint of the move's own table (a CHECK, or the id foreign key to
      * {@code catalog_collections}): SHARE UPDATE EXCLUSIVE on that table, never a lock on a chunk leaf, so it conflicts with no {@code pci_...} build and ending
      * the builders for it threw a build in flight away for nothing (nexus-zzbtl: the 8.10.4 rehearsal's PCI restart check). {@code rdr229-stamp-chunks} is
-     * not here: it validates on {@code nexus.chunks}, which reaches every leaf, and it ends the builders. A {@code -rerun-N} of one of these is not here
+     * not here: it validates on {@code nexus.chunks}, which reaches every leaf, so it waits for a build in flight ({@link #waitsForNameBuilds}). A {@code -rerun-N} of one of these is not here
      * either (see {@link #validatesWithoutConflict}).
      */
     static final java.util.Set<String> FK_TABLE_NO_CONFLICT_LABELS = java.util.Set.of(
@@ -117,11 +152,11 @@ final class ChunkFamily {
     }
 
     /**
-     * True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them or one whose
-     * completion conflicts with no build ({@link #validatesWithoutConflict}).
+     * True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them
+     * ({@link #waitsForBuilds}) or one whose completion conflicts with no build ({@link #validatesWithoutConflict}).
      */
     static boolean endsIndexBuilds(DataMove move) {
-        return touches(move) && !waitsForIndexBuilds(move) && !validatesWithoutConflict(move);
+        return touches(move) && !waitsForBuilds(move) && !validatesWithoutConflict(move);
     }
 
     static String normalise(String text) {

@@ -59,12 +59,18 @@ class LeafIndexPassAutovacuumIntegrationTest extends LeafIndexPassTestBase {
     @Test
     void withABuildInFlight_theNextAttemptKeepsItsBoundBelowDeadlockTimeout_andStaysBehindTheAutovacuum() throws Exception {
         LeafIndexPass pass = passCrawlingAtTheLeafConstraint("av2");
-        pass.buildsInFlight(ctx -> new PciBuilders.Building(1, List.of(0)));
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        pass.buildsInFlight(ctx -> {
+            reads.incrementAndGet();
+            return new PciBuilders.Building(1, List.of(0));
+        });
 
         pass.runOnce();
         assertThat(chunksSwap()).isEmpty();
+        int before = reads.get();
 
         pass.runOnce();   // a build is in flight: 700 ms again, and the autovacuum is not cancelled
+        assertThat(reads.get()).as("non-vacuity: the attempt after the autovacuum-only timeout read the builds in flight").isGreaterThan(before);
         assertThat(chunksSwap()).as("with a build in flight the route keeps 700 ms and times out again").isEmpty();
         assertThat(autovacuumOnCrawledLeaf()).as("the autovacuum still holds the leaf").isNotEmpty();
     }

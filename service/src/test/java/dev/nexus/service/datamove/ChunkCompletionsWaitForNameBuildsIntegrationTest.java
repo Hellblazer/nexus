@@ -266,4 +266,66 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
             assertThat(logs.lines().stream().filter(l -> l.contains("57P01")).toList()).as("no backend was ended").isEmpty();
         }
     }
+
+    /**
+     * The starvation check: a pass with two name builds on one leaf. While the stamp waits for the first, the reconciler starts no second one
+     * ({@code holdNameBuildsWhen}, wired as the engine wires it), so the stamp completes once the first build ends, not after the whole serial pass;
+     * the next pass builds the skipped collection, once.
+     */
+    @Test
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
+    void aSerialNamePass_startsNoNewBuildWhileTheStampWaits_andTheSkippedCollectionIsBuiltOnceByTheNextPass() throws Exception {
+        seed("nbs");
+        String tenant = tenant("nbs");
+        String first = "code__hnpy4-nbs-a__voyage-code-3__v1";
+        String second = "code__hnpy4-nbs-b__voyage-code-3__v1";
+        collection(tenant, first, 300);
+        collection(tenant, second, 300);
+        registerStampOfChunks();
+        String leaf = leafName(tenant);
+
+        try (Logs logs = new Logs()) {
+            Connection blocker = admin("hnpy4-blocker-s");
+            blocker.setAutoCommit(false);
+            DSL.using(blocker, SQLDialect.POSTGRES).deleteFrom(DSL.table(DSL.name("nexus", leaf))).where(DSL.falseCondition()).execute();
+            var w = workerOnClock();
+            PciReconciler reconciler = reconciler();
+            reconciler.holdNameBuildsWhen(w::completionWaitingOnBuilds);
+            CompletableFuture<PciReconcilerPasses.Pass> pass = CompletableFuture.supplyAsync(() -> PciReconcilerPasses.runOnce(reconciler));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            Integer builder = null;
+            while (builder == null && !pass.isDone() && System.nanoTime() < deadline) {
+                builder = heldBuildOn(leaf);
+                Thread.sleep(50);
+            }
+            assertThat(builder).as("non-vacuity: the pass's first name build is in flight").isNotNull();
+            String building = logs.count("pci_build_start", first) == 1 ? first : second;
+            String skipped = building.equals(first) ? second : first;
+            assertThat(logs.count("pci_build_start", null)).as("one build in flight, the other not started").isEqualTo(1);
+
+            for (int i = 0; i < 4 && !reason(w, STAMP_CHUNKS).startsWith(BuildWait.REASON_PREFIX); i++) {
+                cycle(w);
+            }
+            assertThat(reason(w, STAMP_CHUNKS)).as("the stamp waits for the build").startsWith(BuildWait.REASON_PREFIX);
+            assertThat(w.completionWaitingOnBuilds()).as("and the worker says a completion waits").isTrue();
+
+            blocker.rollback();
+            PciReconcilerPasses.Pass done = pass.get(120, TimeUnit.SECONDS);
+            assertThat(done.builds()).as("the pass finished the build in flight and started no other").isEqualTo(1);
+            assertThat(logs.lines().stream().filter(l -> l.contains("event=pci_build_skipped reason=completion_waiting") && l.contains("collection=" + skipped)))
+                .as("the second build was skipped while the stamp waited").hasSize(1);
+            assertThat(logs.count("pci_build_start", skipped)).isZero();
+
+            cycle(w);
+            assertThat(completedAt(STAMP_CHUNKS)).as("the stamp completed after one build, not the pass: %s", reason(w, STAMP_CHUNKS)).isNotNull();
+            assertThat(w.completionWaitingOnBuilds()).as("nothing waits now").isFalse();
+
+            PciReconciler next = reconciler();
+            next.holdNameBuildsWhen(w::completionWaitingOnBuilds);
+            assertThat(PciReconcilerPasses.runOnce(next).builds()).as("the next pass builds the skipped collection").isEqualTo(1);
+            assertThat(logs.count("pci_build_start", building)).as("%s was built once", building).isEqualTo(1);
+            assertThat(logs.count("pci_build_start", skipped)).as("%s was built once", skipped).isEqualTo(1);
+            assertThat(logs.count("pci_builders_terminated", null)).isZero();
+        }
+    }
 }

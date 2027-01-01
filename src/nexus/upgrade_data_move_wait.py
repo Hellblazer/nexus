@@ -104,9 +104,11 @@ _WAITING_FOR_BUILDS = frozenset({"waiting_for_builds", "waiting_for_builds_overd
 #: ``id-unique-index-held`` is not here: it is a standing condition, not work.
 _BUILD_PASS_IDS = frozenset({"leaf-index-pass", "id-unique-index-pass", "pci-reconcile"})
 #: A move listed in ``data_moves_need_operator_moves`` whose last failure missed a bound at its ``on_complete`` step: a lock wait (``55P03``) or
-#: a statement timeout (``57014``), the two SQLSTATEs the engine's ``MoveRetryPolicy.isTimeout`` treats alike. The finisher's lock bound
+#: a statement timeout (``57014``), the two SQLSTATEs the engine's ``MoveRetryPolicy.isTimeout`` treats alike. The finisher's first lock bound
 #: (700 ms) is under PostgreSQL's ``deadlock_timeout``, so a lock holder on the chunks leaf outlasts it and the engine's third such failure in a
-#: row latches the move into this list in memory only. The engine keeps retrying (30 s doubling to 15 min) and the attempt after the holder is
+#: row latches the move into this list in memory only. (An attempt after an autovacuum-only failure, with no index build in flight, waits
+#: past ``deadlock_timeout`` instead, so PostgreSQL cancels the autovacuum; and a move gate 2 stands on defers, with no failure, while an index
+#: build is in flight; nexus-hnpy4.) The engine keeps retrying (30 s doubling to 15 min) and the attempt after the holder is
 #: gone succeeds, so this is a wait and not a failure. An autovacuum worker as the only holder does not count toward the three
 #: (``AutovacuumBlockers``, swap-autovacuum): that move stays a plain blocked move, retried every 60 s (``MoveRetryPolicy.AUTOVACUUM_RETRY``), and
 #: only after 30 minutes of it does the engine list it here with the reason ``blocked_by_autovacuum``; see :data:`_BLOCKED_BY_AUTOVACUUM`. A null

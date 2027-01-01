@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 /**
  * nexus-zzbtl: which stamp and validation moves end the in-flight index builders. The four foreign-key-table moves validate a constraint of their own table
  * and conflict with no chunk leaf, so their first runs end none (Sam 2026-11-23: do not end a build that is not in the way); {@code rdr229-stamp-chunks}
- * validates on {@code nexus.chunks}, which reaches every leaf, and keeps ending them. A re-run ({@code <label>-rerun-N}, from {@code nexus.rdr229_restamp})
+ * validates on {@code nexus.chunks}, which reaches every leaf, and waits for a build in flight (nexus-hnpy4). A re-run ({@code <label>-rerun-N}, from {@code nexus.rdr229_restamp})
  * is NOT exempt: it registers after gate 2, when an {@code IdUniqueIndexPass} build can be running on that move's own table, and the validation's SHARE UPDATE
  * EXCLUSIVE conflicts with it (r1 critique S3), so a re-run ends builders like any other chunk-family move. No database.
  */
@@ -49,12 +49,36 @@ class ChunkFamilyEndsIndexBuildsTest {
         });
     }
 
+    /**
+     * nexus-hnpy4: the chunks stamp completes before gate 2, where a build in flight is a name build the reconciler would build again, so it waits for
+     * the build and ends none; its re-runs register after gate 2 and keep ending builders.
+     */
     @Test
-    void theChunksStamp_andItsReruns_keepEndingBuilders() {
-        for (String l : new String[] {"rdr229-stamp-chunks", "rdr229-stamp-chunks-rerun-1", "rdr229-stamp-chunks-rerun-3"}) {
+    void theChunksStamp_waitsForBuilds_andItsReruns_keepEndingThem() {
+        DataMove stamp = move("rdr229-stamp-chunks", "chunks");
+        assertThat(ChunkFamily.touches(stamp)).as("non-vacuity: the stamp is chunk-family").isTrue();
+        assertThat(ChunkFamily.waitsForNameBuilds(stamp)).as("gate 1 stands on it").isTrue();
+        assertThat(ChunkFamily.endsIndexBuilds(stamp)).as("it ends no builder").isFalse();
+        for (String l : new String[] {"rdr229-stamp-chunks-rerun-1", "rdr229-stamp-chunks-rerun-3"}) {
             DataMove m = move(l, "chunks");
             assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family", l).isTrue();
+            assertThat(ChunkFamily.waitsForNameBuilds(m)).as("%s registers after gate 2", l).isFalse();
             assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s validates on nexus.chunks, which reaches the leaves", l).isTrue();
+        }
+    }
+
+    /** nexus-hnpy4: every chunk-family move gate 2 stands on waits for builds; the labels come from the check's read sets and the adoption move. */
+    @Test
+    void theMovesGateTwoStandsOn_waitForBuilds_andEndNone() {
+        java.util.Set<String> expected = new java.util.HashSet<>(CompletionCheck.ReadSet.boot().gate1Labels());
+        expected.addAll(CompletionCheck.ReadSet.boot().gate2Labels());
+        expected.add(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL);
+        assertThat(ChunkFamily.GATE_PATH_LABELS).containsExactlyInAnyOrderElementsOf(expected);
+        for (String l : new String[] {"rdr229-swap-chunks", "rdr229-fkadopt-chunks", "rdr229-quarantine-origin-id"}) {
+            assertThat(ChunkFamily.GATE_PATH_LABELS).as("non-vacuity: %s is on the gate path", l).contains(l);
+            DataMove m = move(l, "chunks");
+            assertThat(ChunkFamily.waitsForBuilds(m)).as("%s waits", l).isTrue();
+            assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s ends none", l).isFalse();
         }
     }
 

@@ -32,9 +32,13 @@ class OutwaitsAutovacuumTest {
         assertThat(AutovacuumBlockers.lockTarget(retry)).as("non-vacuity: the swap is a lock target").isTrue();
         assertThat(VerifyingFinisher.lockTimeoutMs(retry)).as("non-vacuity: its own bound is below deadlock_timeout").isLessThan(VerifyingFinisher.DEADLOCK_TIMEOUT_MS);
         assertThat(VerifyingFinisher.outwaitsAutovacuum(retry)).isTrue();
-        assertThat(VerifyingFinisher.AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS).as("past deadlock_timeout, so PostgreSQL cancels the autovacuum")
-            .isGreaterThan(VerifyingFinisher.DEADLOCK_TIMEOUT_MS);
+        assertThat(AutovacuumBlockers.PAST_DEADLOCK_MARGIN_MS).as("past deadlock_timeout, so PostgreSQL cancels the autovacuum").isPositive();
+        assertThat(VerifyingFinisher.DEADLOCK_TIMEOUT_MS + AutovacuumBlockers.PAST_DEADLOCK_MARGIN_MS + VerifyingFinisher.OUTWAIT_WORK_MS)
+            .as("at the default deadlock_timeout the wait and the work after it fit the ruled 1400 ms statement bound (ask C)")
+            .isLessThanOrEqualTo(dev.nexus.service.vectors.Rdr229SwapMove.STATEMENT_TIMEOUT_MS);
         assertThat(VerifyingFinisher.outwaitsAutovacuum(move(Rdr229ChunksFk.ADOPT_LABEL, 1_400, "select 1", 2, AUTOVACUUM_ONLY))).as("the adoption too").isTrue();
+        assertThat(VerifyingFinisher.outwaitsAutovacuum(move(LeafIndexPass.swapLabel("taxonomy_centroids"), 1_400, "alter table nexus.taxonomy_centroids ...", 1,
+            AUTOVACUUM_ONLY))).as("and the centroid swap, which gate 2 stands on too").isTrue();
     }
 
     @Test

@@ -83,8 +83,15 @@ import java.util.function.Function;
  * constraint never got past an autovacuum of its chunks leaf: each tick timed out behind it for the whole vacuum (31.5 min of one leaf on the Step 3h
  * leg B fixture), with the chunks swap unregistered and gate 2 shut (nexus-hnpy4). So a chunks route whose last attempt timed out while only
  * ordinary autovacuum workers held the chunk tree ({@link AutovacuumBlockers#chunkTreeHeldByAutovacuumOnly}) runs its next attempt under
- * {@link AutovacuumBlockers#PAST_DEADLOCK_LOCK_TIMEOUT_MS} when no index build is in flight, and PostgreSQL cancels the autovacuum. With a build in
- * flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the {@code CREATE INDEX CONCURRENTLY} the deadlock victim (M12).
+ * the server's {@code deadlock_timeout} plus 150 ms ({@link AutovacuumBlockers#pastDeadlockLockTimeoutMs}) when no index build is in flight, and
+ * PostgreSQL cancels the autovacuum. With a build in flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the
+ * {@code CREATE INDEX CONCURRENTLY} the deadlock victim (M12).
+ *
+ * <p>The cost of that wait: the leaf constraint ({@code ADD CONSTRAINT ... USING INDEX}) and the ATTACH take ACCESS EXCLUSIVE on the leaf, so while one
+ * waits past {@code deadlock_timeout} every reader and writer of that leaf that arrives queues behind it, for up to the setting plus 150 ms (about
+ * 1.15 s at the default), once per blocked attempt. At 700 ms the same queue formed for 700 ms on every tick of the whole vacuum; the longer wait
+ * is paid once, where the short one was paid for half an hour and never got the lock. A wait that still times out (a wraparound vacuum, or
+ * another holder) goes back to 700 ms on the next tick.
  *
  * <p><b>Reporting.</b> {@code boot_work} entry {@link #BOOT_WORK_ID}, present only while a pass has indexes to build, with
  * {@code done} of {@code total}; the unauthenticated status names no leaf, tenant or index. Once both swap rows exist and both chains
@@ -127,6 +134,8 @@ public final class LeafIndexPass implements AutoCloseable {
 
     /** How long a constraint or attach statement waits for its lock; the next tick retries. */
     static final String DDL_LOCK_TIMEOUT = "700ms";
+    /** {@link #DDL_LOCK_TIMEOUT} in milliseconds. */
+    static final int DDL_LOCK_TIMEOUT_MS = 700;
     static final String DDL_STATEMENT_TIMEOUT = "30s";
     static final Duration BUILD_STATEMENT_TIMEOUT = Duration.ofHours(6);
     /**
@@ -549,11 +558,12 @@ public final class LeafIndexPass implements AutoCloseable {
                 if (tree.leaves().isEmpty() || !everyLeafValid(key, tree)) {
                     return;   // the parent constraint waits for every leaf of the table to have a valid index
                 }
-                boolean outwait = routeBlockedByAutovacuum.remove(key.table()) && noBuildInFlight();
-                setBounds(outwait ? AutovacuumBlockers.PAST_DEADLOCK_LOCK_TIMEOUT_MS + "ms" : DDL_LOCK_TIMEOUT, DDL_STATEMENT_TIMEOUT);
-                if (outwait) {
+                int outwaitMs = routeBlockedByAutovacuum.remove(key.table()) && noBuildInFlight() ? AutovacuumBlockers.pastDeadlockLockTimeoutMs(ctx) : -1;
+                routeLockMs = outwaitMs > 0 ? outwaitMs : DDL_LOCK_TIMEOUT_MS;
+                setBounds(routeLockMs + "ms", DDL_STATEMENT_TIMEOUT);
+                if (outwaitMs > 0) {
                     log.info("event=leaf_index_lock_wait_past_deadlock_timeout table={} lock_timeout_ms={} reason=last_failure_autovacuum_only builds_in_flight=0",
-                        key.table(), AutovacuumBlockers.PAST_DEADLOCK_LOCK_TIMEOUT_MS);
+                        key.table(), outwaitMs);
                 }
                 Rel parent = key.parent();
                 if (idConstraint(ctx, parent, key) == null) {
@@ -577,13 +587,16 @@ public final class LeafIndexPass implements AutoCloseable {
             } catch (SQLException | DataAccessException e) {
                 endIfConnectionLost(e);
                 log.warn("event=leaf_index_route_failed table={} cause=\"{}\"", key.table(), oneLine(e));
-                if (LOCK_NOT_AVAILABLE.equals(sqlState(e)) && CHUNKS.equals(key.table()) && AutovacuumBlockers.chunkTreeHeldByAutovacuumOnly(ctx)) {
+                if (LOCK_NOT_AVAILABLE.equals(sqlState(e)) && CHUNKS.equals(key.table()) && AutovacuumBlockers.chunkTreeHeldByAutovacuumOnly(ctx, java.time.Duration.ofMillis(routeLockMs))) {
                     routeBlockedByAutovacuum.add(key.table());
                     log.info("event=leaf_index_route_blocked_by_autovacuum table={} (the next attempt waits past deadlock_timeout when no build is in flight)",
                         key.table());
                 }
             }
         }
+
+        /** The lock bound of the route's current attempt: what the autovacuum read after a timeout measures a writer's age against. */
+        private int routeLockMs = DDL_LOCK_TIMEOUT_MS;
 
         /** True when the read of the index builds in flight names none; an unreadable read is not none. */
         private boolean noBuildInFlight() {

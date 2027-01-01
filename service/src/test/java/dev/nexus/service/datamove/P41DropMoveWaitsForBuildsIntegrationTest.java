@@ -44,7 +44,7 @@ class P41DropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBase {
 
     private static final String BUILDER = "nexus-pci-builder-p41";
     private static final String WAITING = "waiting for in-flight index builds";
-    private static final String BEFORE_LOCKS = "seen before the drop asked for its locks";
+    private static final String BEFORE_LOCKS = "seen before the completion asked for its locks";
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("p41-row23-test");
     private static final String SESSION_TABLE = "tenant_plain";   // the finisher reads the move from the registry; the session's table is not touched
     private static final Field<OffsetDateTime> FAILED_AT = DSL.field(DSL.name("failed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);

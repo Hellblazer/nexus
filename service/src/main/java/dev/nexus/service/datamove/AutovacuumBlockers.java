@@ -34,7 +34,8 @@ import java.util.stream.Stream;
  * fixed {@link MoveRetryPolicy#AUTOVACUUM_RETRY} cadence for it, and holds it to a ceiling ({@link MoveRetryPolicy#AUTOVACUUM_CEILING}).
  *
  * <p><b>Which moves.</b> Only a move whose {@code on_complete} locks the chunk table or its leaves ({@link #lockTarget}: the chunks swap, the
- * adoption move, the per-leaf validation moves, the name-key drop and P4.1's drop, named one by one). For the swap, the adoption and the validations
+ * adoption move, the per-leaf validation moves, the name-key drop and P4.1's drop, named one by one), and the centroid swap, whose read covers the
+ * centroid tree instead. For the swap, the adoption and the validations
  * the read covers {@code nexus.chunks} and its leaves ({@code chunks_%}) and no other relation, so a move that waits on another table (a validation of
  * {@code topic_assignments}, say) or on a row of {@code nexus.data_moves} never takes this path, whatever autovacuum is doing to a leaf at the time.
  * For the moves it does take, a failure that waited on a registry-row lock while a leaf was being autovacuumed is read as autovacuum's; that
@@ -43,10 +44,11 @@ import java.util.stream.Stream;
  *
  * <p><b>The read</b> is the adoption's ({@link AdoptionBuilders}): the granted locks on those relations in a mode that conflicts with a write ({@code
  * ROW EXCLUSIVE} and up, which includes the {@code SHARE UPDATE EXCLUSIVE} autovacuum holds), by a backend other than this session, in this database.
- * For a drop move the reader modes too ({@code ACCESS SHARE}, {@code ROW SHARE}), which block ACCESS EXCLUSIVE, and every holder that is not an
- * autovacuum worker, reader or writer, counts only if its transaction was older than the completion's lock bound when the failure was raised: the
- * lock the drop timed out on was held for the whole of that wait, and a search or a write that began during the wait queued behind the drop and was
- * granted when the drop gave up, so it blocked nothing. The age is measured back from the failure, so it is the start of the attempt's LAST wait: an
+ * For a drop move the reader modes too ({@code ACCESS SHARE}, {@code ROW SHARE}), which block ACCESS EXCLUSIVE. Every holder other than an
+ * autovacuum worker, reader or writer alike, counts only if its transaction was older than the completion's lock bound when the failure was raised: the
+ * lock the move timed out on was held for the whole of that wait, and a search or a write that began during the wait queued behind the move and was
+ * granted when the move gave up, so it blocked nothing (for the drops since nexus-e2mid; for every move since nexus-hnpy4, where the critique found
+ * a writer queued behind the swap turning an autovacuum-only failure into a strike). The age is measured back from the failure, so it is the start of the attempt's LAST wait: an
  * attempt takes its locks one after another, and a transaction that began during an earlier wait of the same attempt is counted although it may have
  * blocked nothing either. That errs to counting the failure. A SHARE UPDATE EXCLUSIVE holder is not filtered by age: a manual {@code VACUUM} and the
  * {@code CONCURRENTLY} commands hold that lock at session level, across their own transactions, so a young transaction says nothing about how long it
@@ -96,23 +98,51 @@ public final class AutovacuumBlockers {
     static final int READ_LOCK_TIMEOUT_MS = 1_000;
 
     /**
-     * The lock bound of a statement that follows an autovacuum-only lock timeout with no index build in flight: past PostgreSQL's default
-     * {@code deadlock_timeout}, so PostgreSQL cancels the ordinary autovacuum that holds the lock ({@link VerifyingFinisher#AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS}).
-     * {@link dev.nexus.service.vectors.LeafIndexPass}'s route uses it too (nexus-hnpy4).
+     * How far past the server's {@code deadlock_timeout} the lock wait of a statement that follows an autovacuum-only lock timeout reaches: PostgreSQL
+     * cancels an ordinary autovacuum for a waiter once the waiter has waited {@code deadlock_timeout}, and the margin covers the cancel reaching the
+     * worker and the lock being granted (about 30 ms on the Step 3h leg B fixture: the swap's whole completion took 1.03 s).
      */
-    public static final int PAST_DEADLOCK_LOCK_TIMEOUT_MS = VerifyingFinisher.AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS;
+    public static final int PAST_DEADLOCK_MARGIN_MS = 150;
+
+    /**
+     * The lock bound of a statement that follows an autovacuum-only lock timeout with no index build in flight: the server's {@code deadlock_timeout},
+     * read on {@code ctx}, plus {@link #PAST_DEADLOCK_MARGIN_MS}, so PostgreSQL cancels the ordinary autovacuum that holds the lock. Used by
+     * {@link VerifyingFinisher} and by {@link dev.nexus.service.vectors.LeafIndexPass}'s route (nexus-hnpy4). {@code -1} when the setting cannot be
+     * read (logged): the caller then keeps its own bound.
+     */
+    public static int pastDeadlockLockTimeoutMs(DSLContext ctx) {
+        try {
+            Integer ms = ctx.select(DSL.field("(extract(epoch from pg_catalog.current_setting('deadlock_timeout')::interval) * 1000)::int",
+                SQLDataType.INTEGER)).fetchOne(0, Integer.class);
+            return ms == null || ms <= 0 ? -1 : ms + PAST_DEADLOCK_MARGIN_MS;
+        } catch (RuntimeException e) {
+            log.warn("event=deadlock_timeout_read_failed cause=\"{}\"", MoveEvents.value(FailureHandler.oneLine(e.toString())));
+            return -1;
+        }
+    }
 
     private AutovacuumBlockers() { /* static */ }
+
+    private static final String CHUNKS = "chunks";
+    private static final String CENTROIDS = "taxonomy_centroids";
+    private static final String CENTROIDS_SWAP = dev.nexus.service.vectors.LeafIndexPass.swapLabel(CENTROIDS);
+
+    /** The partitioned table whose parent and leaves the read covers for {@code move}: the centroid tree for the centroid swap, the chunk tree otherwise. */
+    static String lockTree(DataMove move) {
+        return CENTROIDS_SWAP.equals(move.label()) ? CENTROIDS : CHUNKS;
+    }
 
     /**
      * The {@link #autovacuumOnly} verdict for {@code nexus.chunks} and its leaves, read now on {@code admin} (a session with no transaction open): true when
      * every backend other than this one that holds a write-conflicting lock there is an ordinary autovacuum worker, and there is at least one. The read of
      * {@link #read} for a move that takes no ACCESS EXCLUSIVE elsewhere, for a caller that is not a data move: the per-leaf unique-index pass's route, whose
-     * leaf constraint waits on the leaf's autovacuum under a bound below {@code deadlock_timeout} (nexus-hnpy4). False when the read raises anything (logged).
+     * leaf constraint waits on the leaf's autovacuum under a bound below {@code deadlock_timeout} (nexus-hnpy4). {@code waited}: how long before now the
+     * failed statement began its lock wait (its bound plus the time since the failure); a writer younger than that queued behind it and is not counted.
+     * False when the read raises anything (logged).
      */
-    public static boolean chunkTreeHeldByAutovacuumOnly(DSLContext admin) {
+    public static boolean chunkTreeHeldByAutovacuumOnly(DSLContext admin, Duration waited) {
         try {
-            Hold hold = autovacuumOnly(inProbe(admin, tx -> query(tx, List.of(), Duration.ZERO)));
+            Hold hold = autovacuumOnly(inProbe(admin, tx -> query(tx, CHUNKS, List.of(), waited)));
             if (hold != null) {
                 log.info("event=chunk_tree_held_by_autovacuum pids=\"{}\" relations=\"{}\"", hold.pids(), hold.relations());
             }
@@ -128,11 +158,14 @@ public final class AutovacuumBlockers {
      * timeout. Named by label, one by one, as {@link ChunkFamily#waitsForIndexBuilds} is: the chunks swap (SHARE ROW EXCLUSIVE on {@code nexus.chunks}
      * and its leaves, through the child keys it adds), the adoption move (the same lock on chunks) and a per-leaf validation move (SHARE UPDATE
      * EXCLUSIVE on its leaf), and the name-key drop ({@link NameKeyDropMove}) and P4.1's drop ({@link P41DropMove}), each ACCESS EXCLUSIVE on
-     * {@code nexus.chunks} and its leaves (nexus-e2mid). A move registered later is not one until a decision says so.
+     * {@code nexus.chunks} and its leaves (nexus-e2mid). The centroid swap (SHARE ROW EXCLUSIVE on {@code nexus.taxonomy_centroids} and its leaves,
+     * through the id key it adds) is one since nexus-hnpy4: gate 2 stands on it as on the chunks swap, and its read covers the centroid tree
+     * ({@link #lockTree}). A move registered later is not one until a decision says so.
      */
     static boolean lockTarget(DataMove move) {
         String label = move.label();
         return label.equals(dev.nexus.service.vectors.LeafIndexPass.swapLabel("chunks"))
+            || label.equals(CENTROIDS_SWAP)
             || label.equals(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL)
             || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX)
             || label.equals(NameKeyDropMove.LABEL)
@@ -211,7 +244,7 @@ public final class AutovacuumBlockers {
     private static List<Holder> holders(DSLContext admin, DataMove move, long failedAtNanos) {
         List<String> exclusive = exclusiveRelations(move);
         Duration bound = Duration.ofMillis(VerifyingFinisher.lockTimeoutMs(move));
-        return inProbe(admin, tx -> query(tx, exclusive, bound.plusNanos(System.nanoTime() - failedAtNanos)));
+        return inProbe(admin, tx -> query(tx, lockTree(move), exclusive, bound.plusNanos(System.nanoTime() - failedAtNanos)));
     }
 
     /** {@code body} in the probe's transaction: its own, read only, under {@link #READ_STATEMENT_TIMEOUT_MS} and {@link #READ_LOCK_TIMEOUT_MS}. */
@@ -224,8 +257,8 @@ public final class AutovacuumBlockers {
         });
     }
 
-    /** {@code clientAge}: how long before now a client's transaction must have begun to count; unused when {@code exclusive} is empty. */
-    private static List<Holder> query(DSLContext admin, List<String> exclusive, Duration clientAge) {
+    /** {@code clientAge}: how long before now a holder's transaction must have begun to count (an autovacuum worker and a SHARE UPDATE EXCLUSIVE holder always count). */
+    private static List<Holder> query(DSLContext admin, String tree, List<String> exclusive, Duration clientAge) {
         var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
@@ -248,17 +281,19 @@ public final class AutovacuumBlockers {
         var thisDatabase = DSL.field(DSL.name("l", "database")).eq(DSL.field(DSL.select(DSL.field(DSL.name("d", "oid")))
             .from(DSL.table(DSL.name("pg_catalog", "pg_database")).as("d"))
             .where(DSL.field(DSL.name("d", "datname"), String.class).eq(DSL.function("current_database", SQLDataType.VARCHAR)))));
-        Condition relations = relname.eq("chunks").or(relname.like("chunks\\_%", '\\'));
+        Condition relations = relname.eq(tree).or(relname.like(tree + "\\_%", '\\'));
         Field<String> mode = DSL.field(DSL.name("l", "mode"), String.class);
-        Condition modes = mode.in(CONFLICTING);
+        Field<OffsetDateTime> began = DSL.field(DSL.name("a", "xact_start"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<OffsetDateTime> cutoff = DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE)
+            .minus(DSL.val(DayToSecond.valueOf(clientAge)));
+        Condition older = began.isNull().or(began.lt(cutoff));
+        // a writer whose transaction began during the wait queued behind the waiting lock and was granted when it gave up: it blocked nothing, and the
+        // read, made after the rollback, would otherwise see it and count the failure (nexus-hnpy4 critique). So every holder but an autovacuum worker
+        // and a SHARE UPDATE EXCLUSIVE holder (session-level, see the class note) counts only when older than the wait
+        Condition modes = mode.in(CONFLICTING).and(older.or(mode.eq(SHARE_UPDATE_EXCLUSIVE)).or(backendType.eq(BACKEND_TYPE)));
         if (!exclusive.isEmpty()) {
-            Field<OffsetDateTime> began = DSL.field(DSL.name("a", "xact_start"), SQLDataType.TIMESTAMPWITHTIMEZONE);
-            Field<OffsetDateTime> cutoff = DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE)
-                .minus(DSL.val(DayToSecond.valueOf(clientAge)));
-            Condition older = began.isNull().or(began.lt(cutoff));
             relations = relations.or(relname.in(exclusive));
-            modes = mode.in(CONFLICTING).and(older.or(mode.eq(SHARE_UPDATE_EXCLUSIVE)).or(backendType.eq(BACKEND_TYPE)))
-                .or(mode.in(READERS).and(older));
+            modes = modes.or(mode.in(READERS).and(older));
         }
         admin.select(DSL.function("pg_stat_clear_snapshot", Object.class)).fetch();   // the activity view is cached per transaction
         return admin.select(pid, backendType, query, relname, aged)

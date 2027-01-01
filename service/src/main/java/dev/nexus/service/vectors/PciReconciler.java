@@ -696,6 +696,18 @@ public final class PciReconciler {
     /** nexus-zzbtl: with gate 2 held, build no name index (singleton lock held; read at the start of each pass). */
     public void stopNameBuildsWhen(java.util.function.BooleanSupplier stop) { idBuilds.stopNameBuilds(stop); }
 
+    /** nexus-hnpy4: what {@link #build} reads before each name build; see {@link #holdNameBuildsWhen}. */
+    private volatile java.util.function.BooleanSupplier holdNameBuilds = () -> false;
+
+    /**
+     * nexus-hnpy4: while {@code hold} is true no new name build starts (a completion gate 2 stands on is waiting for a build in flight, and ends none):
+     * the pass skips it and a later pass plans it again, so a serial name pass cannot keep that completion waiting build after build. Read before
+     * each name build; an id build is not held (the moves gate 2 stands on are complete before one is planned).
+     */
+    public void holdNameBuildsWhen(java.util.function.BooleanSupplier hold) {
+        this.holdNameBuilds = hold == null ? () -> false : hold;
+    }
+
     /** Sets what runs at the end of each pass; see the field. A null clears it. */
     public void onPassEnded(Runnable listener) {
         this.passEnded = listener == null ? () -> { } : listener;
@@ -1388,6 +1400,15 @@ public final class PciReconciler {
             log.info("event=pci_build_skipped reason=name_family_stopped leaf={} index={} collection={}", leafId(leaf), build.name(),
                 build.collection());
             PciBootWork skipped = bootWork;   // counted by noteLeaf when planned, like the failed-index skip in execute
+            if (skipped != null) {
+                skipped.buildSkipped();
+            }
+            return;
+        }
+        if (!build.byId() && holdNameBuilds.getAsBoolean()) {
+            log.info("event=pci_build_skipped reason=completion_waiting leaf={} index={} collection={} detail=\"a data move gate 2 stands on waits for "
+                + "the build in flight; a later pass builds this one\"", leafId(leaf), build.name(), build.collection());
+            PciBootWork skipped = bootWork;
             if (skipped != null) {
                 skipped.buildSkipped();
             }

@@ -44,8 +44,8 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
     private static final String BUILDER = "nexus-pci-builder-row23";
     /** The start of the reason a deferral carries (the class's own constant is not used: the test pins the words). */
     private static final String WAITING = "waiting for in-flight index builds";
-    private static final String BEFORE_LOCKS = "seen before the drop asked for its locks";
-    private static final String LOCK_WAIT = "the drop's lock wait timed out behind a build that began after the first read";
+    private static final String BEFORE_LOCKS = "seen before the completion asked for its locks";
+    private static final String LOCK_WAIT = "the completion's lock wait timed out behind a build that began after the first read";
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("row23-test");
     private static final String SESSION_TABLE = "tenant_plain";   // the finisher reads the move from the registry; the session's table is not touched
     private static final Field<OffsetDateTime> FAILED_AT = DSL.field(DSL.name("failed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
