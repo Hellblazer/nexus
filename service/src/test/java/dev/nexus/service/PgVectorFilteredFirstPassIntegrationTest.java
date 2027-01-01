@@ -11,6 +11,8 @@ import dev.nexus.service.db.PgSession;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.vectors.PciIndexSet;
 import dev.nexus.service.vectors.PgVectorRepository;
+import dev.nexus.service.vectors.SearchFirstPassSettings;
+import dev.nexus.service.vectors.SearchStatementTimeoutException;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
@@ -26,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -37,6 +41,7 @@ import java.util.function.Predicate;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * nexus-qouqu.1.30 -- a filtered search walks the HNSW index's first pass before anything else.
@@ -83,6 +88,9 @@ class PgVectorFilteredFirstPassIntegrationTest {
     PgVectorRepository free;
     HikariDataSource freeDs;
     SlowStatementDataSource freeSlow;
+    /** As {@link #free}, over one connection, so what a search leaves on its session can be read back. */
+    PgVectorRepository single;
+    HikariDataSource singleDs;
     /** {@code enable_seqscan} as each ranking statement found it, in order. */
     private final List<String> seqscan = new ArrayList<>();
     final Map<String, Double> angleOf = new LinkedHashMap<>();
@@ -128,6 +136,10 @@ class PgVectorFilteredFirstPassIntegrationTest {
         freeDs = new HikariDataSource(cfg);
         freeSlow = new SlowStatementDataSource(freeDs);
         free = new PgVectorRepository(new TenantScope(freeSlow.dataSource()), embedder, embedder, indexed);
+        cfg.setMaximumPoolSize(1);
+        cfg.setConnectionTimeout(10_000);
+        singleDs = new HikariDataSource(cfg);
+        single = new PgVectorRepository(new TenantScope(singleDs), embedder, embedder, indexed);
         embedder.register(QUERY, 1f, 0f);
         try (Connection su = pg.createConnection("")) {
             var dsl = DSL.using(su, SQLDialect.POSTGRES);
@@ -254,6 +266,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         PgSession.resetSearchExactMaxRowsForTests();
         PgSession.resetSearchFilteredExactMaxRowsForTests();
         PgVectorRepository.resetSearchBoundMsForTests();
+        SearchFirstPassSettings.resetForTests();
     }
 
     @AfterAll
@@ -264,6 +277,9 @@ class PgVectorFilteredFirstPassIntegrationTest {
         }
         if (freeDs != null) {
             freeDs.close();
+        }
+        if (singleDs != null) {
+            singleDs.close();
         }
         if (pg != null) {
             pg.stop();
@@ -490,7 +506,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         // the page at once, so a short first page also says the first pass took the index.
         List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "far"));
 
-        assertThat(decisions()).containsExactly("rewalk");
+        assertThat(decisions()).containsExactly("replan");
         assertThat(seqscan).as("the index forced, then the session's own setting").containsExactly("off", "on");
         assertThat(Counters.now().since(before)).isEqualTo(WALK);
         assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
@@ -501,7 +517,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         watchPlanner(slow);
         List<String> ids = idsOf(search(List.of(C, D), K, Map.of("cohort", "far")));
 
-        assertThat(decisions()).containsExactly("rewalk");
+        assertThat(decisions()).containsExactly("replan");
         assertThat(seqscan).as("the session had its sequential scan off before the first pass")
             .containsExactly("off", "off");
         assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
@@ -512,7 +528,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         Counters before = Counters.now();
 
         assertThat(searchFree(List.of(C, D), Map.of("cohort", "absent"))).isEmpty();
-        assertThat(decisions()).containsExactly("rewalk");
+        assertThat(decisions()).containsExactly("replan");
         assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
     }
 
@@ -520,14 +536,109 @@ class PgVectorFilteredFirstPassIntegrationTest {
     void theSecondStatementOverSeveralCollectionsRunsUnderWhatTheFirstPassLeft() {
         int boundMs = 20_000;
         PgVectorRepository.overrideSearchBoundMsForTests(boundMs);
+        List<Integer> effective = new ArrayList<>();
         freeSlow.slowWhen = sql -> sql.contains("plain_search_384");
+        freeSlow.onMatched = conn -> effective.add(statementTimeoutOn(conn));
         freeSlow.sleepsMs = new long[] {400};
 
         assertThat(searchFree(List.of(C, D), Map.of("cohort", "far"))).hasSize(K);
 
-        assertThat(freeSlow.matched.get()).as("the first pass and the statement after it").isEqualTo(2);
-        assertThat(freeSlow.statementTimeouts.get(freeSlow.statementTimeouts.size() - 1))
-            .isLessThanOrEqualTo(boundMs - 400);
+        assertThat(effective).as("the first pass and the statement after it").hasSize(2);
+        assertThat(effective.get(0)).isEqualTo(boundMs);
+        // Read from the server: the rollback to the savepoint puts the first statement's bound back, so a rebind made
+        // before it would be lost.
+        assertThat(effective.get(1)).isLessThanOrEqualTo(boundMs - 400);
+    }
+
+    private static int statementTimeoutOn(Connection conn) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT setting FROM pg_settings WHERE name = 'statement_timeout'")) {
+            rs.next();
+            return Integer.parseInt(rs.getString(1));
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void aFullFirstPageLeavesThePlannerSettingsOfTheSessionAsTheyWere() throws Exception {
+        var ids = idsOf(single.searchWithTokens(TENANT, QUERY, List.of(C, D), K, Map.of("cohort", "near"), false).value());
+
+        assertThat(ids).hasSize(K);
+        assertThat(decisions()).as("the page was full: no rollback to the savepoint ran").isEmpty();
+        // The pool holds one connection: this is the session the search ran on.
+        try (Connection conn = singleDs.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT current_setting('enable_seqscan'), "
+                 + "current_setting('enable_bitmapscan'), current_setting('enable_sort')")) {
+            rs.next();
+            assertThat(List.of(rs.getString(1), rs.getString(2), rs.getString(3))).containsExactly("on", "on", "on");
+        }
+    }
+
+    /** "rare" over C and D: one row inside the first pass and two beyond it, so the first page is short, not empty. */
+    @Test
+    void aPartFilledFirstPageOverSeveralCollectionsIsNotServed() {
+        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "rare"));
+
+        assertThat(logs.list.stream().map(ILoggingEvent::getFormattedMessage))
+            .contains("event=search_first_pass_short decision=replan first_rows=1 n_results=" + K);
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("rare"), K)).hasSize(3);
+    }
+
+    /** As above under a session that may only walk the index: the second statement must walk on past its first pass. */
+    @Test
+    void theSecondStatementOfASteeredSessionWalksOnPastAPartFilledPage() {
+        List<String> ids = idsOf(search(List.of(C, D), K, Map.of("cohort", "rare")));
+
+        assertThat(decisions()).containsExactly("replan");
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("rare"), K)).hasSize(3);
+    }
+
+    @Test
+    void aTimeoutInTheExactRepairOfTheSecondStatementSaysSoInItsRoute() {
+        PgVectorRepository.overrideSearchBoundMsForTests(1_500);
+        freeSlow.slowWhen = sql -> sql.contains("plain_search_384");
+        freeSlow.sleepsMs = new long[] {0, 0, 4_000};   // the first pass, the second statement, its exact repair
+
+        assertThatThrownBy(() -> searchFree(List.of(C, D), Map.of("cohort", "absent")))
+            .isInstanceOfSatisfying(SearchStatementTimeoutException.class,
+                e -> assertThat(e.route()).startsWith("first-pass-replan@ef").endsWith("+exact"));
+        assertThat(freeSlow.matched.get()).isEqualTo(3);
+    }
+
+    @Test
+    void theSwitchOffLeavesThePlannerAloneOverSeveralCollections() {
+        SearchFirstPassSettings.overrideMultiEnabledForTests(false);
+        watchPlanner(freeSlow);
+        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "far"));
+
+        // Left to itself the planner ranks these few rows exact, so the one statement fills the page.
+        assertThat(seqscan).containsExactly("on");
+        assertThat(decisions()).isEmpty();
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
+    }
+
+    @Test
+    void theSwitchOffRepairsAShortPageOverSeveralCollectionsAsForOne() {
+        SearchFirstPassSettings.overrideMultiEnabledForTests(false);
+        Counters before = Counters.now();
+        // The steered session walks the index, so the first pass comes back short.
+        List<String> ids = idsOf(search(List.of(C, D), K, Map.of("cohort", "far")));
+
+        assertThat(decisions()).containsExactly("exact");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
+    }
+
+    @Test
+    void theSwitchReadsOnOrOffAndRefusesAnythingElse() {
+        assertThat(SearchFirstPassSettings.parseMulti(null)).isTrue();
+        assertThat(SearchFirstPassSettings.parseMulti("  ")).isTrue();
+        assertThat(SearchFirstPassSettings.parseMulti("ON")).isTrue();
+        assertThat(SearchFirstPassSettings.parseMulti(" off ")).isFalse();
+        assertThatThrownBy(() -> SearchFirstPassSettings.parseMulti("false"))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("NX_SEARCH_MULTI_FIRST_PASS");
     }
 
     @Test

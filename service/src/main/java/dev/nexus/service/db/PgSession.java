@@ -66,8 +66,10 @@ public final class PgSession {
         // merge join and no sequential scan, so its co-owner anti-joins probe
         // idx_catalog_chunks_chash per window row instead of hashing the whole tenant's
         // manifest; ManifestFill#pinWindow: no sort, so its window stays an ordered index
-        // scan that stops at its LIMIT), and enable_sort by the tenant export's page read alone
-        // (TenantExportReads#pinOrderedScan, nexus-csayy.4: the keyset page stays an ordered index scan).
+        // scan that stops at its LIMIT), enable_sort by the tenant export's page read
+        // (TenantExportReads#pinOrderedScan, nexus-csayy.4: the keyset page stays an ordered index scan),
+        // and enable_seqscan, enable_bitmapscan and enable_sort together by the first pass of a filtered
+        // search over several collections (#forceIndexOrderedWalk, nexus-qouqu.1.30).
         // No other production path sets them.
         "enable_hashjoin",
         "enable_mergejoin",

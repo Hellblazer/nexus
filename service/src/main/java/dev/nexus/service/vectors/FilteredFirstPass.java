@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.Savepoint;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Supplier;
@@ -32,7 +33,9 @@ import java.util.function.Supplier;
  * thousands, prices ranking every row of the selection about level with the walk, and after churn takes that scan at
  * several times the walk's time. The first pass therefore also turns the sequential scan, the bitmap scan and the sort
  * off. A page it fills is served. A short page puts those settings back as the session had them and runs the statement
- * as it ran without a first pass, so the planner ranks a rare or absent filter exact where that is cheaper.
+ * as it ran without a first pass: the planner plans it again, and ranks a rare or absent filter exact where it takes
+ * that to be cheaper. {@code NX_SEARCH_MULTI_FIRST_PASS=off} ({@link SearchFirstPassSettings}) gives such a search the
+ * one-collection form above instead.
  *
  * <p>One instance serves one statement on one thread.
  */
@@ -42,13 +45,15 @@ final class FilteredFirstPass {
     private static final Logger log = LoggerFactory.getLogger(PgVectorRepository.class);
 
     private final int rowsBound;
-    private final boolean severalCollections;
+    private final boolean forceIndex;
     /** How far the statement got, for the route label of the slow-statement and timeout lines. */
     private String stage = "first-pass";
+    /** True once the empty-page exact repair of the statement that runs without a first pass was started. */
+    private boolean repaired;
 
-    private FilteredFirstPass(int rowsBound, boolean severalCollections) {
+    private FilteredFirstPass(int rowsBound, boolean forceIndex) {
         this.rowsBound = rowsBound;
-        this.severalCollections = severalCollections;
+        this.forceIndex = forceIndex;
     }
 
     /**
@@ -62,12 +67,12 @@ final class FilteredFirstPass {
                 || (wherePlan.containment() == null && wherePlan.jsonPath() == null)) {
             return null;
         }
-        return new FilteredFirstPass(bound, collections > 1);
+        return new FilteredFirstPass(bound, collections > 1 && SearchFirstPassSettings.multiEnabled());
     }
 
-    /** The route label: the stage reached, then the {@code hnsw.ef_search} the walk ran at. */
+    /** The route label: the stage reached, then the {@code hnsw.ef_search} the walk ran at, then any exact repair. */
     String routeLabel(int efSearch) {
-        return stage + "@ef" + efSearch;
+        return stage + "@ef" + efSearch + (repaired ? "+exact" : "");
     }
 
     /**
@@ -78,12 +83,13 @@ final class FilteredFirstPass {
      * @param countRows     the physical rows the collection holds, counted up to one past the bound it is given
      * @param timeoutMs     what is left of the request's statement bound; each call sets {@code statement_timeout}
      *                      and may throw to refuse a statement whose budget is spent
-     * @param iterativeWalk the statement as it runs without a first pass, its empty-page repair included
+     * @param iterativeWalk the statement as it runs without a first pass, its empty-page repair included; it is given
+     *                      what the repair must take its bound from
      */
     Result<? extends Record> run(DSLContext ctx, int nResults, Supplier<Result<? extends Record>> statement,
                                  IntUnaryOperator countRows, IntSupplier timeoutMs,
-                                 Supplier<Result<? extends Record>> iterativeWalk) {
-        if (severalCollections) {
+                                 Function<IntSupplier, Result<? extends Record>> iterativeWalk) {
+        if (forceIndex) {
             return overSeveral(ctx, nResults, statement, timeoutMs, iterativeWalk);
         }
         Result<? extends Record> first = statement.get();
@@ -100,7 +106,7 @@ final class FilteredFirstPass {
         if (!exact) {
             PgSession.resumeHnswIterativeScan(ctx);
             rebind(ctx, timeoutMs);
-            return iterativeWalk.get();
+            return iterativeWalk.apply(repairBound(timeoutMs));
         }
         PgSession.disableIndexScanForExactFallback(ctx);
         rebind(ctx, timeoutMs);
@@ -111,7 +117,7 @@ final class FilteredFirstPass {
 
     private Result<? extends Record> overSeveral(DSLContext ctx, int nResults,
                                                  Supplier<Result<? extends Record>> statement, IntSupplier timeoutMs,
-                                                 Supplier<Result<? extends Record>> iterativeWalk) {
+                                                 Function<IntSupplier, Result<? extends Record>> iterativeWalk) {
         Savepoint[] planner = new Savepoint[1];
         ctx.connection(conn -> planner[0] = conn.setSavepoint());
         PgSession.forceIndexOrderedWalk(ctx);
@@ -119,12 +125,22 @@ final class FilteredFirstPass {
         if (first.size() >= nResults) {
             return first;
         }
-        stage = "first-pass-rewalk";
-        log.info("event=search_first_pass_short decision=rewalk first_rows={} n_results={}", first.size(), nResults);
+        // Not "rewalk": the planner chooses what the next statement does, and may rank it exact.
+        stage = "first-pass-replan";
+        log.info("event=search_first_pass_short decision=replan first_rows={} n_results={}", first.size(), nResults);
         ctx.connection(conn -> conn.rollback(planner[0]));
         PgSession.resumeHnswIterativeScan(ctx);
         rebind(ctx, timeoutMs);
-        return iterativeWalk.get();
+        return iterativeWalk.apply(repairBound(timeoutMs));
+    }
+
+    /** {@code timeoutMs}, noting that the exact repair took it: the repair reads it once, just before it runs. */
+    private IntSupplier repairBound(IntSupplier timeoutMs) {
+        return () -> {
+            int left = timeoutMs.getAsInt();
+            repaired = true;
+            return left;
+        };
     }
 
     private static void rebind(DSLContext ctx, IntSupplier timeoutMs) {

@@ -208,6 +208,18 @@ class MainBootEnvValidationIntegrationTest {
         assertThat(on.output()).contains("event=search_partition enabled=true env=NX_SEARCH_PARTITION");
     }
 
+    /** nexus-qouqu.1.30: the forced first pass over several collections has its own {@code on}/{@code off} switch. */
+    @Test
+    void theNxSearchMultiFirstPassSwitch_isLoggedAtBoot_andABadValueIsRefused() throws Exception {
+        assertRefusedAtValidation(boot("NX_SEARCH_MULTI_FIRST_PASS", "0"), "NX_SEARCH_MULTI_FIRST_PASS must be on or off");
+        Boot unset = boot(null, null);
+        Boot off = boot("NX_SEARCH_MULTI_FIRST_PASS", "off");
+
+        assertThat(lines(unset, "event=search_exact_router")).singleElement().asString().contains("multi_first_pass=on");
+        assertThat(off.reachedMigration()).as(off.output()).isTrue();
+        assertThat(lines(off, "event=search_exact_router")).singleElement().asString().contains("multi_first_pass=off");
+    }
+
     /** nexus-h7kw2: 0 would disable the short-page count's bound, so it is refused at boot, not at the first page. */
     @Test
     void aZeroShortPageCountBudget_exitsOne_andTheLogNamesTheVariable() throws Exception {

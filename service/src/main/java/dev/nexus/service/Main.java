@@ -220,9 +220,10 @@ public final class Main {
                      scanBudget.budgetBytes(), scanBudget.memMultiplier(),
                      scanBudget.effectiveMemBytes());
             // nexus-tu8wp.6: same fail-fast for the cardinality router's NX_SEARCH_EXACT_MAX_ROWS.
-            log.info("event=search_exact_router max_rows={} filtered_max_rows={}",
+            log.info("event=search_exact_router max_rows={} filtered_max_rows={} multi_first_pass={}",
                      dev.nexus.service.db.PgSession.startupSearchExactMaxRows(),
-                     dev.nexus.service.db.PgSession.startupSearchFilteredExactMaxRows());
+                     dev.nexus.service.db.PgSession.startupSearchFilteredExactMaxRows(),
+                     dev.nexus.service.vectors.SearchFirstPassSettings.startupMultiEnabled() ? "on" : "off");
             // RDR-270 (nexus-w47y6.14): same fail-fast for the partitioned search's kill switch; only on or off parses.
             log.info("event=search_partition enabled={} env={}",
                      dev.nexus.service.vectors.SearchPartitionSettings.startupEnabled(),

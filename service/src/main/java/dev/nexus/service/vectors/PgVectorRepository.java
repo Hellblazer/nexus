@@ -1880,7 +1880,7 @@ public final class PgVectorRepository {
                     } else if (firstPass != null) {
                         result = firstPass.run(ctx, nResults, () -> ctx.selectFrom(fn).fetch(),
                             bound -> probeSelectedRows(ctx, dim, sel, model, tenant, bound), statementTimeoutMs,
-                            () -> exactSelectFrom(ctx, nResults, fn, statementTimeoutMs));
+                            repairBound -> exactSelectFrom(ctx, nResults, fn, repairBound));
                     } else {
                         result = exactSelectFrom(ctx, nResults, fn, rebindBeforeExactRerun ? statementTimeoutMs : null,
                                                  manifestWhere != null, tenant, String.join(",", colls),
