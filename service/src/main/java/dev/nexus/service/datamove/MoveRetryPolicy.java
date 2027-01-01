@@ -47,7 +47,9 @@ final class MoveRetryPolicy {
      * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
      * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
      *
-     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. An attempt that
+     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. With no index build in flight
+     * the retry waits past {@code deadlock_timeout} and PostgreSQL cancels an ordinary autovacuum for it ({@link VerifyingFinisher#outwaitsAutovacuum},
+     * nexus-qouqu.1.30), so the chain usually ends at the second attempt; the ceiling is for a wraparound vacuum and for retries that keep meeting a build. An attempt that
      * follows an autovacuum-only failure does not end the in-flight index builds ({@link #lastWasAutovacuum}; {@link VerifyingFinisher}); the
      * first attempt, one that follows a real strike and one that follows a failure whose holders included a builder do, as before. If a builder
      * starts during the gap, the retry meets 55P03, the read sees the builder among the holders, the failure counts as a strike, and the next

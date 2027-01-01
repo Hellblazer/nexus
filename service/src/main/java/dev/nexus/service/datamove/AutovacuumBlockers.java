@@ -54,9 +54,10 @@ import java.util.stream.Stream;
  * {@value #READ_STATEMENT_TIMEOUT_MS} ms and a lock bound of {@value #READ_LOCK_TIMEOUT_MS} ms, and a holder with no activity row (a prepared
  * transaction has no pid) is kept and counts. The read is made after the failed transaction rolled back, so it can miss a holder that left before it
  * (the failure then counts, as a no-holder one does, unless an autovacuum worker is there too) and can see an autovacuum that started after the
- * failure and took the leaf from another cause; the ceiling bounds both. Nothing is cancelled: a non-superuser may not signal an autovacuum worker on
- * PostgreSQL 17, and a {@code deadlock_timeout} wait is out of bounds for the completion (M12, {@link
- * VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS}).
+ * failure and took the leaf from another cause; the ceiling bounds both. This read cancels nothing: a non-superuser may not signal an autovacuum worker
+ * on PostgreSQL 17. The attempt after an autovacuum-only failure waits past {@code deadlock_timeout} when no build is in flight
+ * ({@link VerifyingFinisher#outwaitsAutovacuum}, nexus-qouqu.1.30), and PostgreSQL itself then cancels an ordinary autovacuum that blocks it; with a
+ * build in flight it keeps the bound below {@code deadlock_timeout} (M12, {@link VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS}).
  *
  * <p><b>Wraparound.</b> A vacuum that prevents transaction-id wraparound is not a thing to wait out, so it counts. The worker's query text says so
  * ({@code to prevent wraparound}), but a role that is not a member of {@code pg_read_all_stats} sees {@code <insufficient privilege>} for another

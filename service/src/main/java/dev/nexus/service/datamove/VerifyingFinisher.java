@@ -97,6 +97,28 @@ final class VerifyingFinisher implements MoveFinisher {
      */
     static final int WAITING_LOCK_TIMEOUT_CEILING_MS = 900;
 
+    /**
+     * The {@code lock_timeout} of an attempt that follows an autovacuum-only failure with no index build in flight ({@link #outwaitsAutovacuum}): past
+     * {@link #DEADLOCK_TIMEOUT_MS}, so PostgreSQL cancels the ordinary autovacuum that holds the lock, which the engine's role may not signal itself
+     * (nexus-qouqu.1.30). The 700 ms bound of the chunks swap is below {@code deadlock_timeout}, so it could never get past an autovacuum of a chunk leaf:
+     * it waited out the whole vacuum, 31.5 min of one leaf on the Step 3h leg B fixture, with gate 2 shut all that time. The bound below
+     * {@code deadlock_timeout} protects a {@code CREATE INDEX CONCURRENTLY} from being the deadlock victim (M12), and with no build in flight there is none
+     * to protect; a build that starts during the wait asks for its lock after this one and queues behind it, so no cycle forms. A wraparound vacuum is
+     * not cancelled by PostgreSQL either: the wait times out, and the failure counts as it always did.
+     */
+    static final int AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS = DEADLOCK_TIMEOUT_MS + 500;
+
+    /**
+     * True when an attempt of {@code move} may wait past {@code deadlock_timeout} once no build is in flight: a bounded move whose {@code on_complete} locks
+     * the chunk table or its leaves ({@link AutovacuumBlockers#lockTarget}), whose last failure was an autovacuum-only one ({@link MoveRetryPolicy#lastWasAutovacuum}),
+     * and that does not wait for builds (the two drop moves take ACCESS EXCLUSIVE, which stalls every reader for as long as it waits, and keep their bound).
+     * The first attempt, and one after any other failure, keeps its bound.
+     */
+    static boolean outwaitsAutovacuum(DataMove move) {
+        return !move.unbounded() && move.onComplete() != null && AutovacuumBlockers.lockTarget(move) && !ChunkFamily.waitsForIndexBuilds(move)
+            && MoveRetryPolicy.lastWasAutovacuum(move);
+    }
+
     /** The {@code lock_timeout} of {@code on_complete}: half the statement bound, at most 5 s, at least 1 ms. */
     static int lockTimeoutMs(int statementTimeoutMs) {
         return Math.max(1, Math.min(LOCK_TIMEOUT_CEILING_MS, statementTimeoutMs / 2));
@@ -331,6 +353,13 @@ final class VerifyingFinisher implements MoveFinisher {
         int statementMs = move.unbounded() ? 0 : move.statementTimeoutMs();
         int lockMs = move.unbounded() ? DataMove.UNBOUNDED_LOCK_TIMEOUT_MS : lockTimeoutMs(move);
         boolean waits = onComplete != null && ChunkFamily.waitsForIndexBuilds(move);
+        // read before the transaction, as the drop's is: only with no build in flight may on_complete wait past deadlock_timeout
+        boolean pastDeadlock = false;
+        if (outwaitsAutovacuum(move)) {
+            PciBuilders.Building building = buildWait.read(admin);
+            pastDeadlock = !building.isUnreadable() && building.count() == 0;
+        }
+        boolean outwait = pastDeadlock;
         if (waits) {
             // before the transaction: a deferral then touches no row, and the drop never asks for the ACCESS EXCLUSIVE lock whose
             // queue would stall every reader of chunks for lock_timeout on each poll while a build runs for hours
@@ -395,6 +424,12 @@ final class VerifyingFinisher implements MoveFinisher {
                         }
                     }
                     P41DropBuilds.grant(tx, move, builds);
+                    if (outwait) {
+                        // the statement keeps its own bound after the lock is granted
+                        PgSession.setStatementAndLockBounds(tx, statementMs + AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS, AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS);
+                        log.info("event=data_move_lock_wait_past_deadlock_timeout label=\"{}\" lock_timeout_ms={} reason=last_failure_autovacuum_only builds_in_flight=0",
+                            MoveEvents.value(move.label()), AUTOVACUUM_RETRY_LOCK_TIMEOUT_MS);
+                    }
                     onCompleteStarted[0] = true;
                     tx.connection(c -> MoveSql.runOnComplete(c, onComplete));
                 }
