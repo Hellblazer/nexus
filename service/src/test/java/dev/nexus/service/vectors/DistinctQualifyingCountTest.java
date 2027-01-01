@@ -10,7 +10,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * nexus-h7kw2: {@link PgVectorRepository#distinctQualifying}, the distinct-chunk count of a route (a) short page, reads
+ * nexus-h7kw2: {@link UnderReturnRepair#distinctQualifying}, the distinct-chunk count of a route (a) short page, reads
  * the cap first and widens to twice the cap only when that read holds repeats. The function under it is streaming, so
  * what the count costs is which reads it makes; this class feeds it a fake {@code manifest_qualifying_hits} (a fixed
  * list of keys, cut at the {@code n} asked for) and records the reads.
@@ -67,7 +67,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake(distinctKeys(100));
         long before = widens();
 
-        int count = PgVectorRepository.distinctQualifying(11, fake::read);
+        int count = UnderReturnRepair.distinctQualifying(11, fake::read);
 
         assertThat(count).as("at least the cap: the page of 10 is short of it").isEqualTo(11);
         assertThat(fake.reads).as("one read, of the cap and not twice it").containsExactly(11);
@@ -80,8 +80,8 @@ class DistinctQualifyingCountTest {
         Fake withRepeats = new Fake("c/0", "c/0", "c/1");
         long before = widens();
 
-        assertThat(PgVectorRepository.distinctQualifying(11, fewDistinct::read)).isEqualTo(3);
-        assertThat(PgVectorRepository.distinctQualifying(11, withRepeats::read))
+        assertThat(UnderReturnRepair.distinctQualifying(11, fewDistinct::read)).isEqualTo(3);
+        assertThat(UnderReturnRepair.distinctQualifying(11, withRepeats::read))
             .as("a short read is exact: three owners of two chunks").isEqualTo(2);
 
         assertThat(fewDistinct.reads).containsExactly(11);
@@ -96,7 +96,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake("c/a", "c/a", "c/b", "c/b");
         long before = widens();
 
-        int count = PgVectorRepository.distinctQualifying(4, fake::read);
+        int count = UnderReturnRepair.distinctQualifying(4, fake::read);
 
         assertThat(count).isEqualTo(2);
         assertThat(fake.reads).as("the cap, then twice the cap").containsExactly(4, 8);
@@ -110,7 +110,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake("c/a", "c/a", "c/b", "c/c", "c/d", "c/e", "c/f", "c/g", "c/h");
         long before = widens();
 
-        int count = PgVectorRepository.distinctQualifying(4, fake::read);
+        int count = UnderReturnRepair.distinctQualifying(4, fake::read);
 
         assertThat(count).as("the wide read's seven chunks, not the cap").isEqualTo(7);
         assertThat(fake.reads).containsExactly(4, 8);
@@ -124,7 +124,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake(repeated("c/a", 20));
         long before = widens();
 
-        int count = PgVectorRepository.distinctQualifying(4, fake::read);
+        int count = UnderReturnRepair.distinctQualifying(4, fake::read);
 
         assertThat(count).isEqualTo(4);
         assertThat(fake.reads).containsExactly(4, 8);
@@ -137,7 +137,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake(concat(repeated("c/a", 4), repeated("c/b", 3)));
         long before = widens();
 
-        int count = PgVectorRepository.distinctQualifying(4, fake::read);
+        int count = UnderReturnRepair.distinctQualifying(4, fake::read);
 
         assertThat(count).isEqualTo(2);
         assertThat(fake.reads).containsExactly(4, 8);
@@ -149,11 +149,11 @@ class DistinctQualifyingCountTest {
         long before = widens();
 
         Fake some = new Fake(repeated("c/a", 5));
-        assertThat(PgVectorRepository.distinctQualifying(1, some::read)).isEqualTo(1);
+        assertThat(UnderReturnRepair.distinctQualifying(1, some::read)).isEqualTo(1);
         assertThat(some.reads).containsExactly(1);
 
         Fake none = new Fake();
-        assertThat(PgVectorRepository.distinctQualifying(1, none::read)).isZero();
+        assertThat(UnderReturnRepair.distinctQualifying(1, none::read)).isZero();
         assertThat(none.reads).containsExactly(1);
 
         assertThat(widens() - before).isZero();
@@ -165,7 +165,7 @@ class DistinctQualifyingCountTest {
         Fake fake = new Fake(concat(distinctKeys(5), repeated("c/0", 50)));
         long before = widens();
 
-        assertThat(PgVectorRepository.distinctQualifying(5, fake::read)).isEqualTo(5);
+        assertThat(UnderReturnRepair.distinctQualifying(5, fake::read)).isEqualTo(5);
 
         assertThat(fake.reads).containsExactly(5);
         assertThat(widens() - before).isZero();
@@ -200,7 +200,7 @@ class DistinctQualifyingCountTest {
                 }
                 for (int cap = 1; cap <= 5; cap++) {
                     int old = eagerTwiceTheCap(cap, source);
-                    int now = PgVectorRepository.distinctQualifying(cap, k -> source.subList(0, Math.min(k, source.size())));
+                    int now = UnderReturnRepair.distinctQualifying(cap, k -> source.subList(0, Math.min(k, source.size())));
                     if (old >= cap) {
                         assertThat(now).as("re-run kept for %s at cap %d", source, cap).isGreaterThanOrEqualTo(cap);
                     } else {

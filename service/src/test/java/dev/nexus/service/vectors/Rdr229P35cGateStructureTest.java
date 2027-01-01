@@ -28,8 +28,8 @@ import org.junit.jupiter.api.Test;
  *   <li>no production caller reaches a {@code Gate3.never()}-default overload that a test keeps (PciIdBuilds.plan's eleven-argument form).</li>
  * </ol>
  * Guarded sites, the file's whole list: SearchFunctions (every twin call under {@code sel.byId()}), LexicalGateProbe (the probes, under
- * {@code sel.byId()}), PgVectorRepository ({@code chunk_live_owners_by_id} under the {@code byId} of liveChunksCondition and
- * {@code manifest_qualifying_hits_by_id} under {@code sel.byId()}), TopicRouteArm ({@code search_topic_set_by_id} under {@code byId}).
+ * {@code sel.byId()}), PgVectorRepository ({@code chunk_live_owners_by_id} under the {@code byId} of liveChunksCondition), UnderReturnRepair
+ * ({@code manifest_qualifying_hits_by_id} under {@code sel.byId()}), TopicRouteArm ({@code search_topic_set_by_id} under {@code byId}).
  * The canary statement is not a site: its id target (an id index, once the latch holds) builds a {@link CollectionSelector} for
  * {@code canaryStatement} over the reconciler's {@code PciCanaryLatch} (a real Gate3 read at call time), which adds no twin reference of its own.
  */
@@ -47,7 +47,8 @@ class Rdr229P35cGateStructureTest {
         "SearchFunctions.java", 27,
         "LexicalGateProbe.java", 6,
         "TopicRouteArm.java", 3,
-        "PgVectorRepository.java", 2);
+        "PgVectorRepository.java", 1,
+        "UnderReturnRepair.java", 1);
 
     /**
      * A member is guarded when it tests the gate, or (RDR-229 P4.0 stage B) states that it is id-only: the boot floor serves no collection

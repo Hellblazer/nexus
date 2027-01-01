@@ -577,14 +577,8 @@ final class TenantKeyedStateTables {
             "NexusService.TupleSweepRunResult.tenantsVisited",
             "OwnerlessWriteActivity.REFUSED",
             "OwnerlessWriteActivity.WOULD_REFUSE",
-            "PgVectorRepository.EXACT_FALLBACKS",
-            "PgVectorRepository.QUALIFYING_WIDENS",
             "PgVectorRepository.ROUTED_EXACT",
             "PgVectorRepository.ROUTED_HNSW",
-            "PgVectorRepository.SHORT_PAGE_COUNT_DEADLINES",
-            "PgVectorRepository.SHORT_PAGE_RERUNS",
-            "PgVectorRepository.SHORT_PAGE_RERUN_DEADLINES",
-            "PgVectorRepository.SHORT_PAGE_SKIPS",
             "PgVectorRepository.existenceSelectCalls",
             "PgVectorRepository.ownerLookupCalls",
             "RacedEmbedActivity.RACED_EMBEDS_TOTAL",
@@ -597,6 +591,12 @@ final class TenantKeyedStateTables {
             "TupleWaitRegistry.claimantRefused",
             "TupleWaitRegistry.globalParked",
             "TupleWaitRegistry.globalRefused",
+            "UnderReturnRepair.EXACT_FALLBACKS",
+            "UnderReturnRepair.QUALIFYING_WIDENS",
+            "UnderReturnRepair.SHORT_PAGE_COUNT_DEADLINES",
+            "UnderReturnRepair.SHORT_PAGE_RERUNS",
+            "UnderReturnRepair.SHORT_PAGE_RERUN_DEADLINES",
+            "UnderReturnRepair.SHORT_PAGE_SKIPS",
             "VoyageEmbedder.voyageRequestCount"
         )) {
             notKeyed.put(f, COUNTER);

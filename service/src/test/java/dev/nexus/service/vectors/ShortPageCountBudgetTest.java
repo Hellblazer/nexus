@@ -113,7 +113,7 @@ class ShortPageCountBudgetTest {
             long reruns = PgVectorRepository.shortPageRerunCount();
             long start = System.nanoTime();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, null, true, "t", "c", slowCount(ctx));
 
             long ms = (System.nanoTime() - start) / 1_000_000;
@@ -139,7 +139,7 @@ class ShortPageCountBudgetTest {
             Supplier<Result<Record1<Integer>>> fetch = () -> calls[0]++ == 0 ? noRows(ctx) : threeRows(ctx);
             long spent = ShortPageCountBudget.spentCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, null, true, "t", "c", slowCount(ctx));
 
             assertThat(page).as("an unknown count does not read as an empty manifest").hasSize(3);
@@ -161,7 +161,7 @@ class ShortPageCountBudgetTest {
             long countDeadlines = PgVectorRepository.shortPageCountDeadlineCount();
             long spent = ShortPageCountBudget.spentCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, () -> 10_000, true, "t", "c", slowCount(ctx));
 
             assertThat(page).hasSize(3);
@@ -182,7 +182,7 @@ class ShortPageCountBudgetTest {
             long countDeadlines = PgVectorRepository.shortPageCountDeadlineCount();
             long spent = ShortPageCountBudget.spentCount();
 
-            Throwable thrown = catchThrowable(() -> PgVectorRepository.exactOnUnderReturn(
+            Throwable thrown = catchThrowable(() -> UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, () -> 100, true, "t", "c", slowCount(ctx)));
 
             assertThat(sqlStateOf(thrown)).isEqualTo("57014");
@@ -200,7 +200,7 @@ class ShortPageCountBudgetTest {
             PgSession.setLocal(ctx, "statement_timeout", "30000");
             Supplier<Result<Record1<Integer>>> fetch = () -> oneRow(ctx);
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, null, true, "t", "c", cap -> 1);
 
             assertThat(page).as("the count says the page is complete").hasSize(1);
@@ -218,7 +218,7 @@ class ShortPageCountBudgetTest {
             assertThat(setting(ctx, "statement_timeout")).isEqualTo("0");
             Supplier<Result<Record1<Integer>>> fetch = () -> oneRow(ctx);
 
-            PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c", cap -> 1);
+            UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c", cap -> 1);
 
             assertThat(setting(ctx, "statement_timeout")).isEqualTo("0");
             assertThat(c.getNetworkTimeout()).isZero();
@@ -238,7 +238,7 @@ class ShortPageCountBudgetTest {
             long countDeadlines = PgVectorRepository.shortPageCountDeadlineCount();
             long spent = ShortPageCountBudget.spentCount();
 
-            Throwable thrown = catchThrowable(() -> PgVectorRepository.exactOnUnderReturn(
+            Throwable thrown = catchThrowable(() -> UnderReturnRepair.exactOnUnderReturn(
                 ctx, 5, fetch, () -> 100, true, "t", "c", slowCount(ctx)));
 
             assertThat(sqlStateOf(thrown)).isEqualTo("57014");

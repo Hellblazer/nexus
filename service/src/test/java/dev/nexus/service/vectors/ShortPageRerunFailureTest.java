@@ -96,7 +96,7 @@ class ShortPageRerunFailureTest {
             Supplier<Result<Record1<Integer>>> fetch = () -> calls[0]++ == 0 ? oneRow(ctx) : slowRow(ctx);
             long before = PgVectorRepository.shortPageRerunCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c");
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c");
 
             assertThat(page).as("the short page already in hand").hasSize(1);
             assertThat(calls[0]).as("the re-run was attempted").isEqualTo(2);
@@ -124,7 +124,7 @@ class ShortPageRerunFailureTest {
             long deadlinesBefore = PgVectorRepository.shortPageRerunDeadlineCount();
             long countDeadlinesBefore = PgVectorRepository.shortPageCountDeadlineCount();
             Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
-                () -> PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> 100, true, "t", "c"));
+                () -> UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> 100, true, "t", "c"));
 
             assertThat(thrown).as("the arm's deadline cancel is not swallowed").isNotNull();
             assertThat(sqlStateOf(thrown)).as("the statement timeout, as a fan-out arm settles it").isEqualTo("57014");
@@ -146,10 +146,10 @@ class ShortPageRerunFailureTest {
             DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
             Supplier<Result<Record1<Integer>>> fetch = () -> oneRow(ctx);
 
-            assertThatThrownBy(() -> PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> {
+            assertThatThrownBy(() -> UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> {
                 throw new PgVectorRepository.FanoutBudgetSpentException("spent");
             }, true, "t", "c")).isInstanceOf(PgVectorRepository.FanoutBudgetSpentException.class);
-            assertThatThrownBy(() -> PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> {
+            assertThatThrownBy(() -> UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> {
                 throw new RequestDeadlineExceededException("spent", 1);
             }, true, "t", "c")).isInstanceOf(RequestDeadlineExceededException.class);
             c.rollback();
@@ -166,7 +166,7 @@ class ShortPageRerunFailureTest {
             int[] calls = {0};
             Supplier<Result<Record1<Integer>>> fetch = () -> calls[0]++ == 0 ? oneRow(ctx) : divisionByZero(ctx);
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> 5_000, true, "t", "c");
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> 5_000, true, "t", "c");
 
             assertThat(page).hasSize(1);
             assertThat(oneRow(ctx)).as("the transaction is usable").hasSize(1);
@@ -186,7 +186,7 @@ class ShortPageRerunFailureTest {
             long reruns = PgVectorRepository.shortPageRerunCount();
             long skips = PgVectorRepository.shortPageSkipCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
                 cap -> {
                     capSeen[0] = cap;
                     return 1;
@@ -213,7 +213,7 @@ class ShortPageRerunFailureTest {
             long reruns = PgVectorRepository.shortPageRerunCount();
             long skips = PgVectorRepository.shortPageSkipCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
                 cap -> cap);
 
             assertThat(page).hasSize(3);
@@ -233,7 +233,7 @@ class ShortPageRerunFailureTest {
             int[] calls = {0};
             Supplier<Result<Record1<Integer>>> fetch = () -> calls[0]++ == 0 ? oneRow(ctx) : threeRows(ctx);
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c",
                 cap -> divisionByZero(ctx).size());
 
             assertThat(page).as("the exact page, not the short one").hasSize(3);
@@ -253,7 +253,7 @@ class ShortPageRerunFailureTest {
             long countDeadlinesBefore = PgVectorRepository.shortPageCountDeadlineCount();
             long rerunDeadlinesBefore = PgVectorRepository.shortPageRerunDeadlineCount();
             Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
-                () -> PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> 100, true, "t", "c",
+                () -> UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> 100, true, "t", "c",
                     cap -> slowRow(ctx).size()));
 
             assertThat(sqlStateOf(thrown)).isEqualTo("57014");
@@ -277,7 +277,7 @@ class ShortPageRerunFailureTest {
             IllegalStateException countFailure = new IllegalStateException("the count's own failure");
 
             Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
-                () -> PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c", cap -> {
+                () -> UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, null, true, "t", "c", cap -> {
                     try {
                         c.close();
                     } catch (java.sql.SQLException e) {
@@ -300,7 +300,7 @@ class ShortPageRerunFailureTest {
             Supplier<Result<Record1<Integer>>> fetch = () -> calls[0]++ == 0 ? oneRow(ctx) : threeRows(ctx);
             long before = PgVectorRepository.shortPageRerunCount();
 
-            Result<Record1<Integer>> page = PgVectorRepository.exactOnUnderReturn(ctx, 5, fetch, () -> 5_000, true, "t", "c");
+            Result<Record1<Integer>> page = UnderReturnRepair.exactOnUnderReturn(ctx, 5, fetch, () -> 5_000, true, "t", "c");
 
             assertThat(page).hasSize(3);
             assertThat(PgVectorRepository.shortPageRerunCount() - before).isEqualTo(1);

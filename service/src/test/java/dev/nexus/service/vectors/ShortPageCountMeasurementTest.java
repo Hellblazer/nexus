@@ -433,7 +433,7 @@ class ShortPageCountMeasurementTest {
                 int dn = distinct(narrow);
                 boolean widens = narrow.size() == c && dn < c;
                 // The two algorithms end to end, over the same function: the one before this change (a single read of
-                // twice the cap, deduped) and PgVectorRepository#distinctQualifying (the cap, widened only on repeats).
+                // twice the cap, deduped) and UnderReturnRepair#distinctQualifying (the cap, widened only on repeats).
                 int[] oldCount = new int[1];
                 int[] newCount = new int[1];
                 double[] told = timed(() -> oldCount[0] = tenantScope.withTenant(TENANT, ctx -> {
@@ -442,7 +442,7 @@ class ShortPageCountMeasurementTest {
                     return rows.size() < 2 * c ? d : Math.max(d, c);
                 }));
                 double[] tnew = timed(() -> newCount[0] = tenantScope.withTenant(TENANT,
-                    ctx -> PgVectorRepository.distinctQualifying(c, n -> keys(read(ctx, label, n, null)))));
+                    ctx -> UnderReturnRepair.distinctQualifying(c, n -> keys(read(ctx, label, n, null)))));
                 cells++;
                 assertThat(narrow.size()).as("%s cap %d", label, cap).isPositive().isLessThanOrEqualTo(cap);
                 // Same decision against a page one row short of the cap: both at or above the cap, or both the same
@@ -483,7 +483,7 @@ class ShortPageCountMeasurementTest {
         long[] ns = new long[calls];
         for (int j = 0; j < calls; j++) {
             long start = System.nanoTime();
-            int rows = tenantScope.withTenant(TENANT, ctx -> PgVectorRepository.exactOnUnderReturn(
+            int rows = tenantScope.withTenant(TENANT, ctx -> UnderReturnRepair.exactOnUnderReturn(
                 ctx, 10, () -> ctx.select(DSL.inline(1).as("x")).fetch(), null, true, TENANT, COLLECTION,
                 cap -> read(ctx, "body", cap, BETA).size()).size());
             ns[j] = System.nanoTime() - start;
