@@ -65,7 +65,7 @@ AREAS: dict[str, tuple[tuple[str, str], ...]] = {
                 ("cohort", "dangling.log"), ("cohort", "grace.log"), ("main", "engine.loaded")),
     "indexes": (("inventory", "indexes.log"), ("inventory", "nexus.csv"), ("inventory", "postgres.csv"),
                 ("inventory", "template1.csv")),
-    "search": (("main", "cases.log"), ("main", "http.log"), ("cohort", "cohort.log"),
+    "search": (("main", "cases.log"), ("http", "http.log"), ("cohort", "cohort.log"),
                ("supplement", "supplement.log"), ("main", "initial.explain"), ("main", "changed.explain"),
                ("main", "rebuilt.explain"), ("cell", "cell.json"), ("cell", "plans.txt")),
 }
@@ -86,6 +86,13 @@ NOT_CHECKED = (
     "database.log, databases.txt, plans.txt and the .explain files print no verdict; their content is checked",
     EXTRA_NOT_CHECKED,
     "addendum evidence is not read without --addendum",
+)
+# RDR-272 asks for these and no reader checks them, on any platform. A linux record before the full set keeps the
+# summary it was published with.
+RDR272_NOT_CHECKED = (
+    "the RDR-272 forced startup races are not checked",
+    "the cross-pair comparison of the generated schema is not checked",
+    "the RDR-272 requalification assertion cells (T2 70775, 70783) are not checked",
 )
 
 
@@ -152,7 +159,45 @@ def _runs(evidence: Evidence, arch: str) -> tuple[dict[str, dict[str, tuple[str,
                    if name not in ("baseline", "inventory")]
     directories += [runs[pg.PAIRS[0]][name][0] for name in ("baseline", "inventory")]
     require(len(set(directories)) == len(directories), f"{arch}: two runs share a run directory")
+    _serving_runs(evidence, arch, runs)
     return runs, len(found)
+
+
+def _invocations(log: str, run: str) -> list[str]:
+    """What ``log`` says of each invocation that worked in ``run``: the lines from its ``OUT=`` to the next one."""
+    parts = re.split(r"^OUT=(.*)$", log, flags=re.M)  # [before, value, lines, value, lines, ...]
+    return [parts[i + 1] for i in range(1, len(parts), 2) if parts[i].endswith(f"/{run}")]
+
+
+def _serving_runs(evidence: Evidence, arch: str, runs: dict[str, dict[str, tuple[str, str]]]) -> None:
+    """The run each pair's ``http.log`` is read from, as its ``http`` run: ``main``, or, where the platform ran the
+    serving step again under ``evidence/http-rerun/``, that rerun, which then supersedes ``main`` for every pair.
+    A rerun is one run directory a pair, or one for several, and a log outside them that names it after ``OUT=``
+    and then says the pair's serving passed."""
+    under = f"{arch}/evidence/http-rerun/"
+    listed = sorted(name for name in evidence.listed if name.startswith(under))
+    require(bool(listed) or not (evidence.root / under).exists(),
+            f"{arch}: evidence/http-rerun is on disk and not in the evidence list")
+    if not listed:
+        for stages in runs.values():
+            stages["http"] = stages["main"]
+        return
+    served = re.compile(rf"{under}((?:[^/]+/)*?(run\.\w+))/(\d+-\d+\.\d+\.\d+)/http\.log")
+    found = [match for match in map(served.fullmatch, listed) if match]
+    logs = {name: evidence.read(name) for name in listed
+            if name.endswith(".log") and not re.search(r"/run\.\w+/", name)}
+    for version, stages in runs.items():
+        full, vector = version.split("/")
+        of_pair = [match for match in found if match[3] == f"{full.split('.')[0]}-{vector}"]
+        require(len(of_pair) == 1, f"{arch} {version} has {len(of_pair)} rerun http.log files, not one")
+        directory, run = of_pair[0][1], of_pair[0][2]
+        said = [(name, lines) for name, log in logs.items() for lines in _invocations(log, run)]
+        require(len(said) == 1, f"{arch} {version}: no log of the rerun names {run}, or several do")
+        name, lines = said[0]
+        files.clean(name, logs[name])
+        for line in ("serving PASS", f"extra PASS {version}"):
+            files.has_line(f"{name} ({run})", lines, rf"^{re.escape(line)}$", line)
+        stages["http"] = (f"http-rerun/{directory}", "serve")
 
 
 def _check_claims(label: str, arch: str, version: str, recorded: dict, manifest: dict, evidence: Evidence) -> None:
@@ -245,8 +290,8 @@ def _check_row(row: files.Row, arch: str, recorded: dict, runs: dict[str, tuple[
     cell = json.loads(texts["cell.json"])
     require(recorded["matrix"] == files.matrix_summary(cell), f"{row.label} matrix summary differs from its cell")
     if row.version.startswith("19."):
-        gin = sum(index["method"] == "gin" for name, text in texts.items() if name.endswith(".csv")
-                  for index in files.csv_indexes(text))
+        gin = [(index["database"], index["schema"], index["index"]) for name, text in texts.items()
+               if name.endswith(".csv") for index in files.csv_indexes(text) if index["method"] == "gin"]
         # linux prints name||checked: the check's name and its empty result, then the harness's word
         claims.gin_checked(row.label, [line.removesuffix("|checked") for line in texts["indexes.log"].splitlines()
                                        if line.endswith("|checked")], gin)
@@ -382,8 +427,9 @@ def ci_problems(runs: list[dict], commit: str, tag: str, *, held: bool) -> list[
 
 
 def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release: str, predeclared: frozenset[str],
-                   evidence: Evidence, matrix: str) -> tuple[int, list[str], dict[str, str]]:
-    """A platform in its own layout: ``(references, examined_nothing, results)``; gaps land in ``gathered``."""
+                   evidence: Evidence, matrix: str) -> tuple[int, list[str], dict[str, str], set[str]]:
+    """A platform in its own layout: ``(references, examined_nothing, results, the pairs' ordered results)``; gaps
+    land in ``gathered``."""
     rows, references, ordered, results, examined = manifest[arch], 0, set(), {}, []
     for version in pg.PAIRS:
         full, vector = version.split("/")
@@ -392,15 +438,37 @@ def _verify_native(gathered: native.Platform, arch: str, manifest: dict, release
         gathered.attempt(label, lambda: _check_claims(label, arch, version, recorded, manifest, evidence))
         row = files.Row(label, full, vector, recorded["engine"], release, recorded["loaded"], predeclared, arch)
         state = native.Pair(evidence, arch, row, gathered.layout.directory(arch, full, vector),
-                            f"{matrix}/cell-{full}-{vector}", gathered.layout, assets=manifest["assets"])
+                            f"{matrix}/cell-{full}-{vector}", gathered.layout, assets=manifest["assets"],
+                            signed=recorded.get("inventory"))
         done, count = gathered.attempt(label, lambda: gathered.pair(state, recorded, AREAS))
         references += count if done else 0
         ordered.add(state.ordered)
         examined += row.examined_nothing
         results[label] = recorded["result"]
-    if len(ordered - {""}) > 1:
+    ordered -= {""}  # a pair whose serving claim failed has its own gap
+    if len(ordered) > 1:
         gathered.gaps[f"{arch}: the pairs' ordered results differ"] = None
-    return references, examined, results
+    return references, examined, results, ordered
+
+
+def unchecked(release: str, platforms: list[str], extra: dict) -> list[str]:
+    """What the checker did not check in a record of ``release`` with ``platforms`` and ``extra`` matrix cells."""
+    listed = list(NOT_CHECKED)
+    if any(claims.full_set(release, arch) for arch in platforms):
+        listed[listed.index(EXTRA_NOT_CHECKED)] = "matrix_extra entries beyond the required cells"
+        listed.append("the engine memory of the cohort runs is reported and not judged")
+        listed += RDR272_NOT_CHECKED
+    natives = [arch for arch in platforms if arch in NATIVE]
+    listed += native.NOT_CHECKED if natives else ()
+    if natives == platforms:
+        listed.append("ordered results: there is no linux platform to compare the native platforms' with")
+    if "windows-x64" in platforms:
+        listed.append("windows-x64 drill memory: a backend the drill ended is judged by its reading at engine boot")
+    listed += [f"{arch} engine memory is the largest of the sampled resident sizes, not a kept peak"
+               for arch in platforms if claims.ENGINE_PEAK_SOURCE[arch] == "sampled_rss"]
+    listed += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
+               "memory budgets are not judged" for label, entry in extra.items() if "superseded_by" in entry]
+    return listed
 
 
 def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
@@ -422,6 +490,8 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
     require(bool(platforms), "the manifest records no platform")
     references, stages, run_count, results, examined = 0, 0, 0, {}, []
     gaps: list[str] = []
+    linux_ordered: dict[str, str] = {}
+    native_ordered: dict[str, str] = {}
     for arch in platforms:
         rows = manifest[arch]
         require(set(rows) == PAIRS, f"{arch} missing or unexpected database pair")
@@ -430,8 +500,10 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
         require(not problems, f"{arch}: release workflow: {problems[0] if problems else ''}")
         if arch in NATIVE:
             gathered = native.Platform(NATIVE[arch])
-            count, unexamined, verdicts = _verify_native(gathered, arch, manifest, release, predeclared, evidence,
-                                                         _matrix(arch, platforms))
+            count, unexamined, verdicts, ordered = _verify_native(gathered, arch, manifest, release, predeclared,
+                                                                  evidence, _matrix(arch, platforms))
+            if len(ordered) == 1:
+                native_ordered[arch] = ordered.pop()
             references += count
             examined += unexamined
             results.update(verdicts)
@@ -453,17 +525,17 @@ def _verify(manifest_path: Path, root: Path) -> dict[str, object]:
             examined += row.examined_nothing
             results[label] = recorded["result"]
         require(len(ordered) == 1, f"{arch}: the pairs' ordered results differ")
+        linux_ordered[arch] = ordered.pop()
+    for arch, found in native_ordered.items():
+        for against, expected in linux_ordered.items():
+            try:
+                claims.ordered_results(arch, found, against, expected)
+            except SystemExit as error:
+                gaps.append(str(error).removeprefix("Release held: "))
     require(not gaps, f"{len(gaps)} gaps in the native layouts:\n  " + "\n  ".join(gaps))
     cells = len(results) + _check_extra(manifest, evidence, predeclared, platforms, release)
 
-    not_checked = list(NOT_CHECKED)
-    if any(claims.full_set(release, arch) for arch in platforms):
-        not_checked[not_checked.index(EXTRA_NOT_CHECKED)] = "matrix_extra entries beyond the required cells"
-        not_checked.append("the engine memory of the cohort runs is reported and not judged")
-    not_checked += native.NOT_CHECKED if NATIVE.keys() & set(platforms) else ()
-    not_checked += [f"matrix_extra {label}: superseded_by {entry['superseded_by']}, so its recall, latency and "
-                    "memory budgets are not judged"
-                    for label, entry in manifest.get("matrix_extra", {}).items() if "superseded_by" in entry]
+    not_checked = unchecked(release, platforms, manifest.get("matrix_extra", {}))
     approval_path = manifest_path.with_name("approval.json")
     if approval_path.is_file():
         approval = json.loads(approval_path.read_bytes(), object_pairs_hook=_unique)

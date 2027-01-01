@@ -202,6 +202,33 @@ def second_backend_lacks_the_library(tree: NativeTree) -> None:
     tree.pin()
 
 
+OTHER_DIGEST = "sha256:" + "0" * 64
+
+
+def another_digest(record: str, section: str | None = None) -> Edit:
+    """Every shipped library of one record with another file's digest."""
+    def change(doc: dict) -> None:
+        found = doc[section] if section else doc
+        assert found["shipped"]
+        found["shipped"] = dict.fromkeys(found["shipped"], OTHER_DIGEST)
+    return js(record, change)
+
+
+def unshipped(tree: NativeTree) -> None:
+    """No record of the pair holds the digest of a shipped library."""
+    for path in sorted((tree.root / tree.pair_path(PAIR, "")).glob("*.json")):
+        doc = json.loads(path.read_text())
+        if isinstance(doc, dict) and "shipped" in doc:
+            path.write_text(json.dumps({**doc, "shipped": {}}))
+    tree.pin()
+
+
+def supplement_in_the_cases_backend(doc: dict) -> None:
+    pid = doc["initial-strict_order"]["all"]["pid"]
+    for case in doc["rebuilt-inherited"].values():
+        case["pid"] = pid
+
+
 MAC_CASES: list[Case] = [
     *run_cases(("controls", "main", "cohorts", "supp", "writes", "paused", "startup", "sibling", "drills"),
                ("cohorts", "supp", "writes", "paused", "drills")),
@@ -213,6 +240,17 @@ MAC_CASES: list[Case] = [
     ("cold-unfinished", drop("a:cold.log", "^cold complete 19"), "recovery.log", "completion line"),
     ("align-unshipped", add("p:align.log", LSOF + f"{MAC_BUNDLE}/lib/evil.dylib"), "align.log",
      "not in its archive"),
+    ("align-shipped-unrecorded", unshipped, "align.log", "no digest of"),
+    ("probe-shipped-unrecorded", cut("p:modules.json", "shipped"), "modules.log", "no digest of"),
+    ("probe-shipped-digest", another_digest("p:modules.json"), "modules.log", "is not the archive's file"),
+    ("run-shipped-unrecorded", cut("p:cohorts-loaded.json", "shipped"), "cohorts run", "no digest of"),
+    ("run-shipped-digest", another_digest("p:cohorts-loaded.json"), "cohorts run", "is not the archive's file"),
+    ("cold-engine", key("p:cold-service.json", "engine", OTHER_DIGEST), "recovery.log", "booted another engine"),
+    ("cold-release", key("p:cold-service.json", "release_version", "1.0.3"), "recovery.log", "is not release 1.0.4"),
+    ("cold-no-pid", cut("p:cold-service.json", "pid"), "recovery.log", "records no booted engine process"),
+    ("cold-unrecorded", gone("p:cold-service.json"), "recovery.log", "cold-service.json"),
+    ("case-supplement-backend", js(SEARCH, supplement_in_the_cases_backend), "cases.log", "name one backend"),
+    ("gin-other-name", sub("p:migrated-gin.txt", "t_gin|", "other|"), "indexes.log", "unchecked: nexus t_gin"),
     ("partition", key("p:service.json", "partition", "on"), "engine.loaded", "NX_SEARCH_PARTITION is 'on'"),
     ("http-memory-source", sub("p:http-search.log", "sampled_rss", "ps"), "http.log", "the engine memory is 'ps'"),
     ("sparse-statements", cut(SEARCH, "rebuilt-off.sparse.statements"), "supplement.log", "not linux's twelve"),
@@ -414,8 +452,9 @@ def drill_cases() -> list[Case]:
     for drill in (*WINDOWS_ENGINE_DRILLS, "audit-move"):
         cases.append((f"{drill}-engine-unread", gone(f"p:drills-{drill}-service.json"), f"drills-{drill} run",
                       f"drills-{drill}-service.json"))
-    for drill in (*WINDOWS_ENGINE_DRILLS, "pool"):
-        run, log = ("drills run" if drill == "pool" else f"drills-{drill} run"), f"p:{drill}.log"
+    for drill in (*WINDOWS_ENGINE_DRILLS, "pool", "audit-move"):
+        run = "drills run" if drill == "pool" else f"drills-{drill} run"
+        log = f"p:{drill}-run.log" if drill == "audit-move" else f"p:{drill}.log"
         cases += [
             (f"{drill}-log-engine", sub(log, "engine.loaded sha256:", "engine.loaded sha256:0"), run,
              "booted another engine"),
@@ -424,7 +463,20 @@ def drill_cases() -> list[Case]:
             (f"{drill}-log-no-peak", drop(log, "^backend "), run, "records no backend peak"),
             (f"{drill}-log-peak-over", sub(log, "backend 3696 peak 17551360", "backend 3696 peak 700000000"), run,
              "over the memory budget"),
+            (f"{drill}-log-peak-sampled", sub(log, "17551360 source PeakWorkingSet64", "17551360 source WorkingSet64"),
+             run, "not the lifetime peak PeakWorkingSet64"),
+            (f"{drill}-log-peak-unsourced", sub(log, "17551360 source PeakWorkingSet64", "17551360"), run,
+             "not a backend peak line"),
+            (f"{drill}-log-peak-no-reading", sub(log, "64 read at engine boot", "64"), run, "not a backend peak line"),
+            (f"{drill}-log-peak-unread-after", drop(log, "read after the drill$"), run,
+             "records no backend peak read after the drill"),
+            # a backend the drill ended has its boot reading only
+            (f"{drill}-log-peak-over-at-boot", sub(log, "17551360 source PeakWorkingSet64 read at engine boot",
+                                                   "700000000 source PeakWorkingSet64 read at engine boot"), run,
+             "over the memory budget"),
         ]
+    cases.append(("audit-move-log-unread", gone("p:audit-move-run.log"), "drills-audit-move run",
+                  "audit-move-run.log"))
     return cases
 
 
@@ -449,6 +501,11 @@ WINDOWS_CASES: list[Case] = [
     ("sparse-statements", key(SS1, "off.sparse.statements", ["SELECT 1"]), "supplement.log", "not linux's twelve"),
     ("sparse-unrecorded", cut(SS1, "strict_order.sparse.statements"), "supplement.log", "not linux's twelve"),
     ("gin-shape", key(MAIN, "indexes.gin_checked", ["nexus|t_gin"]), "indexes.log", "not a passing index check"),
+    ("gin-other-name", key(MAIN, "indexes.gin_checked", ["nexus|t_other|"]), "indexes.log", "unchecked: nexus t_gin"),
+    ("probe-shipped-unrecorded", cut(MAIN, "modules.shipped"), "modules.log", "no digest of"),
+    ("probe-shipped-digest", another_digest(MAIN, "modules"), "modules.log", "is not the archive's file"),
+    ("run-shipped-digest", another_digest("p:hs1-loaded.json"), "hs1 run", "is not the archive's file"),
+    ("align-shipped-unrecorded", both(unshipped, cut(MAIN, "modules.shipped")), "align.log", "no digest of"),
     ("pool-no-new-backend", key(HS1, "pool.0.new", []), "pool.log", "after pool loss failed"),
     ("exit-status", sub("p:exit.log", "first status 1|0|0", "first status 0|1|0"), "exit.log",
      "reports 'first status 0|1|0'"),

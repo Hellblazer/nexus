@@ -94,6 +94,15 @@ manifest, `approval.json` beside it and the files under the evidence root that
 the manifest's digest list pins. Runs made after publication are read only
 with `--addendum`.
 
+A linux platform whose serving step was run again keeps the rerun under
+`<arch>/evidence/http-rerun/`, and the rerun supersedes the first run's
+`http.log` for all three pairs: each pair has one
+`http-rerun/[<dir>/]run.X/<major>-<vector>/` with `http.log`, `loaded.json`,
+`engine.loaded` and `version.json`, the row's search references name that
+`http.log`, and a log outside the run directories names `run.X` on an `OUT=`
+line and, before the next one, says `serving PASS` and `extra PASS <pair>`. A
+rerun on disk that the digest list leaves out is refused.
+
 A record of more than one platform keeps each platform's matrix cells, the
 `matrix_extra` ones included, under `hnsw-matrix/results/<arch>/cell-.../`; a
 record of one platform keeps them at `hnsw-matrix/results/cell-.../`.
@@ -117,7 +126,11 @@ these that does not hold:
   deleted and no other module is mapped;
 - row matrix summaries equal their cells, and the cells and `matrix_extra`
   entries finished without failures on the release's engine, inside the
-  predeclared recall, latency and memory lines.
+  predeclared recall, latency and memory lines; a 1024-d cell has its `forced`
+  arm and a 1024-d activation its `upgraded_forced` and `written_forced` ones
+  (the 768-d cells run none);
+- on PostgreSQL 19, every GIN index of the inventories has a passing check
+  under its own name.
 
 `examined_nothing` lists checks that had nothing to look at. A mapping log in
 which the harness printed only the expected module names (no C library line)
@@ -276,7 +289,13 @@ Per run, in the pair's directory:
 A pair's modules are mapped from that pair's own bundle (`b0`, `b1`, `b2` on
 mac, in the order above; `<dir>\relocated\bundle` on windows), and a library
 the bundle ships outside `lib/postgresql` is a file of the release's PostgreSQL
-archive for the pair, which is among the platform's `assets/`.
+archive for the pair, which is among the platform's `assets/` and has the
+digest the pair's signed inventory names. The record that lists the library
+also gives the digest of the file it mapped, `"shipped": {"<path as listed>":
+"sha256:..."}`, which has to be the archive member's: in `<run>-loaded.json`,
+mac `modules.json` and the `modules` section of the windows report.
+`align.log` has no room for it and is held to the digests the pair's other
+records took.
 
 - `<run>-loaded.json`: `{"pid": <backend pid>, "mapped": [...], "loaded":
   {<module>: "sha256:..."}}`, measured in one backend of that run's own server.
@@ -319,11 +338,21 @@ worker drill:
 | `indexes`, `recovery`, `baseline`, `align` | `-loaded` |
 
 Each engine drill's own log (`database.log`, `exit.log`, `busy.log`,
-`archive.log`, `finish.log`, `contracts.log`, `grace.log`, and `pool.log` for
-the pool) names every engine it booted (`engine.loaded sha256:<executable>`)
-and every backend's lifetime peak (`backend <pid> peak <bytes>`), under the
-backend memory budget. `recovery.log` and `indexes.log` of the pair's
-directory are the `recovery` and `indexes` drills' own logs.
+`archive.log`, `finish.log`, `contracts.log`, `grace.log`, `pool.log` for the
+pool, and `audit-move-run.log` on 19) names every engine it booted
+(`engine.loaded sha256:<executable>`) and its backends' lifetime peaks, one
+line each:
+
+```
+backend <pid> peak <bytes> source PeakWorkingSet64 read at engine boot
+backend <pid> peak <bytes> source PeakWorkingSet64 read after the drill
+```
+
+Every reading is under the backend memory budget, and each log has at least one
+read after the drill. A lifetime peak only rises, so what is judged is a
+backend's reading after the drill, or its boot reading where the drill ended
+it. `recovery.log` and `indexes.log` of the pair's directory are the
+`recovery` and `indexes` drills' own logs.
 
 The pool drill's records are those of the `drills` run. A `-backend-rss.json`
 holds `"peak_source": "ri_lifetime_max_phys_footprint"` and `peak_bytes` under
@@ -360,7 +389,8 @@ Search and memory:
   `VmHWM` on linux from release 1.0.5) and ran with `"partition": "off"`, in mac
   `service.json` and the windows `service` section;
 - every case record of the mac `sql-search.json` strict-order and rebuilt modes
-  carries the `pid` of the backend that ran it, one per mode;
+  carries the `pid` of the backend that ran it, one per mode and no two modes
+  the same;
 - the mac `sql-search.json` strict-order cases carry twelve `latencies` in ms,
   held to 100 ms p50, 500 ms p95 and 1000 ms p99, and `peak_bytes` with
   `"peak_source": "ri_lifetime_max_phys_footprint"`;
@@ -403,8 +433,9 @@ and `missing passed`. `recovery.workers.unknown_after` is the
 `arm-unknown` report row after its run completed.
 
 Mac's cold restart is read from the pair's `cold-immediate.json` (the
-terminated connections and two answers after them) and `cold.log`'s `cold
-complete <pair>`; that run records no modules or engine of its own.
+terminated connections and two answers after them), `cold-service.json` (the
+engine it booted, as `<run>-service.json`) and `cold.log`'s `cold complete
+<pair>`; that run records no modules of its own.
 
 The windows `recovery.workers` section counts what happened while the unknown
 worker was blocked (`unknown_calls`, `unknown_writes`, both 0).
@@ -414,16 +445,26 @@ after its assertions, is its record.
 
 The clusters are initialised with data checksums, and the database record says
 so with collation `C`. GIN checks on PostgreSQL 19 cover every GIN index of the
-`nexus`, `postgres` and `template1` inventories, one `<name>|` row (or
-`<database>|<name>|`) each; any other line is a failed check.
+`nexus`, `postgres` and `template1` inventories, one `<name>|` row each for
+`nexus` and `<database>|<name>|` (windows) or `<database>:<name>|` (mac) for
+another database, the name as `regclass` prints it (`<schema>.<index>` outside
+`public`). The rows are matched to the inventories by name; any other line is a
+failed check.
+
+The three platforms' serving runs rank the same queries, so a native
+platform's ordered-result digest has to equal each linux platform's in the
+record.
 
 `not_checked` adds, for these layouts: that a result file a harness writes
 after its own assertions is taken as their pass record; that the server
-preloaded `pg_background`; that the statements a harness ran are not compared
-with linux's, except the sparse case's; and that the forced startup races, the
-cross-pair comparison of the generated schema and the requalification assertion
-cells are not checked. Any record from 1.0.5 on also says that the engine memory
-of the cohort runs is reported and not judged.
+preloaded `pg_background`; and that the statements a harness ran are not
+compared with linux's, except the sparse case's. It says that mac engine memory
+is the largest of the sampled sizes, that a windows backend a drill ended is
+judged at its boot reading, and, for a record with no linux platform, that the
+ordered results were compared with nothing. Every native record and any record
+from 1.0.5 on also says that the engine memory of the cohort runs is reported
+and not judged, and that the forced startup races, the cross-pair comparison of
+the generated schema and the requalification assertion cells are not checked.
 
 Another layout, including the T2 record references of v1.0.2, is refused. A
 record with no `evidence_sha256` list is refused.

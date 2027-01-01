@@ -184,7 +184,7 @@ def modules_log(pair: Pair) -> list[str]:
     require(bool(modules.get("mapped")), f"{relative} lists no mapped files of the probe's backend")
     paths, pids = pair.listing(relative, [*modules["paths"].values(), *modules["mapped"]])
     claims.own_backend(relative, claims.Measurement(probe_backend(pair), paths, pids), {})
-    pair.mapped(relative, paths, "postgres", list(pair.row.loaded))
+    pair.mapped(relative, paths, "postgres", list(pair.row.loaded), modules.get("shipped", {}))
     require(str(modules["worker"]) == "42", f"{relative}: the background worker did not answer")
     if pair.nineteen:
         require(modules["amcheck"].startswith("gin_index_check passed"), f"{relative} lacks gin_index_check passed")
@@ -375,15 +375,16 @@ def engine_loaded(pair: Pair) -> list[str]:
 
 def indexes(pair: Pair) -> list[str]:
     relative, record = report(pair, "indexes")
-    methods = [row[5] for row in index_rows(f"{relative} inventory", record["inventory"], "nexus")]
+    rows = index_rows(f"{relative} inventory", record["inventory"], "nexus")
+    methods = [row[5] for row in rows]
     claims.census(relative, methods)
     used = [relative]
     if pair.nineteen:  # gin_index_check exists from 19; probe.py records the flag false before it
         require(record["fixture_gin_check"] is True, f"{relative}: the fixture GIN check failed")
         others, backed = keyed(pair, "backup1.json")
-        inventoried = methods.count("gin") + sum(
-            row[5] == "gin" for database in ("postgres", "template1")
-            for row in index_rows(f"{others} {database}", backed["inventory"][database], database))
+        for database in ("postgres", "template1"):
+            rows += index_rows(f"{others} {database}", backed["inventory"][database], database)
+        inventoried = [(row[0], row[1], row[3]) for row in rows if row[5] == "gin"]
         claims.gin_checked(relative, record["gin_checked"], inventoried)
         used.append(others)
     fixture_plans(f"{relative} recovered", pair.json(relative)["recovery"]["recovered"])
@@ -460,9 +461,9 @@ def _run(name: str, log: str | None = None, *, boots: bool = True) -> Run:
 # drill's records are the plain ``drills`` run's. Windows has no worker drill.
 ENGINE_DRILLS = ("database", "exit", "busy", "archive", "finish", "contracts", "grace", "audit-move")
 PLAIN_DRILLS = ("indexes", "recovery", "baseline", "align")
-# The engine drills whose own log is in the pair's directory; it names each boot's engine and backend peaks.
-# audit-move's run log is not collected there.
-ENGINE_LOGS = {drill: f"{drill}.log" for drill in ENGINE_DRILLS if drill != "audit-move"}
+# Each engine drill's own log, which names every boot's engine and backend peaks. audit-move.log is the upgrade's
+# transcript; that drill's cluster logs to audit-move-run.log.
+ENGINE_LOGS = {drill: f"{drill}-run.log" if drill == "audit-move" else f"{drill}.log" for drill in ENGINE_DRILLS}
 
 
 def engine_log(name: str):
@@ -511,6 +512,7 @@ LAYOUT = Layout(
     listed=listed,
     executable=executable,
     bundle_tail=lambda pair: f"\\{pair.key}\\relocated\\bundle\\",
+    path_key=str.lower,
     probe=probe_backend,
     runs=RUNS,
     claims={

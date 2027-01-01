@@ -21,7 +21,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import hashlib
 import json
+import posixpath
 import re
 import tarfile
 from collections.abc import Callable, Sequence
@@ -44,9 +46,6 @@ NOT_CHECKED = (
     "native layouts: that the server preloaded pg_background is taken from the harness",
     "native layouts: the statements a harness ran are not compared with linux's, except the sparse case's",
     "native layouts: the pgaudit AUDIT lines of align.log and audit-move.log are claimed on linux only",
-    "the RDR-272 forced startup races are not checked",
-    "the cross-pair comparison of the generated schema is not checked",
-    "the RDR-272 requalification assertion cells (T2 70775, 70783) are not checked",
 )
 EXACT_STAGES = ("initial", "changed", "rebuilt")
 
@@ -61,10 +60,28 @@ class Listed(Protocol):
 
 
 @functools.lru_cache(maxsize=16)
-def _archive_names(archive: Path, digest: str) -> frozenset[str]:
-    """The files of a released PostgreSQL archive, lower-cased; ``digest`` keys the cache."""
+def _archive_files(archive: Path, digest: str) -> dict[str, str | None]:
+    """The files of a released PostgreSQL archive, lower-cased, each under ``bundle/bin`` or ``bundle/lib`` with its
+    digest (a link with its target's); ``digest`` keys the cache."""
+    found: dict[str, str | None] = {}
+    links: dict[str, str] = {}
     with tarfile.open(archive, "r:xz") as members:
-        return frozenset(name.removeprefix("./").lower() for name in members.getnames())
+        for member in members:  # in the archive's own order: an xz stream is not read backwards
+            name = member.name.removeprefix("./").lower()
+            found[name] = None
+            if member.issym():  # the target is relative to the link's directory
+                links[name] = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname.lower()))
+            elif member.islnk():  # the target is a member's name
+                links[name] = member.linkname.removeprefix("./").lower()
+            elif member.isfile() and name.startswith(("bundle/bin/", "bundle/lib/")):
+                found[name] = "sha256:" + hashlib.sha256(members.extractfile(member).read()).hexdigest()
+    for name in links:
+        target, seen = name, set()
+        while target in links and target not in seen:
+            seen.add(target)
+            target = links[target]
+        found[name] = found.get(target)
+    return found
 
 
 @dataclass
@@ -79,7 +96,10 @@ class Pair:
     layout: Layout
     ordered: str = ""
     assets: dict[str, str] = field(default_factory=dict)
+    signed: dict | None = None  # the row's signed inventory, where the pair has one
     backends: dict[str, object] = field(default_factory=dict)  # run -> the backend it measured
+    searched: dict[object, str] = field(default_factory=dict)  # backend -> the search session that ran in it
+    shipped: dict[str, object] = field(default_factory=dict)  # shipped library's path -> the digest a run recorded
 
     @property
     def key(self) -> str:
@@ -106,15 +126,17 @@ class Pair:
         """The digest of the engine executable this pair's runs have to be running."""
         return self.layout.executable(self.evidence.root, self.arch, self.assets)
 
-    def archive(self) -> frozenset[str]:
-        """The files of the release's PostgreSQL archive for this pair."""
+    def archive(self) -> dict[str, str | None]:
+        """The files of the release's PostgreSQL archive for this pair, as its signed inventory names it."""
         full, vector = self.row.version, self.row.vector
         name = f"nexus-pg-{self.arch}-pg{full}-vector{vector}-pgbg2.0.5.txz"
         archive = self.evidence.root / self.arch / "assets" / name
         digest = "sha256:" + files.sha(archive) if archive.is_file() else None
         require(digest is not None and digest == self.assets.get(name),
                 f"the PostgreSQL archive {name} is missing or not the release's")
-        return _archive_names(archive, digest)
+        require(self.signed is None or self.signed.get("digest") == digest,
+                f"the PostgreSQL archive {name} is not the one the signed inventory names")
+        return _archive_files(archive, digest)
 
     def json(self, relative: str):
         return json.loads(self.read(relative), object_pairs_hook=_unique)
@@ -148,14 +170,18 @@ class Pair:
                 pids.add(found[1])
         return tuple(paths), frozenset(pids)
 
-    def mapped(self, where: str, paths: Sequence[str], anchor: str, required: Sequence[str]) -> str:
-        """Hold a listing to the mapping predicate; the bundle is where ``anchor`` is mapped from. Returns it."""
+    def mapped(self, where: str, paths: Sequence[str], anchor: str, required: Sequence[str],
+               recorded: object) -> str:
+        """Hold a listing to the mapping predicate; the bundle is where ``anchor`` is mapped from. Returns it.
+        ``recorded`` is the record's ``shipped``: a listed path -> the digest of that file."""
         rules = self.layout.rules
         bundle = claims.bundle_of(where, paths, rules, anchor)
         claims.pair_bundle(where, bundle, self.layout.bundle_tail(self))
+        taken = {self.layout.path_key(path): digest for path, digest in dict(recorded).items()}
+        self.shipped.update(taken)
         for path in paths:
             if rules.name(path) not in self.row.loaded and rules.ships(path, bundle):
-                claims.shipped(where, path, bundle, self.archive())
+                claims.shipped(where, path, bundle, self.archive(), taken.get(path))
         unexamined: list[str] = []
         seen = claims.mapped_modules(where, paths, bundle, rules, set(self.row.loaded), unexamined)
         self.row.examined_nothing.extend(f"{self.row.label} {line}" for line in unexamined)
@@ -187,6 +213,7 @@ class Layout:
     # (evidence root, arch, release assets) -> the digest of the executable an engine boot has to run
     executable: Callable[[Path, str, dict[str, str]], str]
     bundle_tail: Callable[[Pair], str]  # how the path of this pair's own bundle directory ends
+    path_key: Callable[[str], str]  # a path as a record wrote it -> the path as ``listed`` returns it
     probe: Callable[[Pair], object]  # the backend the probe measured
     runs: dict[str, Run]
     claims: dict[str, tuple[tuple[str | None, Check], ...]]  # claim name -> (run, check), None for no run
@@ -202,7 +229,7 @@ def own_record(run: str) -> Callable[[Pair], None]:
         claims.own_backend(relative, measured, pair.backends)
         pair.backends[run] = measured.pid
         claims.loaded_digests(relative, record.get("loaded", {}), pair.row.loaded)
-        pair.mapped(relative, paths, "postgres", list(pair.row.loaded))
+        pair.mapped(relative, paths, "postgres", list(pair.row.loaded), record.get("shipped", {}))
     return check
 
 
@@ -249,7 +276,8 @@ def align_log(pair: Pair) -> list[str]:
         else:
             require(not found.strip() or found == line or claims.SESSION.match(found) is not None,
                     f"{relative}: not a trial, a mapped file or the module's digest: {found[:120]!r}")
-    bundle = pair.mapped(relative, paths, "pg_background", ["pg_background"])
+    # align.log has no room for a shipped library's digest; it holds to those the pair's other records took
+    bundle = pair.mapped(relative, paths, "pg_background", ["pg_background"], pair.shipped)
     claims.worker_in_each_backend(relative, claims.sessions(text, pair.layout.listed),
                                   bundle + pair.layout.rules.module("pg_background"))
     require(line in text.splitlines(), f"{relative} lacks the recorded pg_background digest")

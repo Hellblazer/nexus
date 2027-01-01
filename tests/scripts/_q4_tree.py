@@ -104,6 +104,7 @@ class Tree:
     def __init__(self, root: Path, platforms: tuple[str, ...] = (ARCH,)) -> None:
         self.root = root
         self.platforms = platforms
+        self.rerun: dict[tuple[str, str], str] = {}  # (platform, pair) -> the directory of its serving rerun
         self.manifest = root / "record" / "manifest.json"
         self.approval = root / "record" / "approval.json"
         self.manifest.parent.mkdir(parents=True)
@@ -163,6 +164,8 @@ class Tree:
 
     def rel(self, pair: str, stage: str, name: str, arch: str = ARCH) -> str:
         """``pair`` is the short form, ``stage`` as in ``AREAS``."""
+        if name == "http.log" and (arch, pair) in self.rerun:
+            return f"{self.rerun[arch, pair]}/{name}"
         stage = "repeat" if stage == "exit" and pair == "17/1.0.0" else stage
         name = "repeat.log" if name == "exit.log" and pair == "17/1.0.0" else name
         if stage == "":

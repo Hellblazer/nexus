@@ -121,7 +121,7 @@ def modules_log(pair: Pair) -> list[str]:
     record = pair.json(relative)
     paths, pids = pair.listing(relative, record["mapped"])
     claims.own_backend(relative, claims.Measurement(probe_backend(pair), paths, pids), {})
-    pair.mapped(relative, paths, "postgres", list(pair.row.loaded))
+    pair.mapped(relative, paths, "postgres", list(pair.row.loaded), record.get("shipped", {}))
     if pair.nineteen:
         require("gin_index_check passed" in record["result"], f"{relative} lacks gin_index_check passed")
     versions = pair.own("database.txt")
@@ -214,7 +214,7 @@ def supplement(pair: Pair) -> list[str]:
                 for mode in MODES for case in CASES}
     claims.recall_over_queries(relative, cases_of, list(cases_of))
     claims.case_backends(relative, {f"rebuilt-{mode}": [record[f"rebuilt-{mode}"][case].get("pid") for case in CASES]
-                                    for mode in MODES})
+                                    for mode in MODES}, pair.searched)
     for mode in MODES:
         found = record[f"rebuilt-{mode}"]["sparse"]
         claims.sparse_statements(f"{relative} rebuilt-{mode} sparse", found.get("statements"))
@@ -251,7 +251,8 @@ def indexes(pair: Pair) -> list[str]:
     used = [census, rows_file, gin]
     if pair.nineteen:  # every GIN index of the three databases' inventories
         checked = pair.own("migrated-gin.txt")
-        inventoried = sum(row[5] == "gin" for name in DATABASES for row in index_rows(pair, name))
+        inventoried = [(row[0], row[1], row[3]) for name in DATABASES for row in index_rows(pair, name)
+                       if row[5] == "gin"]
         claims.gin_checked(checked, pair.clean(checked).splitlines(), inventoried)
         used += [checked, pair.own("postgres.tsv"), pair.own("template1.tsv")]
     return used
@@ -272,7 +273,8 @@ def cases(pair: Pair) -> list[str]:
             claims.backend_peak(where, found.get("peak_bytes"), found.get("peak_source"), pair.arch)
     claims.case_backends(relative, {
         f"{stage}-strict_order": [record[f"{stage}-strict_order"][case].get("pid")
-                                  for case in ("all", "filtered", "empty")] for stage in EXACT_STAGES})
+                                  for case in ("all", "filtered", "empty")] for stage in EXACT_STAGES},
+        pair.searched)
     exact = [pair.own(f"{stage}.exact") for stage in EXACT_STAGES]
     require(pair.read(exact[1]) == pair.read(exact[2]), f"{exact[2]} differs from the results before the reindex")
     return [relative, *exact]
@@ -315,14 +317,15 @@ def executable(root: Path, arch: str, assets: dict[str, str]) -> str:
 
 
 def cold_restart(pair: Pair) -> list[str]:
-    """``cold.py`` served a stopped copy of the cluster; it records no modules or engine of its own."""
+    """``cold.py`` served a stopped copy of the cluster; it records the engine it booted, and no modules."""
+    booted_run("cold")(pair)
     relative = pair.own("cold-immediate.json")
     record = pair.json(relative)
     results = record["results"]
     claims.cold_restart(relative, record["terminated"], [result["status"] for result in results],
                         results[-1]["body"])
     completed(pair, "cold", pair.top("cold.log"))
-    return [relative]
+    return [relative, pair.own("cold-service.json")]
 
 
 def run_log(name: str):
@@ -377,6 +380,7 @@ LAYOUT = Layout(
     listed=listed,
     executable=executable,
     bundle_tail=lambda pair: f"/b{pg.PAIRS.index(pair.name)}/bundle/",  # common.py's b0, b1, b2
+    path_key=lambda path: path,
     probe=probe_backend,
     runs=RUNS,
     claims={

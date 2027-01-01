@@ -234,14 +234,40 @@ def test_an_index_inventory_is_of_one_database_valid_and_without_bpchar():
         refused(lambda: claims.indexes_sound("x", rows, "nexus"), said)
 
 
-def test_the_census_and_the_gin_count():
+def test_the_census():
     claims.census("x", ["btree", "gin", "hnsw"])
     refused(lambda: claims.census("x", ["btree", "hnsw"]), "lacks the gin census")
-    claims.gin_checked("x", ["a|", "", "nexus|b|"], 2)
-    refused(lambda: claims.gin_checked("x", ["a|", "a|"], 2), "1 of 2 GIN indexes checked")
-    refused(lambda: claims.gin_checked("x", [], 0), "0 of 0")
-    for line in ("a", "a|f", "ERROR:  index a is corrupt|", "a b|"):
-        refused(lambda: claims.gin_checked("x", ["a|", line], 2), "not a passing index check")
+
+
+# linux and mac name nexus's indexes bare or by schema, windows by database first, mac the other databases with ':'
+INVENTORY = (("nexus", "public", "a"), ("nexus", "t1", "b"), ("postgres", "public", "c"), ("template1", "x", "d"))
+
+
+@pytest.mark.parametrize("lines", [
+    ["a|", "", "t1.b|", "postgres:c|", "template1:x.d|"],
+    ["nexus|a|", "nexus|t1.b|", "postgres|c|", "template1|x.d|"],
+])
+def test_every_gin_index_of_the_inventory_is_checked_by_name(lines):
+    claims.gin_checked("x", lines, INVENTORY)
+    claims.gin_checked("x", [*lines, lines[-1]], INVENTORY)
+
+
+@pytest.mark.parametrize(("lines", "said"), [
+    (["a|", "t1.b|", "postgres:c|"], "3 of 4 GIN indexes checked; unchecked: template1 x.d"),
+    (["a|", "t1.b|", "postgres:c|", "template1:x.e|"], "unchecked: template1 x.d; not in the inventory: template1 x.e"),
+    # the right count, and one index checked under another database
+    (["a|", "t1.b|", "c|", "template1:x.d|"], "unchecked: postgres c; not in the inventory: nexus c"),
+    (["a|", "b|", "postgres:c|", "template1:x.d|"], "unchecked: nexus t1.b; not in the inventory: nexus b"),
+    (["a|", "t1.b|", "postgres:c|", "template1:x.d|", "z|"], "not in the inventory: nexus z"),
+])
+def test_a_gin_check_of_another_name_does_not_count(lines, said):
+    refused(lambda: claims.gin_checked("x", lines, INVENTORY), said)
+
+
+def test_a_gin_check_that_printed_anything_else_failed():
+    refused(lambda: claims.gin_checked("x", [], []), "0 of 0")
+    for line in ("a", "a|f", "ERROR:  index a is corrupt|", "a b|", "p:|", ":a|"):
+        refused(lambda: claims.gin_checked("x", ["a|", line], INVENTORY[:1]), "not a passing index check")
 
 
 def test_the_unknown_worker_blocks_and_then_writes_four_rows():
@@ -291,21 +317,37 @@ def test_worker_pids_are_a_hundred_matches():
 def test_a_pair_maps_its_own_bundle_and_only_shipped_libraries():
     claims.pair_bundle("x", "/h/b1/bundle/", "/b1/bundle/")
     refused(lambda: claims.pair_bundle("x", "/h/b0/bundle/", "/b1/bundle/"), "maps another pair's bundle")
-    members = frozenset({"bundle/lib/libpq.dylib", "bundle/bin/vcruntime140.dll"})
-    claims.shipped("x", "/h/bundle/lib/libpq.dylib", "/h/bundle/", members)
-    claims.shipped("x", r"C:\h\bundle\bin\VCRUNTIME140.dll", "C:\\h\\bundle\\", members)
-    refused(lambda: claims.shipped("x", "/h/bundle/lib/evil.dylib", "/h/bundle/", members), "not in its archive")
+    members = {"bundle/lib/libpq.dylib": "sha256:p", "bundle/bin/vcruntime140.dll": "sha256:v"}
+    claims.shipped("x", "/h/bundle/lib/libpq.dylib", "/h/bundle/", members, "sha256:p")
+    claims.shipped("x", r"C:\h\bundle\bin\VCRUNTIME140.dll", "C:\\h\\bundle\\", members, "sha256:v")
+    refused(lambda: claims.shipped("x", "/h/bundle/lib/evil.dylib", "/h/bundle/", members, "sha256:p"),
+            "not in its archive")
+    refused(lambda: claims.shipped("x", "/h/bundle/lib/libpq.dylib", "/h/bundle/", members, None),
+            "no digest of /h/bundle/lib/libpq.dylib was recorded")
+    refused(lambda: claims.shipped("x", "/h/bundle/lib/libpq.dylib", "/h/bundle/", members, "sha256:v"),
+            "is not the archive's file")
 
 
 def test_a_drill_log_names_each_engine_and_backend_peak():
     engine, arch = "sha256:e", "windows-x64"
-    good = "engine.loaded sha256:e\nbackend 1 peak 5\nbackend 2 peak 6\n"
+    source = " source PeakWorkingSet64"
+    boot, after = f"{source} read at engine boot", f"{source} read after the drill"
+    booted = f"engine.loaded sha256:e\nmemory read at engine boot\nbackend 1 peak 5{boot}\n"
+    good = booted + f"memory read after the drill\nbackend 2 peak 6{after}\n"  # backend 1 was ended by the drill
     claims.engine_log("x", good, engine, arch)
-    for text, said in (("backend 1 peak 5\n", "names no engine.loaded"),
+    for text, said in ((f"backend 1 peak 5{after}\n", "names no engine.loaded"),
                        (good + "engine.loaded sha256:f\n", "booted another engine"),
                        ("engine.loaded sha256:e\n", "records no backend peak"),
+                       (booted, "records no backend peak read after the drill"),
                        (good + "backend 3 peak\n", "not a backend peak line"),
-                       (good + f"backend 3 peak {600 * 1024**2}\n", "over the memory budget")):
+                       (good + "backend 3 peak 5\n", "not a backend peak line"),
+                       (good + f"backend 3 peak 5{source}\n", "not a backend peak line"),
+                       (good + "backend 3 peak 5 read after the drill\n", "not a backend peak line"),
+                       (good + f"backend 3 peak 5{source} read at noon\n", "not a backend peak line"),
+                       (good + "backend 3 peak 5 source WorkingSet64 read after the drill\n",
+                        "not the lifetime peak PeakWorkingSet64"),
+                       (good + f"backend 3 peak {600 * 1024**2}{after}\n", "over the memory budget"),
+                       (good + f"backend 3 peak {600 * 1024**2}{boot}\n", "over the memory budget")):
         refused(lambda: claims.engine_log("x", text, engine, arch), said)
 
 
@@ -361,6 +403,33 @@ def test_each_search_session_names_one_backend_of_its_own():
     for pids in ([], [None], [0], [True], [1, 2]):
         refused(lambda: claims.case_backends("x", {"a": pids}), "name no one backend")
     refused(lambda: claims.case_backends("x", {"a": [1], "b": [1]}), "a and b name one backend")
+
+
+def test_a_search_session_keeps_its_backend_from_one_claim_to_the_next():
+    owners: dict = {}
+    claims.case_backends("x", {"a": [1], "b": [2]}, owners)
+    claims.case_backends("y", {"b": [2], "c": [3]}, owners)
+    refused(lambda: claims.case_backends("y", {"d": [1]}, owners), "y: a and d name one backend")
+    refused(lambda: claims.case_backends("y", {"a": [4]}, owners), "y: a names another backend than it did before")
+
+
+def test_a_1024_d_cell_runs_its_forced_arms():
+    def cell(*arms: str) -> dict:
+        return {"boots": {"load": {"version": {"embedding_models": ["voyage-context-3"]}}},
+                **dict.fromkeys(arms, {})}
+
+    claims.forced_arms("x", cell("default", "forced"))
+    claims.forced_arms("x", cell("upgraded_default", "upgraded_forced", "written_forced"))
+    claims.forced_arms("x", {"boots": {"load": {}}, "default": {}})  # a 768-d cell has none to run
+    refused(lambda: claims.forced_arms("x", cell("default")), "x ran no forced arm")
+    refused(lambda: claims.forced_arms("x", cell("upgraded_default", "written_forced")), "no upgraded_forced arm")
+    refused(lambda: claims.forced_arms("x", cell("upgraded_default", "upgraded_forced")), "no written_forced arm")
+
+
+def test_a_platforms_ordered_results_are_the_linux_ones():
+    claims.ordered_results("x", "a" * 64, "linux-arm64", "a" * 64)
+    refused(lambda: claims.ordered_results("x", "b" * 64, "linux-arm64", "a" * 64),
+            "x: the ordered results differ from linux-arm64's")
 
 
 def test_each_sibling_replay_printed_its_own_match():

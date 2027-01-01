@@ -346,6 +346,7 @@ def check_cell(where: str, cell: dict, engine: str, predeclared: frozenset[str],
                     and all(s["ms"][p] < bound for p, bound in zip(("p50", "p95", "p99"), LATENCY_MS))
                     and (s["hnsw_scan_total"] > 0 or not s["unfiltered"]),
                     f"{where} {arm}/{name} is outside its predeclared budget")
+    claims.forced_arms(where, cell)
     for arm in (a for a in FORCED_ARMS if a in cell):
         if claims.full_set(release, arch):
             claims.same_scopes(f"{where} {arm}", cell[arm]["scopes"])

@@ -39,6 +39,8 @@ SCOPES = frozenset({"u_L1", "u_L2", "u_multi", "f10_L1", "f1_L1", "f01_L1", "f10
                     "pc_u_multi", "pc_f1_multi"})
 # The matrix cells a platform carries beside its three pairs': the 1024-d one and the two in-place activations.
 EXTRA_KINDS = ("1024-d", "1024-d activation", "768-d activation")
+# The forced search arms each kind of cell runs. The 768-d cells, the pairs' own included, run none.
+FORCED = {"1024-d": ("forced",), "1024-d activation": ("upgraded_forced", "written_forced")}
 SYSTEM_LIBRARIES = ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")
 MAC_SYSTEM = ("/usr/lib/", "/usr/share/", "/System/Library/", "/private/var/db/", "/Library/Preferences/Logging/")
 # The line a signed background worker trial prints: the backend's pid, the trial's number, 42 back from the worker.
@@ -164,10 +166,13 @@ def pair_bundle(where: str, bundle: str, tail: str) -> None:
     require(bundle.endswith(tail), f"{where} maps another pair's bundle: {bundle} is not under {tail}")
 
 
-def shipped(where: str, path: str, bundle: str, members: Collection[str]) -> None:
-    """A library the bundle carries beside its PostgreSQL modules is a file of the released archive."""
-    member = "bundle/" + path[len(bundle):].replace("\\", "/")
-    require(member.lower() in members, f"{where}: {path} is mapped from the bundle and is not in its archive")
+def shipped(where: str, path: str, bundle: str, members: Mapping[str, str | None], recorded: object) -> None:
+    """A library the bundle carries beside its PostgreSQL modules is the released archive's file: ``recorded`` is the
+    digest the run took of the file it mapped. ``members``: the archive's files, lower-cased path -> digest."""
+    member = ("bundle/" + path[len(bundle):].replace("\\", "/")).lower()
+    require(member in members, f"{where}: {path} is mapped from the bundle and is not in its archive")
+    require(recorded is not None, f"{where}: no digest of {path} was recorded")
+    require(recorded == members[member], f"{where}: {path} is not the archive's file")
 
 
 # -- module digests, engine and release -------------------------------------------------------------------------
@@ -204,9 +209,15 @@ def booted(where: str, boot: Boot, engine: str, release: str) -> None:
     require(type(boot.pid) is int and boot.pid > 0, f"{where} records no booted engine process")
 
 
+PEAK_LINE = re.compile(r"backend \d+ peak (\d+) source (\S+) read (?:at engine boot|after the drill)")
+
+
 def engine_log(where: str, text: str, engine: str, arch: str) -> None:
-    """A log that names every engine its run booted (``engine.loaded <digest>``) and every backend's lifetime peak
-    (``backend <pid> peak <bytes>``), the peak read from the platform's own source."""
+    """A log that names every engine its run booted (``engine.loaded <digest>``) and its backends' lifetime peaks:
+    ``backend <pid> peak <bytes> source <source> read at engine boot`` or ``... read after the drill``. A lifetime
+    peak only rises, so a backend's last reading is its peak, and holding every reading to the line judges that one:
+    the reading after the drill, or the boot one of a backend the drill ended. Some backend has to have been read
+    after the drill, or nothing covers the drill's work."""
     lines = text.splitlines()
     loaded = [line.removeprefix("engine.loaded ") for line in lines if line.startswith("engine.loaded ")]
     require(bool(loaded), f"{where} names no engine.loaded")
@@ -215,9 +226,11 @@ def engine_log(where: str, text: str, engine: str, arch: str) -> None:
     peaks = [line for line in lines if line.startswith("backend ")]
     require(bool(peaks), f"{where} records no backend peak")
     for line in peaks:
-        found = re.fullmatch(r"backend \d+ peak (\d+)", line)
-        require(found is not None, f"{where}: not a backend peak line: {line[:120]!r}")
-        backend_peak(where, int(found[1]), PEAK_SOURCE[arch], arch)
+        found = PEAK_LINE.fullmatch(line)
+        require(found is not None, f"{where}: not a backend peak line: {line[:160]!r}")
+        backend_peak(where, int(found[1]), found[2], arch)
+    require(any(line.endswith(" read after the drill") for line in peaks),
+            f"{where} records no backend peak read after the drill")
 
 
 def engine_peak_source(where: str, source: object, arch: str) -> None:
@@ -228,6 +241,11 @@ def engine_peak_source(where: str, source: object, arch: str) -> None:
 def partition_off(where: str, value: object) -> None:
     """The serving run whose ordered results are compared with linux's ran without the partitioned search."""
     require(value == "off", f"{where}: NX_SEARCH_PARTITION is {value!r}, not 'off'")
+
+
+def ordered_results(where: str, found: str, against: str, expected: str) -> None:
+    """The serving run ranked as linux's did: one digest over the same queries."""
+    require(found == expected, f"{where}: the ordered results differ from {against}'s")
 
 
 # -- per-run identity -------------------------------------------------------------------------------------------
@@ -289,12 +307,16 @@ class Recall:
     recall: object
 
 
-def case_backends(where: str, sessions: Mapping[str, Sequence[object]]) -> None:
-    """Each session of search cases ran in one backend of its own, which every one of its records names."""
-    owner: dict[object, str] = {}
+def case_backends(where: str, sessions: Mapping[str, Sequence[object]],
+                  owners: dict[object, str] | None = None) -> None:
+    """Each session of search cases ran in one backend of its own, which every one of its records names.
+    ``owners`` (backend -> session) carries that from one claim of a pair to the next."""
+    owner = {} if owners is None else owners
     for session, pids in sessions.items():
         require(all(type(pid) is int and pid > 0 for pid in pids) and len(set(pids)) == 1,
                 f"{where} {session}: the cases name no one backend")
+        require(all(pid == pids[0] for pid, name in owner.items() if name == session),
+                f"{where}: {session} names another backend than it did before")
         other = owner.setdefault(pids[0], session)
         require(other == session, f"{where}: {other} and {session} name one backend")
 
@@ -341,6 +363,11 @@ def cell_kind(cell: Mapping) -> str | None:
     if "upgraded_default" in cell:
         return "1024-d activation" if stub else "768-d activation"
     return "1024-d" if stub else None
+
+
+def forced_arms(where: str, cell: Mapping) -> None:
+    for arm in FORCED.get(cell_kind(cell), ()):
+        require(arm in cell, f"{where} ran no {arm} arm")
 
 
 def extra_kinds(where: str, found: Collection[str | None]) -> None:
@@ -493,18 +520,29 @@ def census(where: str, methods: Collection[str]) -> None:
         require(method in methods, f"{where} lacks the {method} census")
 
 
-# A passing ``gin_index_check``: the index's name, or database|name, and an empty result after it.
-GIN_CHECKED = re.compile(r"[^\s|]+(?:\|[^\s|]+)?\|")
+# A passing ``gin_index_check``: the index's name and an empty result after it. An index of another database than
+# nexus has that name first, separated by ``|`` (windows) or ``:`` (mac).
+GIN_CHECKED = re.compile(r"(?:([^\s|:]+)[|:])?([^\s|:]+)\|")
 
 
-def gin_checked(where: str, lines: Iterable[str], expected: int) -> None:
-    """``lines`` are the checks' result rows in the ``name|`` shape; any other non-blank line is a check that
-    failed, and every GIN index has its own."""
-    found = [line for line in lines if line.strip()]
-    for line in found:
-        require(GIN_CHECKED.fullmatch(line) is not None, f"{where}: not a passing index check: {line[:120]!r}")
-    require(expected > 0 and len(set(found)) == expected,
-            f"{where}: {len(set(found))} of {expected} GIN indexes checked")
+def gin_checked(where: str, lines: Iterable[str], inventoried: Iterable[tuple[str, str, str]]) -> None:
+    """Every GIN index of the inventories (database, schema, index) has its own passing check, matched by name:
+    ``lines`` are the checks' result rows, the name as ``regclass`` prints it, with its schema outside ``public``.
+    Any other non-blank line is a check that failed."""
+    expected = {(database, index if schema == "public" else f"{schema}.{index}")
+                for database, schema, index in inventoried}
+    found: set[tuple[str, str]] = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        match = GIN_CHECKED.fullmatch(line)
+        require(match is not None, f"{where}: not a passing index check: {line[:120]!r}")
+        found.add((match[1] or "nexus", match[2]))
+    wrong = [f"{what}: {', '.join(' '.join(index) for index in sorted(indexes))}"
+             for what, indexes in (("unchecked", expected - found), ("not in the inventory", found - expected))
+             if indexes]
+    require(bool(expected) and not wrong,
+            "; ".join([f"{where}: {len(expected & found)} of {len(expected)} GIN indexes checked", *wrong]))
 
 
 def cold_restart(where: str, terminated: object, statuses: Sequence[object], body: str) -> None:

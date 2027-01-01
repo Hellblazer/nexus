@@ -11,3 +11,6 @@ engine-service-v1.0.1
 engine-service-v1.0.2
 # Successor of v1.0.4, cut from develop carrying nexus-qouqu.1.18, .1.19 and .1.20. Listing it authorizes no tag.
 engine-service-v1.0.5
+# The engine fix for the v1.0.5 qualification findings (Sam, 2026-12-31; T2 72324). v1.0.5 stays a held draft.
+# Listing it authorizes no tag.
+engine-service-v1.0.6
