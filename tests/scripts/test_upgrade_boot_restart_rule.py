@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Leg B counts index builds from the engine log (Sam, 2027-01-01; nexus-hnpy4).
+
+T2 ``nexus/sam-ruling-v107-real-restart-fix-and-legb-log-count-2027-01-01``: "leg B counts index builds from the engine
+log (pci_build_start / pci_ddl_failed) per collection, and fails when any collection's index is built more than once or
+when no id-family index is built before idle." The two reds it answers passed the progress-view rule: qwent-amp-2
+(verdict ``under-ceiling``, ``resume_ok`` true, ``built_twice`` empty) built bootw-g's name index twice, the first ended
+by the chunks swap with 57P01; B.json ended with no id-family index. The log lines below are qwent's, trimmed to the
+fields the count reads.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests._module_seam import setattr_in
+
+_REPO = Path(__file__).parent.parent.parent
+_SCRIPT = _REPO / "scripts" / "upgrade_boot_writes.py"
+
+spec = importlib.util.spec_from_file_location("upgrade_boot_writes_restart_rule_under_test", _SCRIPT)
+_mod = importlib.util.module_from_spec(spec)
+sys.modules["upgrade_boot_writes_restart_rule_under_test"] = _mod
+spec.loader.exec_module(_mod)
+
+_PREFIX = "2027-01-01 20:53:42,478 INFO  [pci-reconcile-ddl] d.n.service.vectors.PciReconciler [cid=- tenant=- session=-] - "
+
+
+def _start(letter: str, index: str, by_id: bool) -> str:
+    return (f"{_PREFIX}event=pci_build_start leaf=nexus.chunks_m0a90d9bc_t_37a8eec1ce19687d index={index} "
+            f"collection=knowledge__bootw-{letter}__bge-base-en-v15-768__v1 by_id={str(by_id).lower()} gate2={str(by_id).lower()}\n")
+
+
+def _failed(index: str) -> str:
+    return (f"{_PREFIX}event=pci_ddl_failed op=build index={index} leaf=nexus.chunks_m0a90d9bc_t_37a8eec1ce19687d "
+            f'sqlstate=57P01 cause="FATAL: terminating connection due to administrator command"\n')
+
+
+_NAME = {"a": "pci_212c", "b": "pci_a54d", "c": "pci_6dfc", "d": "pci_446a", "e": "pci_0202", "f": "pci_6cbc",
+         "g": "pci_310f"}
+_ID = {"a": "pci_825d", "b": "pci_328e", "c": "pci_0d2c", "d": "pci_504c", "e": "pci_5e0a", "f": "pci_df0d",
+       "g": "pci_9ba1"}
+
+#: qwent-fix2-1, green: a-c built in the name family before gate 2 and in the id family after it, d-g id only.
+_HEALTHY = ([_start(x, _NAME[x], False) for x in "abc"] + [_start(x, _ID[x], True) for x in "abcdefg"])
+#: qwent-amp-2 as the engine logged it, over both boots: g's name build ended (57P01) and started again 10 min later.
+_AMP2 = ([_start(x, _NAME[x], False) for x in "abcdefg"] + [_failed(_NAME["g"]), _start("g", _NAME["g"], False)])
+#: B.json: name builds only; gate 2 never opened before idle.
+_NO_ID = [_start(x, _NAME[x], False) for x in "abcdefg"]
+
+
+def test_a_healthy_leg_b_builds_each_family_once_and_passes() -> None:
+    got = _mod.count_builds(_HEALTHY)
+    assert got["ok"], got["why"]
+    assert got["id_family_builds"] == 7 and got["built_more_than_once"] == []
+    assert got["collections"]["knowledge__bootw-a__bge-base-en-v15-768__v1"] == {
+        "builds": 2, "by_name": 1, "by_id": 1, "ddl_failed": 0, "indexes": [_NAME["a"], _ID["a"]]}
+
+
+def test_the_qwent_amp_2_shape_is_a_name_index_built_twice() -> None:
+    got = _mod.count_builds(_AMP2 + [_start(x, _ID[x], True) for x in "abcdefg"])
+    g = "knowledge__bootw-g__bge-base-en-v15-768__v1"
+    assert not got["ok"] and got["built_more_than_once"] == [g]
+    assert got["collections"][g]["by_name"] == 2 and got["collections"][g]["ddl_failed"] == 1
+    assert "built more than once" in got["why"][0] and _NAME["g"] in got["why"][0]
+
+
+def test_the_b_json_shape_is_no_id_family_build() -> None:
+    got = _mod.count_builds(_NO_ID)
+    assert not got["ok"] and got["id_family_builds"] == 0 and got["built_more_than_once"] == []
+    assert got["why"] == ["no id-family index was built before idle (engine log: no pci_build_start by_id=true)"]
+
+
+def test_with_pg_down_an_in_flight_index_may_start_once_more_and_no_more() -> None:
+    once = _HEALTHY + [_start("c", _NAME["c"], False)]
+    assert _mod.count_builds(once, [_NAME["c"]])["ok"]
+    assert not _mod.count_builds(once)["ok"]                      # PG kept up: the same shape is a rebuild
+    twice = once + [_start("c", _NAME["c"], False)]
+    assert _mod.count_builds(twice, [_NAME["c"]])["built_more_than_once"] == ["knowledge__bootw-c__bge-base-en-v15-768__v1"]
+    # the allowance is for that family only: a second id build of c is still a rebuild
+    assert not _mod.count_builds(_HEALTHY + [_start("c", _ID["c"], True)], [_NAME["c"]])["ok"]
+
+
+def _leg_b(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, upgrade_lines: list[str], resume_lines: list[str],
+           mode: str = "graceful") -> tuple[int, dict]:
+    """``main`` on a restart leg with the real ``boot_new`` and ``measure_boot`` stubbed: both boots' progress view says
+    the resume was clean (the qwent-amp-2 report), so only the engine log's lines differ between cases."""
+    jar = tmp_path / "nexus-service.jar"
+    jar.write_bytes(b"x")
+    first = [{"index": _NAME[x], "pid": 10 + i, "left_progress": True} for i, x in enumerate("ab")] + [
+        {"index": _NAME["c"], "pid": 12, "left_progress": False}]
+
+    def measure(_inst, _a, _env, label: str, _base: str) -> dict:  # noqa: ANN001
+        if label == "upgrade":
+            return {"label": "upgrade", "reached_ready": True, "restarted_mid_queue_s": 40.0, "restart_lsn": "0/10",
+                    "pci_builds": first, "index_backends_after_stop": [{"pid": 12}],
+                    "phases": {"migrate": {"wal_bytes": 3}, "ready": {"wal_bytes": 4}},
+                    "_build_log_lines": upgrade_lines}
+        return {"label": label, "reached_ready": True, "pci_builds": [{"index": _NAME["c"], "pid": 12, "left_progress": True}],
+                "_adopted_lines": [f"event=pci_anchor_adopted index={_NAME['c']}"],
+                "phases": {"migrate": {"wal_bytes": 3}, "ready": {"wal_bytes": 4}}, "_build_log_lines": resume_lines}
+
+    def build_old_state(_inst, a, *_r) -> None:  # noqa: ANN001
+        a._before = {}  # noqa: SLF001 - the real one records the indexes before the upgrade
+
+    monkeypatch.setattr(_mod, "build_old_state", build_old_state)
+    monkeypatch.setattr(_mod, "refresh_old_bundle", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod, "measure_boot", measure)
+    monkeypatch.setattr(_mod, "jar_identity", lambda _j: "sha")
+    setattr_in(monkeypatch, _mod, "subprocess.run", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod.Install, "pgdata", property(lambda self: tmp_path / "pgdata"))
+    monkeypatch.setattr(_mod.Install, "checkpoint_lsn", lambda self: "0/1")
+    out = tmp_path / "report.json"
+    rc = _mod.main(["--restart-mid-queue", "3", "--restart-mode", mode, "--new-jar", str(jar),
+                    "--work", str(tmp_path / "work"), "--json", str(out)])
+    return rc, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_leg_b_fails_the_qwent_amp_2_log_that_the_progress_view_passed(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    upgrade, resume = _AMP2[:3], _AMP2[3:] + [_start(x, _ID[x], True) for x in "abcdefg"]
+    rc, report = _leg_b(monkeypatch, tmp_path, upgrade, resume)
+    assert report["resume"]["resume_ok"] is True            # the old rule passed it
+    assert rc == 1 and report["verdict"] == "log-count-red"
+    assert report["log_builds"]["built_more_than_once"] == ["knowledge__bootw-g__bge-base-en-v15-768__v1"]
+    assert "built more than once" in report["error"]
+
+
+def test_leg_b_fails_the_b_json_log_with_no_id_family_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rc, report = _leg_b(monkeypatch, tmp_path, _NO_ID[:3], _NO_ID[3:])
+    assert report["resume"]["resume_ok"] is True
+    assert rc == 1 and report["verdict"] == "log-count-red" and "no id-family index" in report["error"]
+
+
+def test_leg_b_passes_a_healthy_log_and_reports_the_count(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rc, report = _leg_b(monkeypatch, tmp_path, _HEALTHY[:3], _HEALTHY[3:])
+    assert rc == 0, report
+    assert report["verdict"] == "measured"      # no ceiling given
+    assert report["log_builds"]["ok"] and report["log_builds"]["id_family_builds"] == 7
