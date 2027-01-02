@@ -258,8 +258,10 @@ def test_the_engines_build_start_format_is_the_one_the_check_parses() -> None:
         )
         parsed = ur.name_build_starts([line])
         assert parsed == ({} if by_id == "true" else {index: [gate2 == "true"]}), line
-    skipped = _java_literals(src, 'log.info("event=pci_build_skipped reason=name_family_stopped')[0]
+    skipped = _java_literals(src, 'log.info("event=pci_build_skipped reason={}')[0]
     assert "index={}" in skipped
+    hold = RECONCILER.with_name("NameBuildHold.java").read_text()
+    assert _java_const(hold, "STOPPED") == "name_family_stopped"
     assert ur.EVENT_BUILD_START == "event=pci_build_start"
 
 

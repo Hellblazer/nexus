@@ -210,6 +210,18 @@ final class TenantKeyedStateTablesRdr229 {
         notKeyed.put("PciBuilders.Building.pids", "the process ids of the index-builder backends one read of pg_stat_progress_create_index "
             + "found: a per-call snapshot of the engine's own sessions, carried in a record that lives for one deferral, no tenant, "
             + "collection or row");
+        notKeyed.put("BuildWait.latest", "the latest deferral of each data move in an unbroken run, by move label (an Instant): the label "
+            + "names an install-wide move of the global nexus.data_moves registry, no tenant; in memory only, removed with BuildWait.since "
+            + "when the run ends, and a restart starts empty");
+        notKeyed.put("ChunkFamily.GATE_PATH_LABELS", "the fixed set of gate-path data-move labels, computed once from constants at class "
+            + "load; engine-wide move names, no tenant, collection or row");
+        notKeyed.put("NameBuildHold.hold", "the reconciler's hold on new name builds, bound once at boot to \"a gate-path completion "
+            + "is waiting for a build\" (BuildWait.deferredRecently over global move labels); a supplier, no tenant state");
+        notKeyed.put("LeafIndexPass.buildsInFlight", LEAF_INDEX_PASS_ENGINE_WIDE + "a test seam over PciBuilders.building, the read "
+            + "of the engine's own index-builder backends in pg_stat_progress_create_index; production keeps the default");
+        notKeyed.put("LeafIndexPass.routeBlockedByAutovacuum", LEAF_INDEX_PASS_ENGINE_WIDE + "the parent tables (chunks, "
+            + "taxonomy_centroids) whose last route attempt timed out behind autovacuum alone, by table name; in memory only, "
+            + "guarded by the pass lock");
     }
 
     private static final String BOOT_FLOOR_ENGINE_WIDE = "RDR-229 P4.0's boot floor is engine-wide, never a tenant's: it is read from the "
