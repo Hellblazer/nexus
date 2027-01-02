@@ -131,6 +131,8 @@ RETRY_SLACK_S = 60.0
 #: The engine's unique-id index pass over the chunk leaves. It registers the swap moves only after its builds, and a restart that applies a
 #: schema change ends a build in flight so it restarts from zero (``LeafIndexPass.ON_STOP``); it needs no restart to make progress.
 _LEAF_PASS_ID = "leaf-index-pass"
+#: The engine's index passes whose build in flight a restart with a changeset to apply would end (``_restart_held``).
+_RESTART_HOLDING_PASS_IDS: frozenset[str] = frozenset({_LEAF_PASS_ID, "pci-reconcile"})
 
 
 #: The line ``nx upgrade`` prints when the wait finds the floor closed for a cause a wait lifts. The release rehearsal reads it (``scripts/
@@ -431,10 +433,11 @@ def _restart_held(status: dict[str, Any]) -> bool:
     in the middle of ``rdr229-swap-chunks`` widened the gap in which a new autovacuum took the lock its ``on_complete`` needs (55P03),
     nexus-880-upgrade-floor-wait. The leaf index pass holds it too: the swap is registered only after its builds, it runs once gate 1
     holds and waits on no changeset (``LeafIndexPass.runOnce``), and a restart that applies a schema change ends a build in flight so it
-    restarts from zero (``LeafIndexPass.ON_STOP``)."""
+    restarts from zero (``LeafIndexPass.ON_STOP``). So does the PCI reconciler's pass (``pci-reconcile``, nexus-hnpy4): a restart that applies a
+    changeset ends every builder backend in the migrator (``SchemaMigrator.terminatePciBuilders``), and the index is built again."""
     return any(
         (e["id"].startswith(_SWAP_PREFIX) and _state(e) != "runs complete") or _state(e) == "working" for e in _moves(status)
-    ) or any(e["id"] == _LEAF_PASS_ID for e in _entries(status))
+    ) or any(e["id"] in _RESTART_HOLDING_PASS_IDS for e in _entries(status))
 
 
 def _only_waiting_for_builds(status: dict[str, Any]) -> bool:
