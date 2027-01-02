@@ -57,11 +57,19 @@ final class FilteredFirstPass {
      */
     static final int FILL_MARGIN = 2;
 
+    /** How many passes of candidates the iterative walk may be expected to read to fill one page of several collections. */
+    static final int WALK_PASSES = 4;
+
     /** Of {@code sampled} leaf rows, {@code matched} are in the selection and pass the filter. */
     record Sample(int sampled, int matched) {
         /** Whether {@code efSearch} candidates can be expected to hold {@link #FILL_MARGIN} pages of {@code nResults}. */
         boolean fills(int efSearch, int nResults) {
             return sampled > 0 && (long) matched * efSearch >= (long) FILL_MARGIN * nResults * sampled;
+        }
+
+        /** Whether the iterative walk can be expected to fill a page of {@code nResults} within {@link #WALK_PASSES} passes. */
+        boolean walksOn(int efSearch, int nResults) {
+            return sampled > 0 && (long) matched * efSearch * WALK_PASSES >= (long) nResults * sampled;
         }
     }
 
@@ -150,6 +158,7 @@ final class FilteredFirstPass {
                                  Supplier<Result<? extends Record>> statement,
                                  IntUnaryOperator countRows, Supplier<Sample> sample, IntSupplier timeoutMs,
                                  Function<IntSupplier, Result<? extends Record>> iterativeWalk) {
+        boolean walksOn = false;
         if (severalCollections) {
             Savepoint[] planner = new Savepoint[1];
             ctx.connection(conn -> planner[0] = conn.setSavepoint());
@@ -159,6 +168,7 @@ final class FilteredFirstPass {
             if (read.fills(efSearch, nResults)) {
                 return overSeveral(ctx, nResults, planner[0], statement, timeoutMs, iterativeWalk);
             }
+            walksOn = read.walksOn(efSearch, nResults);
             log.debug("event=search_first_pass_not_forced sampled={} matched={} ef_search={} n_results={}",
                       read.sampled(), read.matched(), efSearch, nResults);
             ctx.connection(conn -> conn.rollback(planner[0]));
@@ -167,6 +177,15 @@ final class FilteredFirstPass {
         Result<? extends Record> first = statement.get();
         if (first.size() >= nResults) {
             return first;
+        }
+        // Several collections only: both the leaf (the sample) and this query's own candidates (the page) say the walk
+        // fills within WALK_PASSES passes, so walk on. Either one alone saying it does not leaves the exact repair.
+        if (walksOn && (long) first.size() * WALK_PASSES >= nResults) {
+            stage = "first-pass-rewalk";
+            log.info("event=search_first_pass_short decision=rewalk first_rows={} n_results={}", first.size(), nResults);
+            PgSession.resumeHnswIterativeScan(ctx);
+            rebind(ctx, timeoutMs);
+            return iterativeWalk.apply(repairBound(timeoutMs));
         }
         stage = "first-pass-count";
         rebind(ctx, timeoutMs);
