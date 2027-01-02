@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,78 @@ def test_leg_b_passes_a_healthy_log_and_reports_the_count(monkeypatch: pytest.Mo
     assert rc == 0, report
     assert report["verdict"] == "measured"      # no ceiling given
     assert report["log_builds"]["ok"] and report["log_builds"]["id_family_builds"] == 7
+
+
+# ── the idle rule waits for the id family on a resume boot, and the lines come from the real log reader ──
+
+
+class _Inst:
+    """The two reads the idle rule makes: the HNSW indexes and the count of valid id-family indexes."""
+
+    def __init__(self, indexes: list[tuple[str, str, bool]], id_family: int) -> None:
+        self.indexes, self.id_family = indexes, id_family
+
+    def sql(self, q: str) -> list[list[str]]:
+        assert "collection_id =" in q, q
+        return [[str(self.id_family)]]
+
+
+class _Logs:
+    def lines(self, *needles: str) -> list[str]:
+        return ["event=pci_reconcile_pass ran_to_end=true builds=7"] if "event=pci_reconcile_pass" in needles else []
+
+
+def _rule(monkeypatch: pytest.MonkeyPatch, label: str, restart: int, id_family: int) -> tuple[bool, list[int]]:
+    names = [(f"pci_n{i}", "1", True) for i in range(7)]
+    monkeypatch.setattr(_mod, "hnsw_indexes", lambda inst: inst.indexes)
+    monkeypatch.setattr(_mod, "reconcile_pass_did_work", lambda lines: bool(lines))
+    a = types.SimpleNamespace(reconcile_wait=True, collections=7, restart_mid_queue=restart)
+    extra, missing = _mod.idle_pci_rule(a, label, _Logs(), _Inst(names, id_family))
+    return extra(), list(missing)
+
+
+def test_a_resume_boot_is_not_idle_on_the_name_indexes_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _rule(monkeypatch, "resume", 3, 0) == (False, [7])      # seven valid name indexes meet the old count: idle fired here before
+    assert _rule(monkeypatch, "resume", 3, 6) == (False, [1])
+    assert _rule(monkeypatch, "resume", 3, 7) == (True, [])
+    assert _rule(monkeypatch, "reboot", 0, 0) == (True, [])        # leg A keeps its rule
+    assert _rule(monkeypatch, "upgrade", 3, 0) == (True, [])       # the upgrade boot of a restart leg is stopped mid-queue, never idle
+
+
+def test_a_resume_boot_that_never_gets_its_id_indexes_is_a_log_count_red(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def boot_new(_inst, _a, _env, _rep) -> None:  # noqa: ANN001
+        raise _mod.IdIndexesNeverBuilt("new engine (resume): 7 of 7 large collections had no valid id-family index")
+
+    jar = tmp_path / "nexus-service.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setattr(_mod, "build_old_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod, "refresh_old_bundle", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod, "boot_new", boot_new)
+    monkeypatch.setattr(_mod, "jar_identity", lambda _j: "sha")
+    setattr_in(monkeypatch, _mod, "subprocess.run", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod.Install, "pgdata", property(lambda self: tmp_path / "pgdata"))
+    out = tmp_path / "report.json"
+    rc = _mod.main(["--restart-mid-queue", "3", "--new-jar", str(jar), "--work", str(tmp_path / "work"), "--json", str(out)])
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert rc == 1 and report["verdict"] == "log-count-red" and "id-family index" in report["error"]
+
+
+def test_the_build_lines_come_from_this_boots_engine_log_in_order(tmp_path: Path) -> None:
+    """``build_log_lines`` through the real ``LogWatch``: the lines written after the watch began, every needle, in log order; a line of
+    the previous incarnation (before the offset) and other events are left out, and a rotated (new) file is read from its start."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    jar_log = logs / "storage_service_jar.log"
+    jar_log.write_text(_start("a", _NAME["a"], False), encoding="utf-8")            # the previous boot's build
+    watch = _mod.LogWatch(tmp_path)
+    with jar_log.open("a", encoding="utf-8") as f:
+        f.writelines([_start("g", _NAME["g"], False), f"{_PREFIX}event=pci_sweep added=1\n", _terminated(1), _failed(_NAME["g"]),
+                      _not_done(_NAME["g"]), _start("g", _NAME["g"], False)])
+    got = _mod.build_log_lines(watch)
+    assert [ln.split(" - ")[1].split()[0] for ln in got] == [
+        "event=pci_build_start", "event=pci_builders_terminated", "event=pci_ddl_failed", "event=pci_index_build_not_done", "event=pci_build_start"]
+    assert _mod.count_builds(got)["built_more_than_once"] == ["knowledge__bootw-g__bge-base-en-v15-768__v1"]
+
+    jar_log.unlink()                                                                  # the supervisor rotates the log at spawn
+    jar_log.write_text(_start("b", _ID["b"], True), encoding="utf-8")
+    assert [ln for ln in _mod.build_log_lines(watch)] == [_start("b", _ID["b"], True)]

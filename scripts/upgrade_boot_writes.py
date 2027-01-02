@@ -430,6 +430,11 @@ def build_timeline(samples: list[Sample]) -> list[dict]:
     return out
 
 
+class IdIndexesNeverBuilt(DataMoveNeverFinished):
+    """A restart leg's resume boot was otherwise idle when --max-wait ran out, but not every large collection had a valid id-family index:
+    Sam's 2027-01-01 rule ("no id-family index is built before idle") as a red, exit 1, never a harness error."""
+
+
 class MidQueueRestart(Exception):
     """Raised inside the idle wait once the Kth pci_ build of the boot has started (--restart-mid-queue)."""
 
@@ -651,6 +656,18 @@ class LogWatch:
                 continue
         return out
 
+    def lines_any(self, *needles: str) -> list[str]:
+        """This boot's lines that carry ANY of ``needles``, in file order (``lines`` wants all of them)."""
+        out: list[str] = []
+        for path in sorted(self._dir.glob("*.log")):
+            try:
+                with path.open("rb") as f:
+                    f.seek(self._start(path))
+                    out += [ln for raw in f if any(n in (ln := raw.decode("utf-8", "replace")) for n in needles)]
+            except OSError:
+                continue
+        return out
+
     def seen(self, *needles: str) -> bool:
         for path in self._dir.glob("*.log"):
             try:
@@ -678,6 +695,52 @@ def reconcile_pass_did_work(lines: list[str]) -> bool:
         if m and int(m.group(1)) > 0:
             return True
     return False
+
+
+#: Valid per-collection HNSW indexes of the id family (``WHERE collection_id = <id>``, ``PciBuilderSession``), one per collection id.
+_ID_FAMILY_SQL = ("select count(distinct pg_catalog.pg_get_expr(i.indpred, i.indrelid)) from pg_index i "
+                  "join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam "
+                  "where a.amname = 'hnsw' and c.relname like 'pci\\_%' escape '\\' and i.indisvalid "
+                  "and pg_catalog.pg_get_expr(i.indpred, i.indrelid) like '%collection_id =%'")
+
+
+def id_family_indexes(inst: "Install") -> int:
+    """How many large collections have a valid id-family index now."""
+    rows = inst.sql(_ID_FAMILY_SQL) or [["0"]]
+    return int(rows[0][0])
+
+
+def build_log_lines(logs: "LogWatch") -> list[str]:
+    """This boot's engine-log lines the build count reads (``upgrade_boot_restart_rule.count_builds``), in log order per file."""
+    return logs.lines_any(*BUILD_LOG_NEEDLES)
+
+
+def idle_pci_rule(a: argparse.Namespace, label: str, logs: "LogWatch", inst: "Install") -> tuple:
+    """The PCI half of a boot's idle rule, and what it still waits for. Idle only after a reconcile pass ran to its end in THIS boot (its
+    first pass waits a boot jitter) and the PCI end state: a valid pci_ index for every large seeded collection and no INVALID one left.
+    A build killed by a restart is dropped on one pass and rebuilt on a later one (the sweep period defaults to 600 s), so a quiet window
+    after the first pass is not the end of the work. On a restart leg's resume boot also a valid id-family index for every large collection
+    (halcyon 2027-01-01): the name indexes alone meet the count, and idle then fired before the next pass built any id index, so the engine
+    log's rule ("no id-family index built before idle") would red a healthy engine. Returns ``(extra, missing)``: ``missing`` holds the count
+    of collections still without an id-family index when that was the last thing the rule waited for."""
+    want_ids = bool(a.restart_mid_queue) and label != "upgrade"
+    missing: list[int] = []
+
+    def extra() -> bool:
+        missing.clear()
+        if not a.reconcile_wait:
+            return True
+        if not reconcile_pass_did_work(logs.lines(*RECONCILE_PASS)):
+            return False
+        idx = [i for i in hnsw_indexes(inst) if i[0].startswith(PCI_PREFIX)]
+        if not (sum(1 for i in idx if i[2]) >= a.collections and all(i[2] for i in idx)):
+            return False
+        if want_ids and (have := id_family_indexes(inst)) < a.collections:
+            missing.append(a.collections - have)
+            return False
+        return True
+
+    return extra, missing
 
 
 def wait_idle(inst: Install, port_fn, t0: float, samples: list[Sample], rule: IdleRule, deadline: float,
@@ -1286,17 +1349,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
         proc.wait(timeout=60)
         start_out.close()
         return rec
-    # Idle only after a reconcile pass ran to its end in THIS boot (its first pass waits a boot jitter), and
-    # only once the PCI end state is reached: a valid pci_ index for every large seeded collection and no
-    # INVALID one left. A build killed by a restart is dropped on one pass and rebuilt on a later one (the
-    # sweep period defaults to 600 s), so a quiet window after the first pass is not the end of the work.
-    def extra() -> bool:
-        if not a.reconcile_wait:
-            return True
-        if not reconcile_pass_did_work(logs.lines(*RECONCILE_PASS)):
-            return False
-        idx = [i for i in hnsw_indexes(inst) if i[0].startswith(PCI_PREFIX)]
-        return sum(1 for i in idx if i[2]) >= a.collections and all(i[2] for i in idx)
+    extra, ids_missing = idle_pci_rule(a, label, logs, inst)
 
     def on_sample(xs: list[Sample]) -> None:
         if restart_at and len({n for x in xs for n, _ in x.pci_building}) >= restart_at:
@@ -1307,6 +1360,11 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
     try:
         idle = wait_idle(inst, inst.service_port, t0, samples, IdleRule(a.idle_window, a.idle_wal_bytes),
                          deadline, f"new engine ({label})", extra, on_sample, parked=parked)
+    except HarnessError as exc:
+        if ids_missing and not isinstance(exc, DataMoveNeverFinished):
+            raise IdIndexesNeverBuilt(f"new engine ({label}): {ids_missing[0]} of {a.collections} large collections had no valid "
+                                      f"id-family index the last time the rest of the boot was idle, and --max-wait ran out") from exc
+        raise
     except MidQueueRestart:
         last = samples[-1]
         if a.restart_mode == "kill":
@@ -1342,7 +1400,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
                                                   for x in survivors]})
         rec.update({"reached_ready": True, "restarted_mid_queue_s": round(last.t, 1), "total_wal_bytes": last.lsn - base,
                     "pci_builds": build_timeline(samples), "move_wal_bytes": move_wal_bytes(samples, last),
-                    "_build_log_lines": [ln for n in BUILD_LOG_NEEDLES for ln in logs.lines(n)],
+                    "_build_log_lines": build_log_lines(logs),
                     "pre_move_wal_bytes": pre_move_wal_bytes(samples, marks["ready"], last),
                     "phases": {"migrate": _phase(base, first_mark(marks), marks["bind"]),
                                "ready": _phase(marks["bind"].lsn, marks["bind"], marks["ready"]),
@@ -1352,7 +1410,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
         start_out.close()
         return rec
     rec["pci_builds"] = build_timeline(samples)
-    rec["_build_log_lines"] = [ln for n in BUILD_LOG_NEEDLES for ln in logs.lines(n)]
+    rec["_build_log_lines"] = build_log_lines(logs)
     rec["reconcile_pass_seen"] = reconcile_pass_did_work(logs.lines(*RECONCILE_PASS))
     # The fix adopts through the existing anchor path (event=pci_anchor_adopted ... index=<name>); the
     # pci_index_adopted name is accepted too. pci_builders_kept is the boot's "left the builder running" line.
@@ -1678,6 +1736,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rep.verdict = ceiling_name
             rc = 1 if rep.ceilings_tripped else 0
+    except IdIndexesNeverBuilt as exc:   # Sam 2027-01-01: no id-family index before idle is a red of the log-count rule
+        rc = 1
+        rep.verdict = "log-count-red"
+        rep.error = str(exc)
     except DataMoveNeverFinished as exc:   # the engine had the work and did not finish it: red, not a failed run
         rc = 1
         rep.verdict = "data-move-never-finished"
