@@ -436,6 +436,15 @@ final class VerifyingFinisher implements MoveFinisher {
                     // validates again (the adoption's reconcile is the backstop, not the guarantee; linda, 2026-11-23)
                     tx.connection(c -> MoveSql.runOnComplete(c, dev.nexus.service.vectors.Rdr229ChunksFk.leafClaimCheck(move.label())));
                 }
+                if (waits) {
+                    // nexus-hnpy4: a build may have begun since the read before this transaction (the re-check above can take seconds). Read
+                    // again now, before on_complete asks for its locks, and defer if one runs: the rollback takes back the claim, and no lock
+                    // is asked for, so the build is neither queued behind nor made the deadlock victim
+                    PciBuilders.Building now = buildsInTransaction(tx);
+                    if (now.count() > 0) {
+                        throw new BuildSeen(now);
+                    }
+                }
                 if (onComplete != null && !move.unbounded()) {
                     // per move kind: the chunks swap ends the builds on its first attempt and on a retry after a real strike, and on none after an autovacuum-only
                     // failure (the builds were ended before, and a builder that started since is a holder the next read sees). The adoption ends builders itself,
@@ -464,6 +473,8 @@ final class VerifyingFinisher implements MoveFinisher {
                 }
                 return true;
             });
+        } catch (BuildSeen e) {
+            return buildWait.defer(move.label(), e.builds, BuildWait.Path.AFTER_RECHECK);
         } catch (RecheckFailed e) {
             return Result.report(failure(admin, move, e.stage, null, e.raised, e.detail));
         } catch (DataAccessException e) {
@@ -710,6 +721,41 @@ final class VerifyingFinisher implements MoveFinisher {
     // neither case does anything end a build: terminateOrThrow is never reached for this move (ChunkFamily.endsIndexBuilds).
 
     /** A re-check that ends the completion transaction: carries what {@link #failure} needs. */
+    /**
+     * The builds in flight as read inside the completion transaction {@code tx}: the activity view is cached per transaction, so its snapshot is
+     * cleared first, and the read runs under a savepoint, so a failed read leaves the transaction usable. A read that fails, or a detector that
+     * says unreadable, is not a build (as after a lock timeout): the completion goes on to its lock wait, whose 55P03 is read again.
+     */
+    private PciBuilders.Building buildsInTransaction(DSLContext tx) {
+        try {
+            return tx.transactionResult(nested -> {
+                nested.dsl().select(DSL.function("pg_stat_clear_snapshot", Object.class)).fetch();
+                PciBuilders.Building b = buildWait.read(nested.dsl());
+                if (b.isUnreadable()) {
+                    throw new BuildSeen(b);   // rolls the savepoint back: a detector that failed may have aborted it
+                }
+                return b;
+            });
+        } catch (BuildSeen e) {
+            return e.builds;
+        } catch (DataAccessException e) {
+            log.warn("event=data_move_build_read_failed where=after_recheck cause=\"{}\"", FailureHandler.oneLine(e.toString()));
+            return PciBuilders.Building.unreadable();
+        }
+    }
+
+    /** Thrown out of the completion transaction when the read after the re-check found a build in flight (it rolls the claim back). */
+    private static final class BuildSeen extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        final transient PciBuilders.Building builds;
+
+        BuildSeen(PciBuilders.Building builds) {
+            super(null, null, false, false);
+            this.builds = builds;
+        }
+    }
+
     private static final class RecheckFailed extends RuntimeException {
         private static final long serialVersionUID = 1L;
 

@@ -177,6 +177,30 @@ public final class PciBuilders {
     }
 
     /**
+     * {@link #terminatePidsOrThrow}, leaving out any of {@code pids} that is building an index as the statement runs
+     * ({@code pg_stat_progress_create_index}, nexus-hnpy4): a build that began after the caller's last read is not ended.
+     */
+    public static int terminateNotBuildingPidsOrThrow(DSLContext ctx, java.util.Collection<Integer> pids, String why, Logger log) {
+        var pid = DSL.field(DSL.name("pid"), Integer.class);
+        var progress = DSL.table(DSL.name("pg_catalog", "pg_stat_progress_create_index"));
+        int terminated = 0;
+        for (Boolean ended : ctx
+                .select(DSL.function("pg_terminate_backend", SQLDataType.BOOLEAN, pid))
+                .from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                .where(backends())
+                .and(pid.in(pids))
+                .and(DSL.field(DSL.name("usename"), String.class).eq(DSL.currentUser()))
+                .and(pid.notIn(DSL.select(DSL.field(DSL.name("pid"), Integer.class)).from(progress)))
+                .fetch(0, Boolean.class)) {
+            if (Boolean.TRUE.equals(ended)) {
+                terminated++;
+            }
+        }
+        log.info("event=pci_builders_terminated count={} {}", terminated, why);
+        return terminated;
+    }
+
+    /**
      * {@link #terminate} without the swallow, for a caller inside a transaction: a failed statement aborts the transaction
      * unless the caller runs this in a nested one (a savepoint) and catches what it throws.
      *

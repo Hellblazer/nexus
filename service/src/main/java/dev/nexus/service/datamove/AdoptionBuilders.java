@@ -25,7 +25,8 @@ import java.util.Set;
  * EXCLUSIVE (ROW EXCLUSIVE and up, which is a writer's too). If, and only if, every one of them is a per-collection index builder of this engine (the
  * builder's name, this database, this role), it ends exactly those, logs which, and leaves the failure to be the 55P03 it already is, so the next
  * attempt after the backoff takes the lock. A blocker that is not a builder (a writer, autovacuum, a person's session) ends nothing: it is plain
- * 55P03 with backoff. A pass that deferred for a leaf, or that did not reach the lock, never gets here.
+ * 55P03 with backoff. Nor does a blocker that is building an index now ({@code pg_stat_progress_create_index}, nexus-hnpy4): a build that began
+ * after the finisher's read is left to finish. A pass that deferred for a leaf, or that did not reach the lock, never gets here.
  */
 final class AdoptionBuilders {
 
@@ -120,6 +121,16 @@ final class AdoptionBuilders {
                 log.info("event=rdr229_adoption_blocked_by_others pids={} (not index builders of this engine: nothing is ended)", notBuilders);
                 return 0;
             }
+            // nexus-hnpy4: a blocker that is building an index now (a build that began after the finisher's read) is not ended: its work would be
+            // thrown away and done again. Then nothing is ended and the 55P03 is counted; the next attempt reads the build and defers for it
+            admin.select(DSL.function("pg_stat_clear_snapshot", Object.class)).fetch();
+            Field<Integer> progressPid = DSL.field(DSL.name("p", "pid"), Integer.class);
+            List<Integer> building = admin.select(progressPid).from(DSL.table(DSL.name("pg_catalog", "pg_stat_progress_create_index")).as("p"))
+                .where(progressPid.in(leavesOf.keySet())).fetch(0, Integer.class);
+            if (!building.isEmpty()) {
+                log.info("event=rdr229_adoption_blocked_by_building pids={} (a blocker is building an index: nothing is ended)", building);
+                return 0;
+            }
             Set<String> indexes = new LinkedHashSet<>();
             for (var r : admin.select(DSL.field(DSL.name("c", "relname"), String.class))
                     .from(l).join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("l", "relation"))))
@@ -130,7 +141,7 @@ final class AdoptionBuilders {
             leavesOf.values().forEach(leaves::addAll);
             String why = "reason=rdr229_adoption_blocked pids=" + leavesOf.keySet() + " leaves=" + leaves + " indexes=" + indexes
                 + " (they hold SHARE UPDATE EXCLUSIVE and the adoption's SHARE ROW EXCLUSIVE on chunks timed out behind them; the next attempt after the backoff takes the lock)";
-            int ended = admin.transactionResult(cfg -> PciBuilders.terminatePidsOrThrow(cfg.dsl(), leavesOf.keySet(), why, log));
+            int ended = admin.transactionResult(cfg -> PciBuilders.terminateNotBuildingPidsOrThrow(cfg.dsl(), leavesOf.keySet(), why, log));
             boolean gone = waitUntilGone(admin, leavesOf.keySet());
             log.info("event=rdr229_adoption_ended_builders ended={} pids={} leaves={} indexes={} gone={}", ended, leavesOf.keySet(), leaves, indexes, gone);
             return ended;

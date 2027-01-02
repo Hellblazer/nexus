@@ -440,7 +440,7 @@ class Rdr229ChunksFkHardeningIntegrationTest extends Rdr229SwapMovesFixtures {
 
             w.runCycle();
 
-            assertThat(reads.get()).as("non-vacuity: read before the locks, and unreadable after the timeout").isEqualTo(2);
+            assertThat(reads.get()).as("non-vacuity: read before the transaction, unreadable after the re-check and after the timeout").isEqualTo(3);
             assertThat(alive(builder)).as("no builder is ended on a guess").isTrue();
             assertThat(logged(log, "event=rdr229_adoption_ended_builders")).isFalse();
             var row = adoptMoves().get(0);

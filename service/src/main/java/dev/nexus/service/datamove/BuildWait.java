@@ -52,7 +52,13 @@ final class BuildWait {
         /** The read before the completion transaction found a build. */
         BEFORE_LOCKS("seen before the completion asked for its locks", "precheck"),
         /** The drop's lock wait timed out (55P03) and the read after it found a build that began after the first. */
-        LOCK_WAIT("the completion's lock wait timed out behind a build that began after the first read", "lock_wait");
+        LOCK_WAIT("the completion's lock wait timed out behind a build that began after the first read", "lock_wait"),
+        /**
+         * The read inside the completion transaction, after its re-check and before {@code on_complete} asks for its locks (nexus-hnpy4): a build
+         * that began after the first read, which the lock wait would meet (the stamp's VALIDATE on chunks conflicts with it and, once the build
+         * waits for the completion's snapshot, can make it the deadlock victim).
+         */
+        AFTER_RECHECK("seen after the completion's re-check, before it asked for its locks", "after_recheck");
 
         final String text;
         final String event;

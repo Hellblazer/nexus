@@ -178,13 +178,14 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
         registerTheDropMove();
         VerifyingFinisher finisher = new VerifyingFinisher();
         AtomicInteger reads = new AtomicInteger();
-        // the first read (before the transaction) finds nothing; the read after the lock timeout cannot be made
+        // the first read (before the transaction) finds nothing; the reads after the re-check and after the lock timeout cannot be made
         finisher.buildWait.detector = ctx -> reads.getAndIncrement() == 0
             ? new PciBuilders.Building(0, List.of()) : PciBuilders.Building.unreadable();
         try (Connection holder = builderHoldingChunks(BUILDER + "-holder")) {
             var result = finish(finisher, NameKeyDropMove.LABEL, SESSION_TABLE, List.of());
 
-            assertThat(reads.get()).as("non-vacuity: the detector was read twice, the second time unreadable").isEqualTo(2);
+            assertThat(reads.get()).as("non-vacuity: read three times, unreadable after the re-check (not a build: the drop asks for its lock) and after the timeout")
+                .isEqualTo(3);
             assertOnCompleteLockTimeout(result);
             holder.rollback();
         }
