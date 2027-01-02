@@ -35,6 +35,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
@@ -56,8 +58,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * filter is low, so it can rank a selection of tens of thousands of rows exact at several times the walk's cost. The
  * share is read from a sample of the leaf, which here is the whole leaf of 422 rows, so a page of five needs 106 of them.
  * A short page under a forced walk then runs the statement as it ran before, under the session's own planner settings; a
- * rarer filter takes the one-collection form under those settings. The tests of that use {@link #free}, a pool whose
- * planner is not steered, where these few rows would be ranked exact.
+ * rarer filter takes the one-collection form under those settings, except that a first page already a quarter full, under
+ * a filter the sample expects to fill within four passes, walks on without a count and is counted only if it stays short.
+ * The tests of the forced walk use {@link #free}, a pool whose planner is not steered, where these few rows would be
+ * ranked exact.
  *
  * <p>The collection is above the cardinality router's threshold and the ef floor is 40, so the first pass sees only the
  * forty rows nearest the query. A filter whose rows sit farther out tells the two walks apart: the iterative one fills
@@ -268,6 +272,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         PgSession.resetSearchFilteredExactMaxRowsForTests();
         PgVectorRepository.resetSearchBoundMsForTests();
         SearchFirstPassSettings.resetForTests();
+        PgSession.resetScanBudgetForTests();
     }
 
     @AfterAll
@@ -656,6 +661,77 @@ class PgVectorFilteredFirstPassIntegrationTest {
 
         assertThat(decisions()).containsExactly("replan");
         assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankAtLeast(37), K)).hasSize(K);
+    }
+
+    private static Map<String, Object> ranks(IntStream ranks) {
+        return Map.of("rank", Map.of("$in", ranks.boxed().toList()));
+    }
+
+    private static Predicate<Map<String, Object>> rankIn(IntStream ranks) {
+        var wanted = ranks.boxed().collect(Collectors.toSet());
+        return m -> wanted.contains((Integer) m.get("rank"));
+    }
+
+    private void assertLogged(String pattern) {
+        assertThat(logs.list.stream().map(ILoggingEvent::getFormattedMessage)).anyMatch(m -> m.matches(pattern));
+    }
+
+    /** 31 of the leaf's 422 rows: too few to force a page of five, enough to fill one within four passes. */
+    @Test
+    void aFirstPageAQuarterFullWalksOnWithoutACount() {
+        Counters before = Counters.now();
+        List<String> ids = idsOf(search(List.of(C, D), K, ranks(IntStream.rangeClosed(35, 60))));
+
+        assertLogged("event=search_first_pass_short decision=walk_on first_rows=[2-4] n_results=" + K);
+        assertThat(decisions()).containsExactly("walk_on");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankIn(IntStream.rangeClosed(35, 60)), K)).hasSize(K);
+    }
+
+    /** The sample says walk on in both cases; the page itself, empty or under a quarter full, says no. */
+    @Test
+    void aFirstPageUnderAQuarterFullIsCountedAndRankedExact() {
+        Counters before = Counters.now();
+        List<String> none = idsOf(search(List.of(C, D), K, Map.of("cohort", "far")));   // 54 rows, none in the first pass
+        assertThat(decisions()).containsExactly("exact");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(none).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K)).hasSize(K);
+
+        logs.list.clear();
+        before = Counters.now();
+        List<String> few = idsOf(search(List.of(C, D), 20, ranks(IntStream.rangeClosed(36, 90))));
+        assertLogged("event=search_first_pass_short decision=exact first_rows=[1-4] n_results=20 .*");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(few).isEqualTo(bruteForce(List.of(C, D), rankIn(IntStream.rangeClosed(36, 90)), 20)).hasSize(20);
+    }
+
+    /** Three rows inside the first pass, the others far beyond what a walk stopped at its scan budget has visited. */
+    private static IntStream nearAndFarRanks() {
+        return IntStream.concat(IntStream.rangeClosed(36, 38), IntStream.rangeClosed(250, 270));
+    }
+
+    @Test
+    void aWalkOnThatStaysShortIsRankedExact() {
+        PgSession.overrideScanBudgetForTests(1, 1);
+        Counters before = Counters.now();
+        List<String> ids = idsOf(search(List.of(C, D), K, ranks(nearAndFarRanks())));
+
+        assertLogged("event=search_first_pass_short decision=walk_on_exact walked_rows=[2-4] n_results=" + K + " .*");
+        assertThat(decisions()).containsExactly("walk_on", "walk_on_exact");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankIn(nearAndFarRanks()), K)).hasSize(K);
+    }
+
+    @Test
+    void aShortWalkOnPageOverTheExactBoundIsServed() {
+        PgSession.overrideScanBudgetForTests(1, 1);
+        PgSession.overrideSearchFilteredExactMaxRowsForTests(100);   // C and D hold more rows than this
+        Counters before = Counters.now();
+        List<String> ids = idsOf(search(List.of(C, D), K, ranks(nearAndFarRanks())));
+
+        assertThat(decisions()).containsExactly("walk_on", "walk_on_short");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(ids).hasSizeBetween(2, K - 1);
     }
 
     /** Ownerless rows pass this filter, so it is common in the leaf and no row of it is ever returned. */

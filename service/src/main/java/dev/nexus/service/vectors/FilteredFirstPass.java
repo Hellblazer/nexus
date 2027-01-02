@@ -28,7 +28,7 @@ import java.util.function.Supplier;
  * index returns only the {@code hnsw.ef_search} candidates it found first. The iterative walk returns exactly those
  * first, so a page they fill is the page it would have served. A short page is repaired here: a collection of at most
  * {@link PgSession#searchFilteredExactMaxRows()} physical rows is ranked exact, a larger one is walked again with the
- * iterative scan on.
+ * iterative scan on. That second walk runs under the planner's own settings, so the planner may rank it exact.
  *
  * <p>The first pass is the only bound that keeps the page. A {@code hnsw.max_scan_tuples} cap lets a walk past its cap
  * fill a page from candidates it had already visited instead of scanning on, and such a page can miss nearer rows.
@@ -40,9 +40,13 @@ import java.util.function.Supplier;
  * them are in the selection and pass the filter. Only when the {@code hnsw.ef_search} candidates of one pass can be
  * expected to hold {@link #FILL_MARGIN} pages does the first pass turn the sequential scan, the bitmap scan and the
  * sort off. A page it then fills is served. A short page puts those settings back as the session had them and runs the
- * statement as it ran without a first pass. A rarer filter takes the one-collection form above, under the planner's own
- * settings, which is also what {@code NX_SEARCH_MULTI_FIRST_PASS=off} ({@link SearchFirstPassSettings}) gives every
- * such search.
+ * statement as it ran without a first pass. A rarer filter is not forced: its first pass runs under the planner's own
+ * settings and a short page is repaired as for one collection, with one exception. When the sample expects the
+ * iterative walk to fill the page within {@link #WALK_PASSES} passes and the first page already holds that share of it,
+ * the statement walks on at once, without a count (the planner may rank that statement exact too). A walked page that
+ * is still short is then counted: at or under the bound it is ranked exact, above it it is served.
+ * {@code NX_SEARCH_MULTI_FIRST_PASS=off} ({@link SearchFirstPassSettings}) gives every search of several collections
+ * the one-collection form.
  *
  * <p>One instance serves one statement on one thread.
  */
@@ -179,13 +183,28 @@ final class FilteredFirstPass {
             return first;
         }
         // Several collections only: both the leaf (the sample) and this query's own candidates (the page) say the walk
-        // fills within WALK_PASSES passes, so walk on. Either one alone saying it does not leaves the exact repair.
+        // fills within WALK_PASSES passes, so walk on. Either one alone saying it does not leaves the count and repair.
         if (walksOn && (long) first.size() * WALK_PASSES >= nResults) {
             stage = "first-pass-rewalk";
-            log.info("event=search_first_pass_short decision=rewalk first_rows={} n_results={}", first.size(), nResults);
+            log.info("event=search_first_pass_short decision=walk_on first_rows={} n_results={}", first.size(), nResults);
             PgSession.resumeHnswIterativeScan(ctx);
             rebind(ctx, timeoutMs);
-            return iterativeWalk.apply(repairBound(timeoutMs));
+            Result<? extends Record> walked = iterativeWalk.apply(repairBound(timeoutMs));
+            // repaired: the walk came back empty and its repair has already ranked the selection exact.
+            if (walked.size() >= nResults || repaired) {
+                return walked;
+            }
+            // The walk's own repair takes an empty page only; a short one can be a walk that spent its scan budget.
+            rebind(ctx, timeoutMs);
+            int counted = countRows.applyAsInt(rowsBound);
+            boolean exact = counted <= rowsBound;
+            log.info("event=search_first_pass_short decision={} walked_rows={} n_results={} counted_rows={} rows_bound={}",
+                     exact ? "walk_on_exact" : "walk_on_short", walked.size(), nResults, counted, rowsBound);
+            if (!exact) {
+                return walked;
+            }
+            repaired = true;
+            return rankExact(ctx, statement, timeoutMs);
         }
         stage = "first-pass-count";
         rebind(ctx, timeoutMs);
@@ -199,6 +218,12 @@ final class FilteredFirstPass {
             rebind(ctx, timeoutMs);
             return iterativeWalk.apply(repairBound(timeoutMs));
         }
+        return rankExact(ctx, statement, timeoutMs);
+    }
+
+    /** {@code statement} with index scans off, so the rows the filter admits are ranked exact. */
+    private static Result<? extends Record> rankExact(DSLContext ctx, Supplier<Result<? extends Record>> statement,
+                                                      IntSupplier timeoutMs) {
         PgSession.disableIndexScanForExactFallback(ctx);
         rebind(ctx, timeoutMs);
         Result<? extends Record> ranked = statement.get();
