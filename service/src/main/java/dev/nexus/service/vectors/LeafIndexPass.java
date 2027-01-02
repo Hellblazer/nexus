@@ -88,7 +88,7 @@ import java.util.function.Function;
  * {@code deadlock_timeout}; then it keeps 700 ms and logs {@code data_move_outwait_not_within_bound}). With a build in flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the
  * {@code CREATE INDEX CONCURRENTLY} the deadlock victim (M12).
  *
- * <p>The cost of that wait: the leaf constraint ({@code ADD CONSTRAINT ... USING INDEX}) and the ATTACH take ACCESS EXCLUSIVE on the leaf, so while one
+ * <p>The cost of that wait: the leaf's unique constraint (built {@code USING INDEX}) and the ATTACH take ACCESS EXCLUSIVE on the leaf, so while one
  * waits past {@code deadlock_timeout} every reader and writer of that leaf that arrives queues behind it, for up to the setting plus 150 ms (about
  * 1.15 s at the default), once per blocked attempt. At 700 ms the same queue formed for 700 ms on every tick of the whole vacuum; the longer wait
  * is paid once, where the short one was paid for half an hour and never got the lock. A wait that still times out (a wraparound vacuum, or
