@@ -348,6 +348,8 @@ public final class DataMoveWorker implements AutoCloseable {
     private String lastRegistryError;
     // Each repair has its own transaction. A locked swap must never stall the rest of the open list.
     private final Set<String> pendingSwapRepairs = new HashSet<>(List.of("chunks", "taxonomy_centroids"));
+    /** nexus-hnpy4: the lock-wait text of a pending swap or adoption row an earlier release registered is replaced once ({@link LockWaitTextUpgrade}). */
+    private boolean pendingLockWaitUpgrade = true;
     /** nexus-qouqu.1.18: the background workers no CALL supervises; touched on the worker thread only. */
     final PriorWorkerSweep priorWorkers;
     /** Set once the skipped orphan reaping has been logged. */
@@ -400,6 +402,15 @@ public final class DataMoveWorker implements AutoCloseable {
     /** Sets what runs when a move is recorded complete; see the field. A null clears it. */
     public void onMoveCompleted(Runnable listener) {
         this.onMoveCompleted = listener == null ? () -> { } : listener;
+    }
+
+    /**
+     * True while a move gate 2 stands on ({@link ChunkFamily#waitsForNameBuilds}) has recently deferred its completion for a build in flight
+     * (nexus-hnpy4). The PCI reconciler starts no new name build while it is ({@code PciReconciler.holdNameBuildsWhen}), so the move completes once the
+     * build it waits for ends, not after the whole serial pass.
+     */
+    public boolean completionWaitingOnBuilds() {
+        return finisher instanceof VerifyingFinisher v && v.buildWait.deferredRecently(ChunkFamily::waitsForNameBuildsLabel);
     }
 
     /** The worker's in-memory view of its moves. */
@@ -568,6 +579,15 @@ public final class DataMoveWorker implements AutoCloseable {
                 } catch (RuntimeException e) {
                     closeRegistry();
                     log.warn("event=data_move_swap_repair_deferred table={} cause={}", table, FailureHandler.oneLine(e.toString()));
+                }
+            }
+            if (pendingLockWaitUpgrade) {
+                try {
+                    LockWaitTextUpgrade.run(registry().ctx());
+                    pendingLockWaitUpgrade = false;
+                } catch (RuntimeException e) {
+                    closeRegistry();
+                    log.warn("event=data_move_lock_wait_text_upgrade_deferred cause={}", FailureHandler.oneLine(e.toString()));
                 }
             }
             open = onRegistry(DataMoveRegistry::openMoves);

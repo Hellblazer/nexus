@@ -813,15 +813,18 @@ def test_the_unattended_run_returns_at_the_ask_while_moves_are_working() -> None
     assert "needs one restart" in w.lines[-1][1] and "interactive `nx upgrade`" in w.lines[-1][1]
 
 
-def test_the_engine_is_not_restarted_while_the_leaf_index_pass_builds() -> None:
+@pytest.mark.parametrize(("entry", "what"), [("leaf-index-pass", "building unique id indexes"), ("pci-reconcile", "building search indexes")])
+def test_the_engine_is_not_restarted_while_an_index_pass_builds(entry: str, what: str) -> None:
     """The swap registers only after the leaf builds (``LeafIndexPass``), and a restart that applies a changeset ends a build in flight so
-    it restarts from zero. The pass needs no restart to progress (it waits on gate 1 only), so the wait holds the restart until it ends."""
+    it restarts from zero. The pass needs no restart to progress (it waits on gate 1 only), so the wait holds the restart until it ends.
+    The reconciler's per-collection builds are held the same way (nexus-hnpy4): the migrator ends every builder backend at a boot with a
+    changeset to apply (``SchemaMigrator.terminatePciBuilders``), and the index is then built again."""
     def at(w: World, t: float) -> dict | None:
         if w.restarted_at is not None:
             return {"boot_floor": OPEN, "boot_work": []}
         work: list[dict] = [{"id": "rdr229-restart", "what": "restart the engine once"}]
         if t < 100.0:
-            work.append({"id": "leaf-index-pass", "what": "building unique id indexes", "done": int(t // 20), "total": 8, "unit": "indexes"})
+            work.append({"id": entry, "what": what, "done": int(t // 20), "total": 8, "unit": "indexes"})
         return {"boot_floor": CLOSED, "boot_work": work}
 
     w = World(at, restart_s=10.0)

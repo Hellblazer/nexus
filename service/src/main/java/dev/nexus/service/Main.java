@@ -807,6 +807,7 @@ public final class Main {
         // nexus-zzbtl: once gate 2 holds (the stamp is complete, or gate 3 has latched) no name-predicate index is built: the boot floor keeps every route that
         // reads one closed until gate 3, and gate 3 needs the id index in any case. Only for an engine that took the lock: with NX_ENGINE_SINGLETON_LOCK=off or a pooler a peer may serve names.
         pciReconciler.stopNameBuildsWhen(() -> singletonLock != null && completionCheck != null && completionCheck.gate2HoldsOrLatched());
+        holdNameBuildsWhileCompletionsWait(pciReconciler, dataMoveWorker);
         // A latch written while NX_SEARCH_PCI was off (its row says pci_off) required no id index, so with PCI on now the reconciler builds them first,
         // as if gate 2 held. Readers stay on the id either way.
         pciReconciler.buildIdIndexesFirstWhen(() -> gate3Latch.pciOff() || completionCheck != null && completionCheck.gate3LatchedPciOff());
@@ -1000,6 +1001,16 @@ public final class Main {
         } catch (Throwable e) {
             log.error("event=rdr229_completion_not_started cause=\"{}\"", e.toString(), e);
             return null;
+        }
+    }
+
+    /**
+     * nexus-hnpy4: while a data move gate 2 stands on waits for an index build in flight (it ends none), the reconciler starts no new name build, so a
+     * serial name pass cannot keep that completion waiting build after build. No worker (data moves off): nothing to wait on, nothing held.
+     */
+    public static void holdNameBuildsWhileCompletionsWait(dev.nexus.service.vectors.PciReconciler reconciler, dev.nexus.service.datamove.DataMoveWorker worker) {
+        if (worker != null) {
+            reconciler.holdNameBuildsWhen(worker::completionWaitingOnBuilds);
         }
     }
 

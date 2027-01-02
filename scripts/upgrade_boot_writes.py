@@ -68,7 +68,11 @@ built twice and every kept build adopted (``pci_anchor_adopted``); with PG down,
 rebuilt exactly once. A second boot whose measurement did not finish leaves the resume unmeasured (``resume_ok``
 null): exit 2 when it raised a harness error (the wait for idle ran out, for one), 1 (``boot-failed``) when it never
 reached ready, the wait for ``/health`` running out included, and 1 (``data-move-never-finished``) on a stuck data
-move. ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise.
+move. ``--max-wait`` defaults to 7200 s on this leg, 2400 s otherwise. The leg also counts builds from the engine log
+(Sam, 2027-01-01: ``pci_build_start`` / ``pci_ddl_failed`` per collection, across both names, over both boots; the
+progress view missed short rebuilds) and fails (``log-count-red``, with ``log_builds``) when any collection's index
+is built more than once, or a build ended without completing (halcyon's clause, same day), or no id-family index is
+built before idle: ``upgrade_boot_restart_rule.count_builds``.
 
 Bounds: ``--ceiling-boot`` gates the upgrade boot's migrate + ready WAL (``boot_wal_bytes``; the release gate
 is 64 MiB, accepted by Sam 2026-11-10) and ``--ceiling-reboot`` a plain same-version reboot's migrate + ready
@@ -99,7 +103,7 @@ reported for the same reason.
 Exit: 0 within every bound given (or none given) with the restart rule met; 1 above a bound
 (``boot-over-ceiling`` or ``reboot-over-ceiling``, with ``ceilings_tripped``), a boot that never reached ready
 (``boot-failed``), a data move stuck when ``--max-wait`` ran out (``data-move-never-finished``) or a broken
-restart rule (``restart-red``); 2 when the run itself failed (a fixture that did not take, a boot that never reached
+restart rule (``restart-red``) or the engine log's build count on a restart leg (``log-count-red``); 2 when the run itself failed (a fixture that did not take, a boot that never reached
 idle within ``--max-wait`` with no move working or only slow ones, a sizing check or registry read that could not run, a step that
 errored). Prints the figures as one JSON object on stdout, and to ``--json`` when given.
 
@@ -128,6 +132,9 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # the restart rule and the log count live beside this file
+from upgrade_boot_restart_rule import NEEDLES as BUILD_LOG_NEEDLES, _resume_verdict, count_builds, resume_analysis  # noqa: E402,F401
+
 REPO = Path(__file__).resolve().parent.parent
 #: The PCI build threshold's default (NX_SEARCH_PCI_BUILD_MIN_ROWS, PgSession.java): a collection
 #: builds its own index at or above this, so the fixture's large collections sit above it.
@@ -140,6 +147,10 @@ DEFAULT_MAX_WAIT_S: float = 2400.0
 RESTART_LEG_MAX_WAIT_S: float = 7200.0
 #: The tenant a local install writes as (HttpCatalogClient logs tenant=default).
 LOCAL_TENANT = "default"
+# The interpreter the old client runs under. uvx with no --python takes the host's default, and on a host whose default is
+# 3.14 conexus 7.76.0 cannot resolve (it pins torch 2.8, which has no cp314 wheels), so legs B and C ended exit 2 before
+# any measurement (engine-service-v1.0.6 leg B, 2027-01-01). Every conexus release supports 3.12.
+OLD_CLIENT_PYTHON: str = "3.12"
 
 
 class HarnessError(RuntimeError):
@@ -419,85 +430,9 @@ def build_timeline(samples: list[Sample]) -> list[dict]:
     return out
 
 
-def resume_analysis(first: list[dict], second: list[dict], adopted_lines: list[str], mode: str,
-                    after_stop_pids: set[int] | None = None, second_measured: bool = True) -> dict:
-    """What a mid-queue restart did to the PCI queue. A build is identified by (index, backend pid): the
-    same pid on both sides of the restart means the CREATE INDEX CONCURRENTLY kept running through it (it
-    cannot be resumed, only kept); a new pid for an index the first boot finished or lost is a rebuild.
-    ``after_stop_pids`` are the CREATE INDEX backends pg_stat_activity still showed after the stop: a build
-    whose pid is among them was kept even when it finished before the second boot's first sample, as long
-    as no other pid built that index afterwards.
-
-    ``second_measured`` is False when the second boot's measurement did not finish: it raised a harness error
-    (exit 2) or a stuck data move (exit 1), or it ended without reaching ready (``boot-failed``, exit 1). It gave
-    no builds and no adoption lines, so only the upgrade boot's figures are returned and ``resume_ok`` is None."""
-    after_stop_pids = after_stop_pids or set()
-    done = {b["index"] for b in first if b["left_progress"]}
-    lost = {(b["index"], b["pid"]) for b in first if not b["left_progress"]}
-    in_flight = sorted({n for n, _ in lost})
-    if not second_measured:
-        # Every rule below would read the second boot's missing records as findings.
-        return {"finished_before_restart": sorted(done), "in_flight_at_restart": in_flight,
-                "resume_ok": None, "resume_why": ["second boot did not finish being measured; adoption not measured"]}
-    first_pids = {(b["index"], b["pid"]) for b in first}
-    new_builds = [b for b in second if (b["index"], b["pid"]) not in first_pids]
-    survived = sorted({n for n, pid in lost
-                       if any(b["index"] == n and b["pid"] == pid for b in second)
-                       or (pid in after_stop_pids and not any(b["index"] == n for b in new_builds))})
-    rebuilt = sorted({b["index"] for b in new_builds if b["index"] in done or b["index"] in {n for n, _ in lost}})
-    pids: dict[str, set[int]] = {}
-    for b in first + second:
-        pids.setdefault(b["index"], set()).add(b["pid"])
-    killed = sorted(set(in_flight) - set(survived))
-    built_twice = sorted(n for n, ps in pids.items() if len(ps) > 1)
-    adopted = {n for n in survived if any(f"index={n}" in ln or n in ln for ln in adopted_lines)}
-    rebuild_counts = {n: sum(1 for b in new_builds if b["index"] == n) for n in in_flight}
-    return {"finished_before_restart": sorted(done),
-            "in_flight_at_restart": in_flight,
-            "survived_restart": survived,
-            "killed_at_restart": killed,
-            "rebuilt_after_restart": rebuilt,
-            "finished_rebuilt": sorted(set(rebuilt) & done),
-            "built_twice": built_twice,
-            "adopted": sorted(adopted),
-            "builds_after_restart": [b["index"] for b in second]} | _resume_verdict(
-                mode, survived, killed, rebuilt, sorted(set(rebuilt) & done), built_twice, in_flight, adopted,
-                rebuild_counts)
-
-
-def _resume_verdict(mode: str, survived: list[str], killed: list[str], rebuilt: list[str], finished_rebuilt: list[str],
-                    built_twice: list[str], in_flight: list[str], adopted: set[str],
-                    rebuild_counts: dict[str, int] | None = None) -> dict:
-    """The restart leg's pass rule (wren, nexus-f3yqd.1). PG kept up (graceful, kill): the in-flight build is
-    KEPT, so nothing is killed, rebuilt or built twice, and every survivor is adopted (adoption writes the
-    anchor; an unadopted survivor reads as unanchored on the next restart). PG restarted (with-pg): no build
-    survives, each in-flight index is rebuilt exactly once, and nothing that had finished is rebuilt."""
-    why: list[str] = []
-    if not in_flight:
-        # Vacuous otherwise: with nothing in flight every rule below holds, and the leg tested nothing.
-        why.append("no pci_ build was in flight at the restart, so the leg tested nothing")
-    if finished_rebuilt:
-        why.append(f"finished indexes rebuilt: {finished_rebuilt}")
-    if mode == "with-pg":
-        if survived:
-            why.append(f"builds survived a PG restart: {survived}")
-        if sorted(rebuilt) != sorted(in_flight):
-            why.append(f"rebuilt {rebuilt}, expected exactly the in-flight {in_flight}")
-        more = sorted(n for n, c in (rebuild_counts or {}).items() if c > 1)
-        if more:
-            why.append(f"in-flight index rebuilt more than once: {more}")
-        if set(built_twice) - set(in_flight):
-            why.append(f"built twice outside the in-flight set: {sorted(set(built_twice) - set(in_flight))}")
-    else:
-        if killed:
-            why.append(f"in-flight builds killed: {killed}")
-        if rebuilt:
-            why.append(f"rebuilt after the restart: {rebuilt}")
-        if built_twice:
-            why.append(f"built twice: {built_twice}")
-        if set(survived) - adopted:
-            why.append(f"survived but never adopted: {sorted(set(survived) - adopted)}")
-    return {"resume_ok": not why, "resume_why": why}
+class IdIndexesNeverBuilt(DataMoveNeverFinished):
+    """A restart leg's resume boot was otherwise idle when --max-wait ran out, but not every large collection had a valid id-family index:
+    Sam's 2027-01-01 rule ("no id-family index is built before idle") as a red, exit 1, never a harness error."""
 
 
 class MidQueueRestart(Exception):
@@ -721,6 +656,18 @@ class LogWatch:
                 continue
         return out
 
+    def lines_any(self, *needles: str) -> list[str]:
+        """This boot's lines that carry ANY of ``needles``, in file order (``lines`` wants all of them)."""
+        out: list[str] = []
+        for path in sorted(self._dir.glob("*.log")):
+            try:
+                with path.open("rb") as f:
+                    f.seek(self._start(path))
+                    out += [ln for raw in f if any(n in (ln := raw.decode("utf-8", "replace")) for n in needles)]
+            except OSError:
+                continue
+        return out
+
     def seen(self, *needles: str) -> bool:
         for path in self._dir.glob("*.log"):
             try:
@@ -748,6 +695,52 @@ def reconcile_pass_did_work(lines: list[str]) -> bool:
         if m and int(m.group(1)) > 0:
             return True
     return False
+
+
+#: Valid per-collection HNSW indexes of the id family (``WHERE collection_id = <id>``, ``PciBuilderSession``), one per collection id.
+_ID_FAMILY_SQL = ("select count(distinct pg_catalog.pg_get_expr(i.indpred, i.indrelid)) from pg_index i "
+                  "join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam "
+                  "where a.amname = 'hnsw' and c.relname like 'pci\\_%' escape '\\' and i.indisvalid "
+                  "and pg_catalog.pg_get_expr(i.indpred, i.indrelid) like '%collection_id =%'")
+
+
+def id_family_indexes(inst: "Install") -> int:
+    """How many large collections have a valid id-family index now."""
+    rows = inst.sql(_ID_FAMILY_SQL) or [["0"]]
+    return int(rows[0][0])
+
+
+def build_log_lines(logs: "LogWatch") -> list[str]:
+    """This boot's engine-log lines the build count reads (``upgrade_boot_restart_rule.count_builds``), in log order per file."""
+    return logs.lines_any(*BUILD_LOG_NEEDLES)
+
+
+def idle_pci_rule(a: argparse.Namespace, label: str, logs: "LogWatch", inst: "Install") -> tuple:
+    """The PCI half of a boot's idle rule, and what it still waits for. Idle only after a reconcile pass ran to its end in THIS boot (its
+    first pass waits a boot jitter) and the PCI end state: a valid pci_ index for every large seeded collection and no INVALID one left.
+    A build killed by a restart is dropped on one pass and rebuilt on a later one (the sweep period defaults to 600 s), so a quiet window
+    after the first pass is not the end of the work. On a restart leg's resume boot also a valid id-family index for every large collection
+    (halcyon 2027-01-01): the name indexes alone meet the count, and idle then fired before the next pass built any id index, so the engine
+    log's rule ("no id-family index built before idle") would red a healthy engine. Returns ``(extra, missing)``: ``missing`` holds the count
+    of collections still without an id-family index when that was the last thing the rule waited for."""
+    want_ids = bool(a.restart_mid_queue) and label != "upgrade"
+    missing: list[int] = []
+
+    def extra() -> bool:
+        missing.clear()
+        if not a.reconcile_wait:
+            return True
+        if not reconcile_pass_did_work(logs.lines(*RECONCILE_PASS)):
+            return False
+        idx = [i for i in hnsw_indexes(inst) if i[0].startswith(PCI_PREFIX)]
+        if not (sum(1 for i in idx if i[2]) >= a.collections and all(i[2] for i in idx)):
+            return False
+        if want_ids and (have := id_family_indexes(inst)) < a.collections:
+            missing.append(a.collections - have)
+            return False
+        return True
+
+    return extra, missing
 
 
 def wait_idle(inst: Install, port_fn, t0: float, samples: list[Sample], rule: IdleRule, deadline: float,
@@ -822,6 +815,7 @@ class Report:
     prev_client: str
     new_jar: str
     rows_per_collection: int
+    prev_python: str = OLD_CLIENT_PYTHON
     collections: dict[str, int] = field(default_factory=dict)
     hnsw_before: int = 0
     hnsw_after: int | None = None    # None: the last boot was not measured
@@ -832,6 +826,7 @@ class Report:
     rot: dict[str, dict] = field(default_factory=dict)
     interrupted_build: dict = field(default_factory=dict)
     resume: dict = field(default_factory=dict)
+    log_builds: dict = field(default_factory=dict)   # the engine log's build count per collection (upgrade_boot_restart_rule.count_builds)
     boots: list[dict] = field(default_factory=list)
     vectors_030_1_applied_before: bool | None = None
     vectors_030_1_applied_after: bool | None = None
@@ -928,7 +923,7 @@ def interrupt_pci_build(inst: Install, a: argparse.Namespace, rep: Report) -> No
 
 
 def build_old_state(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Report, work: Path) -> None:
-    old = ["uvx", "--quiet", "--from", f"conexus=={a.prev_client}"]
+    old = ["uvx", "--quiet", "--python", a.prev_python, "--from", f"conexus=={a.prev_client}"]
     run([*old, "nx", "init", "--no-autostart", "--no-beads-prime", "-y"], env, what="old nx init")
     subjects = [f"--subject=bootw-{chr(97 + i)}={a.rows}" for i in range(a.collections)]
     subjects.append(f"--subject=bootw-control={a.control_rows}")
@@ -1354,17 +1349,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
         proc.wait(timeout=60)
         start_out.close()
         return rec
-    # Idle only after a reconcile pass ran to its end in THIS boot (its first pass waits a boot jitter), and
-    # only once the PCI end state is reached: a valid pci_ index for every large seeded collection and no
-    # INVALID one left. A build killed by a restart is dropped on one pass and rebuilt on a later one (the
-    # sweep period defaults to 600 s), so a quiet window after the first pass is not the end of the work.
-    def extra() -> bool:
-        if not a.reconcile_wait:
-            return True
-        if not reconcile_pass_did_work(logs.lines(*RECONCILE_PASS)):
-            return False
-        idx = [i for i in hnsw_indexes(inst) if i[0].startswith(PCI_PREFIX)]
-        return sum(1 for i in idx if i[2]) >= a.collections and all(i[2] for i in idx)
+    extra, ids_missing = idle_pci_rule(a, label, logs, inst)
 
     def on_sample(xs: list[Sample]) -> None:
         if restart_at and len({n for x in xs for n, _ in x.pci_building}) >= restart_at:
@@ -1375,6 +1360,11 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
     try:
         idle = wait_idle(inst, inst.service_port, t0, samples, IdleRule(a.idle_window, a.idle_wal_bytes),
                          deadline, f"new engine ({label})", extra, on_sample, parked=parked)
+    except HarnessError as exc:
+        if ids_missing and not isinstance(exc, DataMoveNeverFinished):
+            raise IdIndexesNeverBuilt(f"new engine ({label}): {ids_missing[0]} of {a.collections} large collections had no valid "
+                                      f"id-family index the last time the rest of the boot was idle, and --max-wait ran out") from exc
+        raise
     except MidQueueRestart:
         last = samples[-1]
         if a.restart_mode == "kill":
@@ -1410,6 +1400,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
                                                   for x in survivors]})
         rec.update({"reached_ready": True, "restarted_mid_queue_s": round(last.t, 1), "total_wal_bytes": last.lsn - base,
                     "pci_builds": build_timeline(samples), "move_wal_bytes": move_wal_bytes(samples, last),
+                    "_build_log_lines": build_log_lines(logs),
                     "pre_move_wal_bytes": pre_move_wal_bytes(samples, marks["ready"], last),
                     "phases": {"migrate": _phase(base, first_mark(marks), marks["bind"]),
                                "ready": _phase(marks["bind"].lsn, marks["bind"], marks["ready"]),
@@ -1419,6 +1410,7 @@ def measure_boot(inst: Install, a: argparse.Namespace, env: dict[str, str], labe
         start_out.close()
         return rec
     rec["pci_builds"] = build_timeline(samples)
+    rec["_build_log_lines"] = build_log_lines(logs)
     rec["reconcile_pass_seen"] = reconcile_pass_did_work(logs.lines(*RECONCILE_PASS))
     # The fix adopts through the existing anchor path (event=pci_anchor_adopted ... index=<name>); the
     # pci_index_adopted name is accepted too. pci_builders_kept is the boot's "left the builder running" line.
@@ -1459,6 +1451,7 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
     reached ready (it should write next to nothing), a retry when it failed (does the failure repeat)."""
     first = measure_boot(inst, a, env, "upgrade", rep.checkpoint_lsn)
     first.pop("_adopted_lines", None)
+    build_lines = first.pop("_build_log_lines", [])
     before = a._before  # noqa: SLF001
     idx = first.pop("_indexes", {})
     rep.hnsw_rebuilt = sorted(n for n, node in idx.items() if n in before and before[n] != node)
@@ -1504,6 +1497,10 @@ def boot_new(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Rep
                                          {x["pid"] for x in first.get("index_backends_after_stop") or []},
                                          second_measured=bool(second.get("reached_ready")))
         second.pop("_adopted_lines", None)
+        build_lines += second.pop("_build_log_lines", [])
+    # Sam 2027-01-01: the restart legs count builds from the engine log; with PG restarted an in-flight index is built once more
+    rebuilt_ok = rep.resume.get("in_flight_at_restart", []) if a.restart_mode == "with-pg" else []
+    rep.log_builds = count_builds(build_lines, rebuilt_ok)
     rep.hnsw_after = last.get("hnsw")
     rep.pci_after = last.get("pci")
 
@@ -1594,6 +1591,8 @@ def default_jar() -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Upgrade-boot write gate (nexus-f3yqd.1).")
     ap.add_argument("--prev-client", default="8.0.0", help="conexus release whose pinned engine builds the old state")
+    ap.add_argument("--prev-python", default=OLD_CLIENT_PYTHON,
+                    help=f"interpreter the old client runs under (default {OLD_CLIENT_PYTHON}, which every release supports)")
     ap.add_argument("--new-jar", type=Path, default=None, help="engine jar to upgrade to (default service/target)")
     ap.add_argument("--new-jar-commit", default=None,
                     help="commit the jar must have been built from: checked against the build_ref the booted engine "
@@ -1685,7 +1684,7 @@ def main(argv: list[str] | None = None) -> int:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NX_", "NEXUS_"))}
     env.update({"NEXUS_CONFIG_DIR": str(config), "NX_LOCAL": "1"})
     inst = Install(config)
-    rep = Report(prev_client=a.prev_client, new_jar=str(a.new_jar), rows_per_collection=a.rows,
+    rep = Report(prev_client=a.prev_client, prev_python=a.prev_python, new_jar=str(a.new_jar), rows_per_collection=a.rows,
                  ceiling_boot=a.ceiling_boot, ceiling_reboot=a.ceiling_reboot,
                  data_move_sleep_ms=a.data_move_sleep_ms,
                  new_jar_sha256=None if a.prepare_only else jar_identity(a.new_jar))
@@ -1730,9 +1729,17 @@ def main(argv: list[str] | None = None) -> int:
         elif rep.resume and not rep.resume["resume_ok"]:
             rep.verdict = "restart-red"
             rc = 1
+        elif a.restart_mid_queue and not rep.log_builds.get("ok", False):   # no count (a stubbed boot) is not a pass
+            rep.verdict = "log-count-red"
+            rep.error = "; ".join(rep.log_builds.get("why") or ["the engine log's build count was not taken"])
+            rc = 1
         else:
             rep.verdict = ceiling_name
             rc = 1 if rep.ceilings_tripped else 0
+    except IdIndexesNeverBuilt as exc:   # Sam 2027-01-01: no id-family index before idle is a red of the log-count rule
+        rc = 1
+        rep.verdict = "log-count-red"
+        rep.error = str(exc)
     except DataMoveNeverFinished as exc:   # the engine had the work and did not finish it: red, not a failed run
         rc = 1
         rep.verdict = "data-move-never-finished"

@@ -97,6 +97,55 @@ final class VerifyingFinisher implements MoveFinisher {
      */
     static final int WAITING_LOCK_TIMEOUT_CEILING_MS = 900;
 
+    /**
+     * The attempt that follows an autovacuum-only failure with no index build in flight ({@link #outwaitsAutovacuum}) waits past the server's
+     * {@code deadlock_timeout} ({@link AutovacuumBlockers#pastDeadlockLockTimeoutMs}: the setting plus 150 ms), so PostgreSQL cancels the ordinary
+     * autovacuum that holds the lock, which the engine's role may not signal itself (nexus-qouqu.1.30). The 700 ms bound of the chunks swap is below
+     * {@code deadlock_timeout}, so it could never get past an autovacuum of a chunk leaf: it waited out the whole vacuum, 31.5 min of one leaf on the
+     * Step 3h leg B fixture, with gate 2 shut all that time. The statement bound stays the move's own (the swap's 1400 ms, Sam's ask C ruling, T2
+     * {@code nexus/sam-ruling-rdr229-ask-c-2026-11-20}, which assumes {@code deadlock_timeout} is 1 s): the wait must leave {@link #OUTWAIT_WORK_MS} of it for
+     * the work after the lock, or the attempt keeps its own lock bound (a server whose {@code deadlock_timeout} is past about 1050 ms, for the swap).
+     *
+     * <p>The bound below {@code deadlock_timeout} protects a {@code CREATE INDEX CONCURRENTLY} from being the deadlock victim (M12), and the wait runs
+     * only when the read before it found no build. A build that starts during the wait can still meet it: one on a leaf the completion has already
+     * locked asks for its lock after the completion and queues behind it, with no cycle; one on a leaf the completion has not reached yet takes that
+     * leaf first, the completion then waits on it, and when the build later waits for the completion's snapshot the two form a cycle, whose victim is
+     * the wait whose deadlock check runs first. The window is the outwait itself (at most the setting plus 150 ms), and the reconciler starts no name
+     * build while a gate-path completion waits ({@code PciReconciler.holdNameBuildsWhen}); a wraparound vacuum is not cancelled by PostgreSQL either,
+     * so the wait times out and the failure counts as it always did.
+     */
+    static final int OUTWAIT_WORK_MS = AutovacuumBlockers.OUTWAIT_WORK_MS;
+
+    /**
+     * True when an attempt of {@code move} may wait past {@code deadlock_timeout} once no build is in flight: a bounded move whose {@code on_complete} locks
+     * the chunk table, its leaves or the centroid tree ({@link AutovacuumBlockers#lockTarget}), whose last failure was an autovacuum-only one ({@link MoveRetryPolicy#lastWasAutovacuum}),
+     * and that does not wait for builds (the two drop moves take ACCESS EXCLUSIVE, which stalls every reader for as long as it waits, and keep their bound).
+     * The first attempt, and one after any other failure, keeps its bound.
+     */
+    static boolean outwaitsAutovacuum(DataMove move) {
+        return !move.unbounded() && move.onComplete() != null && AutovacuumBlockers.lockTarget(move) && !ChunkFamily.waitsForIndexBuilds(move)
+            && MoveRetryPolicy.lastWasAutovacuum(move);
+    }
+
+    /**
+     * The lock wait of an outwaiting attempt ({@link #OUTWAIT_WORK_MS}): the server's {@code deadlock_timeout} plus the margin, or {@code -1} (keep the move's
+     * own lock bound) when the setting cannot be read or the wait would leave less than {@link #OUTWAIT_WORK_MS} of the statement bound.
+     */
+    /**
+     * The lock wait the failed {@code on_complete} statement had: the outwait when there was one, else the move's bound, and for the adoption its own
+     * {@link dev.nexus.service.vectors.Rdr229ChunksFk#LOCK_WAIT_MS} when that is shorter (its text keeps a caller's wait only past deadlock_timeout).
+     */
+    static int waitedMs(DataMove move, int lockMs, int outwaitMs) {
+        if (outwaitMs > 0) {
+            return outwaitMs;
+        }
+        return isAdoption(move) ? Math.min(lockMs, dev.nexus.service.vectors.Rdr229ChunksFk.LOCK_WAIT_MS) : lockMs;
+    }
+
+    static int outwaitLockMs(DSLContext admin, DataMove move, int statementMs) {
+        return AutovacuumBlockers.pastDeadlockLockTimeoutWithinMs(admin, statementMs, move.label());
+    }
+
     /** The {@code lock_timeout} of {@code on_complete}: half the statement bound, at most 5 s, at least 1 ms. */
     static int lockTimeoutMs(int statementTimeoutMs) {
         return Math.max(1, Math.min(LOCK_TIMEOUT_CEILING_MS, statementTimeoutMs / 2));
@@ -330,7 +379,14 @@ final class VerifyingFinisher implements MoveFinisher {
         // and the lock wait the ceiling gives any move
         int statementMs = move.unbounded() ? 0 : move.statementTimeoutMs();
         int lockMs = move.unbounded() ? DataMove.UNBOUNDED_LOCK_TIMEOUT_MS : lockTimeoutMs(move);
-        boolean waits = onComplete != null && ChunkFamily.waitsForIndexBuilds(move);
+        boolean waits = onComplete != null && ChunkFamily.waitsForBuilds(move);
+        // read before the transaction, as the drop's is: only with no build in flight may on_complete wait past deadlock_timeout. A move that
+        // waits for builds reads them below and defers while one runs, so it reaches the outwait only with none in flight
+        boolean pastDeadlock = false;
+        if (outwaitsAutovacuum(move) && !waits) {
+            PciBuilders.Building building = buildWait.read(admin);
+            pastDeadlock = !building.isUnreadable() && building.count() == 0;
+        }
         if (waits) {
             // before the transaction: a deferral then touches no row, and the drop never asks for the ACCESS EXCLUSIVE lock whose
             // queue would stall every reader of chunks for lock_timeout on each poll while a build runs for hours
@@ -343,7 +399,9 @@ final class VerifyingFinisher implements MoveFinisher {
             if (builds.count() > 0) {
                 return buildWait.defer(move.label(), builds, BuildWait.Path.BEFORE_LOCKS);
             }
+            pastDeadlock = outwaitsAutovacuum(move);
         }
+        int outwaitMs = pastDeadlock ? outwaitLockMs(admin, move, statementMs) : -1;
         boolean completed;
         // set once terminateOrThrow has run in this transaction: a failure after it reports that the builds are already ended
         boolean[] buildsEnded = {false};
@@ -378,6 +436,15 @@ final class VerifyingFinisher implements MoveFinisher {
                     // validates again (the adoption's reconcile is the backstop, not the guarantee; linda, 2026-11-23)
                     tx.connection(c -> MoveSql.runOnComplete(c, dev.nexus.service.vectors.Rdr229ChunksFk.leafClaimCheck(move.label())));
                 }
+                if (waits) {
+                    // nexus-hnpy4: a build may have begun since the read before this transaction (the re-check above can take seconds). Read
+                    // again now, before on_complete asks for its locks, and defer if one runs: the rollback takes back the claim, and no lock
+                    // is asked for, so the build is neither queued behind nor made the deadlock victim
+                    PciBuilders.Building now = buildsInTransaction(tx);
+                    if (now.count() > 0) {
+                        throw new BuildSeen(now);
+                    }
+                }
                 if (onComplete != null && !move.unbounded()) {
                     // per move kind: the chunks swap ends the builds on its first attempt and on a retry after a real strike, and on none after an autovacuum-only
                     // failure (the builds were ended before, and a builder that started since is a holder the next read sees). The adoption ends builders itself,
@@ -395,21 +462,48 @@ final class VerifyingFinisher implements MoveFinisher {
                         }
                     }
                     P41DropBuilds.grant(tx, move, builds);
+                    if (outwaitMs > 0) {
+                        // the statement keeps its own bound; only the lock wait reaches past deadlock_timeout
+                        PgSession.setStatementAndLockBounds(tx, statementMs, outwaitMs);
+                        log.info("event=data_move_lock_wait_past_deadlock_timeout label=\"{}\" lock_timeout_ms={} statement_timeout_ms={} "
+                            + "reason=last_failure_autovacuum_only builds_in_flight=0", MoveEvents.value(move.label()), outwaitMs, statementMs);
+                    }
                     onCompleteStarted[0] = true;
                     tx.connection(c -> MoveSql.runOnComplete(c, onComplete));
                 }
                 return true;
             });
+        } catch (BuildSeen e) {
+            return buildWait.defer(move.label(), e.builds, BuildWait.Path.AFTER_RECHECK);
         } catch (RecheckFailed e) {
             return Result.report(failure(admin, move, e.stage, null, e.raised, e.detail));
         } catch (DataAccessException e) {
             long failedAt = System.nanoTime();
             SQLException raised = e.getCause(SQLException.class);
+            PciBuilders.Building afterTimeout = null;
+            if (waits && raised != null && LOCK_NOT_AVAILABLE.equals(raised.getSQLState())) {
+                // the lock wait of on_complete timed out (55P03): a build that began after the first read holds the lock it queued
+                // behind. Read afresh, outside the rolled-back transaction (inside it pg_stat_activity is one snapshot), and a build
+                // there makes this a deferral, not a failure. No build there, or a read that failed, leaves it the counted failure it was:
+                // a deferral is never counted, so a detector that stays unreadable would defer the move forever without reaching "needs an
+                // operator"
+                afterTimeout = buildWait.read(admin);
+                if (afterTimeout.count() > 0) {
+                    return buildWait.defer(move.label(), afterTimeout, BuildWait.Path.LOCK_WAIT);
+                }
+            }
             if (isAdoption(move) && raised != null && "55P03".equals(raised.getSQLState())
                     && raised.getMessage() != null && raised.getMessage().contains(dev.nexus.service.vectors.Rdr229ChunksFk.LOCK_FAILED_MARKER)) {
-                // the adoption's lock on chunks timed out: end the index builders that blocked it, and only if every blocker is one (the failure stays the
-                // 55P03 it is, so the retry after the backoff takes the lock)
-                AdoptionBuilders.endBlockingBuilders(admin);
+                // the adoption's lock on chunks timed out with no build in flight (a build there deferred above): end the builder sessions that
+                // blocked it, and only if every blocker is one (a builder that holds a lock and builds nothing, whose work nothing throws away). The
+                // failure stays the 55P03 it is, so the retry after the backoff takes the lock. A detector that could not be read cannot rule out
+                // a build, so then no session is ended (nexus-hnpy4)
+                if (afterTimeout != null && afterTimeout.isUnreadable()) {
+                    log.warn("event=rdr229_adoption_builders_kept reason=build_detector_unreadable label=\"{}\" detail=\"no builder session is ended "
+                        + "while a build cannot be ruled out; the 55P03 is counted and retried\"", MoveEvents.value(move.label()));
+                } else {
+                    AdoptionBuilders.endBlockingBuilders(admin);
+                }
             }
             if (isAdoption(move) && raised != null && "57014".equals(raised.getSQLState())) {
                 // the parent ADD outgrew its tight bound (about 2000 leaves): a transient like any 57014 from on_complete (the move stays open, writes
@@ -417,21 +511,11 @@ final class VerifyingFinisher implements MoveFinisher {
                 return Result.report(new FailureHandler.Failure(move, FailureHandler.Stage.ON_COMPLETE, null,
                     move.drivingSchema(), move.drivingTable(), null, 0, raised, adoptionTimeoutReason(admin, move), admin, buildsEnded[0]));
             }
-            if (waits && raised != null && LOCK_NOT_AVAILABLE.equals(raised.getSQLState())) {
-                // the lock wait of on_complete timed out (55P03): a build that began after the first read holds the lock it queued
-                // behind. Read afresh, outside the rolled-back transaction (inside it pg_stat_activity is one snapshot), and a build
-                // there makes this a deferral, not a failure. No build there, or a read that failed, leaves it the counted failure
-                // it was: an unreadable detector is not a build
-                PciBuilders.Building builds = buildWait.read(admin);
-                if (builds.count() > 0) {
-                    return buildWait.defer(move.label(), builds, BuildWait.Path.LOCK_WAIT);
-                }
-            }
             return Result.report(new FailureHandler.Failure(move, FailureHandler.Stage.ON_COMPLETE, null,
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, failedAt) : null));
+                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, failedAt, waitedMs(move, lockMs, outwaitMs)) : null));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -490,6 +574,17 @@ final class VerifyingFinisher implements MoveFinisher {
      * @return null on success, otherwise the result that ends the finish
      */
     private Result validateBeforeClaim(DSLContext admin, DataMove move, Context context) {
+        boolean waits = ChunkFamily.waitsForBuilds(move);
+        if (waits) {
+            // the chunks stamp (nexus-hnpy4): a build in flight defers the validation, which then asks for no lock and ends nothing
+            PciBuilders.Building builds = buildWait.read(admin);
+            if (builds.isUnreadable()) {
+                return Result.report(failure(admin, move, FailureHandler.Stage.PREFLIGHT, null, null, BuildWait.unreadable(move.label())));
+            }
+            if (builds.count() > 0) {
+                return buildWait.defer(move.label(), builds, BuildWait.Path.BEFORE_LOCKS);
+            }
+        }
         if (ChunkFamily.endsIndexBuilds(move) && !isLeafValidation(move) && !MoveRetryPolicy.lastWasAutovacuum(move)) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
             if (now.isEmpty()) {
@@ -550,11 +645,18 @@ final class VerifyingFinisher implements MoveFinisher {
                 Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
                 return now.isPresent() && now.get().paused() ? Result.paused(now.get()) : now.isEmpty() ? Result.gone() : Result.leftOpen();
             }
+            if (waits && raised != null && LOCK_NOT_AVAILABLE.equals(raised.getSQLState())) {
+                // a build that began after the read holds a lock the validation queued behind: read afresh, and a build there defers
+                PciBuilders.Building builds = buildWait.read(admin);
+                if (builds.count() > 0) {
+                    return buildWait.defer(move.label(), builds, BuildWait.Path.LOCK_WAIT);
+                }
+            }
             return Result.report(new FailureHandler.Failure(move, FailureHandler.Stage.ON_COMPLETE, null, move.drivingSchema(),
                 move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, System.nanoTime()) : null));
+                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, System.nanoTime(), DataMove.UNBOUNDED_LOCK_TIMEOUT_MS) : null));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();
@@ -619,6 +721,41 @@ final class VerifyingFinisher implements MoveFinisher {
     // neither case does anything end a build: terminateOrThrow is never reached for this move (ChunkFamily.endsIndexBuilds).
 
     /** A re-check that ends the completion transaction: carries what {@link #failure} needs. */
+    /**
+     * The builds in flight as read inside the completion transaction {@code tx}: the activity view is cached per transaction, so its snapshot is
+     * cleared first, and the read runs under a savepoint, so a failed read leaves the transaction usable. A read that fails, or a detector that
+     * says unreadable, is not a build (as after a lock timeout): the completion goes on to its lock wait, whose 55P03 is read again.
+     */
+    private PciBuilders.Building buildsInTransaction(DSLContext tx) {
+        try {
+            return tx.transactionResult(nested -> {
+                nested.dsl().select(DSL.function("pg_stat_clear_snapshot", Object.class)).fetch();
+                PciBuilders.Building b = buildWait.read(nested.dsl());
+                if (b.isUnreadable()) {
+                    throw new BuildSeen(b);   // rolls the savepoint back: a detector that failed may have aborted it
+                }
+                return b;
+            });
+        } catch (BuildSeen e) {
+            return e.builds;
+        } catch (DataAccessException e) {
+            log.warn("event=data_move_build_read_failed where=after_recheck cause=\"{}\"", FailureHandler.oneLine(e.toString()));
+            return PciBuilders.Building.unreadable();
+        }
+    }
+
+    /** Thrown out of the completion transaction when the read after the re-check found a build in flight (it rolls the claim back). */
+    private static final class BuildSeen extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        final transient PciBuilders.Building builds;
+
+        BuildSeen(PciBuilders.Building builds) {
+            super(null, null, false, false);
+            this.builds = builds;
+        }
+    }
+
     private static final class RecheckFailed extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
@@ -808,12 +945,17 @@ final class VerifyingFinisher implements MoveFinisher {
      * is {@link System#nanoTime()} when {@code raised} was caught.
      */
     AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised, long failedAtNanos) {
+        return autovacuumHolders(admin, move, raised, failedAtNanos, lockTimeoutMs(move));
+    }
+
+    /** {@link #autovacuumHolders(DSLContext, DataMove, SQLException, long)} with the lock wait the statement actually had (nexus-hnpy4). */
+    AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised, long failedAtNanos, int waitedMs) {
         if (raised == null || !LOCK_NOT_AVAILABLE.equals(raised.getSQLState())
                 || (raised.getMessage() != null && raised.getMessage().contains(MoveRetryPolicy.MOVE_REFUSAL_MARKER))) {
             return null;
         }
         var reader = holdersReader;
-        return reader == null ? AutovacuumBlockers.read(admin, move, failedAtNanos) : AutovacuumBlockers.read(admin, move, reader);
+        return reader == null ? AutovacuumBlockers.read(admin, move, failedAtNanos, waitedMs) : AutovacuumBlockers.read(admin, move, reader);
     }
 
     private static FailureHandler.Failure failure(DSLContext admin, DataMove move, FailureHandler.Stage stage,

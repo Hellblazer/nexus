@@ -418,6 +418,42 @@ class Rdr229ChunksFkHardeningIntegrationTest extends Rdr229SwapMovesFixtures {
     }
 
     /**
+     * nexus-hnpy4: as above, but the build detector cannot be read after the timeout. A build cannot be ruled out, so the pass ends no builder; the
+     * 55P03 stays the counted failure it is (a deferral is never counted, and a detector that stays unreadable would then defer forever).
+     */
+    @Test
+    void anUnreadableDetectorAfterTheTimeout_endsNoBuilder_andTheFailureIsCounted() throws Exception {
+        seed("builderkeep");
+        registerSwaps();
+        runSwaps(new VerifyingFinisher());
+        validateEveryLeafByHand();
+        pause("rdr229-%");
+        resume(Rdr229ChunksFk.ADOPT_LABEL);
+        var log = captureAdoptionBuilderLog();
+        var finisher = new VerifyingFinisher();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        finisher.buildWait.detector = ctx -> reads.getAndIncrement() == 0
+            ? new dev.nexus.service.db.PciBuilders.Building(0, List.of()) : dev.nexus.service.db.PciBuilders.Building.unreadable();
+        try (Connection builder = realBuilder(chunkLeaves().get(0))) {
+            var clock = new DataMoveFailureIntegrationTest.MutableClock();
+            var w = worker(installed(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock), finisher, true, clock);
+
+            w.runCycle();
+
+            assertThat(reads.get()).as("non-vacuity: read before the transaction, unreadable after the re-check and after the timeout").isEqualTo(3);
+            assertThat(alive(builder)).as("no builder is ended on a guess").isTrue();
+            assertThat(logged(log, "event=rdr229_adoption_ended_builders")).isFalse();
+            var row = adoptMoves().get(0);
+            assertThat((String) row.get("last_transient")).as("the 55P03 is the failure").contains(Rdr229ChunksFk.LOCK_FAILED_MARKER);
+            assertThat(((Number) row.get("transient_retries")).intValue()).as("and it is counted, not deferred").isEqualTo(1);
+            assertThat(compositeOnId()).isEmpty();
+            builder.rollback();
+        } finally {
+            releaseAdoptionBuilderLog(log);
+        }
+    }
+
+    /**
      * A builder-NAMED backend of another role that holds the blocking lock is not this engine's builder: the pass that timed out behind it ends
      * nothing and says so. Without the {@code usename} term of AdoptionBuilders the blocker would count as a builder, the pass would log an ended
      * builder (ended=0, since the signal's own role check refuses it) and the first assertion on the log below would fail.

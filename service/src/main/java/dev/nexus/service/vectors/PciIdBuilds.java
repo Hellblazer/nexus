@@ -83,6 +83,9 @@ final class PciIdBuilds {
 
     private volatile BooleanSupplier stopNames = () -> false;
 
+    /** nexus-hnpy4: the stop and the completion hold, read before each name build. */
+    final NameBuildHold nameHold = new NameBuildHold();
+
     /** nexus-zzbtl: whether the name family stops building (see {@link PciReconcilePlanner.IdPlanInputs}'s {@code stopNameBuilds}). */
     void stopNameBuilds(BooleanSupplier stopNames) {
         this.stopNames = stopNames == null ? () -> false : stopNames;

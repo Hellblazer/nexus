@@ -44,8 +44,9 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
     private static final String BUILDER = "nexus-pci-builder-row23";
     /** The start of the reason a deferral carries (the class's own constant is not used: the test pins the words). */
     private static final String WAITING = "waiting for in-flight index builds";
-    private static final String BEFORE_LOCKS = "seen before the drop asked for its locks";
-    private static final String LOCK_WAIT = "the drop's lock wait timed out behind a build that began after the first read";
+    private static final String BEFORE_LOCKS = "seen before the completion asked for its locks";
+    private static final String LOCK_WAIT = "the completion's lock wait timed out behind a build that began after the first read";
+    private static final String AFTER_RECHECK = "seen after the completion's re-check, before it asked for its locks";
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("row23-test");
     private static final String SESSION_TABLE = "tenant_plain";   // the finisher reads the move from the registry; the session's table is not touched
     private static final Field<OffsetDateTime> FAILED_AT = DSL.field(DSL.name("failed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
@@ -118,19 +119,41 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
         awaitNoSessions(BUILDER);
     }
 
-    // ── a build that begins after the first read: the same deferral, from the lock wait ──────────────────
+    // ── a build that begins after the first read: the same deferral, seen after the re-check or from the lock wait ─────
 
+    /**
+     * nexus-hnpy4: the build begins inside the completion transaction, during its re-check. The read after the re-check sees it, so the drop
+     * defers before it asks for its ACCESS EXCLUSIVE lock: no lock wait, no reader stalled behind it.
+     */
     @Test
     @Order(2)
-    void aBuildThatBeginsAfterTheFirstRead_isAlsoADeferral_theLockWaitTimesOutAndNothingIsEnded() throws Exception {
+    void aBuildThatBeginsDuringTheRecheck_isADeferralBeforeTheLocks_andNothingIsEnded() throws Exception {
+        lateBuild(new VerifyingFinisher(), AFTER_RECHECK, "row23-late", "row23_late_idx");
+    }
+
+    /**
+     * The backstop: a build the read after the re-check does not see (here the detector misses it, standing for one that begins between that
+     * read and the lock) holds the lock the drop queues behind; the lock wait times out, the read after it sees the build, and that is a deferral.
+     */
+    @Test
+    @Order(2)
+    void aBuildTheReadAfterTheRecheckMisses_isADeferralFromTheLockWait_andNothingIsEnded() throws Exception {
+        VerifyingFinisher finisher = new VerifyingFinisher();
+        AtomicInteger reads = new AtomicInteger();
+        var real = finisher.buildWait.detector;
+        finisher.buildWait.detector = ctx -> reads.getAndIncrement() < 2 ? new PciBuilders.Building(0, List.of()) : real.apply(ctx);
+        lateBuild(finisher, LOCK_WAIT, "row23-later", "row23_later_idx");
+        assertThat(reads.get()).as("non-vacuity: before the transaction, after the re-check (both missed it), after the timeout").isEqualTo(3);
+    }
+
+    private void lateBuild(VerifyingFinisher finisher, String path, String tag, String index) throws Exception {
         registerTheDropMove();
         long keysBefore = keysPresent();
         InFlightIndexBuild[] late = new InFlightIndexBuild[1];
-        VerifyingFinisher finisher = new VerifyingFinisher();
         // the seam runs in the completion transaction after the first read and before on_complete: the build begins in that gap
         finisher.recheckHook = tx -> {
             try {
-                late[0] = InFlightIndexBuild.start(this, "row23-late", BUILDER + "-late", "row23_late_idx");
+                late[0] = InFlightIndexBuild.start(this, tag, BUILDER + "-late", index);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
@@ -139,7 +162,7 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
             var result = finish(finisher, NameKeyDropMove.LABEL, SESSION_TABLE, List.of());
 
             assertThat(late[0]).as("non-vacuity: the build began inside the completion transaction").isNotNull();
-            assertDeferral(result, LOCK_WAIT);
+            assertDeferral(result, path);
             assertNothingWasWritten(NameKeyDropMove.LABEL);
             assertThat(keysPresent()).isEqualTo(keysBefore);
             assertThat(sessionsNamed(BUILDER + "-late")).as("the late build was not ended").isEqualTo(1);
@@ -178,13 +201,14 @@ class NameKeyDropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBa
         registerTheDropMove();
         VerifyingFinisher finisher = new VerifyingFinisher();
         AtomicInteger reads = new AtomicInteger();
-        // the first read (before the transaction) finds nothing; the read after the lock timeout cannot be made
+        // the first read (before the transaction) finds nothing; the reads after the re-check and after the lock timeout cannot be made
         finisher.buildWait.detector = ctx -> reads.getAndIncrement() == 0
             ? new PciBuilders.Building(0, List.of()) : PciBuilders.Building.unreadable();
         try (Connection holder = builderHoldingChunks(BUILDER + "-holder")) {
             var result = finish(finisher, NameKeyDropMove.LABEL, SESSION_TABLE, List.of());
 
-            assertThat(reads.get()).as("non-vacuity: the detector was read twice, the second time unreadable").isEqualTo(2);
+            assertThat(reads.get()).as("non-vacuity: read three times, unreadable after the re-check (not a build: the drop asks for its lock) and after the timeout")
+                .isEqualTo(3);
             assertOnCompleteLockTimeout(result);
             holder.rollback();
         }

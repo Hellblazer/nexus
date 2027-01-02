@@ -104,9 +104,11 @@ _WAITING_FOR_BUILDS = frozenset({"waiting_for_builds", "waiting_for_builds_overd
 #: ``id-unique-index-held`` is not here: it is a standing condition, not work.
 _BUILD_PASS_IDS = frozenset({"leaf-index-pass", "id-unique-index-pass", "pci-reconcile"})
 #: A move listed in ``data_moves_need_operator_moves`` whose last failure missed a bound at its ``on_complete`` step: a lock wait (``55P03``) or
-#: a statement timeout (``57014``), the two SQLSTATEs the engine's ``MoveRetryPolicy.isTimeout`` treats alike. The finisher's lock bound
+#: a statement timeout (``57014``), the two SQLSTATEs the engine's ``MoveRetryPolicy.isTimeout`` treats alike. The finisher's first lock bound
 #: (700 ms) is under PostgreSQL's ``deadlock_timeout``, so a lock holder on the chunks leaf outlasts it and the engine's third such failure in a
-#: row latches the move into this list in memory only. The engine keeps retrying (30 s doubling to 15 min) and the attempt after the holder is
+#: row latches the move into this list in memory only. (An attempt after an autovacuum-only failure, with no index build in flight, waits
+#: past ``deadlock_timeout`` instead, so PostgreSQL cancels the autovacuum; and a move gate 2 stands on defers, with no failure, while an index
+#: build is in flight; nexus-hnpy4.) The engine keeps retrying (30 s doubling to 15 min) and the attempt after the holder is
 #: gone succeeds, so this is a wait and not a failure. An autovacuum worker as the only holder does not count toward the three
 #: (``AutovacuumBlockers``, swap-autovacuum): that move stays a plain blocked move, retried every 60 s (``MoveRetryPolicy.AUTOVACUUM_RETRY``), and
 #: only after 30 minutes of it does the engine list it here with the reason ``blocked_by_autovacuum``; see :data:`_BLOCKED_BY_AUTOVACUUM`. A null
@@ -129,6 +131,8 @@ RETRY_SLACK_S = 60.0
 #: The engine's unique-id index pass over the chunk leaves. It registers the swap moves only after its builds, and a restart that applies a
 #: schema change ends a build in flight so it restarts from zero (``LeafIndexPass.ON_STOP``); it needs no restart to make progress.
 _LEAF_PASS_ID = "leaf-index-pass"
+#: The engine's index passes whose build in flight a restart with a changeset to apply would end (``_restart_held``).
+_RESTART_HOLDING_PASS_IDS: frozenset[str] = frozenset({_LEAF_PASS_ID, "pci-reconcile"})
 
 
 #: The line ``nx upgrade`` prints when the wait finds the floor closed for a cause a wait lifts. The release rehearsal reads it (``scripts/
@@ -429,10 +433,11 @@ def _restart_held(status: dict[str, Any]) -> bool:
     in the middle of ``rdr229-swap-chunks`` widened the gap in which a new autovacuum took the lock its ``on_complete`` needs (55P03),
     nexus-880-upgrade-floor-wait. The leaf index pass holds it too: the swap is registered only after its builds, it runs once gate 1
     holds and waits on no changeset (``LeafIndexPass.runOnce``), and a restart that applies a schema change ends a build in flight so it
-    restarts from zero (``LeafIndexPass.ON_STOP``)."""
+    restarts from zero (``LeafIndexPass.ON_STOP``). So does the PCI reconciler's pass (``pci-reconcile``, nexus-hnpy4): a restart that applies a
+    changeset ends every builder backend in the migrator (``SchemaMigrator.terminatePciBuilders``), and the index is built again."""
     return any(
         (e["id"].startswith(_SWAP_PREFIX) and _state(e) != "runs complete") or _state(e) == "working" for e in _moves(status)
-    ) or any(e["id"] == _LEAF_PASS_ID for e in _entries(status))
+    ) or any(e["id"] in _RESTART_HOLDING_PASS_IDS for e in _entries(status))
 
 
 def _only_waiting_for_builds(status: dict[str, Any]) -> bool:

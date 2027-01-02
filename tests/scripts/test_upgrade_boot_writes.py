@@ -374,6 +374,7 @@ def _main_with_stubbed_boots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ar
                       **({"restarted_mid_queue_s": 1.0} if a.restart_mid_queue else {})}]
         if a.restart_mid_queue:
             rep.resume = {"resume_ok": True}
+            rep.log_builds = {"ok": True, "why": []}   # the engine log's count (test_upgrade_boot_restart_rule.py)
         if boot_new is not None:
             boot_new(inst, a, env, rep)
 

@@ -499,6 +499,19 @@ class MainPciWiringTest {
     }
 
     /**
+     * nexus-hnpy4: Main holds name builds while a completion gate 2 stands on waits, through the method the completion-waits integration test drives
+     * ({@code ChunkCompletionsWaitForNameBuildsIntegrationTest}, its serial-pass scenario), and after the worker exists (a call before it would wire nothing).
+     */
+    @Test
+    void theNameBuildHoldIsWiredToTheWorker_afterTheWorkerIsBuilt() throws Exception {
+        String src = code(main());
+        int worker = src.indexOf("var dataMoveWorker = dataMoves.worker();");
+        int wired = src.indexOf("holdNameBuildsWhileCompletionsWait(pciReconciler, dataMoveWorker);");
+        assertThat(worker).as("non-vacuity: the worker is built in Main").isPositive();
+        assertThat(wired).as("the hold is wired").isGreaterThan(worker);
+    }
+
+    /**
      * The source with block and line comments removed, so a word in prose cannot satisfy or break a pin. Scans
      * string and char literals, so a {@code //} inside one (a URL) does not eat the rest of its line. Newlines inside
      * a block comment are kept, which keeps line numbers.

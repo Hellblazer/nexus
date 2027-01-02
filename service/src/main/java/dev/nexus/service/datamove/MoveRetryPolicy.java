@@ -47,11 +47,12 @@ final class MoveRetryPolicy {
      * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
      * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
      *
-     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. An attempt that
-     * follows an autovacuum-only failure does not end the in-flight index builds ({@link #lastWasAutovacuum}; {@link VerifyingFinisher}); the
-     * first attempt, one that follows a real strike and one that follows a failure whose holders included a builder do, as before. If a builder
-     * starts during the gap, the retry meets 55P03, the read sees the builder among the holders, the failure counts as a strike, and the next
-     * retry ends builds as it always did.
+     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. With no index build in flight
+     * the retry waits past {@code deadlock_timeout} and PostgreSQL cancels an ordinary autovacuum for it ({@link VerifyingFinisher#outwaitsAutovacuum},
+     * nexus-qouqu.1.30), so the chain usually ends at the second attempt; the ceiling is for a wraparound vacuum. No attempt of a move gate 2 stands on
+     * ends an in-flight index build (nexus-hnpy4, {@link ChunkFamily#waitsForNameBuilds}): it reads the builds before it asks for its locks and defers
+     * while one runs ({@link BuildWait}), and a lock timeout with a build there after it is a deferral, not a strike. A chunk-family move off the gate
+     * path still ends builds except on the attempt after an autovacuum-only failure ({@link #lastWasAutovacuum}).
      */
     static final Duration AUTOVACUUM_CEILING = Duration.ofMinutes(30);
     /**
