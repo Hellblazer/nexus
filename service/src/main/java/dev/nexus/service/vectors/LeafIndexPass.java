@@ -84,7 +84,8 @@ import java.util.function.Function;
  * leg B fixture), with the chunks swap unregistered and gate 2 shut (nexus-hnpy4). So a chunks route whose last attempt timed out while only
  * ordinary autovacuum workers held the chunk tree ({@link AutovacuumBlockers#chunkTreeHeldByAutovacuumOnly}) runs its next attempt under
  * the server's {@code deadlock_timeout} plus 150 ms ({@link AutovacuumBlockers#pastDeadlockLockTimeoutMs}) when no index build is in flight, and
- * PostgreSQL cancels the autovacuum. With a build in flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the
+ * PostgreSQL cancels the autovacuum, unless that wait plus 200 ms does not fit the 1400 ms writers may queue behind it (a server with a longer
+ * {@code deadlock_timeout}; then it keeps 700 ms and logs {@code data_move_outwait_not_within_bound}). With a build in flight it keeps 700 ms: a wait past {@code deadlock_timeout} could make the
  * {@code CREATE INDEX CONCURRENTLY} the deadlock victim (M12).
  *
  * <p>The cost of that wait: the leaf constraint ({@code ADD CONSTRAINT ... USING INDEX}) and the ATTACH take ACCESS EXCLUSIVE on the leaf, so while one
@@ -558,7 +559,9 @@ public final class LeafIndexPass implements AutoCloseable {
                 if (tree.leaves().isEmpty() || !everyLeafValid(key, tree)) {
                     return;   // the parent constraint waits for every leaf of the table to have a valid index
                 }
-                int outwaitMs = routeBlockedByAutovacuum.remove(key.table()) && noBuildInFlight() ? AutovacuumBlockers.pastDeadlockLockTimeoutMs(ctx) : -1;
+                // the outwait holds writers of the leaf behind its ACCESS EXCLUSIVE wait: it must fit the 1400 ms they may queue (as the finisher's fits the swap's bound)
+                int outwaitMs = routeBlockedByAutovacuum.remove(key.table()) && noBuildInFlight()
+                    ? AutovacuumBlockers.pastDeadlockLockTimeoutWithinMs(ctx, Rdr229SwapMove.STATEMENT_TIMEOUT_MS, "leaf-index-route-" + key.table()) : -1;
                 routeLockMs = outwaitMs > 0 ? outwaitMs : DDL_LOCK_TIMEOUT_MS;
                 setBounds(routeLockMs + "ms", DDL_STATEMENT_TIMEOUT);
                 if (outwaitMs > 0) {

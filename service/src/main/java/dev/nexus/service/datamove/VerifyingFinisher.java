@@ -114,7 +114,7 @@ final class VerifyingFinisher implements MoveFinisher {
      * build while a gate-path completion waits ({@code PciReconciler.holdNameBuildsWhen}); a wraparound vacuum is not cancelled by PostgreSQL either,
      * so the wait times out and the failure counts as it always did.
      */
-    static final int OUTWAIT_WORK_MS = 200;
+    static final int OUTWAIT_WORK_MS = AutovacuumBlockers.OUTWAIT_WORK_MS;
 
     /**
      * True when an attempt of {@code move} may wait past {@code deadlock_timeout} once no build is in flight: a bounded move whose {@code on_complete} locks
@@ -131,14 +131,19 @@ final class VerifyingFinisher implements MoveFinisher {
      * The lock wait of an outwaiting attempt ({@link #OUTWAIT_WORK_MS}): the server's {@code deadlock_timeout} plus the margin, or {@code -1} (keep the move's
      * own lock bound) when the setting cannot be read or the wait would leave less than {@link #OUTWAIT_WORK_MS} of the statement bound.
      */
-    static int outwaitLockMs(DSLContext admin, DataMove move, int statementMs) {
-        int ms = AutovacuumBlockers.pastDeadlockLockTimeoutMs(admin);
-        if (ms < 0 || ms + OUTWAIT_WORK_MS > statementMs) {
-            log.warn("event=data_move_outwait_not_within_bound label=\"{}\" lock_timeout_ms={} statement_timeout_ms={} detail=\"the attempt keeps its own lock "
-                + "bound: a wait past deadlock_timeout does not fit the move's statement bound\"", MoveEvents.value(move.label()), ms, statementMs);
-            return -1;
+    /**
+     * The lock wait the failed {@code on_complete} statement had: the outwait when there was one, else the move's bound, and for the adoption its own
+     * {@link dev.nexus.service.vectors.Rdr229ChunksFk#LOCK_WAIT_MS} when that is shorter (its text keeps a caller's wait only past deadlock_timeout).
+     */
+    static int waitedMs(DataMove move, int lockMs, int outwaitMs) {
+        if (outwaitMs > 0) {
+            return outwaitMs;
         }
-        return ms;
+        return isAdoption(move) ? Math.min(lockMs, dev.nexus.service.vectors.Rdr229ChunksFk.LOCK_WAIT_MS) : lockMs;
+    }
+
+    static int outwaitLockMs(DSLContext admin, DataMove move, int statementMs) {
+        return AutovacuumBlockers.pastDeadlockLockTimeoutWithinMs(admin, statementMs, move.label());
     }
 
     /** The {@code lock_timeout} of {@code on_complete}: half the statement bound, at most 5 s, at least 1 ms. */
@@ -147,7 +152,10 @@ final class VerifyingFinisher implements MoveFinisher {
     }
 
     /**
-     * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds and for every
+     * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds (the drops, and
+     * since nexus-hnpy4 every bounded chunk-family move gate 2 stands on, a stamp included: it defers while a build runs, and a wait past
+     * {@code deadlock_timeout} behind a build that began after its read could make that build the deadlock victim; after an autovacuum-only
+     * timeout it outwaits the autovacuum as the swap does, {@link #outwaitsAutovacuum}) and for every
      * bounded chunk-family move with an {@code on_complete} except the stamp and id-twin validation moves (nexus-p2m1x.35, M12): its DDL queues on the chunk
      * leaves like the drop's, so a wait past {@code deadlock_timeout} could make a {@code CREATE INDEX CONCURRENTLY} the deadlock victim. Not capped: a move
      * with no statement bound (Sam, T2 {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}: 5 s, see {@link DataMove#UNBOUNDED_LOCK_TIMEOUT_MS}),
@@ -156,7 +164,7 @@ final class VerifyingFinisher implements MoveFinisher {
      */
     static int lockTimeoutMs(DataMove move) {
         int ms = lockTimeoutMs(move.statementTimeoutMs());
-        boolean held = ChunkFamily.waitsForIndexBuilds(move)
+        boolean held = ChunkFamily.waitsForBuilds(move)
             || (ChunkFamily.touches(move) && !move.unbounded() && move.onComplete() != null && !ChunkFamily.isStampOrValidation(move));
         return held ? Math.min(ms, WAITING_LOCK_TIMEOUT_CEILING_MS) : ms;
     }
@@ -467,10 +475,10 @@ final class VerifyingFinisher implements MoveFinisher {
             if (waits && raised != null && LOCK_NOT_AVAILABLE.equals(raised.getSQLState())) {
                 // the lock wait of on_complete timed out (55P03): a build that began after the first read holds the lock it queued
                 // behind. Read afresh, outside the rolled-back transaction (inside it pg_stat_activity is one snapshot), and a build
-                // there makes this a deferral, not a failure. No build there, or a read that failed, leaves it the counted failure
-                // it was: an unreadable detector is not a build
+                // there makes this a deferral, not a failure. An unreadable detector defers too: a build cannot be ruled out, and the
+                // adoption's fallback below must not end builder sessions on a guess. No build there leaves it the counted failure it was
                 PciBuilders.Building builds = buildWait.read(admin);
-                if (builds.count() > 0) {
+                if (builds.isUnreadable() || builds.count() > 0) {
                     return buildWait.defer(move.label(), builds, BuildWait.Path.LOCK_WAIT);
                 }
             }
@@ -491,7 +499,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, failedAt) : null));
+                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, failedAt, waitedMs(move, lockMs, outwaitMs)) : null));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -632,7 +640,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, System.nanoTime()) : null));
+                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised, System.nanoTime(), DataMove.UNBOUNDED_LOCK_TIMEOUT_MS) : null));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();
@@ -886,12 +894,17 @@ final class VerifyingFinisher implements MoveFinisher {
      * is {@link System#nanoTime()} when {@code raised} was caught.
      */
     AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised, long failedAtNanos) {
+        return autovacuumHolders(admin, move, raised, failedAtNanos, lockTimeoutMs(move));
+    }
+
+    /** {@link #autovacuumHolders(DSLContext, DataMove, SQLException, long)} with the lock wait the statement actually had (nexus-hnpy4). */
+    AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised, long failedAtNanos, int waitedMs) {
         if (raised == null || !LOCK_NOT_AVAILABLE.equals(raised.getSQLState())
                 || (raised.getMessage() != null && raised.getMessage().contains(MoveRetryPolicy.MOVE_REFUSAL_MARKER))) {
             return null;
         }
         var reader = holdersReader;
-        return reader == null ? AutovacuumBlockers.read(admin, move, failedAtNanos) : AutovacuumBlockers.read(admin, move, reader);
+        return reader == null ? AutovacuumBlockers.read(admin, move, failedAtNanos, waitedMs) : AutovacuumBlockers.read(admin, move, reader);
     }
 
     private static FailureHandler.Failure failure(DSLContext admin, DataMove move, FailureHandler.Stage stage,

@@ -290,7 +290,7 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
             DSL.using(blocker, SQLDialect.POSTGRES).deleteFrom(DSL.table(DSL.name("nexus", leaf))).where(DSL.falseCondition()).execute();
             var w = workerOnClock();
             PciReconciler reconciler = reconciler();
-            reconciler.holdNameBuildsWhen(w::completionWaitingOnBuilds);
+            dev.nexus.service.Main.holdNameBuildsWhileCompletionsWait(reconciler, w);   // the engine's own wiring
             CompletableFuture<PciReconcilerPasses.Pass> pass = CompletableFuture.supplyAsync(() -> PciReconcilerPasses.runOnce(reconciler));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
             Integer builder = null;
@@ -321,7 +321,7 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
             assertThat(w.completionWaitingOnBuilds()).as("nothing waits now").isFalse();
 
             PciReconciler next = reconciler();
-            next.holdNameBuildsWhen(w::completionWaitingOnBuilds);
+            dev.nexus.service.Main.holdNameBuildsWhileCompletionsWait(next, w);
             assertThat(PciReconcilerPasses.runOnce(next).builds()).as("the next pass builds the skipped collection").isEqualTo(1);
             assertThat(logs.count("pci_build_start", building)).as("%s was built once", building).isEqualTo(1);
             assertThat(logs.count("pci_build_start", skipped)).as("%s was built once", skipped).isEqualTo(1);

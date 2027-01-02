@@ -31,7 +31,8 @@ import java.util.List;
  *   <li>both places that build a failure from a lock timeout call the read: the bounded {@code on_complete} of the chunks swap and the unbounded one of a
  *       per-leaf validation ({@code validateBeforeClaim}). Removing either call turns a test here red, because the failure then reaches the handler with no
  *       hold and the row carries no autovacuum mark;</li>
- *   <li>an attempt that follows an autovacuum-only failure ends no in-flight index build (halcyon, 2026-12-15), and an attempt that follows a real strike does.</li>
+ *   <li>an attempt that follows an autovacuum-only failure ends no in-flight index build (halcyon, 2026-12-15), and since nexus-hnpy4 neither does an
+ *       attempt that follows a real strike: the chunks swap is a move gate 2 stands on, so it waits for the build ({@link BuildWait}) and ends none.</li>
  * </ul>
  */
 class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFixtures {
@@ -200,34 +201,34 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
 
             assertThat(sessionsNamed(BUILDER)).as("the retry ended no build").isEqualTo(1);
             assertThat(completedAt(CHUNKS_SWAP)).as("the build still holds its leaf, so the swap has not completed").isNull();
-            assertThat(lastTransient(CHUNKS_SWAP)).as("the builder is a holder that is not autovacuum: a real strike overwrote the mark")
-                .doesNotContain(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
+            // nexus-hnpy4: the swap saw the build before it asked for its locks and deferred; a deferral records no failure, so the earlier mark stays
+            assertThat(lastTransient(CHUNKS_SWAP)).as("a deferral, not a strike: the row keeps the earlier record")
+                .contains(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
         }
         awaitNoSessions(BUILDER);
         assertThat(indexValid("av_keep_idx")).as("the build ran to its end").isTrue();
     }
 
+    /**
+     * nexus-hnpy4: before, the attempt after a real strike ended the build (the swap ended builds on every attempt but one after an autovacuum-only
+     * failure), and the reconciler built that collection's name index again with gate 2 still shut. The swap now waits for the build and ends none.
+     */
     @Test
-    void anAttemptAfterARealStrike_endsTheRunningBuild() throws Exception {
+    void anAttemptAfterARealStrike_waitsForTheRunningBuild_andTheBuildEndsValid() throws Exception {
         seed("gate-end");
         registerSwaps();
         previousFailure(CHUNKS_SWAP, "sqlstate=55P03 lock timeout");
         tenantsUsed.add("avend");   // the build mints this tenant's leaf; removeScenario drops it
-        var build = InFlightIndexBuild.start(this, "avend", BUILDER, "av_end_idx");
-        try {
+        try (InFlightIndexBuild build = InFlightIndexBuild.start(this, "avend", BUILDER, "av_end_idx")) {
             assertThat(sessionsNamed(BUILDER)).as("non-vacuity: the build is running").isEqualTo(1);
 
             runSwaps(new VerifyingFinisher());
 
-            awaitNoSessions(BUILDER);
-        } finally {
-            try {
-                build.close();
-            } catch (Exception expected) {
-                // the build was ended, so its thread raised; that is the point of this test
-            }
-            PgContainerHelper.clearConcurrentIndexBuildLock(su);
+            assertThat(sessionsNamed(BUILDER)).as("the attempt after a real strike ended no build").isEqualTo(1);
+            assertThat(completedAt(CHUNKS_SWAP)).as("it waits for the build, so the swap has not completed").isNull();
+            assertThat(lastTransient(CHUNKS_SWAP)).as("a deferral, not a strike: the row keeps the earlier record").isEqualTo("sqlstate=55P03 lock timeout");
         }
-        assertThat(indexValid("av_end_idx")).as("the ended build left no valid index").isFalse();
+        awaitNoSessions(BUILDER);
+        assertThat(indexValid("av_end_idx")).as("the build ran to its end").isTrue();
     }
 }

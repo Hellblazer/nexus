@@ -34,6 +34,8 @@ class ChunkFamilyEndsIndexBuildsTest {
             assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family", label).isTrue();
             assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s ends no builder", label).isFalse();
             assertThat(ChunkFamily.validatesWithoutConflict(m)).as("%s validates without conflict", label).isTrue();
+            // nexus-hnpy4: on the gate path, but it takes no lock a build holds, so it completes beside the build instead of waiting for it
+            assertThat(ChunkFamily.waitsForBuilds(m)).as("%s does not wait for builds", label).isFalse();
         });
     }
 

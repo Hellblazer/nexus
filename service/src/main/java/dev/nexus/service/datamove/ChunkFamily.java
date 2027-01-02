@@ -72,10 +72,11 @@ final class ChunkFamily {
      * leg B "built twice" (nexus-hnpy4): a completion ended a name build, and the next pass built the same collection's index again. Under the
      * wait-don't-end ruling (Sam 2026-11-23, T2 {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}) they defer instead, as the
      * drop moves do ({@link BuildWait}). By exact label: a re-run ({@code -rerun-N}) registers after gate 2, where a build is an id build, and is
-     * not decided here.
+     * not decided here. A move that {@link #validatesWithoutConflict} does not wait: its completion takes no lock a build holds, so it completes
+     * beside the build and ends none (the foreign-key tables' stamps are on gate 1; waiting for them would only hold gate 2 and the name builds).
      */
     static boolean waitsForNameBuilds(DataMove move) {
-        return waitsForNameBuildsLabel(move.label()) && touches(move);
+        return waitsForNameBuildsLabel(move.label()) && touches(move) && !validatesWithoutConflict(move);
     }
 
     /** {@link #waitsForNameBuilds} by label alone (the reconciler's hold reads deferrals by label). */

@@ -104,6 +104,23 @@ public final class AutovacuumBlockers {
      */
     public static final int PAST_DEADLOCK_MARGIN_MS = 150;
 
+    /** What an outwaiting statement keeps of its bound for its work once the lock is granted (the swap's took about 30 ms on the leg B fixture). */
+    public static final int OUTWAIT_WORK_MS = 200;
+
+    /**
+     * {@link #pastDeadlockLockTimeoutMs}, or {@code -1} when that wait plus {@link #OUTWAIT_WORK_MS} does not fit {@code boundMs}: the move's statement
+     * bound, or for the leaf-index route the 1400 ms writers may queue behind it (Sam, T2 {@code nexus/sam-ruling-rdr229-ask-c-2026-11-20}). Logged.
+     */
+    public static int pastDeadlockLockTimeoutWithinMs(DSLContext ctx, int boundMs, String what) {
+        int ms = pastDeadlockLockTimeoutMs(ctx);
+        if (ms < 0 || ms + OUTWAIT_WORK_MS > boundMs) {
+            log.warn("event=data_move_outwait_not_within_bound label=\"{}\" lock_timeout_ms={} statement_timeout_ms={} detail=\"the attempt keeps its own lock "
+                + "bound: a wait past deadlock_timeout does not fit the bound\"", MoveEvents.value(what), ms, boundMs);
+            return -1;
+        }
+        return ms;
+    }
+
     /**
      * The lock bound of a statement that follows an autovacuum-only lock timeout with no index build in flight: the server's {@code deadlock_timeout},
      * read on {@code ctx}, plus {@link #PAST_DEADLOCK_MARGIN_MS}, so PostgreSQL cancels the ordinary autovacuum that holds the lock. Used by
@@ -112,9 +129,17 @@ public final class AutovacuumBlockers {
      */
     public static int pastDeadlockLockTimeoutMs(DSLContext ctx) {
         try {
-            Integer ms = ctx.select(DSL.field("(extract(epoch from pg_catalog.current_setting('deadlock_timeout')::interval) * 1000)::int",
-                SQLDataType.INTEGER)).fetchOne(0, Integer.class);
-            return ms == null || ms <= 0 ? -1 : ms + PAST_DEADLOCK_MARGIN_MS;
+            // pg_settings gives deadlock_timeout in its base unit, milliseconds ("unit" = 'ms'), as an integer text
+            var setting = DSL.field(DSL.name("setting"), String.class);
+            var unit = DSL.field(DSL.name("unit"), String.class);
+            var row = ctx.select(setting, unit).from(DSL.table(DSL.name("pg_catalog", "pg_settings")))
+                .where(DSL.field(DSL.name("name"), String.class).eq("deadlock_timeout")).fetchOne();
+            if (row == null || !"ms".equals(row.value2())) {
+                log.warn("event=deadlock_timeout_read_failed cause=\"unit {}\"", row == null ? "absent" : row.value2());
+                return -1;
+            }
+            int ms = Integer.parseInt(row.value1().trim());
+            return ms <= 0 ? -1 : ms + PAST_DEADLOCK_MARGIN_MS;
         } catch (RuntimeException e) {
             log.warn("event=deadlock_timeout_read_failed cause=\"{}\"", MoveEvents.value(FailureHandler.oneLine(e.toString())));
             return -1;
@@ -160,7 +185,9 @@ public final class AutovacuumBlockers {
      * EXCLUSIVE on its leaf), and the name-key drop ({@link NameKeyDropMove}) and P4.1's drop ({@link P41DropMove}), each ACCESS EXCLUSIVE on
      * {@code nexus.chunks} and its leaves (nexus-e2mid). The centroid swap (SHARE ROW EXCLUSIVE on {@code nexus.taxonomy_centroids} and its leaves,
      * through the id key it adds) is one since nexus-hnpy4: gate 2 stands on it as on the chunks swap, and its read covers the centroid tree
-     * ({@link #lockTree}). A move registered later is not one until a decision says so.
+     * ({@link #lockTree}). So is every chunk-family move gate 2 stands on ({@link ChunkFamily#waitsForNameBuilds}, nexus-hnpy4): its lock wait is
+     * capped under {@code deadlock_timeout}, so without the read and the outwait an autovacuum of a leaf would time it out until the vacuum ended.
+     * A move registered later is not one until a decision says so.
      */
     static boolean lockTarget(DataMove move) {
         String label = move.label();
@@ -169,7 +196,8 @@ public final class AutovacuumBlockers {
             || label.equals(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL)
             || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX)
             || label.equals(NameKeyDropMove.LABEL)
-            || label.equals(P41DropMove.LABEL);
+            || label.equals(P41DropMove.LABEL)
+            || ChunkFamily.waitsForNameBuilds(move);   // nexus-hnpy4: the gate-path moves, capped under deadlock_timeout, outwait an autovacuum too
     }
 
     /**
@@ -224,7 +252,16 @@ public final class AutovacuumBlockers {
      * {@code failedAtNanos} is {@link System#nanoTime()} when the failure was raised: a client's age is taken as of then.
      */
     static Hold read(DSLContext admin, DataMove move, long failedAtNanos) {
-        return read(admin, move, ctx -> holders(ctx, move, failedAtNanos));
+        return read(admin, move, failedAtNanos, VerifyingFinisher.lockTimeoutMs(move));
+    }
+
+    /**
+     * {@link #read(DSLContext, DataMove, long)} with the lock wait the failed statement actually had ({@code waitedMs}): an outwait past
+     * {@code deadlock_timeout}, the adoption's own 200 ms, an unbounded validation's 5 s (nexus-hnpy4). A holder counts only if its transaction
+     * began before that wait did, so a bound longer than the real wait would drop a holder that blocked it.
+     */
+    static Hold read(DSLContext admin, DataMove move, long failedAtNanos, int waitedMs) {
+        return read(admin, move, ctx -> holders(ctx, move, failedAtNanos, waitedMs));
     }
 
     /** {@link #read(DSLContext, DataMove, long)} with the holders' read given, so a test can make it return or raise what it chooses. */
@@ -241,9 +278,9 @@ public final class AutovacuumBlockers {
         }
     }
 
-    private static List<Holder> holders(DSLContext admin, DataMove move, long failedAtNanos) {
+    private static List<Holder> holders(DSLContext admin, DataMove move, long failedAtNanos, int waitedMs) {
         List<String> exclusive = exclusiveRelations(move);
-        Duration bound = Duration.ofMillis(VerifyingFinisher.lockTimeoutMs(move));
+        Duration bound = Duration.ofMillis(Math.max(1, waitedMs));
         return inProbe(admin, tx -> query(tx, lockTree(move), exclusive, bound.plusNanos(System.nanoTime() - failedAtNanos)));
     }
 

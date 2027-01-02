@@ -121,7 +121,7 @@ final class BuildWait {
         }
         boolean overdue = age.compareTo(OVERDUE_AFTER) > 0;
         String pids = builds.pids().stream().map(String::valueOf).collect(Collectors.joining(","));
-        StringBuilder why = new StringBuilder(REASON_PREFIX).append(": running=").append(builds.count())
+        StringBuilder why = new StringBuilder(REASON_PREFIX).append(": running=").append(builds.isUnreadable() ? "unknown" : String.valueOf(builds.count()))
             .append("; deferred_minutes=").append(age.toMinutes());
         if (overdue) {
             why.append("; overdue; pids=").append(pids);

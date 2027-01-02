@@ -695,18 +695,8 @@ public final class PciReconciler {
 
     /** nexus-zzbtl: with gate 2 held, build no name index (singleton lock held; read at the start of each pass). */
     public void stopNameBuildsWhen(java.util.function.BooleanSupplier stop) { idBuilds.stopNameBuilds(stop); }
-
-    /** nexus-hnpy4: what {@link #build} reads before each name build; see {@link #holdNameBuildsWhen}. */
-    private volatile java.util.function.BooleanSupplier holdNameBuilds = () -> false;
-
-    /**
-     * nexus-hnpy4: while {@code hold} is true no new name build starts (a completion gate 2 stands on is waiting for a build in flight, and ends none):
-     * the pass skips it and a later pass plans it again, so a serial name pass cannot keep that completion waiting build after build. Read before
-     * each name build; an id build is not held (the moves gate 2 stands on are complete before one is planned).
-     */
-    public void holdNameBuildsWhen(java.util.function.BooleanSupplier hold) {
-        this.holdNameBuilds = hold == null ? () -> false : hold;
-    }
+    /** nexus-hnpy4: while {@code hold} is true no new name build starts ({@link NameBuildHold}). */
+    public void holdNameBuildsWhen(java.util.function.BooleanSupplier hold) { idBuilds.nameHold.when(hold); }
 
     /** Sets what runs at the end of each pass; see the field. A null clears it. */
     public void onPassEnded(Runnable listener) {
@@ -1392,26 +1382,14 @@ public final class PciReconciler {
     private void build(PciBuilderSession.Pass pass, Leaf leaf, int dim, Build build, Tally tally) {
         LeafKey key = new LeafKey(leafId(leaf),
             build.byId() ? PciReconcilePlanner.idBackoffKey(build.collectionId()) : build.collection());
-        // nexus-zzbtl, review S1: the stamp can complete while a pass runs, so the stop is read again before each name build, not only at the
-        // pass's start. A pass that began before gate 2 plans a name build per large collection; once gate 2 holds the rest are skipped (the next
-        // pass builds the id indexes). The start line below is what the rehearsal judges a name index by: gate2 as read as this build begins.
+        // nexus-zzbtl, review S1, and nexus-hnpy4: the stop and the hold are read before each name build ({@link NameBuildHold}). The start line
+        // below is what the rehearsal judges a name index by: gate2 as read as this build begins.
         boolean gate2 = idBuilds.gate2Holds();
-        if (!build.byId() && gate2 && idBuilds.stopNameBuildsHolds()) {
-            log.info("event=pci_build_skipped reason=name_family_stopped leaf={} index={} collection={}", leafId(leaf), build.name(),
-                build.collection());
+        String skip = build.byId() ? null : idBuilds.nameHold.skip(idBuilds, gate2);
+        if (skip != null) {
+            log.info("event=pci_build_skipped reason={} leaf={} index={} collection={}", skip, leafId(leaf), build.name(), build.collection());
             PciBootWork skipped = bootWork;   // counted by noteLeaf when planned, like the failed-index skip in execute
-            if (skipped != null) {
-                skipped.buildSkipped();
-            }
-            return;
-        }
-        if (!build.byId() && holdNameBuilds.getAsBoolean()) {
-            log.info("event=pci_build_skipped reason=completion_waiting leaf={} index={} collection={} detail=\"a data move gate 2 stands on waits for "
-                + "the build in flight; a later pass builds this one\"", leafId(leaf), build.name(), build.collection());
-            PciBootWork skipped = bootWork;
-            if (skipped != null) {
-                skipped.buildSkipped();
-            }
+            if (skipped != null) skipped.buildSkipped();
             return;
         }
         log.info("event=pci_build_start leaf={} index={} collection={} by_id={} gate2={}", leafId(leaf), build.name(), build.collection(),
