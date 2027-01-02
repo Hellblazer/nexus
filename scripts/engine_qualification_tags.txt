@@ -14,3 +14,8 @@ engine-service-v1.0.5
 # The engine fix for the v1.0.5 qualification findings (Sam, 2026-12-31; T2 72324). v1.0.5 stays a held draft.
 # Listing it authorizes no tag.
 engine-service-v1.0.6
+# v1.0.6 (e3e7c7d848, draft 506569949) failed requalification: linux-amd64 17.12/0.8.7 written_off f10_multi p50
+# 106.7 ms, and deploy-gate leg B built an index twice. It will never be published.
+# Successor of v1.0.6 with the multi-collection first pass and the restart fix (Sam, 2027-01-01; T2 72634, 72853).
+# Listing it authorizes no tag.
+engine-service-v1.0.7
