@@ -152,10 +152,7 @@ final class VerifyingFinisher implements MoveFinisher {
     }
 
     /**
-     * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds (the drops, and
-     * since nexus-hnpy4 every bounded chunk-family move gate 2 stands on, a stamp included: it defers while a build runs, and a wait past
-     * {@code deadlock_timeout} behind a build that began after its read could make that build the deadlock victim; after an autovacuum-only
-     * timeout it outwaits the autovacuum as the swap does, {@link #outwaitsAutovacuum}) and for every
+     * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds and for every
      * bounded chunk-family move with an {@code on_complete} except the stamp and id-twin validation moves (nexus-p2m1x.35, M12): its DDL queues on the chunk
      * leaves like the drop's, so a wait past {@code deadlock_timeout} could make a {@code CREATE INDEX CONCURRENTLY} the deadlock victim. Not capped: a move
      * with no statement bound (Sam, T2 {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}: 5 s, see {@link DataMove#UNBOUNDED_LOCK_TIMEOUT_MS}),
@@ -164,7 +161,7 @@ final class VerifyingFinisher implements MoveFinisher {
      */
     static int lockTimeoutMs(DataMove move) {
         int ms = lockTimeoutMs(move.statementTimeoutMs());
-        boolean held = ChunkFamily.waitsForBuilds(move)
+        boolean held = ChunkFamily.waitsForIndexBuilds(move)
             || (ChunkFamily.touches(move) && !move.unbounded() && move.onComplete() != null && !ChunkFamily.isStampOrValidation(move));
         return held ? Math.min(ms, WAITING_LOCK_TIMEOUT_CEILING_MS) : ms;
     }
@@ -472,22 +469,30 @@ final class VerifyingFinisher implements MoveFinisher {
         } catch (DataAccessException e) {
             long failedAt = System.nanoTime();
             SQLException raised = e.getCause(SQLException.class);
+            PciBuilders.Building afterTimeout = null;
             if (waits && raised != null && LOCK_NOT_AVAILABLE.equals(raised.getSQLState())) {
                 // the lock wait of on_complete timed out (55P03): a build that began after the first read holds the lock it queued
                 // behind. Read afresh, outside the rolled-back transaction (inside it pg_stat_activity is one snapshot), and a build
-                // there makes this a deferral, not a failure. An unreadable detector defers too: a build cannot be ruled out, and the
-                // adoption's fallback below must not end builder sessions on a guess. No build there leaves it the counted failure it was
-                PciBuilders.Building builds = buildWait.read(admin);
-                if (builds.isUnreadable() || builds.count() > 0) {
-                    return buildWait.defer(move.label(), builds, BuildWait.Path.LOCK_WAIT);
+                // there makes this a deferral, not a failure. No build there, or a read that failed, leaves it the counted failure it was:
+                // a deferral is never counted, so a detector that stays unreadable would defer the move forever without reaching "needs an
+                // operator"
+                afterTimeout = buildWait.read(admin);
+                if (afterTimeout.count() > 0) {
+                    return buildWait.defer(move.label(), afterTimeout, BuildWait.Path.LOCK_WAIT);
                 }
             }
             if (isAdoption(move) && raised != null && "55P03".equals(raised.getSQLState())
                     && raised.getMessage() != null && raised.getMessage().contains(dev.nexus.service.vectors.Rdr229ChunksFk.LOCK_FAILED_MARKER)) {
                 // the adoption's lock on chunks timed out with no build in flight (a build there deferred above): end the builder sessions that
                 // blocked it, and only if every blocker is one (a builder that holds a lock and builds nothing, whose work nothing throws away). The
-                // failure stays the 55P03 it is, so the retry after the backoff takes the lock
-                AdoptionBuilders.endBlockingBuilders(admin);
+                // failure stays the 55P03 it is, so the retry after the backoff takes the lock. A detector that could not be read cannot rule out
+                // a build, so then no session is ended (nexus-hnpy4)
+                if (afterTimeout != null && afterTimeout.isUnreadable()) {
+                    log.warn("event=rdr229_adoption_builders_kept reason=build_detector_unreadable label=\"{}\" detail=\"no builder session is ended "
+                        + "while a build cannot be ruled out; the 55P03 is counted and retried\"", MoveEvents.value(move.label()));
+                } else {
+                    AdoptionBuilders.endBlockingBuilders(admin);
+                }
             }
             if (isAdoption(move) && raised != null && "57014".equals(raised.getSQLState())) {
                 // the parent ADD outgrew its tight bound (about 2000 leaves): a transient like any 57014 from on_complete (the move stays open, writes

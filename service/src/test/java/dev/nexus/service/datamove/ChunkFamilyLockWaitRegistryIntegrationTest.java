@@ -72,7 +72,6 @@ class ChunkFamilyLockWaitRegistryIntegrationTest {
                 DSL.field(DSL.name("statement_timeout_ms"), Integer.class), DSL.field(DSL.name("verification"), String.class), DSL.field(DSL.name("on_complete"), String.class))
             .from(moves).orderBy(label).fetch();
         List<String> changed = new ArrayList<>();
-        List<String> gatePath = new ArrayList<>();
         int examined = 0;
         boolean rerun = false;
         int boundedChunkFamilyWithOnComplete = 0;
@@ -91,18 +90,13 @@ class ChunkFamilyLockWaitRegistryIntegrationTest {
                 boundedChunkFamilyWithOnComplete++;
             }
             int now = VerifyingFinisher.lockTimeoutMs(m);
-            if (ChunkFamily.waitsForNameBuilds(m) && !m.unbounded() && m.onComplete() != null) {
-                // nexus-hnpy4: a bounded move gate 2 stands on waits for builds, so its wait is held under deadlock_timeout as the drops' is
-                assertThat(now).as("%s is held under the waiting ceiling", m.label()).isEqualTo(Math.min(before(m), VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS));
-                gatePath.add(m.label());
-            } else if (now != before(m)) {
+            if (now != before(m)) {
                 changed.add(m.label() + " " + before(m) + " -> " + now);
             }
         }
         assertThat(rerun).as("non-vacuity: the re-run row was read").isTrue();
         assertThat(examined).as("non-vacuity: the registry rows examined").isGreaterThan(30);
         assertThat(boundedChunkFamilyWithOnComplete).as("non-vacuity: the cap's own population is in the registry (the re-run, at least)").isGreaterThanOrEqualTo(1);
-        assertThat(changed).as("no other row of the registry, and no re-run, changes its lock wait").isEmpty();
-        assertThat(gatePath).as("non-vacuity: the gate-path rows were read").isNotEmpty();
+        assertThat(changed).as("no row of the registry, and no re-run, changes its lock wait").isEmpty();
     }
 }

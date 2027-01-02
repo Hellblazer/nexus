@@ -185,9 +185,7 @@ public final class AutovacuumBlockers {
      * EXCLUSIVE on its leaf), and the name-key drop ({@link NameKeyDropMove}) and P4.1's drop ({@link P41DropMove}), each ACCESS EXCLUSIVE on
      * {@code nexus.chunks} and its leaves (nexus-e2mid). The centroid swap (SHARE ROW EXCLUSIVE on {@code nexus.taxonomy_centroids} and its leaves,
      * through the id key it adds) is one since nexus-hnpy4: gate 2 stands on it as on the chunks swap, and its read covers the centroid tree
-     * ({@link #lockTree}). So is every chunk-family move gate 2 stands on ({@link ChunkFamily#waitsForNameBuilds}, nexus-hnpy4): its lock wait is
-     * capped under {@code deadlock_timeout}, so without the read and the outwait an autovacuum of a leaf would time it out until the vacuum ended.
-     * A move registered later is not one until a decision says so.
+     * ({@link #lockTree}). A move registered later is not one until a decision says so.
      */
     static boolean lockTarget(DataMove move) {
         String label = move.label();
@@ -196,8 +194,7 @@ public final class AutovacuumBlockers {
             || label.equals(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL)
             || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX)
             || label.equals(NameKeyDropMove.LABEL)
-            || label.equals(P41DropMove.LABEL)
-            || ChunkFamily.waitsForNameBuilds(move);   // nexus-hnpy4: the gate-path moves, capped under deadlock_timeout, outwait an autovacuum too
+            || label.equals(P41DropMove.LABEL);
     }
 
     /**
