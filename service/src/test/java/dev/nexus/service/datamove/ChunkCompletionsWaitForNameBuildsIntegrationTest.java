@@ -141,6 +141,11 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
 
     /** The builder session's CREATE INDEX CONCURRENTLY on {@code leaf}, parked behind the blocker: its pid, or null while it is not there. */
     private Integer heldBuildOn(String leaf) {
+        return buildOn(leaf, HELD_PHASE);
+    }
+
+    /** The builder session's CREATE INDEX CONCURRENTLY on {@code leaf} in {@code phase}: its pid, or null while it is not there. */
+    private Integer buildOn(String leaf, String phase) {
         var p = DSL.table(DSL.name("pg_catalog", "pg_stat_progress_create_index")).as("p");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var a = DSL.table(DSL.name("pg_catalog", "pg_stat_activity")).as("a");
@@ -148,7 +153,7 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
             .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("p", "relid"))))
             .join(a).on(DSL.field(DSL.name("a", "pid")).eq(DSL.field(DSL.name("p", "pid"))))
             .where(DSL.field(DSL.name("c", "relname"), String.class).eq(leaf))
-            .and(DSL.field(DSL.name("p", "phase"), String.class).eq(HELD_PHASE))
+            .and(DSL.field(DSL.name("p", "phase"), String.class).eq(phase))
             .and(DSL.field(DSL.name("a", "application_name"), String.class).startsWith(PciBuilderSession.APPLICATION_NAME_PREFIX))
             .fetchOptional(0, Integer.class).orElse(null);
     }
@@ -191,8 +196,22 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
     }
 
     private DataMoveWorker workerOnClock() {
-        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)),
-            new VerifyingFinisher(), true, clock);
+        return workerOnClock(new VerifyingFinisher());
+    }
+
+    private DataMoveWorker workerOnClock(VerifyingFinisher finisher) {
+        return worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)), finisher, true, clock);
+    }
+
+    /** Polls until {@code probe} answers, or 120 s. */
+    private static Integer await(java.util.function.Supplier<Integer> probe, CompletableFuture<?> pass) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        Integer found = null;
+        while (found == null && !pass.isDone() && System.nanoTime() < deadline) {
+            found = probe.get();
+            Thread.sleep(50);
+        }
+        return found;
     }
 
     private void cycle(DataMoveWorker w) {
@@ -326,6 +345,100 @@ class ChunkCompletionsWaitForNameBuildsIntegrationTest extends Rdr229SwapMovesFi
             assertThat(logs.count("pci_build_start", building)).as("%s was built once", building).isEqualTo(1);
             assertThat(logs.count("pci_build_start", skipped)).as("%s was built once", skipped).isEqualTo(1);
             assertThat(logs.count("pci_builders_terminated", null)).isZero();
+        }
+    }
+
+    /**
+     * The window after the stamp's first read: a name build that starts while the completion transaction runs its re-check (which can take
+     * seconds) is read again after the re-check, before the VALIDATE on chunks asks for its lock, and the stamp defers for it (path after_recheck)
+     * with no lock wait. Before the read, the VALIDATE queued behind the build's SHARE UPDATE EXCLUSIVE, and once the build waited for the
+     * completion's snapshot one of them was the deadlock victim.
+     */
+    @Test
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
+    void aNameBuildThatStartsDuringTheStampsRecheck_isSeenBeforeTheValidateLocks_andTheStampDefersForIt() throws Exception {
+        seed("nbr");
+        String tenant = tenant("nbr");
+        String collection = "code__hnpy4-nbr__voyage-code-3__v1";
+        collection(tenant, collection, 300);
+        registerStampOfChunks();
+        String leaf = leafName(tenant);
+
+        try (Logs logs = new Logs()) {
+            Connection blocker = admin("hnpy4-blocker-r");
+            blocker.setAutoCommit(false);
+            PciReconciler reconciler = reconciler();
+            var pass = new java.util.concurrent.atomic.AtomicReference<CompletableFuture<PciReconcilerPasses.Pass>>();
+            var builder = new java.util.concurrent.atomic.AtomicReference<Integer>();
+            var finisher = new VerifyingFinisher();
+            finisher.afterRecheckHook = tx -> {
+                if (pass.get() != null) {
+                    return;
+                }
+                try {   // the build starts only now: the read before the transaction found none
+                    DSL.using(blocker, SQLDialect.POSTGRES).deleteFrom(DSL.table(DSL.name("nexus", leaf))).where(DSL.falseCondition()).execute();
+                    pass.set(CompletableFuture.supplyAsync(() -> PciReconcilerPasses.runOnce(reconciler)));
+                    builder.set(await(() -> heldBuildOn(leaf), pass.get()));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            var w = workerOnClock(finisher);
+            cycle(w);
+
+            assertThat(builder.get()).as("non-vacuity: the build started inside the stamp's transaction, after its re-check").isNotNull();
+            assertThat(reason(w, STAMP_CHUNKS)).as("the stamp saw it before asking for its lock")
+                .startsWith(BuildWait.REASON_PREFIX).contains("seen after the completion's re-check");
+            assertThat(logs.lines().stream().filter(l -> l.contains("55P03")).toList()).as("no lock wait timed out").isEmpty();
+            assertThat(completedAt(STAMP_CHUNKS)).isNull();
+            assertThat(backendAlive(builder.get())).isTrue();
+
+            blocker.rollback();
+            PciReconcilerPasses.Pass done = pass.get().get(120, TimeUnit.SECONDS);
+            assertThat(done.builds()).as("the build completed: no 57P01, no deadlock").isEqualTo(1);
+            assertThat(done.failedBuilds()).isZero();
+            cycle(w);
+            assertThat(completedAt(STAMP_CHUNKS)).as("the stamp completed once the build was done: %s", reason(w, STAMP_CHUNKS)).isNotNull();
+            assertThat(logs.count("pci_builders_terminated", null)).isZero();
+        }
+    }
+
+    /**
+     * The adoption's fallback after its lock timed out: a blocker that is building an index now (one that began after the finisher's read) is
+     * not ended, and nothing is. The build is parked in "waiting for old snapshots" behind a REPEATABLE READ session that holds no lock on
+     * chunks, so the builder is the only blocker: before the progress read, endBlockingBuilders ended it.
+     */
+    @Test
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
+    void theAdoptionsFallback_endsNoBuilderThatIsBuilding() throws Exception {
+        seed("nbb");
+        String tenant = tenant("nbb");
+        String collection = "code__hnpy4-nbb__voyage-code-3__v1";
+        collection(tenant, collection, 300);
+        String leaf = leafName(tenant);
+
+        try (Logs logs = new Logs()) {
+            Connection snapshot = admin("hnpy4-snapshot");
+            snapshot.setAutoCommit(false);
+            snapshot.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+            DSL.using(snapshot, SQLDialect.POSTGRES).selectOne().from(DSL.table(DSL.name("nexus", "data_moves"))).limit(1).fetch();
+            PciReconciler reconciler = reconciler();
+            CompletableFuture<PciReconcilerPasses.Pass> pass = CompletableFuture.supplyAsync(() -> PciReconcilerPasses.runOnce(reconciler));
+            Integer builder = await(() -> buildOn(leaf, "waiting for old snapshots"), pass);
+            assertThat(builder).as("non-vacuity: the name build is in flight, parked behind the snapshot (pass done: %s)", pass.isDone()).isNotNull();
+
+            int ended = AdoptionBuilders.endBlockingBuilders(DSL.using(admin("hnpy4-adoption"), SQLDialect.POSTGRES));
+
+            assertThat(ended).as("a building blocker is not ended").isZero();
+            assertThat(logs.lines().stream().filter(l -> l.contains("event=rdr229_adoption_blocked_by_building")).toList())
+                .as("and the log says why").hasSize(1);
+            assertThat(backendAlive(builder)).isTrue();
+            assertThat(pass.isDone()).isFalse();
+
+            snapshot.rollback();
+            PciReconcilerPasses.Pass done = pass.get(120, TimeUnit.SECONDS);
+            assertThat(done.builds()).as("the build completed").isEqualTo(1);
+            assertThat(done.failedBuilds()).isZero();
         }
     }
 }
