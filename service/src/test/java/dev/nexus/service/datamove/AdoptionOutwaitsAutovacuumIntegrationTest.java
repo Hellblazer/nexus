@@ -53,7 +53,6 @@ class AdoptionOutwaitsAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures 
         seed("aav");
         String tenant = "p33c-aav-bulk";
         tenantsUsed.add(tenant);
-        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, tenant, "aav");   // before the swap: the leaf gets its key with the others
         registerSwaps();
         runSwaps(new VerifyingFinisher());
         validateEveryLeafByHand();
@@ -61,11 +60,15 @@ class AdoptionOutwaitsAutovacuumIntegrationTest extends Rdr229SwapMovesFixtures 
         resume(Rdr229ChunksFk.ADOPT_LABEL);
         assertThat(adoptMoves()).as("non-vacuity: the swap registered the adoption").hasSize(1);
         assertThat(compositeOnId()).isEmpty();
-
-        int crawler = AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
         var w = worker(resetInstaller(), 0, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)),
             new VerifyingFinisher(), true, clock);
 
+        // The dead tuples go into the tenant's leaf after its key is validated and just before the crawl, as in the swap's autovacuum test: made
+        // before the swap, the swap's and the validation's reads pruned them and the worker left the leaf before the adoption asked for its lock
+        // (an old-code run of 2027-01-01 saw no worker on the leaf at the cycle and the adoption complete on its first attempt).
+        String leaf = AutovacuumTestSupport.deadTuplesInOneLeaf(su, tenant, "aav");
+        int crawler = AutovacuumTestSupport.crawlingAutovacuum(su, leaf);
+        assertThat(AutovacuumTestSupport.autovacuumPidsOn(su, leaf)).as("premise: an autovacuum worker holds the leaf when the adoption runs").isNotEmpty();
         List<String> first = events(w::runCycle);
         assertThat(count(first, "data_move_blocked_by_autovacuum")).as("the first attempt times out behind the autovacuum (worker %s)", crawler).isEqualTo(1);
         assertThat(compositeOnId()).isEmpty();
