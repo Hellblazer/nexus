@@ -81,6 +81,11 @@ public final class AutovacuumTestSupport {
     private static String writeChunks(Connection su, String tenant, List<String> hashes) {
         String collection = StampMoveSeeds.collection(tenant, 0);
         PgContainerHelper.insertCollection(ctx(su), tenant, collection, StampMoveSeeds.BGE);
+        insertInto(su, tenant, collection, hashes);
+        return collection;
+    }
+
+    private static void insertInto(Connection su, String tenant, String collection, List<String> hashes) {
         List<String> texts = new ArrayList<>();
         List<float[]> vectors = new ArrayList<>();
         List<Map<String, Object>> metas = new ArrayList<>();
@@ -93,7 +98,6 @@ public final class AutovacuumTestSupport {
             metas.add(Map.of());
         }
         PgContainerHelper.insertChunks(ctx(su), tenant, collection, hashes, texts, vectors, metas);
-        return collection;
     }
 
     /** Waits until the server's statistics count dead tuples in {@code relation}: they reach the view a moment after the delete. */
@@ -126,6 +130,18 @@ public final class AutovacuumTestSupport {
         ctx(su).deleteFrom(DSL.table(DSL.name("nexus", "chunks"))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
         awaitDeadTuples(su, leaf);
         return leaf;
+    }
+
+    /**
+     * Dead tuples again in the leaf {@link #deadTuplesInOneLeaf} made for {@code tenant}, under the collection it made: {@link #BULK_CHUNKS} new chunks
+     * written and deleted, with every leaf's autovacuum off. For a scenario whose leaf must exist, keyed, before the swap and still be dirty when the
+     * crawl starts after it (the swap's and the validations' reads prune the first dead tuples; nexus-hnpy4).
+     */
+    public static void deadTuplesAgain(Connection su, String tenant, String tag, String leaf) throws Exception {
+        setLeaves(su, Map.of("autovacuum_enabled", "false"));
+        insertInto(su, tenant, StampMoveSeeds.collection(tenant, 0), hashes(tag, BULK_CHUNKS));
+        ctx(su).deleteFrom(DSL.table(DSL.name("nexus", "chunks"))).where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)).execute();
+        awaitDeadTuples(su, leaf);
     }
 
     /**
