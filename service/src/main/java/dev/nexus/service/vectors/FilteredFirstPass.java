@@ -3,9 +3,13 @@
 package dev.nexus.service.vectors;
 
 import dev.nexus.service.db.PgSession;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.Result;
+import org.jooq.impl.DSL;
+import org.jooq.impl.DefaultDataType;
+import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,29 +35,51 @@ import java.util.function.Supplier;
  *
  * <p>Several collections. Here the planner is the cost: it estimates a few hundred rows where a metadata filter admits
  * thousands, prices ranking every row of the selection about level with the walk, and after churn takes that scan at
- * several times the walk's time. The first pass therefore also turns the sequential scan, the bitmap scan and the sort
- * off. A page it fills is served. A short page puts those settings back as the session had them and runs the statement
- * as it ran without a first pass: the planner plans it again, and ranks a rare or absent filter exact where it takes
- * that to be cheaper. {@code NX_SEARCH_MULTI_FIRST_PASS=off} ({@link SearchFirstPassSettings}) gives such a search the
- * one-collection form above instead.
+ * several times the walk's time. Its estimate is the same for a common filter and a rare one, so the engine reads the
+ * share itself: {@link #SAMPLE_ROWS} rows of the leaf in chunk-hash order, which is a random sample, and how many of
+ * them are in the selection and pass the filter. Only when the {@code hnsw.ef_search} candidates of one pass can be
+ * expected to hold {@link #FILL_MARGIN} pages does the first pass turn the sequential scan, the bitmap scan and the
+ * sort off. A page it then fills is served. A short page puts those settings back as the session had them and runs the
+ * statement as it ran without a first pass. A rarer filter takes the one-collection form above, under the planner's own
+ * settings, which is also what {@code NX_SEARCH_MULTI_FIRST_PASS=off} ({@link SearchFirstPassSettings}) gives every
+ * such search.
  *
  * <p>One instance serves one statement on one thread.
  */
 final class FilteredFirstPass {
 
+    /** Leaf rows read to estimate what share of the index's candidates a filtered search of several collections keeps. */
+    static final int SAMPLE_ROWS = 500;
+
+    /**
+     * How many pages the candidates of one pass must be expected to hold before the index is forced. Above 1 because
+     * the sample is an estimate and counts rows the statement then drops (no live owner, sensitive, dead in the index).
+     */
+    static final int FILL_MARGIN = 2;
+
+    /** Of {@code sampled} leaf rows, {@code matched} are in the selection and pass the filter. */
+    record Sample(int sampled, int matched) {
+        /** Whether {@code efSearch} candidates can be expected to hold {@link #FILL_MARGIN} pages of {@code nResults}. */
+        boolean fills(int efSearch, int nResults) {
+            return sampled > 0 && (long) matched * efSearch >= (long) FILL_MARGIN * nResults * sampled;
+        }
+    }
+
     /** The repository's logger, which carries the other search route lines. */
     private static final Logger log = LoggerFactory.getLogger(PgVectorRepository.class);
 
+    private final PgVectorRepository.WherePlan wherePlan;
     private final int rowsBound;
-    private final boolean forceIndex;
+    private final boolean severalCollections;
     /** How far the statement got, for the route label of the slow-statement and timeout lines. */
     private String stage = "first-pass";
     /** True once the empty-page exact repair of the statement that runs without a first pass was started. */
     private boolean repaired;
 
-    private FilteredFirstPass(int rowsBound, boolean forceIndex) {
+    private FilteredFirstPass(PgVectorRepository.WherePlan wherePlan, int rowsBound, boolean severalCollections) {
+        this.wherePlan = wherePlan;
         this.rowsBound = rowsBound;
-        this.forceIndex = forceIndex;
+        this.severalCollections = severalCollections;
     }
 
     /**
@@ -67,7 +93,7 @@ final class FilteredFirstPass {
                 || (wherePlan.containment() == null && wherePlan.jsonPath() == null)) {
             return null;
         }
-        return new FilteredFirstPass(bound, collections > 1 && SearchFirstPassSettings.multiEnabled());
+        return new FilteredFirstPass(wherePlan, bound, collections > 1 && SearchFirstPassSettings.multiEnabled());
     }
 
     /** The route label: the stage reached, then the {@code hnsw.ef_search} the walk ran at, then any exact repair. */
@@ -76,21 +102,67 @@ final class FilteredFirstPass {
     }
 
     /**
+     * Read {@link #SAMPLE_ROWS} rows of the leaf in chunk-hash order and count those of the selection that pass the
+     * filter. The hash is a SHA-256 of the text, so the lowest of them are a random sample of the leaf whatever the
+     * filter is over; {@code idx_chunks_tenant_chash} reads them without a sort. The whole leaf is sampled, not the
+     * selection, because the index returns the leaf's candidates and the selection is a filter on them like any other.
+     */
+    Sample sample(DSLContext ctx, int dim, CollectionSelector sel, String model, String tenant) {
+        DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
+        final CollectionSelector byId = sel.byId() ? sel : IdOnly.selector(ctx, tenant, sel.names());
+        var rows = ctx.select(ch.collectionId(), ch.metadata())
+            .from(ch.table())
+            .where(ch.embeddingModel().eq(model))
+            .and(ch.tenantId().eq(tenant))
+            .orderBy(ch.chash())
+            .limit(SAMPLE_ROWS)
+            .asTable("first_pass_sample");
+        var collectionId = rows.field(ch.collectionId());
+        var metadata = rows.field(ch.metadata());
+        Condition admitted = byId.selectsNothing() ? DSL.falseCondition() : collectionId.eq(DSL.any(byId.idArray()));
+        // The functions behind the operators the ranking statement applies: metadata @> p_where, metadata @@ p_where_path.
+        if (wherePlan.containment() != null) {
+            admitted = admitted.and(DSL.condition(DSL.function("jsonb_contains", SQLDataType.BOOLEAN,
+                metadata, DSL.val(wherePlan.containment()))));
+        }
+        if (wherePlan.jsonPath() != null) {
+            admitted = admitted.and(DSL.condition(DSL.function("jsonb_path_match_opr", SQLDataType.BOOLEAN,
+                metadata, DSL.val(wherePlan.jsonPath()).cast(DefaultDataType.getDefaultDataType("jsonpath")))));
+        }
+        var counts = ctx.select(DSL.count(), DSL.count().filterWhere(admitted)).from(rows).fetchSingle();
+        return new Sample(counts.value1(), counts.value2());
+    }
+
+    /**
      * Run the walk and repair a short page. Called inside the search's transaction, whose settings hold
      * {@code hnsw.iterative_scan} off.
      *
+     * @param efSearch      the {@code hnsw.ef_search} the walk runs at
      * @param statement     the ranking statement, as prepared for the walk
+     * @param sample        {@link #sample}, asked only for a search over several collections
      * @param countRows     the physical rows the collection holds, counted up to one past the bound it is given
      * @param timeoutMs     what is left of the request's statement bound; each call sets {@code statement_timeout}
      *                      and may throw to refuse a statement whose budget is spent
      * @param iterativeWalk the statement as it runs without a first pass, its empty-page repair included; it is given
      *                      what the repair must take its bound from
      */
-    Result<? extends Record> run(DSLContext ctx, int nResults, Supplier<Result<? extends Record>> statement,
-                                 IntUnaryOperator countRows, IntSupplier timeoutMs,
+    Result<? extends Record> run(DSLContext ctx, int nResults, int efSearch,
+                                 Supplier<Result<? extends Record>> statement,
+                                 IntUnaryOperator countRows, Supplier<Sample> sample, IntSupplier timeoutMs,
                                  Function<IntSupplier, Result<? extends Record>> iterativeWalk) {
-        if (forceIndex) {
-            return overSeveral(ctx, nResults, statement, timeoutMs, iterativeWalk);
+        if (severalCollections) {
+            Savepoint[] planner = new Savepoint[1];
+            ctx.connection(conn -> planner[0] = conn.setSavepoint());
+            // Before the sample too: it reads the hash index in order rather than sorting the leaf.
+            PgSession.forceIndexOrderedWalk(ctx);
+            Sample read = sample.get();
+            if (read.fills(efSearch, nResults)) {
+                return overSeveral(ctx, nResults, planner[0], statement, timeoutMs, iterativeWalk);
+            }
+            log.debug("event=search_first_pass_not_forced sampled={} matched={} ef_search={} n_results={}",
+                      read.sampled(), read.matched(), efSearch, nResults);
+            ctx.connection(conn -> conn.rollback(planner[0]));
+            rebind(ctx, timeoutMs);
         }
         Result<? extends Record> first = statement.get();
         if (first.size() >= nResults) {
@@ -115,12 +187,9 @@ final class FilteredFirstPass {
         return ranked;
     }
 
-    private Result<? extends Record> overSeveral(DSLContext ctx, int nResults,
+    private Result<? extends Record> overSeveral(DSLContext ctx, int nResults, Savepoint planner,
                                                  Supplier<Result<? extends Record>> statement, IntSupplier timeoutMs,
                                                  Function<IntSupplier, Result<? extends Record>> iterativeWalk) {
-        Savepoint[] planner = new Savepoint[1];
-        ctx.connection(conn -> planner[0] = conn.setSavepoint());
-        PgSession.forceIndexOrderedWalk(ctx);
         Result<? extends Record> first = statement.get();
         if (first.size() >= nResults) {
             return first;
@@ -128,7 +197,7 @@ final class FilteredFirstPass {
         // Not "rewalk": the planner chooses what the next statement does, and may rank it exact.
         stage = "first-pass-replan";
         log.info("event=search_first_pass_short decision=replan first_rows={} n_results={}", first.size(), nResults);
-        ctx.connection(conn -> conn.rollback(planner[0]));
+        ctx.connection(conn -> conn.rollback(planner));
         PgSession.resumeHnswIterativeScan(ctx);
         rebind(ctx, timeoutMs);
         return iterativeWalk.apply(repairBound(timeoutMs));

@@ -686,8 +686,9 @@ public final class PgSession {
 
     /**
      * Steer the rest of the transaction onto the index-ordered walk: sequential scan, bitmap scan and sort off. For
-     * the first pass of a filtered search over several collections, whose row estimate makes the planner rank every
-     * selected row instead (nexus-qouqu.1.30). The caller restores them by rolling back to a savepoint.
+     * the first pass of a search of several collections under a common filter, whose row estimate makes the planner
+     * rank every selected row instead, and for the sample that says whether the filter is common (nexus-qouqu.1.30).
+     * The caller restores them by rolling back to a savepoint.
      */
     public static void forceIndexOrderedWalk(DSLContext ctx) {
         new GucBatch(ctx)

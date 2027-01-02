@@ -1749,7 +1749,7 @@ public final class PgVectorRepository {
      * runs instead, so the statement returns {@code null} unrun and its transaction closes; false lets it go on in this transaction.
      *
      * <p>nexus-qouqu.1.30: {@code firstPass}, when not null, runs the walk with its iterative scan off and repairs a short page (see
-     * {@link FilteredFirstPass}; over several collections it also forces the index). It has no effect on a statement the router sends exact.
+     * {@link FilteredFirstPass}; over several collections it also forces the index for a common filter). It has no effect on a statement the router sends exact.
      */
     private Result<? extends Record> runPlainSearchStatement(String tenant, String model, org.jooq.Table<?> fn,
                                                              int dim, CollectionSelector sel,
@@ -1878,8 +1878,9 @@ public final class PgVectorRepository {
                         canary.beforeStatement(ctx, () -> ctx.selectFrom(fn));
                         result = ctx.selectFrom(fn).fetch();
                     } else if (firstPass != null) {
-                        result = firstPass.run(ctx, nResults, () -> ctx.selectFrom(fn).fetch(),
-                            bound -> probeSelectedRows(ctx, dim, sel, model, tenant, bound), statementTimeoutMs,
+                        result = firstPass.run(ctx, nResults, efSearch, () -> ctx.selectFrom(fn).fetch(),
+                            bound -> probeSelectedRows(ctx, dim, sel, model, tenant, bound),
+                            () -> firstPass.sample(ctx, dim, sel, model, tenant), statementTimeoutMs,
                             repairBound -> exactSelectFrom(ctx, nResults, fn, repairBound));
                     } else {
                         result = exactSelectFrom(ctx, nResults, fn, rebindBeforeExactRerun ? statementTimeoutMs : null,

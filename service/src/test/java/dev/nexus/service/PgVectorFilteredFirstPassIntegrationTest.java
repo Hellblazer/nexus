@@ -51,10 +51,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * A short page is repaired at once: a collection of at most {@code NX_SEARCH_FILTERED_EXACT_MAX_ROWS} rows is ranked
  * exact, a larger one is walked again, iteratively.
  *
- * <p>Over several collections the first pass also takes the index whatever the planner would choose: the planner's row
- * estimate for a metadata filter is low, so it can rank a selection of tens of thousands of rows exact at several times
- * the walk's cost. A short page then runs the statement as it ran before, under the session's own planner settings. The
- * tests of that use {@link #free}, a pool whose planner is not steered, where these few rows would be ranked exact.
+ * <p>Over several collections the first pass also takes the index whatever the planner would choose, but only for a filter
+ * common enough that the forty candidates can be expected to hold two pages: the planner's row estimate for a metadata
+ * filter is low, so it can rank a selection of tens of thousands of rows exact at several times the walk's cost. The
+ * share is read from a sample of the leaf, which here is the whole leaf of 422 rows, so a page of five needs 106 of them.
+ * A short page under a forced walk then runs the statement as it ran before, under the session's own planner settings; a
+ * rarer filter takes the one-collection form under those settings. The tests of that use {@link #free}, a pool whose
+ * planner is not steered, where these few rows would be ranked exact.
  *
  * <p>The collection is above the cardinality router's threshold and the ef floor is 40, so the first pass sees only the
  * forty rows nearest the query. A filter whose rows sit farther out tells the two walks apart: the iterative one fills
@@ -483,41 +486,91 @@ class PgVectorFilteredFirstPassIntegrationTest {
         return idsOf(free.searchWithTokens(TENANT, QUERY, collections, K, where, false).value());
     }
 
+    /** Rows of C nearer the query than rank 100 fill the first pass, so this is common in the leaf and absent from it. */
+    private static final Map<String, Object> BEYOND_THE_PASS = Map.of("rank", Map.of("$gte", 100));
+
+    private static Predicate<Map<String, Object>> rankAtLeast(int rank) {
+        return m -> (Integer) m.get("rank") >= rank;
+    }
+
     @Test
-    void severalCollectionsServeAFullFirstPageFromTheIndex() {
+    void aCommonFilterOverSeveralCollectionsTakesTheForcedWalk() {
         watchPlanner(freeSlow);
         Counters before = Counters.now();
-        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "near"));
+        // Left to itself the planner would rank these few rows exact: "off" says the walk was forced.
+        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "common"));
 
         assertThat(seqscan).as("one statement, its sequential scan off").containsExactly("off");
         assertThat(Counters.now().since(before)).isEqualTo(WALK);
         assertThat(decisions()).isEmpty();
-        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("near"), K));
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("common"), K));
     }
 
     @Test
-    void aShortFirstPageOverSeveralCollectionsRunsTheStatementAsThePlannerWould() {
+    void aRareFilterOverSeveralCollectionsRunsOneStatementUnderThePlannersOwnSettings() {
         watchPlanner(freeSlow);
         Counters before = Counters.now();
-        // "far" lies beyond the first pass. The planner, left alone, would have ranked these few rows exact and filled
-        // the page at once, so a short first page also says the first pass took the index.
-        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "far"));
+        List<String> ids = idsOf(free.searchWithTokens(TENANT, QUERY, List.of(C, D), 3, Map.of("cohort", "rare"), false)
+            .value());
+
+        assertThat(seqscan).as("one statement, the planner left alone").containsExactly("on");
+        assertThat(Counters.now().since(before)).isEqualTo(WALK);
+        assertThat(decisions()).as("no short page: no replan and no exact statement").isEmpty();
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("rare"), 3)).hasSize(3);
+    }
+
+    /** "far" is 54 of the leaf's 422 rows: two pages of one are expected among forty candidates, two of five are not. */
+    @Test
+    void theWalkIsForcedWhenTheCandidatesCanBeExpectedToHoldTwoPages() {
+        watchPlanner(freeSlow);
+        free.searchWithTokens(TENANT, QUERY, List.of(C, D), 1, Map.of("cohort", "far"), false);
+        assertThat(seqscan.get(0)).as("a page of one").isEqualTo("off");
+
+        seqscan.clear();
+        searchFree(List.of(C, D), Map.of("cohort", "far"));
+        assertThat(seqscan).as("a page of five").containsExactly("on");
+    }
+
+    @Test
+    void theShareAppliesBothKindsOfPredicate() {
+        watchPlanner(freeSlow);
+        searchFree(List.of(C, D), Map.of("cohort", "near"));          // containment: 29 rows
+        searchFree(List.of(C, D), Map.of("rank", Map.of("$lt", 0)));  // jsonpath: 61 rows
+
+        assertThat(seqscan).doesNotContain("off");
+    }
+
+    /** "far" is in C above all: over D and E it is 3 of the leaf's rows, which forty candidates will not hold. */
+    @Test
+    void theShareCountsOnlyTheSelectedCollections() {
+        watchPlanner(freeSlow);
+        free.searchWithTokens(TENANT, QUERY, List.of(D, E), 1, Map.of("cohort", "far"), false);
+
+        assertThat(seqscan.get(0)).isEqualTo("on");
+    }
+
+    @Test
+    void aShortForcedPageOverSeveralCollectionsRunsTheStatementAsThePlannerWould() {
+        watchPlanner(freeSlow);
+        Counters before = Counters.now();
+        Map<String, Object> where = Map.of("cohort", "common", "rank", Map.of("$gte", 100));
+        List<String> ids = searchFree(List.of(C, D), where);
 
         assertThat(decisions()).containsExactly("replan");
         assertThat(seqscan).as("the index forced, then the session's own setting").containsExactly("off", "on");
         assertThat(Counters.now().since(before)).isEqualTo(WALK);
-        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("common").and(rankAtLeast(100)), K));
     }
 
     @Test
     void theSecondStatementKeepsASteeredSessionsPlannerSettings() {
         watchPlanner(slow);
-        List<String> ids = idsOf(search(List.of(C, D), K, Map.of("cohort", "far")));
+        List<String> ids = idsOf(search(List.of(C, D), K, BEYOND_THE_PASS));
 
         assertThat(decisions()).containsExactly("replan");
         assertThat(seqscan).as("the session had its sequential scan off before the first pass")
             .containsExactly("off", "off");
-        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("far"), K));
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankAtLeast(100), K));
     }
 
     @Test
@@ -525,7 +578,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         Counters before = Counters.now();
 
         assertThat(searchFree(List.of(C, D), Map.of("cohort", "absent"))).isEmpty();
-        assertThat(decisions()).containsExactly("replan");
+        assertThat(decisions()).containsExactly("exact");
         assertThat(Counters.now().since(before)).isEqualTo(WALK_THEN_EXACT);
     }
 
@@ -538,7 +591,7 @@ class PgVectorFilteredFirstPassIntegrationTest {
         freeSlow.onMatched = conn -> effective.add(statementTimeoutOn(conn));
         freeSlow.sleepsMs = new long[] {400};
 
-        assertThat(searchFree(List.of(C, D), Map.of("cohort", "far"))).hasSize(K);
+        assertThat(searchFree(List.of(C, D), BEYOND_THE_PASS)).hasSize(K);
 
         assertThat(effective).as("the first pass and the statement after it").hasSize(2);
         assertThat(effective.get(0)).isEqualTo(boundMs);
@@ -558,10 +611,21 @@ class PgVectorFilteredFirstPassIntegrationTest {
 
     @Test
     void aFullFirstPageLeavesThePlannerSettingsOfTheSessionAsTheyWere() throws Exception {
-        var ids = idsOf(single.searchWithTokens(TENANT, QUERY, List.of(C, D), K, Map.of("cohort", "near"), false).value());
+        var ids = idsOf(single.searchWithTokens(TENANT, QUERY, List.of(C, D), K, Map.of("cohort", "common"), false).value());
 
         assertThat(ids).hasSize(K);
         assertThat(decisions()).as("the page was full: no rollback to the savepoint ran").isEmpty();
+        assertPlannerSettingsAsTheyWere();
+    }
+
+    @Test
+    void aFilterTooRareToForceLeavesThePlannerSettingsOfTheSessionAsTheyWere() throws Exception {
+        single.searchWithTokens(TENANT, QUERY, List.of(C, D), K, Map.of("cohort", "rare"), false);
+
+        assertPlannerSettingsAsTheyWere();
+    }
+
+    private void assertPlannerSettingsAsTheyWere() throws Exception {
         // The pool holds one connection: this is the session the search ran on.
         try (Connection conn = singleDs.getConnection()) {
             assertThat(List.of(settingOn(conn, "enable_seqscan"), settingOn(conn, "enable_bitmapscan"),
@@ -575,32 +639,34 @@ class PgVectorFilteredFirstPassIntegrationTest {
             .fetchSingle().value1();
     }
 
-    /** "rare" over C and D: one row inside the first pass and two beyond it, so the first page is short, not empty. */
+    /** Rank 37 and beyond over C and D: a few rows inside the first pass, so the first page is short, not empty. */
     @Test
     void aPartFilledFirstPageOverSeveralCollectionsIsNotServed() {
-        List<String> ids = searchFree(List.of(C, D), Map.of("cohort", "rare"));
+        List<String> ids = searchFree(List.of(C, D), Map.of("rank", Map.of("$gte", 37)));
 
         assertThat(logs.list.stream().map(ILoggingEvent::getFormattedMessage))
-            .contains("event=search_first_pass_short decision=replan first_rows=1 n_results=" + K);
-        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("rare"), K)).hasSize(3);
+            .anyMatch(m -> m.matches("event=search_first_pass_short decision=replan first_rows=[1-4] n_results=" + K));
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankAtLeast(37), K)).hasSize(K);
     }
 
     /** As above under a session that may only walk the index: the second statement must walk on past its first pass. */
     @Test
     void theSecondStatementOfASteeredSessionWalksOnPastAPartFilledPage() {
-        List<String> ids = idsOf(search(List.of(C, D), K, Map.of("cohort", "rare")));
+        List<String> ids = idsOf(search(List.of(C, D), K, Map.of("rank", Map.of("$gte", 37))));
 
         assertThat(decisions()).containsExactly("replan");
-        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), cohort("rare"), K)).hasSize(3);
+        assertThat(ids).isEqualTo(bruteForce(List.of(C, D), rankAtLeast(37), K)).hasSize(K);
     }
 
+    /** Ownerless rows pass this filter, so it is common in the leaf and no row of it is ever returned. */
     @Test
     void aTimeoutInTheExactRepairOfTheSecondStatementSaysSoInItsRoute() {
         PgVectorRepository.overrideSearchBoundMsForTests(1_500);
         freeSlow.slowWhen = sql -> sql.contains("plain_search_384");
         freeSlow.sleepsMs = new long[] {0, 0, 4_000};   // the first pass, the second statement, its exact repair
 
-        assertThatThrownBy(() -> searchFree(List.of(C, D), Map.of("cohort", "absent")))
+        assertThatThrownBy(() -> free.searchWithTokens(TENANT, QUERY, List.of(C, D, E), 1,
+                                                       Map.of("rank", Map.of("$lt", 0)), false))
             .isInstanceOfSatisfying(SearchStatementTimeoutException.class,
                 e -> assertThat(e.route()).startsWith("first-pass-replan@ef").endsWith("+exact"));
         assertThat(freeSlow.matched.get()).isEqualTo(3);
